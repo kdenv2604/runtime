@@ -87,6 +87,20 @@ SEHInitialize (CPalThread *pthrCurrent, DWORD flags)
         return FALSE;
     }
 
+#if defined(__FreeBSD__) && HAVE_SIGALTSTACK && !HAVE_MACH_EXCEPTIONS
+    if (flags & PAL_INITIALIZE_REGISTER_SIGNALS)
+    {
+        // Initialize libunwind's lazy locks outside the stack overflow handler.
+        // A fault can interrupt a thread while it holds libthr's mutex initialization lock.
+        CONTEXT context;
+        RtlCaptureContext(&context);
+        if (!PAL_VirtualUnwind(&context, NULL))
+        {
+            TRACE("Initial libunwind warm-up failed.\n");
+        }
+    }
+#endif
+
     return TRUE;
 }
 
