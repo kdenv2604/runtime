@@ -1,0 +1,3 @@
+380fbeeb3528afb44d729beccd4bbf09d7bbf87a1cab0f6d16ad9c4553346712  base-openssl.patch
+fe48f12ba5bb01c4c55926d6df38284590deb88ef9e84f179967be09e0ab89bf  openssl-shim.patch
+413728860e7c32272216e4bddf6b5e1be8bfe6f771922353ac40622e8dd7cb19  freebsd-ports-dotnet-10.0.16-v10.0.116.patch
