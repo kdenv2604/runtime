@@ -1,0 +1,44 @@
+{
+  "release": "https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16",
+  "runtimeVersion": "10.0.16",
+  "microsoftVmr": {
+    "tag": "v10.0.116",
+    "commit": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+    "sha256": "bca3b081fa323619f9a567e1f4152e775c370d2f3204a43846e3ee75e39d5910"
+  },
+  "artifacts": [
+    {
+      "name": "aspnetcore-runtime-10.0.16-freebsd-14-i386.tar.gz",
+      "sha256": "4f34540606c0ce07598cecdbd9d2fbe49e2a06859e206531febaf22d7147a2f0",
+      "bytes": 5008652,
+      "architecture": "i386",
+      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b"
+    },
+    {
+      "name": "dotnet-and-aspnetcore-runtime-10.0.16-freebsd-arm64.tar.gz",
+      "sha256": "9a45f99153a929595f18bf730637ffd36e2b55e88e7619afff2b2d68050bbe15",
+      "bytes": 20296812,
+      "architecture": "arm64",
+      "runtimeComponentRevision": "e90aefe1c96f1632dd6892fb72fc179ef60d64a6",
+      "embeddedRuntimeRevision": "e90aefe1c96f1632dd6892fb72fc179ef60d64a6",
+      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b"
+    },
+    {
+      "name": "dotnet-and-aspnetcore-runtime-10.0.16-freebsd-x64.tar.gz",
+      "sha256": "fa5d9ae2401fed6bca805d837ebeaeb132fa2136fba0dd57a993e08ab6482c2f",
+      "bytes": 20759493,
+      "architecture": "amd64",
+      "runtimeComponentRevision": "e90aefe1c96f1632dd6892fb72fc179ef60d64a6",
+      "embeddedRuntimeRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b"
+    },
+    {
+      "name": "dotnet-runtime-10.0.16-freebsd-14.5-p5-i386.tar.gz",
+      "sha256": "3779abe3cbc9584eb4e0327a7f9a206193014bf4192c800a3fa11500739939c2",
+      "bytes": 16039709,
+      "architecture": "i386",
+      "runtimeGitSource": "3eccecfbe6f9aac369a2ad5964160ab338dc14a4",
+      "embeddedRuntimeRevision": "3eccecfbe6f9aac369a2ad5964160ab338dc14a4"
+    }
+  ]
+}
