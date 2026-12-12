@@ -1,3 +1,4 @@
 380fbeeb3528afb44d729beccd4bbf09d7bbf87a1cab0f6d16ad9c4553346712  base-openssl.patch
 fe48f12ba5bb01c4c55926d6df38284590deb88ef9e84f179967be09e0ab89bf  openssl-shim.patch
 413728860e7c32272216e4bddf6b5e1be8bfe6f771922353ac40622e8dd7cb19  freebsd-ports-dotnet-10.0.16-v10.0.116.patch
+5faa412d68c56c86a480be32e625bcf95aa89ef1194b5d19e59fc24796dd7333  runtime-process-query-139163.patch

@@ -41,7 +41,41 @@ patch -F 0 -p0 < "$patch_dir/openssl-shim.patch"
 The [Ports update](ports/freebsd-ports-dotnet-10.0.16-v10.0.116.patch) targets
 FreeBSD Ports `5f5d36b6b5427d3b92050d3f6f50680a26c57bf5`. It changes the
 target runtime and SDK versions while keeping the 10.0.115 bootstrap.
-Full SDK 10.0.116 and Ports `poudriere testport` have yet to be verified.
+See [FreeBSD Ports #697](https://github.com/freebsd/freebsd-ports/pull/697) for package validation results.
+
+## 64-bit archive refresh
+
+For new amd64 or ARM64 installations, choose the `-r2.tar.gz` archive from
+the 10.0.16 release. The original filenames remain available to installers
+which verify their pinned hashes. The i386 release already includes both
+changes from [dotnet/runtime #139163](https://github.com/dotnet/runtime/pull/139163).
+
+For the refresh, apply the [runtime backport](ports/runtime-process-query-139163.patch)
+from inside the verified VMR's `src/runtime` directory. The patch incorporates
+the two upstream edits in the 10.0.16 source context. Its checksum is listed
+in [ports/SHA256SUMS](ports/SHA256SUMS).
+
+```sh
+git apply --check "$patch_dir/runtime-process-query-139163.patch"
+git apply "$patch_dir/runtime-process-query-139163.patch"
+```
+
+With the existing 10.0.115 bootstrap and the VMR's NuGet configuration,
+restore `src/libraries/System.Diagnostics.Process/src/System.Diagnostics.Process.csproj`.
+Build that project in Release for `net10.0-freebsd` and `TargetOS=freebsd`,
+using `PortableOS=freebsd`, `TargetArchitecture=x64` or `arm64` and the
+corresponding `TargetRid`.
+Use `Version=10.0.16`, `StabilizePackageVersion=true`,
+`OfficialBuildId=20261119.10`, `PublishReadyToRun=false`,
+`UseSharedCompilation=false` and the architecture's
+original `SourceRevisionId` from the artifact inventory. The FreeBSD project
+includes the backported interop file in `System.Diagnostics.Process.dll`.
+
+Replace only that DLL under `shared/Microsoft.NETCore.App/10.0.16` in the
+original verified runtime layout. Compare every file and directory with the
+original archive, retain the original license files, and re-run Kestrel HTTPS
+with certificate validation from a fresh extraction. The inventory records
+the original and refreshed archive and assembly hashes.
 
 ## Runtime build and staging
 

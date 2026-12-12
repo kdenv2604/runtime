@@ -21,7 +21,8 @@
       "architecture": "arm64",
       "runtimeComponentRevision": "e90aefe1c96f1632dd6892fb72fc179ef60d64a6",
       "embeddedRuntimeRevision": "e90aefe1c96f1632dd6892fb72fc179ef60d64a6",
-      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b"
+      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b",
+      "compatibilityForPinnedInstallers": true
     },
     {
       "name": "dotnet-and-aspnetcore-runtime-10.0.16-freebsd-x64.tar.gz",
@@ -30,7 +31,8 @@
       "architecture": "amd64",
       "runtimeComponentRevision": "e90aefe1c96f1632dd6892fb72fc179ef60d64a6",
       "embeddedRuntimeRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
-      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b"
+      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b",
+      "compatibilityForPinnedInstallers": true
     },
     {
       "name": "dotnet-runtime-10.0.16-freebsd-14.5-p5-i386.tar.gz",
@@ -39,6 +41,46 @@
       "architecture": "i386",
       "runtimeGitSource": "3eccecfbe6f9aac369a2ad5964160ab338dc14a4",
       "embeddedRuntimeRevision": "3eccecfbe6f9aac369a2ad5964160ab338dc14a4"
+    },
+    {
+      "name": "dotnet-and-aspnetcore-runtime-10.0.16-freebsd-x64-r2.tar.gz",
+      "sha256": "d56f3bbe12c328a88b16d2fca701174af92d1da30e255f0ec8c4f832b3aec428",
+      "bytes": 20726660,
+      "architecture": "amd64",
+      "runtimeComponentRevision": "e90aefe1c96f1632dd6892fb72fc179ef60d64a6",
+      "embeddedRuntimeRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b",
+      "supersedes": "dotnet-and-aspnetcore-runtime-10.0.16-freebsd-x64.tar.gz",
+      "managedBackport": {
+        "mergeCommit": "1a418a9d60b3e6854d701b79aaf846db3a1c85da",
+        "patch": "ports/runtime-process-query-139163.patch",
+        "patchSha256": "5faa412d68c56c86a480be32e625bcf95aa89ef1194b5d19e59fc24796dd7333",
+        "assembly": "shared/Microsoft.NETCore.App/10.0.16/System.Diagnostics.Process.dll",
+        "previousAssemblySha256": "d70fb0321bc1672b2ee4a5ea1ca92a1afe57b8d67965533399eae9b9fad3bf64",
+        "assemblySha256": "a111f99f8db64bae162a2aa93e06ab1db2400bf017ee9551a97499ee7c88faea",
+        "sourceBlobBefore": "aef8539062b895434b69d36d0f6d60f2c6753d8f",
+        "sourceBlobAfter": "cbea658160a4244b289173ecb3ad5e3a13894f6b"
+      }
+    },
+    {
+      "name": "dotnet-and-aspnetcore-runtime-10.0.16-freebsd-arm64-r2.tar.gz",
+      "sha256": "bb2b654f3ae0197e0de66446762521ff4891f6b2745334c53fd624d18d8168f1",
+      "bytes": 20264140,
+      "architecture": "arm64",
+      "runtimeComponentRevision": "e90aefe1c96f1632dd6892fb72fc179ef60d64a6",
+      "embeddedRuntimeRevision": "e90aefe1c96f1632dd6892fb72fc179ef60d64a6",
+      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b",
+      "supersedes": "dotnet-and-aspnetcore-runtime-10.0.16-freebsd-arm64.tar.gz",
+      "managedBackport": {
+        "mergeCommit": "1a418a9d60b3e6854d701b79aaf846db3a1c85da",
+        "patch": "ports/runtime-process-query-139163.patch",
+        "patchSha256": "5faa412d68c56c86a480be32e625bcf95aa89ef1194b5d19e59fc24796dd7333",
+        "assembly": "shared/Microsoft.NETCore.App/10.0.16/System.Diagnostics.Process.dll",
+        "previousAssemblySha256": "1fbc3419c73714d60a33c655d8674d4363e67715f82043d95b4c4b4b4bb6a1ce",
+        "assemblySha256": "62d735a5bdc739d00d5df5f918ab73eb8149bb54e96d140a863d47cf11cf3090",
+        "sourceBlobBefore": "aef8539062b895434b69d36d0f6d60f2c6753d8f",
+        "sourceBlobAfter": "cbea658160a4244b289173ecb3ad5e3a13894f6b"
+      }
     }
   ]
 }
