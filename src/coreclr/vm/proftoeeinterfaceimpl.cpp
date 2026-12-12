@@ -8270,7 +8270,7 @@ HRESULT ProfToEEInterfaceImpl::ProfilerEbpWalker(
             hr = callback(
                 (FunctionID) pMethodDescCur,
                 ctxCur.Eip,
-                NULL,               // COR_PRF_FRAME_INFO
+                0,                  // COR_PRF_FRAME_INFO
                 sizeof(ctxCur),     // contextSize,
                 (LPBYTE) &ctxCur,   // context,
                 clientData);
@@ -8313,7 +8313,7 @@ HRESULT ProfToEEInterfaceImpl::ProfilerEbpWalker(
                 // This frame is only useful if it gives us an actual return address,
                 // and is situated on the stack at or below our current ESP (stack
                 // grows up)
-                if ((pFrameCur->GetReturnAddress() != NULL) &&
+                if ((pFrameCur->GetReturnAddress() != 0) &&
                     (dac_cast<TADDR>(pFrameCur) >= dac_cast<TADDR>(ctxCur.Esp)))
                 {
                     pFrameCur->UpdateRegDisplay(&frameRD);

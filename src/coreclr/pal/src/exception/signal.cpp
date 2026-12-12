@@ -48,6 +48,12 @@ SET_DEFAULT_DEBUG_CHANNEL(EXCEPT); // some headers have code with asserts, so do
 #include <unistd.h>
 #include <sys/mman.h>
 
+#if defined(__FreeBSD__)
+#include <fcntl.h>
+#include <time.h>
+#include <minipal/thread.h>
+#endif
+
 #if HAVE_SYS_UCONTEXT_H
 #include <sys/ucontext.h>
 #endif // HAVE_SYS_UCONTEXT_H
@@ -102,6 +108,27 @@ static void restore_signal_and_resend(int code, struct sigaction* action);
 bool g_registered_signal_handlers = false;
 #if !HAVE_MACH_EXCEPTIONS
 bool g_enable_alternate_stack_check = false;
+
+#if defined(__FreeBSD__)
+static DWORD g_stackOverflowParkTimeoutSec = 30;
+#ifdef _DEBUG
+static DWORD g_testStallStackOverflowHandlerMs = 0;
+#endif
+
+static DWORD GetStackOverflowSetting(const char* name, DWORD defaultValue)
+{
+    CLRConfigNoCache setting = CLRConfigNoCache::Get(name, /*noprefix*/ false, &getenv);
+    if (setting.IsSet())
+    {
+        // A numeric prefix such as "0junk" must not disable the timeout.
+        const char* text = setting.AsString();
+        DWORD value;
+        if (*text != '\0' && text[strspn(text, "0123456789")] == '\0' && setting.TryAsInteger(10, value))
+            return value;
+    }
+    return defaultValue;
+}
+#endif // __FreeBSD__
 #endif // !HAVE_MACH_EXCEPTIONS
 
 static bool g_registered_sigterm_handler = false;
@@ -159,6 +186,13 @@ BOOL SEHInitializeSignals(CorUnix::CPalThread *pthrCurrent, DWORD flags)
         if (stackCheck.TryAsInteger(10, value))
             g_enable_alternate_stack_check = (value != 0);
     }
+
+#if defined(__FreeBSD__)
+    g_stackOverflowParkTimeoutSec = GetStackOverflowSetting("StackOverflowParkTimeout", 30);
+#ifdef _DEBUG
+    g_testStallStackOverflowHandlerMs = GetStackOverflowSetting("TestHook_StallSOHandlerMs", 0);
+#endif
+#endif
 #endif
 
     if (flags & PAL_INITIALIZE_REGISTER_SIGNALS)
@@ -567,6 +601,18 @@ extern "C" void signal_handler_worker(int code, siginfo_t *siginfo, void *contex
         // stack.
         UnmaskActivationSignal();
     }
+#if defined(__FreeBSD__) && defined(_DEBUG)
+    else if (g_testStallStackOverflowHandlerMs != 0)
+    {
+        struct timespec delay = {
+            (time_t)(g_testStallStackOverflowHandlerMs / 1000),
+            (long)(g_testStallStackOverflowHandlerMs % 1000) * 1000000L
+        };
+        while (nanosleep(&delay, &delay) != 0 && errno == EINTR)
+        {
+        }
+    }
+#endif
 
     returnPoint->returnFromHandler = common_signal_handler(code, siginfo, context, 2, (size_t)0, (size_t)siginfo->si_addr);
 
@@ -621,8 +667,131 @@ static bool SwitchStackAndExecuteHandler(int code, siginfo_t *siginfo, void *con
 
 #endif // !HAVE_MACH_EXCEPTIONS
 
-// Temporary locals to debug issue https://github.com/dotnet/runtime/issues/110173
+#if defined(__FreeBSD__) && !HAVE_MACH_EXCEPTIONS
+// The first thread claims the emergency stack and publishes its identity in one operation.
+static SIZE_T stackOverflowThreadId = 0;
+static bool stackOverflowDiagnosticBusy = false;
+
+static void WriteStackOverflowDiagnostic(const char* message, size_t length)
+{
+    // A signal can interrupt a diagnostic on this thread. Skip in that case
+    // instead of taking a lock or racing to restore the descriptor flags.
+    if (__atomic_exchange_n(&stackOverflowDiagnosticBusy, true, __ATOMIC_ACQUIRE))
+        return;
+
+    int savedErrno = errno;
+    int flags = fcntl(STDERR_FILENO, F_GETFL);
+    bool restoreFlags = flags >= 0 && (flags & O_NONBLOCK) == 0;
+    // The supervisor may own the same pipe. Use nonblocking mode for this write
+    // only, then restore the flags even if a full pipe dropped the diagnostic.
+    if (flags >= 0 && (!restoreFlags || fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) == 0))
+    {
+        (void)!write(STDERR_FILENO, message, length);
+        if (restoreFlags)
+            (void)fcntl(STDERR_FILENO, F_SETFL, flags);
+    }
+    errno = savedErrno;
+    __atomic_store_n(&stackOverflowDiagnosticBusy, false, __ATOMIC_RELEASE);
+}
+
+static char* AppendStackOverflowText(char* output, const char* text)
+{
+    while (*text != '\0')
+        *output++ = *text++;
+    return output;
+}
+
+static char* AppendStackOverflowNumber(char* output, size_t value, unsigned base)
+{
+    static const char digits[] = "0123456789abcdef";
+    char reversed[3 * sizeof(value)];
+    size_t count = 0;
+    do
+    {
+        reversed[count++] = digits[value % base];
+        value /= base;
+    } while (value != 0);
+    while (count != 0)
+        *output++ = reversed[--count];
+    return output;
+}
+
+static void LogStackOverflow(SIZE_T tid, SIZE_T owner, int signo, int code, size_t addr, size_t sp, size_t pc, bool park)
+{
+    // Fixed storage on the alternate signal stack. Avoid stdio and dynamic TLS here.
+    char line[192];
+    char* out = AppendStackOverflowText(line, "SO tid=0x");
+    out = AppendStackOverflowNumber(out, tid, 16);
+    out = AppendStackOverflowText(out, " owner=0x");
+    out = AppendStackOverflowNumber(out, owner, 16);
+    out = AppendStackOverflowText(out, " signo=");
+    out = AppendStackOverflowNumber(out, (unsigned)signo, 10);
+    out = AppendStackOverflowText(out, " code=");
+    if (code < 0)
+        *out++ = '-';
+    out = AppendStackOverflowNumber(out, code < 0 ? 0u - (unsigned)code : (unsigned)code, 10);
+    out = AppendStackOverflowText(out, " addr=0x");
+    out = AppendStackOverflowNumber(out, addr, 16);
+    out = AppendStackOverflowText(out, " sp=0x");
+    out = AppendStackOverflowNumber(out, sp, 16);
+    out = AppendStackOverflowText(out, " pc=0x");
+    out = AppendStackOverflowNumber(out, pc, 16);
+    out = AppendStackOverflowText(out, park ? " park\n" : " take\n");
+    WriteStackOverflowDiagnostic(line, out - line);
+}
+
+[[noreturn]] static void ParkStackOverflowHandler()
+{
+    const DWORD timeout = g_stackOverflowParkTimeoutSec;
+    if (timeout == 0)
+    {
+        for (;;)
+            sleep(1);
+    }
+
+    struct timespec start;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) == 0)
+    {
+        while (clock_gettime(CLOCK_MONOTONIC, &now) == 0)
+        {
+            uint64_t seconds = (uint64_t)now.tv_sec - (uint64_t)start.tv_sec;
+            if (seconds > timeout || (seconds == timeout && now.tv_nsec >= start.tv_nsec))
+                break;
+            sleep(1);
+        }
+    }
+
+    static const char message[] = "Stack overflow handler did not complete in time; terminating.\n";
+    WriteStackOverflowDiagnostic(message, sizeof(message) - 1);
+
+    // The first handler may be waiting for a lock held by this thread. Bypass
+    // CoreCLR shutdown and crash-dump hooks, which can take those same locks.
+    struct sigaction action = {};
+    action.sa_handler = SIG_DFL;
+    sigemptyset(&action.sa_mask);
+    sigset_t unblocked;
+    sigemptyset(&unblocked);
+    sigaddset(&unblocked, SIGABRT);
+    if (sigaction(SIGABRT, &action, nullptr) == 0 && pthread_sigmask(SIG_UNBLOCK, &unblocked, nullptr) == 0)
+        kill(getpid(), SIGABRT);
+    _exit(128 + SIGABRT);
+}
+
+#ifdef _DEBUG
+extern "C" [[noreturn]] void PAL_TestStackOverflowPark()
+{
+    // Exercise the signal-safe path in an isolated child without a hardware fault.
+    SIZE_T tid = minipal_get_current_thread_id_no_cache();
+    LogStackOverflow(tid, tid, SIGSEGV, SEGV_MAPERR, 0, 0, 0, false);
+    LogStackOverflow(tid, tid, SIGSEGV, SEGV_MAPERR, 0, 0, 0, true);
+    ParkStackOverflowHandler();
+}
+#endif
+#else
+// Temporary local to debug issue https://github.com/dotnet/runtime/issues/110173
 static SIZE_T stackOverflowThreadId = -1;
+#endif
 static const char StackOverflowOnTheSameThreadMessage[] = "Stack overflow occurred on the same thread again!\n";
 static const char StackOverflowHandlerReturnedMessage[] = "Stack overflow handler has returned, invoking previous action!\n";
 //
@@ -657,6 +826,21 @@ static void sigsegv_handler(int code, siginfo_t *siginfo, void *context)
                 (void)!write(STDERR_FILENO, StackOverflowMessage, sizeof(StackOverflowMessage) - 1);
                 PROCAbort(SIGSEGV, siginfo);
 #else // TARGET_TVOS
+#if defined(__FreeBSD__)
+                SIZE_T tid = minipal_get_current_thread_id_no_cache();
+                SIZE_T owner = 0;
+                bool take = __atomic_compare_exchange_n(&stackOverflowThreadId, &owner, tid, false,
+                    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+                size_t handlerStackTop = take ? (size_t)g_stackOverflowHandlerStack : 0;
+                LogStackOverflow(tid, take ? tid : owner, code, siginfo->si_code, failureAddress,
+                    sp, (size_t)GetNativeContextPC((native_context_t*)context), handlerStackTop == 0);
+                if (handlerStackTop == 0)
+                {
+                    if (owner == tid)
+                        WriteStackOverflowDiagnostic(StackOverflowOnTheSameThreadMessage, sizeof(StackOverflowOnTheSameThreadMessage) - 1);
+                    ParkStackOverflowHandler();
+                }
+#else
                 size_t handlerStackTop = __sync_val_compare_and_swap((size_t*)&g_stackOverflowHandlerStack, (size_t)g_stackOverflowHandlerStack, 0);
                 if (handlerStackTop == 0)
                 {
@@ -679,6 +863,7 @@ static void sigsegv_handler(int code, siginfo_t *siginfo, void *context)
                 {
                     stackOverflowThreadId = THREADSilentGetCurrentThreadId();
                 }
+#endif // __FreeBSD__
 
                 if (SwitchStackAndExecuteHandler(code | StackOverflowFlag, siginfo, context, (size_t)handlerStackTop))
                 {
