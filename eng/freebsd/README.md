@@ -45,9 +45,8 @@ See [FreeBSD Ports #697](https://github.com/freebsd/freebsd-ports/pull/697) for 
 
 ## 64-bit archive refresh
 
-For new amd64 or ARM64 installations, choose the `-r2.tar.gz` archive from
-the 10.0.16 release. The original filenames remain available to installers
-which verify their pinned hashes. The i386 release already includes both
+For amd64 or ARM64 installations, choose the `-r2.tar.gz` archive from
+the 10.0.16 release. The i386 release already includes both
 changes from [dotnet/runtime #139163](https://github.com/dotnet/runtime/pull/139163).
 
 For the refresh, apply the [runtime backport](ports/runtime-process-query-139163.patch)
