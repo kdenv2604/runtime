@@ -1,0 +1,33 @@
+{
+  "commit": "55bd39a1e36fc918f187a388ce624a6a01ac248d",
+  "files": [
+    {
+      "Path": "lang/dotnet-host/Makefile",
+      "GitBlob": "386c2d7ec1777efc6edf6372a3f0154d4b49125a"
+    },
+    {
+      "Path": "lang/dotnet-host/distinfo",
+      "GitBlob": "b187e8ae3436af0f452020f57a817d23e8694295"
+    },
+    {
+      "Path": "lang/dotnet/Makefile",
+      "GitBlob": "b710199ed8cc26e3e1c54df2e4c092c93ade3577"
+    },
+    {
+      "Path": "lang/dotnet/distinfo",
+      "GitBlob": "bd493ecf56b92f3bf0424d3c0c3f3a2063d6b5ac"
+    },
+    {
+      "Path": "lang/dotnet/files/patch-src_runtime_src_libraries_Common_src_Interop_FreeBSD_Interop.Process.GetProcInfo.cs",
+      "GitBlob": "ef86372e994b755fdb0110009bd7b03be6977d27"
+    },
+    {
+      "Path": "lang/dotnet/files/patch-src_sdk_src_Layout_redist_redist.csproj",
+      "GitBlob": "1da52c38a5b157a8fc51df2b1e591fccf3d1655e"
+    },
+    {
+      "Path": "lang/dotnet/pkg-plist",
+      "GitBlob": "ef2ff4fe91cd21ff0b4977217aa7550ce9f89862"
+    }
+  ]
+}
