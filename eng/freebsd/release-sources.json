@@ -81,6 +81,38 @@
         "sourceBlobBefore": "aef8539062b895434b69d36d0f6d60f2c6753d8f",
         "sourceBlobAfter": "cbea658160a4244b289173ecb3ad5e3a13894f6b"
       }
+    },
+    {
+      "name": "dotnet-sdk-10.0.116-freebsd-x64.tar.gz",
+      "sha256": "8da535b1471fb1916cdec1495a9e2db9869991c9a0b7542a2da25be6e10892c2",
+      "bytes": 655024231,
+      "architecture": "amd64",
+      "targetRid": "freebsd.15-x64",
+      "sdkVersion": "10.0.116",
+      "portsRevision": "55bd39a1e36fc918f187a388ce624a6a01ac248d",
+      "buildOperatingSystem": "FreeBSD 15.1-RELEASE-p8",
+      "buildMethod": "poudriere testport",
+      "managedBackport": {
+        "mergeCommit": "1a418a9d60b3e6854d701b79aaf846db3a1c85da",
+        "portsPatch": "lang/dotnet/files/patch-src_runtime_src_libraries_Common_src_Interop_FreeBSD_Interop.Process.GetProcInfo.cs",
+        "portsPatchSha256": "46ab4f2708b2af8b6b7d4df34556825b643456f9c11440705bd0748d7fd10824"
+      }
+    },
+    {
+      "name": "dotnet-sdk-10.0.116-freebsd-arm64.tar.gz",
+      "sha256": "23e8789d0ad0f8c47f567941d71cbf3259c8de0cff44c5b8955b83dc77b54374",
+      "bytes": 644164368,
+      "architecture": "arm64",
+      "targetRid": "freebsd-arm64",
+      "sdkVersion": "10.0.116",
+      "portsRevision": "55bd39a1e36fc918f187a388ce624a6a01ac248d",
+      "buildOperatingSystem": "FreeBSD 15.1-RELEASE-p8",
+      "buildMethod": "native Ports source build with DOTNET_PORTABLE=yes",
+      "managedBackport": {
+        "mergeCommit": "1a418a9d60b3e6854d701b79aaf846db3a1c85da",
+        "portsPatch": "lang/dotnet/files/patch-src_runtime_src_libraries_Common_src_Interop_FreeBSD_Interop.Process.GetProcInfo.cs",
+        "portsPatchSha256": "46ab4f2708b2af8b6b7d4df34556825b643456f9c11440705bd0748d7fd10824"
+      }
     }
   ]
 }
