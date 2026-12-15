@@ -1,4 +1,5 @@
 diff --git a/lang/dotnet-host/Makefile b/lang/dotnet-host/Makefile
+index e0ca73355af267f282a4dc28215d734c25ca5fcd..386c2d7ec1777efc6edf6372a3f0154d4b49125a 100644
 --- a/lang/dotnet-host/Makefile
 +++ b/lang/dotnet-host/Makefile
 @@ -1,5 +1,5 @@
@@ -8,7 +9,7 @@ diff --git a/lang/dotnet-host/Makefile b/lang/dotnet-host/Makefile
  CATEGORIES=	lang devel
  DIST_SUBDIR=	dotnet
  
-@@ -19,7 +19,7 @@
+@@ -19,7 +19,7 @@ USES=		cmake:indirect llvm:noexport
  USE_GITHUB=	yes
  GH_ACCOUNT=	dotnet
  GH_PROJECT=	dotnet
@@ -17,7 +18,24 @@ diff --git a/lang/dotnet-host/Makefile b/lang/dotnet-host/Makefile
  
  DATADIR=	${PREFIX}/share/dotnet
  
+@@ -39,6 +39,15 @@ BUILD_TYPE=	Debug
+ BUILD_TYPE=	Release
+ .endif
+ 
++post-patch:
++	# The standalone CoreHost build uses the placeholder version header.
++	${REINPLACE_CMD} \
++		-e 's/^#define RuntimeProductMajorVersion 0$$/#define RuntimeProductMajorVersion ${DISTVERSION:R:R}/' \
++		-e 's/^#define RuntimeProductMinorVersion 0$$/#define RuntimeProductMinorVersion ${DISTVERSION:R:E}/' \
++		-e 's/^#define RuntimeProductPatchVersion 0$$/#define RuntimeProductPatchVersion ${DISTVERSION:E}/' \
++		-e 's/^#define RuntimeProductVersion 0\.0\.0-dev$$/#define RuntimeProductVersion ${DISTVERSION}/' \
++		${WRKSRC}/eng/native/version/runtime_version.h
++
+ do-build:
+ 	cd ${WRKSRC} && ${SETENVI} ${MAKE_ENV} src/native/corehost/build.sh -ci -c ${BUILD_TYPE}
+ 
 diff --git a/lang/dotnet-host/distinfo b/lang/dotnet-host/distinfo
+index 7e1eab398b4dca556e0029b9aae2610a1e5a7fca..b187e8ae3436af0f452020f57a817d23e8694295 100644
 --- a/lang/dotnet-host/distinfo
 +++ b/lang/dotnet-host/distinfo
 @@ -1,3 +1,3 @@
@@ -28,6 +46,7 @@ diff --git a/lang/dotnet-host/distinfo b/lang/dotnet-host/distinfo
 +SHA256 (dotnet/dotnet-dotnet-10.0.16-v10.0.116_GH0.tar.gz) = bca3b081fa323619f9a567e1f4152e775c370d2f3204a43846e3ee75e39d5910
 +SIZE (dotnet/dotnet-dotnet-10.0.16-v10.0.116_GH0.tar.gz) = 488223405
 diff --git a/lang/dotnet/Makefile b/lang/dotnet/Makefile
+index 1b6864748e9f813f805956f876b2c89c697e0cd9..b710199ed8cc26e3e1c54df2e4c092c93ade3577 100644
 --- a/lang/dotnet/Makefile
 +++ b/lang/dotnet/Makefile
 @@ -1,5 +1,5 @@
@@ -37,7 +56,7 @@ diff --git a/lang/dotnet/Makefile b/lang/dotnet/Makefile
  PORTREVISION?=	0
  CATEGORIES=	lang devel
  MASTER_SITES=	${NO_RELEASE_JSON:Uhttps\://github.com/dotnet/dotnet/releases/download/${GH_TAGNAME}/release.json?dummy=/\:dotnetmanifest} \
-@@ -58,9 +58,9 @@
+@@ -58,9 +58,9 @@ BOOTSTRAP_SOURCEBUILT_ARTIFACTS_DISTNAME?=	Private.SourceBuilt.Artifacts.${BOOTS
  BOOTSTRAP_SDK_DISTNAME=				dotnet-sdk-${BOOTSTRAP_SDKVERSION}-freebsd-${DOTNET_ARCH}
  
  DOTNETVERSION?=		10.0
@@ -51,6 +70,7 @@ diff --git a/lang/dotnet/Makefile b/lang/dotnet/Makefile
  DOTNET_ARCH=		${ARCH:S|amd64|x64|:C|aarch64|arm64|:S|powerpc64le|ppc64le|}
  SDK_DISTNAME?=		dotnet-sdk-${SDKVERSION}-${SDK_RID}
 diff --git a/lang/dotnet/distinfo b/lang/dotnet/distinfo
+index 3ea2f3b848c2403ba64e024e01185d1c36e4cbd0..bd493ecf56b92f3bf0424d3c0c3f3a2063d6b5ac 100644
 --- a/lang/dotnet/distinfo
 +++ b/lang/dotnet/distinfo
 @@ -1,10 +1,10 @@
@@ -67,7 +87,7 @@ diff --git a/lang/dotnet/distinfo b/lang/dotnet/distinfo
  SHA256 (dotnet/Private.SourceBuilt.Artifacts.10.0.115-servicing.26529.108.freebsd-ppc64le.tar.gz) = 1195b4f59ee183eed972c15cecd30c84c3ed4547be7ea1e61cadf6ee4496c37c
  SIZE (dotnet/Private.SourceBuilt.Artifacts.10.0.115-servicing.26529.108.freebsd-ppc64le.tar.gz) = 365324284
  SHA256 (dotnet/dotnet-sdk-10.0.115-freebsd-ppc64le.tar.gz) = f6fbf354dbcde75d176a58d54e68f8ad1fc7cd7b458c6174e39d630ed85b3e92
-@@ -13,5 +13,5 @@
+@@ -13,5 +13,5 @@ SHA256 (dotnet/Private.SourceBuilt.Artifacts.10.0.115-servicing.26529.108.freebs
  SIZE (dotnet/Private.SourceBuilt.Artifacts.10.0.115-servicing.26529.108.freebsd-x64.tar.gz) = 1204402702
  SHA256 (dotnet/dotnet-sdk-10.0.115-freebsd-x64.tar.gz) = 2c5f081cc923303a42f5c89c4b720f1b5583d500dd225bbfadc4173b04b8e478
  SIZE (dotnet/dotnet-sdk-10.0.115-freebsd-x64.tar.gz) = 655703011
@@ -75,3 +95,61 @@ diff --git a/lang/dotnet/distinfo b/lang/dotnet/distinfo
 -SIZE (dotnet/dotnet-dotnet-10.0.15-v10.0.115_GH0.tar.gz) = 488123475
 +SHA256 (dotnet/dotnet-dotnet-10.0.16-v10.0.116_GH0.tar.gz) = bca3b081fa323619f9a567e1f4152e775c370d2f3204a43846e3ee75e39d5910
 +SIZE (dotnet/dotnet-dotnet-10.0.16-v10.0.116_GH0.tar.gz) = 488223405
+diff --git a/lang/dotnet/files/patch-src_runtime_src_libraries_Common_src_Interop_FreeBSD_Interop.Process.GetProcInfo.cs b/lang/dotnet/files/patch-src_runtime_src_libraries_Common_src_Interop_FreeBSD_Interop.Process.GetProcInfo.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef86372e994b755fdb0110009bd7b03be6977d27
+--- /dev/null
++++ b/lang/dotnet/files/patch-src_runtime_src_libraries_Common_src_Interop_FreeBSD_Interop.Process.GetProcInfo.cs
+@@ -0,0 +1,19 @@
++Keep signed FreeBSD nice values and handle an empty process query.
++Backport of https://github.com/dotnet/runtime/pull/139163 for the 10.0.16 VMR.
++
++--- src/runtime/src/libraries/Common/src/Interop/FreeBSD/Interop.Process.GetProcInfo.cs.orig
+++++ src/runtime/src/libraries/Common/src/Interop/FreeBSD/Interop.Process.GetProcInfo.cs
++@@ -141,5 +141,5 @@
++             private int ki_traceflag;                   /* Kernel trace points */
++             private byte ki_stat;                       /* S* process status */
++-            public byte ki_nice;                        /* Process "nice" value */
+++            public sbyte ki_nice;                       /* Process "nice" value */
++             private byte ki_lock;                       /* Process lock (prevent swap) count */
++             private byte ki_rqindex;                    /* Run queue index */
++@@ -197,5 +197,5 @@
++             kinfo_proc* kinfo = (kinfo_proc*)pBuffer;
++ 
++-            Debug.Assert(kinfo->ki_structsize == sizeof(kinfo_proc));
+++            Debug.Assert(bytesLength == 0 || kinfo->ki_structsize == sizeof(kinfo_proc));
++ 
++             count = (int)bytesLength / sizeof(kinfo_proc);
+diff --git a/lang/dotnet/files/patch-src_sdk_src_Layout_redist_redist.csproj b/lang/dotnet/files/patch-src_sdk_src_Layout_redist_redist.csproj
+new file mode 100644
+index 0000000000000000000000000000000000000000..1da52c38a5b157a8fc51df2b1e591fccf3d1655e
+--- /dev/null
++++ b/lang/dotnet/files/patch-src_sdk_src_Layout_redist_redist.csproj
+@@ -0,0 +1,14 @@
++Build the Web SDK layout producers before redist collects their output.
++
++--- src/sdk/src/Layout/redist/redist.csproj.orig
+++++ src/sdk/src/Layout/redist/redist.csproj
++@@ -68,5 +68,9 @@
++     <ProjectReference Include="..\..\Resolvers\Microsoft.NET.Sdk.WorkloadMSBuildSdkResolver\Microsoft.NET.Sdk.WorkloadMSBuildSdkResolver.csproj" />
++     <ProjectReference Include="$(RepoRoot)src\BuiltInTools\dotnet-watch\dotnet-watch.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
++     <ProjectReference Include="$(RepoRoot)src\BuiltInTools\dotnet-format\dotnet-format.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
+++    <ProjectReference Include="$(RepoRoot)src\BlazorWasmSdk\Tasks\Microsoft.NET.Sdk.BlazorWebAssembly.Tasks.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
+++    <ProjectReference Include="$(RepoRoot)src\RazorSdk\Tasks\Microsoft.NET.Sdk.Razor.Tasks.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
+++    <ProjectReference Include="$(RepoRoot)src\StaticWebAssetsSdk\Tasks\Microsoft.NET.Sdk.StaticWebAssets.Tasks.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
+++    <ProjectReference Include="$(RepoRoot)src\WasmSdk\Tasks\Microsoft.NET.Sdk.WebAssembly.Tasks.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
++
++     <ProjectReference Include="$(RepoRoot)template_feed\*\*.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
+diff --git a/lang/dotnet/pkg-plist b/lang/dotnet/pkg-plist
+index e7b9152578e1c1cf5af21c38ca31d91c9cd54f8b..ef2ff4fe91cd21ff0b4977217aa7550ce9f89862 100644
+--- a/lang/dotnet/pkg-plist
++++ b/lang/dotnet/pkg-plist
+@@ -2522,7 +2522,7 @@
+ %%DATADIR%%/sdk/%%SDKVERSION%%/FSharp/ko/FSharp.Compiler.Service.resources.dll
+ %%DATADIR%%/sdk/%%SDKVERSION%%/FSharp/ko/FSharp.Core.resources.dll
+ %%DATADIR%%/sdk/%%SDKVERSION%%/FSharp/ko/FSharp.DependencyManager.Nuget.resources.dll
+-%%DATADIR%%/sdk/%%SDKVERSION%%/FSharp/library-packs/FSharp.Core.%%SDKVERSION%%.nupkg
++%%DATADIR%%/sdk/%%SDKVERSION%%/FSharp/library-packs/FSharp.Core.%%DOTNETVERSION%%.115.nupkg
+ %%DATADIR%%/sdk/%%SDKVERSION%%/FSharp/pl/FSharp.Build.resources.dll
+ %%DATADIR%%/sdk/%%SDKVERSION%%/FSharp/pl/FSharp.Compiler.Interactive.Settings.resources.dll
+ %%DATADIR%%/sdk/%%SDKVERSION%%/FSharp/pl/FSharp.Compiler.Service.resources.dll

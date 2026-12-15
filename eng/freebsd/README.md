@@ -38,10 +38,18 @@ patch -F 0 -p0 < "$patch_dir/base-openssl.patch"
 patch -F 0 -p0 < "$patch_dir/openssl-shim.patch"
 ```
 
-The [Ports update](ports/freebsd-ports-dotnet-10.0.16-v10.0.116.patch) targets
-FreeBSD Ports `5f5d36b6b5427d3b92050d3f6f50680a26c57bf5`. It changes the
-target runtime and SDK versions while keeping the 10.0.115 bootstrap.
-See [FreeBSD Ports #697](https://github.com/freebsd/freebsd-ports/pull/697) for package validation results.
+The [complete Ports recipe](ports/freebsd-ports-dotnet-10.0.16-v10.0.116.patch)
+reproduces `lang/dotnet` and `lang/dotnet-host` at [Ports revision
+`55bd39a1`](https://github.com/kdenv2604/freebsd-ports/commit/55bd39a1e36fc918f187a388ce624a6a01ac248d).
+Apply it to a clean FreeBSD Ports checkout at `d42921e63ef2c77c394bfe29f38207981d3234fb`,
+or use the tested revision directly. The recipe builds SDK 10.0.116 with the
+10.0.115 bootstrap and includes the CoreHost version stamp, Web SDK build order,
+FSharp.Core package list and FreeBSD process-query backport. The port applies
+its runtime and SDK patches during the build.
+
+Both native FreeBSD 15.1-RELEASE-p8 targets passed `poudriere testport` for
+`lang/dotnet` at this revision. [FreeBSD Ports #697](https://github.com/freebsd/freebsd-ports/pull/697)
+records the exact commands, package hashes and checks of the installed SDK.
 
 ## 64-bit archive refresh
 
