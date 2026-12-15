@@ -4,6 +4,7 @@ umask 022
 
 export PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 export LC_ALL=C DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+ulimit -c 0
 
 out=${1:?Evidence directory is required}
 mkdir -p "$out"
@@ -23,11 +24,6 @@ test "$(uname -p)" = powerpc64le
 case "$(freebsd-version -u)" in 15.1-RELEASE*) ;; *) exit 2 ;; esac
 printf 'FREEBSD_POWERPC64LE_BOOT_PASS\n' | tee "$out/boot-pass.txt"
 
-# Эти зависимости нужны SDK 10.0.115 из штатного рецепта Ports.
-env ASSUME_ALWAYS_YES=yes pkg bootstrap
-pkg install -y ca_root_nss icu libunwind-devel libinotify compat13x
-pkg info > "$out/packages.txt"
-
 work=/var/tmp/ppc64le-sdk10116-qa
 mkdir -p "$work/distfiles/dotnet" "$work/bootstrap" "$work/cli-home"
 archive=dotnet-sdk-10.0.115-freebsd-ppc64le.tar.gz
@@ -40,10 +36,33 @@ tar --no-same-owner -xf "$work/distfiles/dotnet/$archive" -C "$work/bootstrap"
 elfctl -e +noaslr "$work/bootstrap/dotnet"
 file "$work/bootstrap/dotnet" | tee "$out/bootstrap-elf.txt"
 ldd "$work/bootstrap/dotnet" > "$out/bootstrap-ldd.txt"
+find "$work/bootstrap/shared/Microsoft.NETCore.App" -type f -name '*.so' \
+    -exec ldd {} \; > "$out/runtime-native-ldd.txt" 2>&1 || true
 export DOTNET_CLI_HOME="$work/cli-home"
 
+set +e
 "$work/bootstrap/dotnet" --info > "$out/bootstrap-info.txt" 2>&1
+info_rc=$?
+set -e
 cat "$out/bootstrap-info.txt"
+printf '%s\n' "$info_rc" > "$out/bootstrap-info.exit"
+if [ "$info_rc" -ne 0 ]; then
+    # Это отдельная диагностика ICU, её успех не заменяет штатную проверку SDK.
+    set +e
+    DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 "$work/bootstrap/dotnet" --info \
+        > "$out/bootstrap-invariant-diagnostic.txt" 2>&1
+    printf '%s\n' "$?" > "$out/bootstrap-invariant-diagnostic.exit"
+    set -e
+    cat "$out/bootstrap-invariant-diagnostic.txt"
+fi
+
+# Для сборки нужны пакеты из штатного репозитория той же версии FreeBSD.
+env ASSUME_ALWAYS_YES=yes pkg bootstrap
+pkg install -y ca_root_nss icu libunwind-devel libinotify compat13x
+pkg info > "$out/packages.txt"
+
+"$work/bootstrap/dotnet" --info > "$out/bootstrap-with-dependencies.txt" 2>&1
+cat "$out/bootstrap-with-dependencies.txt"
 "$work/bootstrap/dotnet" --version > "$out/bootstrap-version.txt" 2>&1
 test "$(cat "$out/bootstrap-version.txt")" = 10.0.115
 printf 'POWERPC64LE_BOOTSTRAP_SDK_PASS\n' | tee "$out/bootstrap-pass.txt"
