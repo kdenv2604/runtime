@@ -26,6 +26,7 @@ jobs:
             fetch -T 120 -o /var/tmp/ports-probe/ports.tar.gz https://github.com/kdenv2604/freebsd-ports/archive/55bd39a1e36fc918f187a388ce624a6a01ac248d.tar.gz
             tar --no-same-owner -xf /var/tmp/ports-probe/ports.tar.gz --strip-components 1 -C /var/tmp/ports-probe
             uname -a > ppc64le-recipe-evidence/guest.txt
+            sysctl hw.ncpu kern.smp > ppc64le-recipe-evidence/cpu.txt
             cc --version > ppc64le-recipe-evidence/compiler.txt
             set -- -C /var/tmp/ports-probe/lang/dotnet NO_DEPENDS=yes NO_PKG_REGISTER=yes BATCH=yes DOTNET_PORTABLE=yes 'DEFAULT_VERSIONS=llvm=19 python=3.12 ssl=base'
             make "$@" -V SDKVERSION -V DISTVERSION -V SDK_RID -V DOTNET_BUILD_SH_EXTRA_FLAGS -V BUILD_DEPENDS -V LIB_DEPENDS > ppc64le-recipe-evidence/variables.txt 2>&1
@@ -37,11 +38,14 @@ jobs:
             set -e
             cat ppc64le-recipe-evidence/variables.txt
             cat ppc64le-recipe-evidence/check-sanity.txt
+            cat ppc64le-recipe-evidence/build-dry-run.txt
+            test "$(cat ppc64le-recipe-evidence/check-sanity.exit)" = 0
+            test "$(cat ppc64le-recipe-evidence/build-dry-run.exit)" = 0
       - name: Save port diagnostics
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: freebsd-powerpc64le-port-preflight-${{ github.run_id }}
-          path: /home/runner/work/ppc64le-recipe-evidence/
+          path: ppc64le-recipe-evidence/
           if-no-files-found: error
           retention-days: 7
