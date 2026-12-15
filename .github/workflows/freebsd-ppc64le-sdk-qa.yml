@@ -1,41 +1,49 @@
 name: FreeBSD powerpc64le SDK QA
-
 on:
   push:
-    branches:
-      - qa/powerpc64le-sdk10116
-    paths:
-      - .github/workflows/freebsd-ppc64le-sdk-qa.yml
-      - eng/freebsd/qa/ppc64le-*.sh
+    branches: [qa/powerpc64le-sdk10116]
+    paths: [.github/workflows/freebsd-ppc64le-sdk-qa.yml, 'eng/freebsd/qa/ppc64le-*']
   workflow_dispatch:
-
 permissions:
   contents: read
-
 concurrency:
   group: freebsd-powerpc64le-sdk-qa
   cancel-in-progress: false
-
 jobs:
-  bootstrap:
-    name: FreeBSD 15.1 powerpc64le boot and SDK bootstrap
+  source-build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 360
     steps:
-      - name: Fetch QA scripts
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           sparse-checkout: eng/freebsd/qa
           fetch-depth: 1
           persist-credentials: false
-
-      - name: Prepare evidence directory
+      - name: Restore the latest clean checkpoint
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ppc64le-checkpoint.raw.zst
+          key: ppc64le-fbsd151-sdk10116-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ppc64le-fbsd151-sdk10116-v1-
+      - name: Prepare the cloud disk and verified sources
         run: |
-          mkdir -p ppc64le-evidence
-          uname -a | tee ppc64le-evidence/host.txt
-          df -h | tee -a ppc64le-evidence/host.txt
-
-      - name: Boot FreeBSD under QEMU and check the bootstrap SDK
+          set -euo pipefail
+          mkdir -p ppc64le-evidence ppc64le-state ppc64le-inputs
+          df -h | tee ppc64le-evidence/host-disk.txt
+          test "$(df -B1 --output=avail . | tail -1)" -ge 69793218560
+          if test -f ppc64le-checkpoint.raw.zst; then
+            zstd -T0 --sparse -d ppc64le-checkpoint.raw.zst -o ppc64le-state/work.raw
+            printf 'initialized\n' > ppc64le-state/format.state
+            rm ppc64le-checkpoint.raw.zst
+          else
+            truncate -s 60G ppc64le-state/work.raw
+          fi
+          chmod 666 ppc64le-state/work.raw
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lzip
+          python3 eng/freebsd/qa/ppc64le-inputs.py ppc64le-inputs
+          lzip -dc ppc64le-inputs/make-4.4.1.tar.lz > ppc64le-inputs/make-4.4.1.tar
+      - name: Build native tools inside FreeBSD QEMU
         uses: vmactions/freebsd-vm@b6baa9b002b95f59a46bdfbd2b14269c5abe3226
         with:
           release: '15.1'
@@ -46,15 +54,34 @@ jobs:
           copyback: false
           disable-cache: true
           data-dir: '${{ runner.temp }}/freebsd-ppc64le-vm'
-          run: |
-            sh eng/freebsd/qa/ppc64le-bootstrap.sh "$PWD/ppc64le-evidence" 2>&1 | tee ppc64le-evidence/bootstrap.log
-            test "$(cat ppc64le-evidence/bootstrap.exit)" = 0
-
-      - name: Save boot and bootstrap evidence
+          run: sh eng/freebsd/qa/ppc64le-session.sh "$PWD"
+      - name: Compress the clean checkpoint
+        id: pack
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          if test -f ppc64le-evidence/checkpoint-clean; then
+            zstd -T0 -1 ppc64le-state/work.raw -o ppc64le-checkpoint.raw.zst
+            test "$(stat -c %s ppc64le-checkpoint.raw.zst)" -lt 8589934592
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save progress in the included cache
+        if: always() && !cancelled() && steps.pack.outputs.ready == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ppc64le-checkpoint.raw.zst
+          key: ppc64le-fbsd151-sdk10116-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save stage evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: freebsd-powerpc64le-bootstrap-${{ github.run_id }}
+          name: freebsd-powerpc64le-stage-${{ github.run_id }}-${{ github.run_attempt }}
           path: ppc64le-evidence/
           if-no-files-found: error
           retention-days: 7
+      - name: Check the actual stage result
+        if: always()
+        run: |
+          test -f ppc64le-evidence/stage.exit
+          cat ppc64le-evidence/stage.exit
+          test "$(cat ppc64le-evidence/stage.exit)" = 0
