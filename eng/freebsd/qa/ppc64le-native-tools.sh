@@ -85,4 +85,6 @@ cd "$work"
 test "$(cat "$out/bootstrap-version.txt")" = 10.0.115
 touch "$work/done/bootstrap"
 printf 'POWERPC64LE_BOOTSTRAP_WITH_ICU_PASS\n' | tee "$out/bootstrap-pass.txt"
+scripts=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+python3 "$scripts/ppc64le-extra-tools.py" "$inputs" "$out"
 ls "$work/done" > "$out/completed-tools.txt"

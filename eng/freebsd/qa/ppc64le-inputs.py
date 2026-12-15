@@ -24,7 +24,13 @@ def main():
     destination = Path(sys.argv[1])
     destination.mkdir(parents=True, exist_ok=True)
     receipts = []
-    for name, url, expected in SOURCES:
+    manifest_path = Path(__file__).with_name("ppc64le-extra-inputs.json")
+    manifest = json.loads(manifest_path.read_bytes())
+    sources = list(SOURCES)
+    for tool in manifest["tools"]:
+        sources.append((tool["archive"], tool["url"], tool["sha256"]))
+        sources.extend((patch["name"], patch["url"], patch["sha256"]) for patch in tool["patches"])
+    for name, url, expected in sources:
         output = destination / name
         digest = hashlib.sha256()
         with urlopen(url, timeout=120) as response, output.open("wb") as stream:
@@ -36,6 +42,7 @@ def main():
         receipts.append({"name": name, "url": url, "sha256": expected, "bytes": output.stat().st_size})
         print(f"SOURCE_VERIFIED {name}", flush=True)
     (destination / "sources.json").write_text(json.dumps(receipts, indent=2) + "\n", encoding="utf-8")
+    (destination / manifest_path.name).write_bytes(manifest_path.read_bytes())
 
 
 if __name__ == "__main__":
