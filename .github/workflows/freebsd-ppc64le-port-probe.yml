@@ -1,0 +1,47 @@
+name: FreeBSD powerpc64le port preflight
+on:
+  push:
+    branches: [qa/powerpc64le-sdk10116]
+    paths: [.github/workflows/freebsd-ppc64le-port-probe.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recipe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Boot the independent cloud preflight
+        uses: vmactions/freebsd-vm@b6baa9b002b95f59a46bdfbd2b14269c5abe3226
+        with:
+          release: '15.1'
+          arch: ppc64le
+          mem: 4096
+          cpu: 2
+          sync: nfs
+          disable-cache: true
+          run: |
+            set -eu
+            mkdir -p ppc64le-recipe-evidence /var/tmp/ports-probe
+            fetch -T 120 -o /var/tmp/ports-probe/ports.tar.gz https://github.com/kdenv2604/freebsd-ports/archive/55bd39a1e36fc918f187a388ce624a6a01ac248d.tar.gz
+            tar --no-same-owner -xf /var/tmp/ports-probe/ports.tar.gz --strip-components 1 -C /var/tmp/ports-probe
+            uname -a > ppc64le-recipe-evidence/guest.txt
+            cc --version > ppc64le-recipe-evidence/compiler.txt
+            set -- -C /var/tmp/ports-probe/lang/dotnet NO_DEPENDS=yes NO_PKG_REGISTER=yes BATCH=yes DOTNET_PORTABLE=yes 'DEFAULT_VERSIONS=llvm=19 python=3.12 ssl=base'
+            make "$@" -V SDKVERSION -V DISTVERSION -V SDK_RID -V DOTNET_BUILD_SH_EXTRA_FLAGS -V BUILD_DEPENDS -V LIB_DEPENDS > ppc64le-recipe-evidence/variables.txt 2>&1
+            set +e
+            make "$@" check-sanity > ppc64le-recipe-evidence/check-sanity.txt 2>&1
+            printf '%s\n' "$?" > ppc64le-recipe-evidence/check-sanity.exit
+            make "$@" -n build > ppc64le-recipe-evidence/build-dry-run.txt 2>&1
+            printf '%s\n' "$?" > ppc64le-recipe-evidence/build-dry-run.exit
+            set -e
+            cat ppc64le-recipe-evidence/variables.txt
+            cat ppc64le-recipe-evidence/check-sanity.txt
+      - name: Save port diagnostics
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: freebsd-powerpc64le-port-preflight-${{ github.run_id }}
+          path: /home/runner/work/ppc64le-recipe-evidence/
+          if-no-files-found: error
+          retention-days: 7
