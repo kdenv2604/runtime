@@ -2333,7 +2333,7 @@ TADDR EECodeManager::GetAmbientSP(PREGDISPLAY     pContext,
     if ((pCodeInfoBody->prologOffs != hdrInfo::NOT_IN_PROLOG) ||
         (pCodeInfoBody->epilogOffs != hdrInfo::NOT_IN_EPILOG))
     {
-        return NULL;
+        return 0;
     }
 
     /* make sure that we have an ebp stack frame */

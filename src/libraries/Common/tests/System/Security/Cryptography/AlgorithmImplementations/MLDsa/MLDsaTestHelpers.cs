@@ -17,9 +17,7 @@ namespace System.Security.Cryptography.Tests
         // TODO (https://github.com/dotnet/runtime/issues/118609): Windows currently does not support PKCS#8 export when imported as private key.
         internal static bool SupportsExportingPrivateKeyPkcs8 => MLDsa.IsSupported && !PlatformDetection.IsWindows;
 
-        internal static bool ExternalMuIsSupported => MLDsa.IsSupported && !PlatformDetection.IsWindows && !PlatformDetection.IsAzureLinux;
-
-        internal static bool PreHashIsSupported => MLDsa.IsSupported && !PlatformDetection.IsAzureLinux;
+        internal static bool ExternalMuIsSupported => MLDsa.IsSupported && !PlatformDetection.IsWindows;
 
         // DER encoding of ASN.1 BitString "foo"
         internal static readonly ReadOnlyMemory<byte> s_derBitStringFoo = new byte[] { 0x03, 0x04, 0x00, 0x66, 0x6f, 0x6f };

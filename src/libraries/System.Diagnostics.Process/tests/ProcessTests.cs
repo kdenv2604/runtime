@@ -544,13 +544,8 @@ namespace System.Diagnostics.Tests
             }
             else
             {
-                // The child's name may transiently reflect the parent's thread name immediately
-                // after Process.Start if execve() hasn't finished updating it yet, so retry briefly.
-                RetryHelper.Execute(() =>
-                {
-                    IEnumerable<int> testProcessIds = Process.GetProcessesByName(RemoteExecutor.HostRunnerName).Select(p => p.Id);
-                    Assert.Contains(_process.Id, testProcessIds);
-                });
+                IEnumerable<int> testProcessIds = Process.GetProcessesByName(RemoteExecutor.HostRunnerName).Select(p => p.Id);
+                Assert.Contains(_process.Id, testProcessIds);
             }
         }
 
@@ -1157,16 +1152,9 @@ namespace System.Diagnostics.Tests
         {
             CreateDefaultProcess();
 
-            // ProcessName may transiently reflect the parent's thread name immediately
-            // after Process.Start if execve() hasn't finished updating it yet, so retry briefly.
-            RetryHelper.Execute(() =>
-            {
-                _process.Refresh();
-
-                // Process.ProcessName drops the extension when it's exe.
-                string processName = RemoteExecutor.HostRunner.EndsWith(".exe") ? _process.ProcessName : Path.GetFileNameWithoutExtension(_process.ProcessName);
-                Assert.Equal(Path.GetFileNameWithoutExtension(RemoteExecutor.HostRunner), processName, StringComparer.OrdinalIgnoreCase);
-            });
+            // Process.ProcessName drops the extension when it's exe.
+            string processName = RemoteExecutor.HostRunner.EndsWith(".exe") ?_process.ProcessName : Path.GetFileNameWithoutExtension(_process.ProcessName);
+            Assert.Equal(Path.GetFileNameWithoutExtension(RemoteExecutor.HostRunner), processName, StringComparer.OrdinalIgnoreCase);
         }
 
         [Fact]
@@ -2297,15 +2285,14 @@ namespace System.Diagnostics.Tests
 
             using (Process px = Process.Start(sleepCommandPathFileName, "600"))
             {
+                // Reading of long process names is flaky during process startup and shutdown.
+                // Wait a bit to skip over the period where the ProcessName is not reliable.
+                Thread.Sleep(100);
+
+                Process[] runningProcesses = Process.GetProcesses();
                 try
                 {
-                    // ProcessName may transiently reflect the parent's thread name immediately
-                    // after Process.Start if execve() hasn't finished updating it yet, so retry briefly.
-                    RetryHelper.Execute(() =>
-                    {
-                        Process[] runningProcesses = Process.GetProcesses();
-                        Assert.Contains(runningProcesses, p => p.ProcessName == LongProcessName);
-                    });
+                    Assert.Contains(runningProcesses, p => p.ProcessName == LongProcessName);
                 }
                 finally
                 {

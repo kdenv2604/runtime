@@ -185,6 +185,7 @@ add_executable_clr(paltests
   exception_handling/RaiseException/test1/test1.cpp
   exception_handling/RaiseException/test2/test2.cpp
   exception_handling/RaiseException/test3/test.cpp
+  exception_handling/stackoverflow_park_timeout/test.cpp
   filemapping_memmgt/CreateFileMappingW/CreateFileMapping_neg1/CreateFileMapping_neg.cpp
   filemapping_memmgt/CreateFileMappingW/test1/CreateFileMappingW.cpp
   #filemapping_memmgt/CreateFileMappingW/test2/CreateFileMappingW.cpp

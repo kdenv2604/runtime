@@ -438,8 +438,8 @@ bool HasExitRuntime(Frame *pFrame, DebuggerFrameData *pData, FramePointer *pPote
     {
         // We never expect an actual exception here (maybe in oom).
         // If we get an exception, then simulate the default behavior for GetUnmanagedCallSite.
-        returnIP = NULL;
-        returnSP = NULL; // this will cause us to return true.
+        returnIP = 0;
+        returnSP = 0; // this will cause us to return true.
     }
     EX_END_CATCH
 
@@ -453,7 +453,7 @@ bool HasExitRuntime(Frame *pFrame, DebuggerFrameData *pData, FramePointer *pPote
     }
 
     return ((pFrame != pData->GetThread()->GetFrame()) ||
-            (returnSP == NULL) ||
+            (returnSP == 0) ||
             ((TADDR)GetRegdisplaySP(&pData->regDisplay) <= returnSP));
 
 #else // TARGET_X86
