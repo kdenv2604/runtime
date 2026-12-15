@@ -45,3 +45,5 @@ sha256 "$archive" | tee "$out/sdk-source-archive.sha256"
 printf '%s\n' "$archive" > "$out/sdk-source-archive.path"
 touch "$work/done/sdk-source"
 printf 'POWERPC64LE_SDK_SOURCE_BUILD_PASS\n'
+scripts=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+sh "$scripts/ppc64le-accept-sdk.sh" "$archive" "$out"
