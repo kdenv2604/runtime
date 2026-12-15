@@ -35,6 +35,23 @@ sha256 -c "$expected" "$work/distfiles/dotnet/$archive" | tee "$out/bootstrap-sh
 tar --no-same-owner -xf "$work/distfiles/dotnet/$archive" -C "$work/bootstrap"
 elfctl -e +noaslr "$work/bootstrap/dotnet"
 file "$work/bootstrap/dotnet" | tee "$out/bootstrap-elf.txt"
+
+# На POWER отсутствует штатный pkg-набор FreeBSD 15. Собираем небольшую
+# обязательную зависимость из исходника, закреплённого в том же Ports tree.
+inotify_source=libinotify-20240724.tar.gz
+fetch -T 120 -o "$work/$inotify_source" \
+    "https://github.com/libinotify-kqueue/libinotify-kqueue/releases/download/20240724/$inotify_source"
+sha256 -c 5cc3fb7af407b17b7daa871cc98bb882716c4b5c296fadfb66bfe86c37cc599c "$work/$inotify_source" \
+    > "$out/libinotify-source-sha256.txt"
+tar --no-same-owner -xf "$work/$inotify_source" -C "$work"
+(
+    cd "$work/libinotify-20240724"
+    ./configure --prefix="$work/native" --enable-skip-subfiles=fusefs,smbfs
+    make -j1
+    make install
+) > "$out/libinotify-build.log" 2>&1
+export LD_LIBRARY_PATH="$work/native/lib"
+
 ldd "$work/bootstrap/dotnet" > "$out/bootstrap-ldd.txt"
 find "$work/bootstrap/shared/Microsoft.NETCore.App" -type f -name '*.so' \
     -exec ldd {} \; > "$out/runtime-native-ldd.txt" 2>&1 || true
@@ -54,6 +71,12 @@ if [ "$info_rc" -ne 0 ]; then
     printf '%s\n' "$?" > "$out/bootstrap-invariant-diagnostic.exit"
     set -e
     cat "$out/bootstrap-invariant-diagnostic.txt"
+fi
+
+if [ "$info_rc" -eq 0 ]; then
+    "$work/bootstrap/dotnet" --version > "$out/bootstrap-version.txt" 2>&1
+    test "$(cat "$out/bootstrap-version.txt")" = 10.0.115
+    printf 'POWERPC64LE_BOOTSTRAP_SDK_PASS\n' | tee "$out/bootstrap-pass.txt"
 fi
 
 # Для сборки нужны пакеты из штатного репозитория той же версии FreeBSD.
