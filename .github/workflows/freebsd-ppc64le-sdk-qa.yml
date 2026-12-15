@@ -1,0 +1,60 @@
+name: FreeBSD powerpc64le SDK QA
+
+on:
+  push:
+    branches:
+      - qa/powerpc64le-sdk10116
+    paths:
+      - .github/workflows/freebsd-ppc64le-sdk-qa.yml
+      - eng/freebsd/qa/ppc64le-*.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: freebsd-powerpc64le-sdk-qa
+  cancel-in-progress: false
+
+jobs:
+  bootstrap:
+    name: FreeBSD 15.1 powerpc64le boot and SDK bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Fetch QA scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: eng/freebsd/qa
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare evidence directory
+        run: |
+          mkdir -p ppc64le-evidence
+          uname -a | tee ppc64le-evidence/host.txt
+          df -h | tee -a ppc64le-evidence/host.txt
+
+      - name: Boot FreeBSD under QEMU and check the bootstrap SDK
+        uses: vmactions/freebsd-vm@b6baa9b002b95f59a46bdfbd2b14269c5abe3226
+        with:
+          release: '15.1'
+          arch: ppc64le
+          mem: 8192
+          cpu: 4
+          sync: nfs
+          copyback: false
+          disable-cache: true
+          data-dir: '${{ runner.temp }}/freebsd-ppc64le-vm'
+          run: |
+            sh eng/freebsd/qa/ppc64le-bootstrap.sh "$PWD/ppc64le-evidence" 2>&1 | tee ppc64le-evidence/bootstrap.log
+            test "$(cat ppc64le-evidence/bootstrap.exit)" = 0
+
+      - name: Save boot and bootstrap evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: freebsd-powerpc64le-bootstrap-${{ github.run_id }}
+          path: ppc64le-evidence/
+          if-no-files-found: error
+          retention-days: 7
