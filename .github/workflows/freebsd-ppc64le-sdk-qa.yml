@@ -60,6 +60,9 @@ jobs:
         if: always() && !cancelled()
         run: |
           set -euo pipefail
+          if test -f ppc64le-evidence/native-tools.tar; then
+            zstd -T0 -3 --rm ppc64le-evidence/native-tools.tar
+          fi
           if test -f ppc64le-evidence/checkpoint-clean; then
             zstd -T0 -1 ppc64le-state/work.raw -o ppc64le-checkpoint.raw.zst
             test "$(stat -c %s ppc64le-checkpoint.raw.zst)" -lt 8589934592

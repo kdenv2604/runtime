@@ -24,12 +24,17 @@ mount -o noatime "/dev/$unit" "$mountpoint"
 # Останавливаем группу сборки до предела GitHub, оставляя время на
 # размонтирование и сохранение чистого диска средствами Linux-хоста.
 set +e
-timeout -k 60 16200 sh "$root/eng/freebsd/qa/ppc64le-native-tools.sh" \
-    "$root/ppc64le-inputs" "$out" > "$out/native-tools.log" 2>&1
-result=$?
+(
+    timeout -k 60 16200 sh "$root/eng/freebsd/qa/ppc64le-native-tools.sh" \
+        "$root/ppc64le-inputs" "$out"
+    printf '%s\n' "$?" > "$out/stage.exit"
+) 2>&1 | tee "$out/native-tools.log"
 set -e
-tail -n 25 "$out/native-tools.log"
-printf '%s\n' "$result" > "$out/stage.exit"
+result=$(cat "$out/stage.exit")
+if [ -d "$mountpoint/done" ]; then
+    ls "$mountpoint/done" > "$out/completed-tools.txt"
+    tar -cf "$out/native-tools.tar" -C "$mountpoint" native
+fi
 sync
 umount "$mountpoint"
 mdconfig -d -u "$unit"

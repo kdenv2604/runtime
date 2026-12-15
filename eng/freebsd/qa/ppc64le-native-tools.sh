@@ -8,6 +8,7 @@ prefix="$work/native"
 export PATH="$prefix/bin:/sbin:/bin:/usr/sbin:/usr/bin"
 export LD_LIBRARY_PATH="$prefix/lib"
 export LC_ALL=C DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+export DOTNET_CLI_USE_MSBUILD_SERVER=0 MSBUILDDISABLENODEREUSE=1
 export DOTNET_CLI_HOME="$work/cli-home"
 ulimit -c 0
 mkdir -p "$work/src" "$work/done" "$prefix" "$DOTNET_CLI_HOME"
