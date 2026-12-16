@@ -51,9 +51,10 @@ def main():
         make_flags = []
         if name == "git":
             # Для работы с исходным VMR нужны локальные команды Git. В этой
-            # сборочной утилите отключаем необязательные скрипты и HTTP-клиент.
-            make_flags = [f"prefix={PREFIX}", "NO_PERL=YesPlease", "NO_PYTHON=YesPlease", "NO_GETTEXT=YesPlease",
-                          "NO_TCLTK=YesPlease", "NO_CURL=YesPlease", "NO_EXPAT=YesPlease", "NO_ICONV=YesPlease"]
+            # сборочной утилите отключаем Rust, необязательные скрипты и HTTP-клиент.
+            make_flags = [f"prefix={PREFIX}", "NO_RUST=YesPlease", "NO_PERL=YesPlease",
+                          "NO_PYTHON=YesPlease", "NO_GETTEXT=YesPlease", "NO_TCLTK=YesPlease",
+                          "NO_CURL=YesPlease", "NO_EXPAT=YesPlease", "NO_ICONV=YesPlease"]
         run(["gmake", "-j1", *make_flags], source)
         run(["gmake", *make_flags, "install"], source)
         executable = PREFIX / "bin" / executables.get(name, name)
