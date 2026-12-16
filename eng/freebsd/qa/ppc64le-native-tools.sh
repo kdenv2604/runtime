@@ -68,6 +68,9 @@ if [ ! -f "$work/done/icu" ]; then
         CPPFLAGS=-DICU_NO_USER_DATA_OVERRIDE ./configure --prefix="$prefix" \
             --disable-samples --disable-tests --disable-renaming --with-data-packaging=archive
     fi
+    # ICU при использовании готового архива данных ожидает этот каталог,
+    # но его правило создания отсутствует. Сохраняем инкрементальную сборку.
+    mkdir -p data/out/tmp
     gmake -j1
     gmake install
     "$prefix/bin/icuinfo" > "$out/icuinfo.txt"
