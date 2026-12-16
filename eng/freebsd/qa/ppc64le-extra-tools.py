@@ -23,6 +23,9 @@ def main():
     if manifest["portsRevision"] != "55bd39a1e36fc918f187a388ce624a6a01ac248d":
         raise ValueError("Unexpected Ports source revision")
     os.environ["PKG_CONFIG_PATH"] = f"{PREFIX}/lib/pkgconfig:{PREFIX}/libdata/pkgconfig"
+    # В минимальном окружении pkgconf установлен без псевдонима pkg-config.
+    # Явный путь позволяет configure найти уже собранную PCRE2.
+    os.environ["PKG_CONFIG"] = str(PREFIX / "bin" / "pkgconf")
 
     configurations = {
         "pkgconf": ["./configure", f"--prefix={PREFIX}"],
