@@ -1,6 +1,7 @@
 """Build native QA tools from checksum-verified source releases."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -21,22 +22,33 @@ def main():
     manifest = json.loads((inputs / "ppc64le-extra-inputs.json").read_bytes())
     if manifest["portsRevision"] != "55bd39a1e36fc918f187a388ce624a6a01ac248d":
         raise ValueError("Unexpected Ports source revision")
+    os.environ["PKG_CONFIG_PATH"] = f"{PREFIX}/lib/pkgconfig:{PREFIX}/libdata/pkgconfig"
 
     configurations = {
         "pkgconf": ["./configure", f"--prefix={PREFIX}"],
         "git": None,
         "bash": ["./configure", f"--prefix={PREFIX}", "--without-bash-malloc", "--disable-nls", "--disable-readline"],
-        "grep": ["./configure", f"--prefix={PREFIX}", "--program-prefix=g", "--disable-nls", "--disable-perl-regexp"],
+        "pcre2": ["./configure", f"--prefix={PREFIX}", "--disable-jit"],
+        "grep": ["./configure", f"--prefix={PREFIX}", "--program-prefix=g", "--disable-nls", "--enable-perl-regexp"],
         "cmake": ["./bootstrap", f"--prefix={PREFIX}", "--parallel=1", "--", "-DCMAKE_USE_OPENSSL=ON", "-DBUILD_TESTING=OFF"],
     }
-    versions = {"pkgconf": "3.0.11", "git": "2.56.1", "bash": "5.3.20", "grep": "3.12", "cmake": "3.31.12"}
-    executables = {"grep": "ggrep"}
+    versions = {"pkgconf": "3.0.11", "git": "2.56.1", "bash": "5.3.20", "pcre2": "10.49", "grep": "3.12", "cmake": "3.31.12"}
+    executables = {"grep": "ggrep", "pcre2": "pcre2-config"}
     for tool in manifest["tools"]:
         name = tool["name"]
         completed = WORK / "done" / name
+        source = WORK / "src" / tool["source"]
+        if name == "grep" and completed.exists():
+            # Сборка .NET использует grep -P для чтения release.json. Ранее
+            # установленный grep без PCRE2 нужно пересобрать с этой поддержкой.
+            probe = subprocess.run([PREFIX / "bin" / "ggrep", "-P", "a(?=b)"],
+                                   input="ab\n", text=True, capture_output=True)
+            if probe.returncode != 0:
+                run(["gmake", "distclean"], source)
+                (source / ".qa-configured").unlink(missing_ok=True)
+                completed.unlink()
         if completed.exists():
             continue
-        source = WORK / "src" / tool["source"]
         # Неудачный патч Bash мог примениться частично. Восстанавливаем
         # только ещё не собранные исходники Bash из проверенного архива.
         if name == "bash" and (source / "input.c.rej").is_file():
@@ -68,6 +80,10 @@ def main():
         version = subprocess.check_output([executable, "--version"], text=True)
         if versions[name] not in version:
             raise ValueError(f"Unexpected {name} version: {version}")
+        if name == "grep":
+            probe = subprocess.run([executable, "-P", "a(?=b)"], input="ab\n", text=True, capture_output=True)
+            if probe.returncode != 0:
+                raise ValueError(f"grep PCRE2 probe failed: {probe.stderr}")
         (evidence / f"{name}-version.txt").write_text(version)
         completed.write_text(versions[name] + "\n")
         print(f"NATIVE_TOOL_READY {name}", flush=True)
