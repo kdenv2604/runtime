@@ -1,6 +1,7 @@
 """Build native QA tools from checksum-verified source releases."""
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -36,6 +37,12 @@ def main():
         if completed.exists():
             continue
         source = WORK / "src" / tool["source"]
+        # Неудачный патч Bash мог примениться частично. Восстанавливаем
+        # только ещё не собранные исходники Bash из проверенного архива.
+        if name == "bash" and (source / "input.c.rej").is_file():
+            if source.resolve() != WORK / "src" / "bash-5.3" or (source / ".qa-configured").exists():
+                raise ValueError("Unexpected Bash source state")
+            shutil.rmtree(source)
         if not source.exists():
             run(["tar", "--no-same-owner", "-xf", inputs / tool["archive"], "-C", WORK / "src"], WORK)
         for patch in tool["patches"]:
