@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           test '${{ steps.restore.outputs.cache-matched-key }}' = 'ppc64le-fbsd151-sdk10116-v1-49724124667-1'
-          part=0
+          part=1
           size=$(stat -c %s ppc64le-checkpoint.raw.zst)
           count=$(((size + 209715199) / 209715200))
           test "$part" -lt "$count"
@@ -34,7 +34,7 @@ jobs:
       - name: Export one part
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: freebsd-ppc64le-checkpoint-49724124667-part-0
+          name: freebsd-ppc64le-checkpoint-49724124667-part-1
           path: |
             checkpoint.part
             checkpoint.sha256
