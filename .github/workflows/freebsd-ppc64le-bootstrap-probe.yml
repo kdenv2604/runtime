@@ -1,0 +1,72 @@
+name: Diagnose PowerPC bootstrap shutdown
+on:
+  push:
+    branches: [qa/powerpc64le-sdk10116]
+    paths: [.github/workflows/freebsd-ppc64le-bootstrap-probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Restore clean checkpoint
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ppc64le-checkpoint.raw.zst
+          key: ppc64le-fbsd151-sdk10116-v1-49930739652-1
+          fail-on-cache-miss: true
+      - name: Prepare disposable cloud disk
+        run: |
+          set -euo pipefail
+          mkdir -p bootstrap-probe
+          zstd -T0 --sparse -d ppc64le-checkpoint.raw.zst -o ppc64le-probe.raw
+          chmod 666 ppc64le-probe.raw
+      - name: Probe bootstrap shutdown in FreeBSD
+        uses: vmactions/freebsd-vm@b6baa9b002b95f59a46bdfbd2b14269c5abe3226
+        with:
+          release: '15.1'
+          arch: ppc64le
+          mem: 8192
+          cpu: 1
+          sync: nfs
+          disable-cache: true
+          run: |
+            set -eu
+            ulimit -c 0
+            out="$PWD/bootstrap-probe"
+            disk="$PWD/ppc64le-probe.raw"
+            mkdir -p /mnt/ppc-sdk-qa "$out"
+            unit=$(mdconfig -a -t vnode -f "$disk")
+            trap 'umount /mnt/ppc-sdk-qa 2>/dev/null || true; mdconfig -d -u "$unit"' EXIT
+            mount "/dev/$unit" /mnt/ppc-sdk-qa
+            work=/mnt/ppc-sdk-qa
+            export LD_LIBRARY_PATH="$work/native/lib" DOTNET_CLI_HOME="$work/cli-home"
+            export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+            export DOTNET_CLI_USE_MSBUILD_SERVER=0 MSBUILDDISABLENODEREUSE=1
+            uname -a > "$out/guest.txt"
+            vmstat -s > "$out/vmstat-before.txt"
+            pstat -s > "$out/swap-before.txt"
+            "$work/bootstrap/dotnet" --info > "$out/dotnet-info.txt" 2>&1
+            set +e
+            timeout -k 10 240 "$work/bootstrap/dotnet" build-server shutdown --msbuild > "$out/shutdown.txt" 2>&1
+            rc=$?
+            set -e
+            printf '%s\n' "$rc" > "$out/shutdown.exit"
+            vmstat -s > "$out/vmstat-after.txt"
+            dmesg > "$out/dmesg.txt"
+            cat "$out/shutdown.txt"
+            cat "$out/shutdown.exit"
+      - name: Inspect guest after failure
+        if: always()
+        run: |
+          mkdir -p bootstrap-probe
+          timeout 20 ssh -o BatchMode=yes -o ConnectTimeout=8 freebsd 'uname -a; pstat -s; dmesg | tail -100' > bootstrap-probe/guest-after.txt 2>&1 || true
+      - name: Save diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: freebsd-ppc64le-bootstrap-probe-${{ github.run_id }}
+          path: bootstrap-probe/
+          retention-days: 7
+          if-no-files-found: error
