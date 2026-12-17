@@ -1,4 +1,4 @@
-name: Compare PowerPC Mono interpreter on GitHub ARM64
+name: Compare PowerPC bootstrap with default ASLR
 on:
   push:
     branches: [qa/powerpc64le-sdk10116]
@@ -44,10 +44,13 @@ jobs:
             export LD_LIBRARY_PATH="$work/native/lib" DOTNET_CLI_HOME="$work/cli-home"
             export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
             export DOTNET_CLI_USE_MSBUILD_SERVER=0 MSBUILDDISABLENODEREUSE=1
-            # Только диагностика: проверить, зависит ли сбой от JIT-компиляции.
-            export MONO_ENV_OPTIONS=--interpreter
             uname -a > "$out/guest.txt"
             freebsd-version -ku >> "$out/guest.txt"
+            # Проверка только на временной копии диска; контрольная точка не сохраняется.
+            elfctl "$work/bootstrap/dotnet" > "$out/elf-features-before.txt"
+            elfctl -e -noaslr "$work/bootstrap/dotnet"
+            elfctl "$work/bootstrap/dotnet" > "$out/elf-features-after.txt"
+            sysctl kern.elf64.aslr.enable > "$out/aslr-sysctl.txt" 2>&1 || true
             ldd "$work/bootstrap/dotnet" > "$out/dotnet-ldd.txt" 2>&1 || true
             vmstat -s > "$out/vmstat-before.txt"
             pstat -s > "$out/swap-before.txt"
