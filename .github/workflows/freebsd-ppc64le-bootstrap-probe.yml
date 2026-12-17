@@ -1,4 +1,4 @@
-name: Diagnose PowerPC bootstrap on newer QEMU
+name: Compare PowerPC bootstrap on FreeBSD 14.5
 on:
   push:
     branches: [qa/powerpc64le-sdk10116]
@@ -25,7 +25,7 @@ jobs:
       - name: Probe bootstrap help in FreeBSD
         uses: vmactions/freebsd-vm@b6baa9b002b95f59a46bdfbd2b14269c5abe3226
         with:
-          release: '15.1'
+          release: '14.5'
           arch: ppc64le
           mem: 8192
           cpu: 1
@@ -45,6 +45,8 @@ jobs:
             export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
             export DOTNET_CLI_USE_MSBUILD_SERVER=0 MSBUILDDISABLENODEREUSE=1
             uname -a > "$out/guest.txt"
+            freebsd-version -ku >> "$out/guest.txt"
+            ldd "$work/bootstrap/dotnet" > "$out/dotnet-ldd.txt" 2>&1 || true
             vmstat -s > "$out/vmstat-before.txt"
             pstat -s > "$out/swap-before.txt"
             "$work/bootstrap/dotnet" --info > "$out/dotnet-info.txt" 2>&1
