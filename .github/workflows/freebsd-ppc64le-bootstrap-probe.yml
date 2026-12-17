@@ -1,4 +1,4 @@
-name: Compare PowerPC bootstrap on FreeBSD 14.5
+name: Diagnose PowerPC bootstrap on GitHub ARM64
 on:
   push:
     branches: [qa/powerpc64le-sdk10116]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - name: Restore clean checkpoint
@@ -25,7 +25,7 @@ jobs:
       - name: Probe bootstrap help in FreeBSD
         uses: vmactions/freebsd-vm@b6baa9b002b95f59a46bdfbd2b14269c5abe3226
         with:
-          release: '14.5'
+          release: '15.1'
           arch: ppc64le
           mem: 8192
           cpu: 1
