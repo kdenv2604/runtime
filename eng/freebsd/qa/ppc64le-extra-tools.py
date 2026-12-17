@@ -68,6 +68,11 @@ def main():
         configure = configurations[name]
         configured = source / ".qa-configured"
         if configure and not configured.exists():
+            if name == "grep":
+                # pkgconf считает собственный prefix системным и может скрыть
+                # его пути, но компилятор FreeBSD их автоматически не ищет.
+                os.environ["PCRE_CFLAGS"] = f"-I{PREFIX}/include"
+                os.environ["PCRE_LIBS"] = f"-L{PREFIX}/lib -lpcre2-8"
             run(configure, source)
             configured.touch()
         make_flags = []
