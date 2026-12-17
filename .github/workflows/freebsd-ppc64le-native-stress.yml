@@ -1,0 +1,63 @@
+name: Compare native PowerPC guest stability
+on:
+  push:
+    branches: [qa/powerpc64le-sdk10116]
+    paths: [.github/workflows/freebsd-ppc64le-native-stress.yml]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - name: Restore clean checkpoint
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ppc64le-checkpoint.raw.zst
+          key: ppc64le-fbsd151-sdk10116-v1-49930739652-1
+          fail-on-cache-miss: true
+      - name: Prepare disposable cloud disk
+        run: |
+          set -euo pipefail
+          mkdir -p native-stress
+          zstd -T0 --sparse -d ppc64le-checkpoint.raw.zst -o ppc64le-probe.raw
+          chmod 666 ppc64le-probe.raw
+      - name: Run native hashing without dotnet
+        uses: vmactions/freebsd-vm@b6baa9b002b95f59a46bdfbd2b14269c5abe3226
+        with:
+          release: '15.1'
+          arch: ppc64le
+          mem: 8192
+          cpu: 1
+          sync: nfs
+          disable-cache: true
+          run: |
+            set -eu
+            ulimit -c 0
+            out="$PWD/native-stress"
+            mkdir -p /mnt/ppc-sdk-qa "$out"
+            unit=$(mdconfig -a -t vnode -f "$PWD/ppc64le-probe.raw")
+            trap 'umount /mnt/ppc-sdk-qa 2>/dev/null || true; mdconfig -d -u "$unit"' EXIT
+            mount -r "/dev/$unit" /mnt/ppc-sdk-qa
+            lib=/mnt/ppc-sdk-qa/bootstrap/shared/Microsoft.NETCore.App/10.0.15/libcoreclr.so
+            expected=4874ef81dfcd7653df371450cf092817a1bb6d741a0ffe71a99af04e7f1c3f5f
+            date -u > "$out/start.txt"
+            dmesg > "$out/dmesg-before.txt"
+            deadline=$(($(date +%s) + 600))
+            count=0
+            while [ "$(date +%s)" -lt "$deadline" ]; do
+              value=$(sha256 -q "$lib")
+              test "$value" = "$expected"
+              count=$((count + 1))
+              printf '%s %s\n' "$(date -u +%FT%TZ)" "$count" > "$out/progress.txt"
+            done
+            dmesg > "$out/dmesg-after.txt"
+            printf 'NATIVE_HASH_PASS count=%s\n' "$count" | tee "$out/result.txt"
+      - name: Save diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: freebsd-ppc64le-native-stress-${{ github.run_id }}
+          path: native-stress/
+          retention-days: 7
+          if-no-files-found: error
