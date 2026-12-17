@@ -1,4 +1,4 @@
-name: Diagnose PowerPC bootstrap shutdown
+name: Diagnose PowerPC bootstrap managed CLI
 on:
   push:
     branches: [qa/powerpc64le-sdk10116]
@@ -22,7 +22,7 @@ jobs:
           mkdir -p bootstrap-probe
           zstd -T0 --sparse -d ppc64le-checkpoint.raw.zst -o ppc64le-probe.raw
           chmod 666 ppc64le-probe.raw
-      - name: Probe bootstrap shutdown in FreeBSD
+      - name: Probe bootstrap help in FreeBSD
         uses: vmactions/freebsd-vm@b6baa9b002b95f59a46bdfbd2b14269c5abe3226
         with:
           release: '15.1'
@@ -49,14 +49,15 @@ jobs:
             pstat -s > "$out/swap-before.txt"
             "$work/bootstrap/dotnet" --info > "$out/dotnet-info.txt" 2>&1
             set +e
-            timeout -k 10 240 "$work/bootstrap/dotnet" build-server shutdown --msbuild > "$out/shutdown.txt" 2>&1
+            timeout -k 10 240 "$work/bootstrap/dotnet" --help > "$out/help.txt" 2>&1
             rc=$?
             set -e
-            printf '%s\n' "$rc" > "$out/shutdown.exit"
+            printf '%s\n' "$rc" > "$out/help.exit"
             vmstat -s > "$out/vmstat-after.txt"
             dmesg > "$out/dmesg.txt"
-            cat "$out/shutdown.txt"
-            cat "$out/shutdown.exit"
+            cat "$out/help.txt"
+            cat "$out/help.exit"
+            test "$rc" -eq 0
       - name: Inspect guest after failure
         if: always()
         run: |
