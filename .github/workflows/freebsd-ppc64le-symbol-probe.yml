@@ -1,0 +1,65 @@
+name: Inspect PowerPC bootstrap crash address
+on:
+  push:
+    branches: [qa/powerpc64le-sdk10116]
+    paths: [.github/workflows/freebsd-ppc64le-symbol-probe.yml]
+permissions:
+  contents: read
+jobs:
+  symbols:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Restore clean checkpoint
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ppc64le-checkpoint.raw.zst
+          key: ppc64le-fbsd151-sdk10116-v1-49930739652-1
+          fail-on-cache-miss: true
+      - name: Prepare disposable cloud disk
+        run: |
+          set -euo pipefail
+          mkdir -p symbol-probe
+          zstd -T0 --sparse -d ppc64le-checkpoint.raw.zst -o ppc64le-probe.raw
+          chmod 666 ppc64le-probe.raw
+      - name: Inspect the bootstrap runtime
+        uses: vmactions/freebsd-vm@b6baa9b002b95f59a46bdfbd2b14269c5abe3226
+        with:
+          release: '15.1'
+          arch: ppc64le
+          mem: 8192
+          cpu: 1
+          sync: nfs
+          disable-cache: true
+          run: |
+            set -eu
+            out="$PWD/symbol-probe"
+            mkdir -p /mnt/ppc-sdk-qa "$out"
+            unit=$(mdconfig -a -t vnode -f "$PWD/ppc64le-probe.raw")
+            trap 'umount /mnt/ppc-sdk-qa 2>/dev/null || true; mdconfig -d -u "$unit"' EXIT
+            mount -r "/dev/$unit" /mnt/ppc-sdk-qa
+            lib=/mnt/ppc-sdk-qa/bootstrap/shared/Microsoft.NETCore.App/10.0.15/libcoreclr.so
+            test -f "$lib"
+            sha256 "$lib" > "$out/library.sha256"
+            cp "$lib" "$out/libcoreclr.so"
+            file "$lib" > "$out/file.txt"
+            readelf -l "$lib" > "$out/program-headers.txt" 2>&1 || true
+            for tool in llvm-addr2line addr2line; do
+              if command -v "$tool" >/dev/null 2>&1; then
+                "$tool" -f -C -e "$lib" 0x3035f4 > "$out/$tool.txt" 2>&1 || true
+              fi
+            done
+            for tool in llvm-objdump objdump; do
+              if command -v "$tool" >/dev/null 2>&1; then
+                "$tool" -d --start-address=0x3035c0 --stop-address=0x303630 "$lib" > "$out/$tool.txt" 2>&1 || true
+              fi
+            done
+            nm -an "$lib" > "$out/symbols.txt" 2>&1 || true
+      - name: Save diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: freebsd-ppc64le-symbol-probe-${{ github.run_id }}
+          path: symbol-probe/
+          retention-days: 7
+          if-no-files-found: error
