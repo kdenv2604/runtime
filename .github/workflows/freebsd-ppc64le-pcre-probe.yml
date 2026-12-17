@@ -1,0 +1,56 @@
+name: Diagnose PowerPC PCRE2 configuration
+on:
+  push:
+    branches: [qa/powerpc64le-sdk10116]
+    paths: [.github/workflows/freebsd-ppc64le-pcre-probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Restore clean checkpoint
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ppc64le-checkpoint.raw.zst
+          key: ppc64le-fbsd151-sdk10116-v1-49930739652-1
+          fail-on-cache-miss: true
+      - name: Prepare read-only evidence
+        run: |
+          set -euo pipefail
+          mkdir -p pcre-probe
+          zstd -T0 --sparse -d ppc64le-checkpoint.raw.zst -o ppc64le-probe.raw
+          chmod 644 ppc64le-probe.raw
+      - name: Inspect the FreeBSD configuration log
+        uses: vmactions/freebsd-vm@b6baa9b002b95f59a46bdfbd2b14269c5abe3226
+        with:
+          release: '15.1'
+          arch: ppc64le
+          mem: 4096
+          cpu: 1
+          sync: nfs
+          disable-cache: true
+          run: |
+            set -eu
+            out="$PWD/pcre-probe"
+            disk="$PWD/ppc64le-probe.raw"
+            mkdir -p /mnt/ppc-sdk-qa "$out"
+            unit=$(mdconfig -a -t vnode -o readonly -f "$disk")
+            trap 'umount /mnt/ppc-sdk-qa 2>/dev/null || true; mdconfig -d -u "$unit"' EXIT
+            mount -r "/dev/$unit" /mnt/ppc-sdk-qa
+            prefix=/mnt/ppc-sdk-qa/native
+            export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$prefix/libdata/pkgconfig"
+            cp /mnt/ppc-sdk-qa/src/grep-3.12/config.log "$out/grep-config.log"
+            "$prefix/bin/pkgconf" --cflags --libs libpcre2-8 > "$out/pkgconf-flags.txt" 2>&1
+            ldd "$prefix/lib/libpcre2-8.so" > "$out/pcre-ldd.txt" 2>&1 || true
+            cat "$out/pkgconf-flags.txt"
+            sed -n '/checking for pcre2_compile/,+25p' "$out/grep-config.log"
+      - name: Save diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: freebsd-ppc64le-pcre-probe-${{ github.run_id }}
+          path: pcre-probe/
+          retention-days: 7
+          if-no-files-found: error
