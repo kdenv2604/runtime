@@ -2,6 +2,8 @@
 
 The [FreeBSD release](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 contains runtimes for FreeBSD 14.5 i386 and FreeBSD 15.1 amd64 and ARM64.
+The same release contains the [.NET Runtime for FreeBSD 14.4 powerpc64le](powerpc64le/README.md).
+
 See [the artifact inventory](release-sources.json) for the exact source
 and embedded component revisions and SHA-256 digests.
 

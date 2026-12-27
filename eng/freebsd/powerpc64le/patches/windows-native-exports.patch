@@ -1,0 +1,29 @@
+diff --git a/src/runtime/eng/native/functions.cmake b/src/runtime/eng/native/functions.cmake
+index 1e27756..f80c793 100644
+--- a/src/runtime/eng/native/functions.cmake
++++ b/src/runtime/eng/native/functions.cmake
+@@ -335,10 +335,11 @@ function(generate_exports_file)
+   # Win32 may be false when cross compiling
+   if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
+     set(SCRIPT_NAME ${CLR_ENG_NATIVE_DIR}/generateversionscript.ps1)
++    find_program(CLR_CMAKE_POWERSHELL NAMES powershell.exe powershell REQUIRED)
+ 
+     add_custom_command(
+       OUTPUT ${outputFilename}
+-      COMMAND powershell -NoProfile -ExecutionPolicy ByPass -File "${SCRIPT_NAME}" ${INPUT_LIST} >${outputFilename}
++      COMMAND "${CLR_CMAKE_POWERSHELL}" -NoProfile -ExecutionPolicy ByPass -File "${SCRIPT_NAME}" ${INPUT_LIST} >${outputFilename}
+       DEPENDS ${INPUT_LIST} ${SCRIPT_NAME}
+       COMMENT "Generating exports file ${outputFilename}"
+     )
+@@ -378,9 +379,10 @@ function(generate_exports_file_prefix inputFilename outputFilename prefix)
+   endif(CMAKE_SYSTEM_NAME STREQUAL Darwin)
+ 
+   if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
++    find_program(CLR_CMAKE_POWERSHELL NAMES powershell.exe powershell REQUIRED)
+     add_custom_command(
+       OUTPUT ${outputFilename}
+-      COMMAND powershell -NoProfile -ExecutionPolicy ByPass -File \"${SCRIPT_NAME}\" ${inputFilename} ${EXTRA_ARGS} >${outputFilename}
++      COMMAND "${CLR_CMAKE_POWERSHELL}" -NoProfile -ExecutionPolicy ByPass -File \"${SCRIPT_NAME}\" ${inputFilename} ${EXTRA_ARGS} >${outputFilename}
+       DEPENDS ${inputFilename} ${SCRIPT_NAME}
+       COMMENT "Generating exports file ${outputFilename}"
+     )

@@ -1,0 +1,31 @@
+diff --git a/src/runtime/src/libraries/Common/src/Interop/FreeBSD/Interop.Process.cs b/src/runtime/src/libraries/Common/src/Interop/FreeBSD/Interop.Process.cs
+index 9dfcd83..40d448a 100644
+--- a/src/runtime/src/libraries/Common/src/Interop/FreeBSD/Interop.Process.cs
++++ b/src/runtime/src/libraries/Common/src/Interop/FreeBSD/Interop.Process.cs
+@@ -88,7 +88,7 @@ internal static partial class Interop
+                 Interop.Sys.Sysctl(sysctlName, ref pBuffer, ref bytesLength);
+                 return System.Text.Encoding.UTF8.GetString(pBuffer, bytesLength - 1);
+             }
+-            catch(InvalidOperationException) { return string.Empty; }
++            catch (InvalidOperationException) { return string.Empty; }
+             finally
+             {
+                 NativeMemory.Free(pBuffer);
+@@ -138,7 +138,7 @@ internal static partial class Interop
+                     info._threadInfoList.Add(ti);
+                 }
+             }
+-            catch(InvalidOperationException) {}
++            catch (InvalidOperationException) {}
+             finally
+             {
+                 NativeMemory.Free(kinfo);
+@@ -191,7 +191,7 @@ internal static partial class Interop
+                     }
+                 }
+             }
+-            catch(InvalidOperationException) {}
++            catch (InvalidOperationException) {}
+             finally
+             {
+                 NativeMemory.Free(info);

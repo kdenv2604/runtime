@@ -113,6 +113,23 @@
         "portsPatch": "lang/dotnet/files/patch-src_runtime_src_libraries_Common_src_Interop_FreeBSD_Interop.Process.GetProcInfo.cs",
         "portsPatchSha256": "46ab4f2708b2af8b6b7d4df34556825b643456f9c11440705bd0748d7fd10824"
       }
+    },
+    {
+      "name": "dotnet-runtime-10.0.16-freebsd-ppc64le.tar.gz",
+      "bytes": 21671355,
+      "sha256": "1be2dfdf4efa593dcdcc418b31ffc9d298b316f88801ecc1bc91fc143cf51040",
+      "architecture": "powerpc64le",
+      "testedOs": "FreeBSD 14.4-RELEASE",
+      "embeddedRuntimeRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "provenance": "powerpc64le/provenance.json"
+    },
+    {
+      "name": "dotnet-runtime-deps-10.0.16-freebsd-ppc64le.tar.gz",
+      "bytes": 51030777,
+      "sha256": "d3bc56cf5bf27dd7b4a8d1c0747a112748b065d183a2c52edf44f98bdd0f9fbf",
+      "architecture": "powerpc64le",
+      "kind": "native-runtime-dependencies",
+      "provenance": "powerpc64le/provenance.json"
     }
   ]
 }

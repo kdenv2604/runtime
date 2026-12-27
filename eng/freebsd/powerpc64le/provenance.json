@@ -1,0 +1,68 @@
+{
+  "target": {
+    "os": "FreeBSD 14.4-RELEASE",
+    "architecture": "powerpc64le",
+    "rid": "freebsd-ppc64le",
+    "runtimeVersion": "10.0.16",
+    "flavor": "Mono"
+  },
+  "vmr": {
+    "tag": "v10.0.116",
+    "commit": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+    "sha256": "bca3b081fa323619f9a567e1f4152e775c370d2f3204a43846e3ee75e39d5910"
+  },
+  "freebsdPortsRecipe": "55bd39a1e36fc918f187a388ce624a6a01ac248d",
+  "crossBuildHost": "Windows x64",
+  "validationHypervisor": "QEMU 11.2.0",
+  "artifacts": [
+    {
+      "name": "dotnet-runtime-10.0.16-freebsd-ppc64le.tar.gz",
+      "bytes": 21671355,
+      "sha256": "1be2dfdf4efa593dcdcc418b31ffc9d298b316f88801ecc1bc91fc143cf51040",
+      "architecture": "powerpc64le",
+      "testedOs": "FreeBSD 14.4-RELEASE",
+      "embeddedRuntimeRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "provenance": "powerpc64le/provenance.json"
+    },
+    {
+      "name": "dotnet-runtime-deps-10.0.16-freebsd-ppc64le.tar.gz",
+      "bytes": 51030777,
+      "sha256": "d3bc56cf5bf27dd7b4a8d1c0747a112748b065d183a2c52edf44f98bdd0f9fbf",
+      "architecture": "powerpc64le",
+      "kind": "native-runtime-dependencies",
+      "provenance": "powerpc64le/provenance.json"
+    }
+  ],
+  "acceptanceMediaSha256": "f5d51719cd7d9e27ed185ff66fea8a9cc0c0c2cd57d744e6e39664013f57ad37",
+  "nativeComponents": {
+    "hostfxr": "b44cd9c939c45ff1cb666b4cfafb8274eacadd7df4f3b17286cb2f4f1baec84d",
+    "hostpolicy": "fed2876f56cd0edf184589c8d7567422760c2cd836aa7a4d45d2d760e5b94204",
+    "System.IO.Compression.Native": "02cf49e64aecdc6c67e1af3311fee7c28a2ffbf28f5a2b96df1d87aa51f42ddd"
+  },
+  "dependencySourceArchives": {
+    "icu4c-76_1-src.tgz": "dfacb46bfe4747410472ce3e1144bf28a102feeaa4e3875bac9b4c6cf30f4f3e",
+    "libinotify-20240724.tar.gz": "5cc3fb7af407b17b7daa871cc98bb882716c4b5c296fadfb66bfe86c37cc599c",
+    "krb5-1.22.3.tar.gz": "fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b",
+    "google-brotli-v1.2.1_GH0.tar.gz": "98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f"
+  },
+  "localSourcePatches": {
+    "windows-native-exports.patch": "0ef2aad6321a32c41a960c071f2dc27704f85ad7dc5cf11ad7bfaf864e7f458d",
+    "freebsd-process-catch-formatting.patch": "22a3f3023f71f9a89097fc19fb9cb47b15f4e091d4d38bf46378b9a3ff51cd99"
+  },
+  "validation": {
+    "runtimeAcceptanceExit": 0,
+    "nativeModuleLifecyclesPassed": 8,
+    "managedChecks": [
+      "ICU",
+      "threads",
+      "GZip",
+      "Brotli",
+      "SHA-256"
+    ],
+    "msbuildBootstrapSdk": "10.0.115",
+    "msbuildProjectEvaluationExit": 0,
+    "msbuildInitSourceOnlyExit": 139,
+    "directSdkResolverProbeExit": 0,
+    "msbuildEvidenceSha256": "ce7b753f8ddc45323ef5b73da17e610cf6f31a48eb490fe876ea5fedab3df851"
+  }
+}
