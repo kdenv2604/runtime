@@ -1,4 +1,33 @@
-# .NET Runtime 10.0.16 for FreeBSD powerpc64le
+# .NET and ASP.NET Core 10.0.16 for FreeBSD powerpc64le
+
+The r3 distribution targets FreeBSD 14.5-RELEASE on powerpc64le and includes
+.NET, ASP.NET Core, and the native dependencies. The release installer selects
+and verifies all three archives. [Release downloads](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
+
+```sh
+prefix="$HOME/.local/dotnet-10.0.16-r3"
+sh ./install-runtime.sh "$prefix"
+"$prefix/dotnet" --list-runtimes
+```
+
+For an offline installation, put the three r3 powerpc64le archives in the
+same directory and pass `--from-directory "$PWD"` to the installer.
+The installed `dotnet` wrapper selects the bundled ICU and MIT Kerberos
+libraries. Build portable applications on a supported SDK host, then run them
+with `"$prefix/dotnet" MyApp.dll` on FreeBSD.
+
+The build uses the signed Microsoft VMR `v10.0.116` and the fork's pinned
+FreeBSD Ports recipe. Mono uses the stock static component configuration.
+CoreHost was built with the FreeBSD base `ld.lld` and Unix version metadata
+from Arcade. [r3 source and artifact hashes](r3-provenance.json)
+
+The exact r3 archives passed offline installation, managed startup,
+file notifications, globalization, compression, and Kestrel HTTPS over
+TLS 1.2 and TLS 1.3 on a clean FreeBSD 14.5 powerpc64le guest.
+Native library validation used the FreeBSD loader and checked the paths of
+the bundled ICU and MIT Kerberos libraries.
+
+## Original FreeBSD 14.4 release
 
 This distribution provides `Microsoft.NETCore.App` 10.0.16 and a separate archive of the native dependencies used for validation. It was tested on FreeBSD 14.4-RELEASE powerpc64le in QEMU 11.2 on Windows x64. [Release downloads](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 

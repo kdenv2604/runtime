@@ -2,17 +2,20 @@
 
 The [FreeBSD release](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 contains runtimes for FreeBSD 14.5 i386 and FreeBSD 15.1 amd64 and ARM64.
-The same release contains the [.NET Runtime for FreeBSD 14.4 powerpc64le](powerpc64le/README.md).
+The same release contains [.NET and ASP.NET Core 10.0.16 r3 for FreeBSD
+14.5 powerpc64le](powerpc64le/README.md). The [r3 installer](install-runtime-r3.sh)
+selects and verifies the i386 or powerpc64le archives.
 
 See [the artifact inventory](release-sources.json) for the exact source
 and embedded component revisions and SHA-256 digests.
 
 ## Source inputs
 
-- **i386:** build the Runtime from [commit `3eccecfb`](https://github.com/kdenv2604/runtime/commit/3eccecfbe6f9aac369a2ad5964160ab338dc14a4)
-  on this branch. It preserves the x86 FreeBSD changes and carries the
-  Runtime updates from the signed Microsoft VMR. The ASP.NET Core archive
-  is the tested portable IL companion.
+- **i386 r3:** build the Runtime from [commit `07fb9234`](https://github.com/kdenv2604/runtime/commit/07fb9234a0cc77f8526c5d76c89630e5f8378f87)
+  and follow the [i386 native build instructions](i386/README.md) on FreeBSD
+  14.5-RELEASE-p5. The matching ASP.NET Core archive contains portable IL
+  built from the signed Microsoft VMR. The older i386 archives retain their
+  original URLs for installers that pin those bytes.
 - **amd64 and ARM64:** use the Runtime component within the signed
   [Microsoft VMR v10.0.116](https://github.com/dotnet/dotnet/releases/tag/v10.0.116).
   VMR commit `70751fcf866e05a69b085a8d9e233b5da81aef80` contains Runtime
@@ -146,8 +149,9 @@ the original and refreshed archive and assembly hashes.
 Use the native compiler and libraries for the target FreeBSD userland.
 Use SDK 10.0.115 as the bootstrap required by the signed VMR. Set
 `arch=x64` or `arch=arm64` and use the exact VMR component assembly
-revision recorded in the artifact inventory. For i386 use the branch
-checkout, `arch=x86` and the i386 branch revision. In the Runtime source root:
+revision recorded in the artifact inventory. For i386 use `arch=x86` with
+the [exact source checkout and native compiler flags](i386/README.md).
+In the Runtime source root:
 
 ```sh
 rid=freebsd-$arch

@@ -206,6 +206,76 @@
       "arcadeSha512": "4365ae76063859437f79f23747c5d9ad64cefe873a35deeb889f2f2a496d985fffa55870948b13270c1aa9ed530c8e8d4275ee4173a2c92d19d497627437db80",
       "buildUserland": "FreeBSD 15.1-RELEASE-p8",
       "supersedes": "dotnet-sdk-10.0.116-freebsd-arm64.tar.gz"
+    },
+    {
+      "name": "dotnet-runtime-10.0.16-freebsd-14.5-p5-i386-r3.tar.gz",
+      "sha256": "e6247481ae409933cd8c6867b21a207edef617d2f9cba82c7e13936c37f2036f",
+      "bytes": 16043239,
+      "architecture": "i386",
+      "targetRid": "freebsd-x86",
+      "runtimeVersion": "10.0.16",
+      "testedOn": "FreeBSD 14.5-RELEASE-p5",
+      "runtimeGitSource": "07fb9234a0cc77f8526c5d76c89630e5f8378f87",
+      "embeddedRuntimeRevision": "07fb9234a0cc77f8526c5d76c89630e5f8378f87",
+      "runtimeSourceTree": "03a3dd0e977fd4628560d070bb2a24a61850d3d3",
+      "nativeRecipePath": "eng/freebsd/i386/configure-native-includes.sh",
+      "nativeRecipeSha256": "7880fbdfb447d28810b25f005930a995e7634a5e8bb5e7728caacfb447fe3f01"
+    },
+    {
+      "name": "aspnetcore-runtime-10.0.16-freebsd-14-i386-r3.tar.gz",
+      "sha256": "6864870ca093201d4dd34db887744062d5ef1dd525140dd8db0165134fbdf351",
+      "bytes": 4804566,
+      "architecture": "i386",
+      "targetRid": "freebsd-x86",
+      "runtimeVersion": "10.0.16",
+      "testedOn": "FreeBSD 14.5-RELEASE-p5",
+      "microsoftVmrRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b"
+    },
+    {
+      "name": "dotnet-runtime-10.0.16-freebsd-ppc64le-r3.tar.gz",
+      "sha256": "1b870cfef3598257ecea10137513141ba85216fc18f207b060b69d15a5e7c73e",
+      "bytes": 20840111,
+      "architecture": "powerpc64le",
+      "targetRid": "freebsd-ppc64le",
+      "targetOs": "FreeBSD 14.5-RELEASE",
+      "runtimeVersion": "10.0.16",
+      "provenance": "powerpc64le/r3-provenance.json",
+      "embeddedRuntimeRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "sourceRecipeRevision": "4cdc5c2b030c5f0defb1ed39e2ee02091ddaaa4a"
+    },
+    {
+      "name": "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r3.tar.gz",
+      "sha256": "386bff6d5bb1397863a505fd6df9de320c5144d2522d77ec315062864ba11c55",
+      "bytes": 16007009,
+      "architecture": "powerpc64le",
+      "targetRid": "freebsd-ppc64le",
+      "targetOs": "FreeBSD 14.5-RELEASE",
+      "runtimeVersion": "10.0.16",
+      "provenance": "powerpc64le/r3-provenance.json",
+      "kind": "native-runtime-dependencies"
+    },
+    {
+      "name": "aspnetcore-runtime-10.0.16-freebsd-ppc64le-r3.tar.gz",
+      "sha256": "6cd60f7b2996c8f3934c8cfc79a529c02483024e2326a42fe1975c45cc243815",
+      "bytes": 4804585,
+      "architecture": "powerpc64le",
+      "targetRid": "freebsd-ppc64le",
+      "targetOs": "FreeBSD 14.5-RELEASE",
+      "runtimeVersion": "10.0.16",
+      "provenance": "powerpc64le/r3-provenance.json",
+      "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b"
+    },
+    {
+      "name": "install-runtime.sh",
+      "sha256": "a2b79691efc3ac3d74c1306b43c9296d88f0113e20f31ceb66560d44ffbb1173",
+      "bytes": 8354,
+      "architectures": [
+        "i386",
+        "powerpc64le"
+      ],
+      "kind": "verified-runtime-installer",
+      "sourcePath": "eng/freebsd/install-runtime-r3.sh"
     }
   ]
 }
