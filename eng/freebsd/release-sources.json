@@ -96,7 +96,8 @@
         "mergeCommit": "1a418a9d60b3e6854d701b79aaf846db3a1c85da",
         "portsPatch": "lang/dotnet/files/patch-src_runtime_src_libraries_Common_src_Interop_FreeBSD_Interop.Process.GetProcInfo.cs",
         "portsPatchSha256": "46ab4f2708b2af8b6b7d4df34556825b643456f9c11440705bd0748d7fd10824"
-      }
+      },
+      "supersededBy": "dotnet-sdk-10.0.116-freebsd-x64-r3.tar.gz"
     },
     {
       "name": "dotnet-sdk-10.0.116-freebsd-arm64.tar.gz",
@@ -112,7 +113,8 @@
         "mergeCommit": "1a418a9d60b3e6854d701b79aaf846db3a1c85da",
         "portsPatch": "lang/dotnet/files/patch-src_runtime_src_libraries_Common_src_Interop_FreeBSD_Interop.Process.GetProcInfo.cs",
         "portsPatchSha256": "46ab4f2708b2af8b6b7d4df34556825b643456f9c11440705bd0748d7fd10824"
-      }
+      },
+      "supersededBy": "dotnet-sdk-10.0.116-freebsd-arm64-r3.tar.gz"
     },
     {
       "name": "dotnet-runtime-10.0.16-freebsd-ppc64le.tar.gz",
@@ -130,6 +132,80 @@
       "architecture": "powerpc64le",
       "kind": "native-runtime-dependencies",
       "provenance": "powerpc64le/provenance.json"
+    },
+    {
+      "name": "dotnet-and-aspnetcore-runtime-10.0.16-freebsd-x64-r3.tar.gz",
+      "sha256": "b84c58ac9ed0d529f01bbd05f8f81099d503a927b25e34f0b6971156b8adecb2",
+      "bytes": 162519620,
+      "architecture": "amd64",
+      "targetRid": "freebsd-x64",
+      "portsRevision": "41f6cf2f99cd1719726ddb3f77d77bd96ff08462",
+      "sourceRecipeRevision": "4cdc5c2b030c5f0defb1ed39e2ee02091ddaaa4a",
+      "microsoftVmrRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "buildHost": "FreeBSD 15.1-RELEASE",
+      "buildMethod": "Ports source build, DOTNET_PORTABLE=yes, in the native host",
+      "runtimeVersion": "10.0.16",
+      "arcadeRuntimeComponents": {
+        "dotnet-runtime-10.0.16-freebsd-x64.tar.gz": "c9578464244053b67699eca730de7e568f5a9accc31201c3e4156c671f742934d30ba95843f7a1717c6452006d378b157321e2b71250cd61088b14d75e9c0d71",
+        "aspnetcore-runtime-10.0.16-freebsd-x64.tar.gz": "3cfb1d597fde719ba6c64122408048bb2ccc39b3f0084bc8fcc56b736ea48a35fe02f9adca8fa9f560ee769c4ecf51ab2c917bce06ca0c6011b131ef3eda110f"
+      },
+      "portableSdkArcadeSha512": "744efda0ba0c3786fa9139367d26ff385e09002131a86ffcb85f69c9ab5d4c1466174977be7a7e581db06fae0a3e642999c95bd4f6622f559b4d7e704bb8d3e9",
+      "embeddedRuntimeRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "embeddedAspNetCoreRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80"
+    },
+    {
+      "name": "dotnet-sdk-10.0.116-freebsd-x64-r3.tar.gz",
+      "sha256": "166741c550b3c36f03ba51fc393f52788c7f6abec671aec7eef6a7a0591de517",
+      "bytes": 655025470,
+      "architecture": "amd64",
+      "targetRid": "freebsd.15-x64",
+      "portsRevision": "41f6cf2f99cd1719726ddb3f77d77bd96ff08462",
+      "sourceRecipeRevision": "4cdc5c2b030c5f0defb1ed39e2ee02091ddaaa4a",
+      "microsoftVmrRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "buildHost": "FreeBSD 15.1-RELEASE",
+      "buildMethod": "Poudriere testport with the default Ports build profile",
+      "runtimeVersion": "10.0.16",
+      "sdkVersion": "10.0.116",
+      "arcadeSha512": "6b6b1a67fb49754fdd179f11d95a5e93b8325e41dd9c28a7c93d71aa7879243997c0e5abe9a315136827b256dd235f7df408ce27a12a44bf9fb9bae86acaa6a0",
+      "buildUserland": "FreeBSD 15.1-RELEASE-p8",
+      "supersedes": "dotnet-sdk-10.0.116-freebsd-x64.tar.gz"
+    },
+    {
+      "name": "dotnet-and-aspnetcore-runtime-10.0.16-freebsd-arm64-r3.tar.gz",
+      "sha256": "9ddf2fc8a6430ef73b1b4acdda6aa3bb04df6117522d2e69c7262d0270c9f8d6",
+      "bytes": 159254626,
+      "architecture": "arm64",
+      "targetRid": "freebsd-arm64",
+      "portsRevision": "41f6cf2f99cd1719726ddb3f77d77bd96ff08462",
+      "sourceRecipeRevision": "4cdc5c2b030c5f0defb1ed39e2ee02091ddaaa4a",
+      "microsoftVmrRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "buildHost": "FreeBSD 15.2-STABLE stable/15-n287572-cd903f17443d",
+      "buildMethod": "Ports source build, DOTNET_PORTABLE=yes, in a 15.1-RELEASE-p8 jail",
+      "runtimeVersion": "10.0.16",
+      "arcadeRuntimeComponents": {
+        "dotnet-runtime-10.0.16-freebsd-arm64.tar.gz": "c71dde8eea90623765782fd07b453de08f3c19050b95d4f34970fb2ac4feecc0d82f60edb4356180b6e20b9d781a6500c6f6da3d452419fe3aa2625bb13a8bf2",
+        "aspnetcore-runtime-10.0.16-freebsd-arm64.tar.gz": "5bffa45f167683e9dcd7fa3677e4bc8c6b4cdd738cd14d07ea84e7be05109afd89518beb135fa46870ed78280b67d66360a95760248d8d31ac5d6ce16a385d80"
+      },
+      "portableSdkArcadeSha512": "4365ae76063859437f79f23747c5d9ad64cefe873a35deeb889f2f2a496d985fffa55870948b13270c1aa9ed530c8e8d4275ee4173a2c92d19d497627437db80",
+      "embeddedRuntimeRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "embeddedAspNetCoreRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80"
+    },
+    {
+      "name": "dotnet-sdk-10.0.116-freebsd-arm64-r3.tar.gz",
+      "sha256": "46ea7b81764c0e2832e17fa2b2c9a0e2a13c84e2ab7e593dd79ecf6f517aea5a",
+      "bytes": 643998912,
+      "architecture": "arm64",
+      "targetRid": "freebsd-arm64",
+      "portsRevision": "41f6cf2f99cd1719726ddb3f77d77bd96ff08462",
+      "sourceRecipeRevision": "4cdc5c2b030c5f0defb1ed39e2ee02091ddaaa4a",
+      "microsoftVmrRevision": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "buildHost": "FreeBSD 15.2-STABLE stable/15-n287572-cd903f17443d",
+      "buildMethod": "Ports source build, DOTNET_PORTABLE=yes, in a 15.1-RELEASE-p8 jail",
+      "runtimeVersion": "10.0.16",
+      "sdkVersion": "10.0.116",
+      "arcadeSha512": "4365ae76063859437f79f23747c5d9ad64cefe873a35deeb889f2f2a496d985fffa55870948b13270c1aa9ed530c8e8d4275ee4173a2c92d19d497627437db80",
+      "buildUserland": "FreeBSD 15.1-RELEASE-p8",
+      "supersedes": "dotnet-sdk-10.0.116-freebsd-arm64.tar.gz"
     }
   ]
 }

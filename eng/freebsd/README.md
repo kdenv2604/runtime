@@ -70,16 +70,51 @@ The `-r3` archives use Runtime and ASP.NET Core 10.0.16 and SDK 10.0.116.
 The standalone runtime archives use the portable `freebsd-x64` and
 `freebsd-arm64` RIDs and contain both shared frameworks. The x64 SDK uses
 `freebsd.15-x64` and the ARM64 SDK uses `freebsd-arm64`. The ARM64 SDK is built
-with `DOTNET_PORTABLE=yes`. Check the published archive checksums, then use
-an empty installation directory and `dotnet --list-runtimes` or
-`dotnet --list-sdks` to confirm the installed versions.
+with `DOTNET_PORTABLE=yes`. Install `icu`, `krb5` and `libunwind-devel`
+for the r3 builds. Get `libunwind-devel` from the signed FreeBSD Latest
+repository for `libunwind.so.11`. Check the
+published archive checksums, then use an empty installation directory and
+`dotnet --list-runtimes` or `dotnet --list-sdks` to confirm the versions.
+
+Run the default Ports `poudriere testport` profile for package acceptance
+and the x64 SDK. To reproduce the portable files, build `lang/dotnet` with
+`DOTNET_PORTABLE=yes` on the matching FreeBSD architecture. The build
+retains the SDK and its `.sha512` under `artifacts/assets/Release/Sdk/`
+in the VMR work tree. The .NET and ASP.NET Core runtime tarballs and their
+checksums are under `artifacts/assets/Release/Runtime/` and
+`artifacts/assets/Release/aspnetcore/Runtime/`. Save the three archive and
+checksum pairs before removing the work tree. Publish the ARM64 SDK
+tarball as produced by Arcade. The Ports package list is checked with
+the default profile.
+
+Combine the two framework archives using [the packaging script](package-portable-runtime.py).
+It verifies the Arcade checksums, both 10.0.16 versions and the portable
+RID, and preserves the native files and component notices. Set `arch` to
+`x64` or `arm64` and use the exact paths reported by the build.
+
+```sh
+sdk="dotnet-sdk-10.0.116-freebsd-$arch.tar.gz"
+core="dotnet-runtime-10.0.16-freebsd-$arch.tar.gz"
+aspnet="aspnetcore-runtime-10.0.16-freebsd-$arch.tar.gz"
+python3.12 eng/freebsd/package-portable-runtime.py --rid "freebsd-$arch" \
+    --core-runtime "$core" "$core.sha512" \
+    --aspnet-runtime "$aspnet" "$aspnet.sha512" \
+    "$sdk" "$sdk.sha512" "$vmr" \
+    "dotnet-and-aspnetcore-runtime-10.0.16-freebsd-$arch-r3.tar.gz" receipt.json
+```
+
+`vmr` is the verified source distfile or its extracted root. If the VMR
+emits only one of the two runtime tarballs, omit both component options
+to take both frameworks from the same verified portable SDK. Check that
+the combined archive reports both runtimes and no SDK, then verify libc
+inotify, a `FileSystemWatcher` event and Kestrel HTTPS on the target.
 
 The `-r2` runtime archives remain at their original URLs for existing
 installers that pin their SHA-256 digests. The build notes below preserve
 the recipe for those older compatibility archives. The i386 release
 already includes both changes from [dotnet/runtime #139163](https://github.com/dotnet/runtime/pull/139163).
 
-For the refresh, apply the [runtime backport](ports/runtime-process-query-139163.patch)
+For the r2 refresh, apply the [runtime backport](ports/runtime-process-query-139163.patch)
 from inside the verified VMR's `src/runtime` directory. The patch incorporates
 the two upstream edits in the 10.0.16 source context. Its checksum is listed
 in [ports/SHA256SUMS](ports/SHA256SUMS).
