@@ -46,16 +46,18 @@ index 7e1eab398b4dca556e0029b9aae2610a1e5a7fca..b187e8ae3436af0f452020f57a817d23
 +SHA256 (dotnet/dotnet-dotnet-10.0.16-v10.0.116_GH0.tar.gz) = bca3b081fa323619f9a567e1f4152e775c370d2f3204a43846e3ee75e39d5910
 +SIZE (dotnet/dotnet-dotnet-10.0.16-v10.0.116_GH0.tar.gz) = 488223405
 diff --git a/lang/dotnet/Makefile b/lang/dotnet/Makefile
-index 1b6864748e9f813f805956f876b2c89c697e0cd9..b710199ed8cc26e3e1c54df2e4c092c93ade3577 100644
+index 42b5ba6c19b6e4b0c881bc550f54935c9de6b737..b710199ed8cc26e3e1c54df2e4c092c93ade3577 100644
 --- a/lang/dotnet/Makefile
 +++ b/lang/dotnet/Makefile
-@@ -1,5 +1,5 @@
+@@ -1,6 +1,6 @@
  PORTNAME=	dotnet
 -DISTVERSION?=	${DOTNETVERSION}.15
+-PORTREVISION?=	1
 +DISTVERSION?=	${DOTNETVERSION}.16
- PORTREVISION?=	0
++PORTREVISION?=	0
  CATEGORIES=	lang devel
  MASTER_SITES=	${NO_RELEASE_JSON:Uhttps\://github.com/dotnet/dotnet/releases/download/${GH_TAGNAME}/release.json?dummy=/\:dotnetmanifest} \
+ 		LOCAL/arrowd/dotnet/:bootstrap \
 @@ -58,9 +58,9 @@ BOOTSTRAP_SOURCEBUILT_ARTIFACTS_DISTNAME?=	Private.SourceBuilt.Artifacts.${BOOTS
  BOOTSTRAP_SDK_DISTNAME=				dotnet-sdk-${BOOTSTRAP_SDKVERSION}-freebsd-${DOTNET_ARCH}
  

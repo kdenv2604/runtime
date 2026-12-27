@@ -41,23 +41,43 @@ patch -F 0 -p0 < "$patch_dir/openssl-shim.patch"
 ```
 
 The [complete Ports recipe](ports/freebsd-ports-dotnet-10.0.16-v10.0.116.patch)
-reproduces `lang/dotnet` and `lang/dotnet-host` at [Ports revision
-`55bd39a1`](https://github.com/kdenv2604/freebsd-ports/commit/55bd39a1e36fc918f187a388ce624a6a01ac248d).
-Apply it to a clean FreeBSD Ports checkout at `d42921e63ef2c77c394bfe29f38207981d3234fb`,
-or use the tested revision directly. The recipe builds SDK 10.0.116 with the
-10.0.115 bootstrap and includes the CoreHost version stamp, Web SDK build order,
-FSharp.Core package list and FreeBSD process-query backport. The port applies
-its runtime and SDK patches during the build.
+reproduces the two port directories at [Ports revision
+`41f6cf2f`](https://github.com/kdenv2604/freebsd-ports/commit/41f6cf2f99cd1719726ddb3f77d77bd96ff08462).
+Apply it to a clean FreeBSD Ports checkout at `b85aaf15c837b06e6402959b7c94fd0ab215854a`,
+or check out the tested revision directly. The recipe uses the pinned
+10.0.115 bootstrap and carries the CoreHost version stamp, Web SDK build
+order, FSharp.Core package list and FreeBSD process-query backport.
 
-Both native FreeBSD 15.1-RELEASE-p8 targets passed `poudriere testport` for
-`lang/dotnet` at this revision. [FreeBSD Ports #697](https://github.com/freebsd/freebsd-ports/pull/697)
-records the exact commands, package hashes and checks of the installed SDK.
+The upstream Ports baseline provides two [native inotify patches](https://github.com/dotnet/runtime/pull/139647)
+that select libc on FreeBSD 15 when `inotify_rm_watch` is available. Copies of
+the exact [configure](ports/runtime-native-inotify-configure.patch) and
+[link](ports/runtime-native-inotify-system-native.patch) patches are recorded
+in [ports/SHA256SUMS](ports/SHA256SUMS). When building directly from the
+unpatched VMR on FreeBSD 15, apply both at the VMR root with `patch -F 0 -p0`.
+When building through Ports, the port applies both during its patch phase.
 
-## 64-bit archive refresh
+Use an updated, supported FreeBSD 15 release for the amd64 and ARM64
+distributions. The Poudriere tests use a 15.1-RELEASE-p8 jail. The ARM64
+test runs under the official 15.2-STABLE kernel at `cd903f17443d`, which
+includes the [FreeBSD membarrier fix](https://github.com/freebsd/freebsd-src/commit/8be1d734741fe3935ecd63b2dd223c74a0c412f7).
+That kernel fix is part of FreeBSD. [FreeBSD Ports #697](https://github.com/freebsd/freebsd-ports/pull/697)
+records the host and jail revisions, test commands, package hashes, and
+checks of the installed SDK.
 
-For amd64 or ARM64 installations, choose the `-r2.tar.gz` archive from
-the 10.0.16 release. The i386 release already includes both
-changes from [dotnet/runtime #139163](https://github.com/dotnet/runtime/pull/139163).
+## 64-bit release refresh
+
+The `-r3` archives use Runtime and ASP.NET Core 10.0.16 and SDK 10.0.116.
+The standalone runtime archives use the portable `freebsd-x64` and
+`freebsd-arm64` RIDs and contain both shared frameworks. The x64 SDK uses
+`freebsd.15-x64` and the ARM64 SDK uses `freebsd-arm64`. The ARM64 SDK is built
+with `DOTNET_PORTABLE=yes`. Check the published archive checksums, then use
+an empty installation directory and `dotnet --list-runtimes` or
+`dotnet --list-sdks` to confirm the installed versions.
+
+The `-r2` runtime archives remain at their original URLs for existing
+installers that pin their SHA-256 digests. The build notes below preserve
+the recipe for those older compatibility archives. The i386 release
+already includes both changes from [dotnet/runtime #139163](https://github.com/dotnet/runtime/pull/139163).
 
 For the refresh, apply the [runtime backport](ports/runtime-process-query-139163.patch)
 from inside the verified VMR's `src/runtime` directory. The patch incorporates
