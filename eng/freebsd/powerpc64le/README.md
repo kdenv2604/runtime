@@ -21,6 +21,8 @@ FreeBSD Ports recipe. Mono uses the stock static component configuration.
 CoreHost was built with the FreeBSD base `ld.lld` and Unix version metadata
 from Arcade. [r3 source and artifact hashes](r3-provenance.json)
 
+For new source builds, see the [Mono powerpc64le backports](BUILD.md#mono-powerpc64le-backports).
+
 The exact r3 archives passed offline installation, managed startup,
 file notifications, globalization, compression, and Kestrel HTTPS over
 TLS 1.2 and TLS 1.3 on a clean FreeBSD 14.5 powerpc64le guest.
