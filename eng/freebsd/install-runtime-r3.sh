@@ -19,9 +19,9 @@ release_assets() {
 # architecture role sha256 archive
 i386 core e6247481ae409933cd8c6867b21a207edef617d2f9cba82c7e13936c37f2036f dotnet-runtime-10.0.16-freebsd-14.5-p5-i386-r3.tar.gz
 i386 aspnet 6864870ca093201d4dd34db887744062d5ef1dd525140dd8db0165134fbdf351 aspnetcore-runtime-10.0.16-freebsd-14-i386-r3.tar.gz
-powerpc64le core 1b870cfef3598257ecea10137513141ba85216fc18f207b060b69d15a5e7c73e dotnet-runtime-10.0.16-freebsd-ppc64le-r3.tar.gz
-powerpc64le aspnet 6cd60f7b2996c8f3934c8cfc79a529c02483024e2326a42fe1975c45cc243815 aspnetcore-runtime-10.0.16-freebsd-ppc64le-r3.tar.gz
-powerpc64le deps 386bff6d5bb1397863a505fd6df9de320c5144d2522d77ec315062864ba11c55 dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r3.tar.gz
+powerpc64le core 52c1310cc4004d98bf80c91303de5ad4b2ea5b5e439c9939d192f7e3b420a35e dotnet-runtime-10.0.16-freebsd-ppc64le-r4.tar.gz
+powerpc64le aspnet 6cd60f7b2996c8f3934c8cfc79a529c02483024e2326a42fe1975c45cc243815 aspnetcore-runtime-10.0.16-freebsd-ppc64le-r4.tar.gz
+powerpc64le deps 386bff6d5bb1397863a505fd6df9de320c5144d2522d77ec315062864ba11c55 dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r4.tar.gz
 ASSETS
 }
 
@@ -31,9 +31,9 @@ checked_assets() {
         BEGIN {
             expected["i386 core"] = "dotnet-runtime-10.0.16-freebsd-14.5-p5-i386-r3.tar.gz"
             expected["i386 aspnet"] = "aspnetcore-runtime-10.0.16-freebsd-14-i386-r3.tar.gz"
-            expected["powerpc64le core"] = "dotnet-runtime-10.0.16-freebsd-ppc64le-r3.tar.gz"
-            expected["powerpc64le aspnet"] = "aspnetcore-runtime-10.0.16-freebsd-ppc64le-r3.tar.gz"
-            expected["powerpc64le deps"] = "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r3.tar.gz"
+            expected["powerpc64le core"] = "dotnet-runtime-10.0.16-freebsd-ppc64le-r4.tar.gz"
+            expected["powerpc64le aspnet"] = "aspnetcore-runtime-10.0.16-freebsd-ppc64le-r4.tar.gz"
+            expected["powerpc64le deps"] = "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r4.tar.gz"
             ordered[1] = "i386 core"; ordered[2] = "i386 aspnet"
             ordered[3] = "powerpc64le core"; ordered[4] = "powerpc64le aspnet"; ordered[5] = "powerpc64le deps"
         }

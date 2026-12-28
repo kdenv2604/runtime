@@ -2,8 +2,8 @@
 
 The [FreeBSD release](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16)
 contains runtimes for FreeBSD 14.5 i386 and FreeBSD 15.1 amd64 and ARM64.
-The same release contains [.NET and ASP.NET Core 10.0.16 r3 for FreeBSD
-14.5 powerpc64le](powerpc64le/README.md). The [r3 installer](install-runtime-r3.sh)
+The same release contains [.NET and ASP.NET Core 10.0.16 r4 for FreeBSD
+14.5 powerpc64le](powerpc64le/README.md). The [runtime installer](install-runtime-r3.sh)
 selects and verifies the i386 or powerpc64le archives.
 
 See [the artifact inventory](release-sources.json) for the exact source

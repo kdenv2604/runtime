@@ -25,4 +25,4 @@ for fix in mono-ppc64le-float-conversion.patch mono-ppc64le-catch-stack.patch; d
 done
 ```
 
-The original FreeBSD 14.5 r3 runtime failed 20 of 32 numeric cases in the Linux regression fixture. A FreeBSD 14.5 build with the stack patch alone passed both previously failing nested exception cases and the control. Validation of the combined FreeBSD build is pending.
+The original FreeBSD 14.5 r3 runtime failed 20 of 32 numeric cases in the Linux regression fixture. A FreeBSD 14.5 build with the stack patch alone passed both previously failing nested exception cases and the control. The FreeBSD 14.5 r4 build with both patches passed all 32 numeric cases and all three nested exception checks. See [r4 provenance](r4-provenance.json) for the exact Mono source and binary.

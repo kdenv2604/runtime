@@ -1,0 +1,26 @@
+{
+  "version": "10.0.16",
+  "rid": "freebsd-ppc64le",
+  "targetFreeBsd": "14.5-RELEASE",
+  "vmrCommit": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+  "vmrArchiveSha256": "bca3b081fa323619f9a567e1f4152e775c370d2f3204a43846e3ee75e39d5910",
+  "runtimeRecipeCommit": "4cdc5c2b030c5f0defb1ed39e2ee02091ddaaa4a",
+  "portsCommit": "41f6cf2f99cd1719726ddb3f77d77bd96ff08462",
+  "portsArchiveSha256": "2cb5e17a458d2e94c6674aa50eb485e95ee890262d9aef40917f2f0fbe9eb044",
+  "runtimePatchReceiptSha256": "cc5490ef7f366c38fdf8256caf4acea04a7127a171b2c6b65bfc3586f84b0026",
+  "aspNetCommit": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b",
+  "monoComponentsStatic": true,
+  "monoRuntimeSha256": "45adb4f1ffda15f60dc7457e3a8ed4a0995b13f5c251478df3035eff14545899",
+  "coreHostBuildArchiveSha256": "b7acdd4bb3fa027b9eaf788a897a5fc0b6c1a37e26c65928af97e2ba464a94b7",
+  "nativeDependenciesBuildArchiveSha256": "039f0c0838e81850764f39f5e09c5104a54c3b54a04ed5808c1f92af1481c8f1",
+  "archiveSha256": {
+    "dotnet-runtime-10.0.16-freebsd-ppc64le-r4.tar.gz": "52c1310cc4004d98bf80c91303de5ad4b2ea5b5e439c9939d192f7e3b420a35e",
+    "aspnetcore-runtime-10.0.16-freebsd-ppc64le-r4.tar.gz": "6cd60f7b2996c8f3934c8cfc79a529c02483024e2326a42fe1975c45cc243815",
+    "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r4.tar.gz": "386bff6d5bb1397863a505fd6df9de320c5144d2522d77ec315062864ba11c55"
+  },
+  "packagingRevision": "r4",
+  "monoSourceRevision": "50d2b0e24dbbd562f8edf326954165a97d1f0139",
+  "previousPackagingRevision": "r3",
+  "previousMonoRuntimeSha256": "df62940837af6ed660e574123b0f86eb1531640560c985ec8068c1e7c2ee7343",
+  "installerSha256": "9790e34cf110881783b68e6cbdd8b9c1e964024c75c91edcfd18e9f59fac3484"
+}
