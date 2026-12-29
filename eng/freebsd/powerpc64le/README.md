@@ -25,7 +25,7 @@ For new source builds, see the [Mono powerpc64le backports](BUILD.md#mono-powerp
 
 The exact r4 archives passed offline installation, managed startup,
 file notifications, globalization, compression, and Kestrel HTTPS over
-TLS 1.2 and TLS 1.3 on a clean FreeBSD 14.5 powerpc64le guest.
+TLS 1.2 and TLS 1.3 on a clean FreeBSD 14.5 powerpc64le guest in QEMU.
 Native library validation used the FreeBSD loader and checked the paths of
 the bundled ICU and MIT Kerberos libraries. The two Mono regression checks and BlockPost 4.0.1 startup also passed.
 
@@ -39,8 +39,8 @@ Download the runtime archive, the dependency archive and `SHA256SUMS` from the r
 
 ```sh
 set -e
-runtime_archive=dotnet-runtime-10.0.16-freebsd-ppc64le.tar.gz
-deps_archive=dotnet-runtime-deps-10.0.16-freebsd-ppc64le.tar.gz
+runtime_archive=dotnet-runtime-10.0.16-freebsd-ppc64le-QEMU.tar.gz
+deps_archive=dotnet-runtime-deps-10.0.16-freebsd-ppc64le-QEMU.tar.gz
 for archive in "$runtime_archive" "$deps_archive"; do
     expected=$(awk -v file="$archive" '$2 == file { print $1 }' SHA256SUMS)
     test -n "$expected"

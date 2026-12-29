@@ -14,13 +14,13 @@
   "coreHostBuildArchiveSha256": "b7acdd4bb3fa027b9eaf788a897a5fc0b6c1a37e26c65928af97e2ba464a94b7",
   "nativeDependenciesBuildArchiveSha256": "039f0c0838e81850764f39f5e09c5104a54c3b54a04ed5808c1f92af1481c8f1",
   "archiveSha256": {
-    "dotnet-runtime-10.0.16-freebsd-ppc64le-r4.tar.gz": "52c1310cc4004d98bf80c91303de5ad4b2ea5b5e439c9939d192f7e3b420a35e",
-    "aspnetcore-runtime-10.0.16-freebsd-ppc64le-r4.tar.gz": "6cd60f7b2996c8f3934c8cfc79a529c02483024e2326a42fe1975c45cc243815",
-    "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r4.tar.gz": "386bff6d5bb1397863a505fd6df9de320c5144d2522d77ec315062864ba11c55"
+    "dotnet-runtime-10.0.16-freebsd-ppc64le-r4-QEMU.tar.gz": "52c1310cc4004d98bf80c91303de5ad4b2ea5b5e439c9939d192f7e3b420a35e",
+    "aspnetcore-runtime-10.0.16-freebsd-ppc64le-r4-QEMU.tar.gz": "6cd60f7b2996c8f3934c8cfc79a529c02483024e2326a42fe1975c45cc243815",
+    "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r4-QEMU.tar.gz": "386bff6d5bb1397863a505fd6df9de320c5144d2522d77ec315062864ba11c55"
   },
   "packagingRevision": "r4",
   "monoSourceRevision": "50d2b0e24dbbd562f8edf326954165a97d1f0139",
   "previousPackagingRevision": "r3",
   "previousMonoRuntimeSha256": "df62940837af6ed660e574123b0f86eb1531640560c985ec8068c1e7c2ee7343",
-  "installerSha256": "9790e34cf110881783b68e6cbdd8b9c1e964024c75c91edcfd18e9f59fac3484"
+  "installerSha256": "07dc962e17b8d0bed2ef5f63edf7ce578be603f52a46fbf5ac921d08fb867b1e"
 }

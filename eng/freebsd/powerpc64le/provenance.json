@@ -16,7 +16,7 @@
   "validationHypervisor": "QEMU 11.2.0",
   "artifacts": [
     {
-      "name": "dotnet-runtime-10.0.16-freebsd-ppc64le.tar.gz",
+      "name": "dotnet-runtime-10.0.16-freebsd-ppc64le-QEMU.tar.gz",
       "bytes": 21671355,
       "sha256": "1be2dfdf4efa593dcdcc418b31ffc9d298b316f88801ecc1bc91fc143cf51040",
       "architecture": "powerpc64le",
@@ -25,7 +25,7 @@
       "provenance": "powerpc64le/provenance.json"
     },
     {
-      "name": "dotnet-runtime-deps-10.0.16-freebsd-ppc64le.tar.gz",
+      "name": "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-QEMU.tar.gz",
       "bytes": 51030777,
       "sha256": "d3bc56cf5bf27dd7b4a8d1c0747a112748b065d183a2c52edf44f98bdd0f9fbf",
       "architecture": "powerpc64le",

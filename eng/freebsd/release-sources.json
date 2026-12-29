@@ -117,7 +117,7 @@
       "supersededBy": "dotnet-sdk-10.0.116-freebsd-arm64-r3.tar.gz"
     },
     {
-      "name": "dotnet-runtime-10.0.16-freebsd-ppc64le.tar.gz",
+      "name": "dotnet-runtime-10.0.16-freebsd-ppc64le-QEMU.tar.gz",
       "bytes": 21671355,
       "sha256": "1be2dfdf4efa593dcdcc418b31ffc9d298b316f88801ecc1bc91fc143cf51040",
       "architecture": "powerpc64le",
@@ -126,7 +126,7 @@
       "provenance": "powerpc64le/provenance.json"
     },
     {
-      "name": "dotnet-runtime-deps-10.0.16-freebsd-ppc64le.tar.gz",
+      "name": "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-QEMU.tar.gz",
       "bytes": 51030777,
       "sha256": "d3bc56cf5bf27dd7b4a8d1c0747a112748b065d183a2c52edf44f98bdd0f9fbf",
       "architecture": "powerpc64le",
@@ -233,7 +233,7 @@
       "embeddedAspNetCoreRevision": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b"
     },
     {
-      "name": "dotnet-runtime-10.0.16-freebsd-ppc64le-r4.tar.gz",
+      "name": "dotnet-runtime-10.0.16-freebsd-ppc64le-r4-QEMU.tar.gz",
       "sha256": "52c1310cc4004d98bf80c91303de5ad4b2ea5b5e439c9939d192f7e3b420a35e",
       "bytes": 20840906,
       "architecture": "powerpc64le",
@@ -246,7 +246,7 @@
       "monoSourceRevision": "50d2b0e24dbbd562f8edf326954165a97d1f0139"
     },
     {
-      "name": "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r4.tar.gz",
+      "name": "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r4-QEMU.tar.gz",
       "sha256": "386bff6d5bb1397863a505fd6df9de320c5144d2522d77ec315062864ba11c55",
       "bytes": 16007009,
       "architecture": "powerpc64le",
@@ -257,7 +257,7 @@
       "kind": "native-runtime-dependencies"
     },
     {
-      "name": "aspnetcore-runtime-10.0.16-freebsd-ppc64le-r4.tar.gz",
+      "name": "aspnetcore-runtime-10.0.16-freebsd-ppc64le-r4-QEMU.tar.gz",
       "sha256": "6cd60f7b2996c8f3934c8cfc79a529c02483024e2326a42fe1975c45cc243815",
       "bytes": 4804585,
       "architecture": "powerpc64le",
@@ -269,8 +269,8 @@
     },
     {
       "name": "install-runtime.sh",
-      "sha256": "9790e34cf110881783b68e6cbdd8b9c1e964024c75c91edcfd18e9f59fac3484",
-      "bytes": 8354,
+      "sha256": "07dc962e17b8d0bed2ef5f63edf7ce578be603f52a46fbf5ac921d08fb867b1e",
+      "bytes": 8384,
       "architectures": [
         "i386",
         "powerpc64le"
