@@ -4,7 +4,6 @@
 using System;
 using System.Buffers;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.Marshalling;
 
 internal static partial class Interop
 {
@@ -55,7 +54,7 @@ internal static partial class Interop
             // If it returned non-null, the null-terminated path is in the buffer
             if (result != null)
             {
-                return Utf8StringMarshaller.ConvertToManaged(ptr);
+                return Marshal.PtrToStringUTF8((IntPtr)ptr);
             }
 
             // Otherwise, if it failed due to the buffer being too small, return null;

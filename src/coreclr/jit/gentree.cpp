@@ -13,7 +13,6 @@ XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
 #include "jitpch.h"
 #include "hwintrinsic.h"
 #include "simd.h"
-#include "async.h"
 
 #ifdef _MSC_VER
 #pragma hdrstop
@@ -256,17 +255,12 @@ void GenTree::InitNodeSize()
     GenTree::s_gtNodeSizes[GT_QMARK]         = TREE_NODE_SZ_LARGE;
     GenTree::s_gtNodeSizes[GT_INTRINSIC]     = TREE_NODE_SZ_LARGE;
     GenTree::s_gtNodeSizes[GT_ALLOCOBJ]      = TREE_NODE_SZ_LARGE;
-#ifdef TARGET_WASM
-    GenTree::s_gtNodeSizes[GT_HWINTRINSIC]   = TREE_NODE_SZ_LARGE;
-#endif
 #if USE_HELPERS_FOR_INT_DIV
     GenTree::s_gtNodeSizes[GT_DIV]           = TREE_NODE_SZ_LARGE;
     GenTree::s_gtNodeSizes[GT_UDIV]          = TREE_NODE_SZ_LARGE;
-#endif // USE_HELPERS_FOR_INT_DIV
-#ifdef TARGET_ARM
     GenTree::s_gtNodeSizes[GT_MOD]           = TREE_NODE_SZ_LARGE;
     GenTree::s_gtNodeSizes[GT_UMOD]          = TREE_NODE_SZ_LARGE;
-#endif // TARGET_ARM
+#endif
     // TODO-Throughput: This should not need to be a large node. The object info should be
     // obtained from the child node.
     GenTree::s_gtNodeSizes[GT_PUTARG_STK]    = TREE_NODE_SZ_LARGE;
@@ -276,65 +270,61 @@ void GenTree::InitNodeSize()
     assert(sizeof(GenTreeLclFld) <= GenTree::s_gtNodeSizes[GT_LCL_FLD]);
     assert(sizeof(GenTreeLclVar) <= GenTree::s_gtNodeSizes[GT_LCL_VAR]);
 
-    static_assert(sizeof(GenTree)             <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeUnOp)         <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeOp)           <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeVal)          <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeIntConCommon) <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreePhysReg)      <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeIntCon)       <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeLngCon)       <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeDblCon)       <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeStrCon)       <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTree)             <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeUnOp)         <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeOp)           <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeVal)          <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeIntConCommon) <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreePhysReg)      <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeIntCon)       <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeLngCon)       <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeDblCon)       <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeStrCon)       <= TREE_NODE_SZ_SMALL);
 #if defined(FEATURE_SIMD)
 #ifdef TARGET_XARCH
-    static_assert(sizeof(GenTreeVecCon)       <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeVecCon)       <= TREE_NODE_SZ_LARGE); // *** large node
 #else
-    static_assert(sizeof(GenTreeVecCon)       <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeVecCon)       <= TREE_NODE_SZ_SMALL);
 #endif // TARGET_XARCH
 #endif // FEATURE_SIMD
-    static_assert(sizeof(GenTreeLclVarCommon) <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeLclVar)       <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeLclFld)       <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeCC)           <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeOpCC)         <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeLclVarCommon) <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeLclVar)       <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeLclFld)       <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeCC)           <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeOpCC)         <= TREE_NODE_SZ_SMALL);
 #ifdef TARGET_ARM64
-    static_assert(sizeof(GenTreeCCMP)         <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeCCMP)         <= TREE_NODE_SZ_SMALL);
 #endif
-    static_assert(sizeof(GenTreeConditional)  <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeCast)         <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeBox)          <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeFieldAddr)    <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeFieldList)    <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeColon)        <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeCall)         <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeCmpXchg)      <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeFptrVal)      <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeQmark)        <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeIntrinsic)    <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeIndexAddr)    <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeArrLen)       <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeMDArr)        <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeBoundsChk)    <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeArrElem)      <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeIndir)        <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeStoreInd)     <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeAddrMode)     <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeBlk)          <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeRetExpr)      <= TREE_NODE_SZ_LARGE); // *** large node
-    static_assert(sizeof(GenTreeILOffset)     <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreePhiArg)       <= TREE_NODE_SZ_SMALL);
-    static_assert(sizeof(GenTreeAllocObj)     <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeConditional)  <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeCast)         <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeBox)          <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeFieldAddr)    <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeFieldList)    <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeColon)        <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeCall)         <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeCmpXchg)      <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeFptrVal)      <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeQmark)        <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeIntrinsic)    <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeIndexAddr)    <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeArrLen)       <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeMDArr)        <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeBoundsChk)    <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeArrElem)      <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeIndir)        <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeStoreInd)     <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeAddrMode)     <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeBlk)          <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeRetExpr)      <= TREE_NODE_SZ_LARGE); // *** large node
+    static_assert_no_msg(sizeof(GenTreeILOffset)     <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreePhiArg)       <= TREE_NODE_SZ_SMALL);
+    static_assert_no_msg(sizeof(GenTreeAllocObj)     <= TREE_NODE_SZ_LARGE); // *** large node
     // TODO-Throughput: This should not need to be a large node. The object info should be
     // obtained from the child node.
-    static_assert(sizeof(GenTreePutArgStk)       <= TREE_NODE_SZ_LARGE);
+    static_assert_no_msg(sizeof(GenTreePutArgStk)       <= TREE_NODE_SZ_LARGE);
 
-// On Wasm, GenTreeJitIntrinsic has embedded inline GenTrees which are both bigger than on native platforms.
-// This is because regNumSmall is 4 bytes instead of 1 due to 'unlimited' registers.
-#if defined(FEATURE_HW_INTRINSICS) && !defined(TARGET_WASM)
-    static_assert(sizeof(GenTreeHWIntrinsic)     <= TREE_NODE_SZ_SMALL);
-#elif defined(FEATURE_HW_INTRINSICS) && defined(TARGET_WASM)
-    static_assert(sizeof(GenTreeHWIntrinsic)     <= TREE_NODE_SZ_LARGE);
+#ifdef FEATURE_HW_INTRINSICS
+    static_assert_no_msg(sizeof(GenTreeHWIntrinsic)     <= TREE_NODE_SZ_SMALL);
 #endif // FEATURE_HW_INTRINSICS
     // clang-format on
 }
@@ -390,16 +380,6 @@ void GenTree::ReplaceWith(GenTree* src, Compiler* comp)
     memcpy((void*)this, (void*)src, src->GetNodeSize());
     this->gtPrev = prev;
     this->gtNext = next;
-
-#if defined(FEATURE_HW_INTRINSICS)
-    // A MultiOp storing its operands inline has an interior self-pointer that the
-    // raw copy above left aliasing "src"; re-point it into this node before "src"
-    // is destroyed below.
-    if (OperIsMultiOp())
-    {
-        AsMultiOp()->RelocateInlineOperandsFrom(src);
-    }
-#endif // FEATURE_HW_INTRINSICS
 
 #ifdef DEBUG
     gtSeqNum = 0;
@@ -561,7 +541,7 @@ LocalsGenTreeList::iterator LocalsGenTreeList::begin() const
 {
     GenTree* first = m_stmt->GetTreeList();
     assert((first == nullptr) || first->OperIsAnyLocal());
-    return iterator(first);
+    return iterator(static_cast<GenTreeLclVarCommon*>(first));
 }
 
 //-----------------------------------------------------------
@@ -573,7 +553,7 @@ LocalsGenTreeList::iterator LocalsGenTreeList::begin() const
 // Return Value:
 //     The edge, such that *edge == node.
 //
-GenTree** LocalsGenTreeList::GetForwardEdge(GenTree* node)
+GenTree** LocalsGenTreeList::GetForwardEdge(GenTreeLclVarCommon* node)
 {
     if (node->gtPrev == nullptr)
     {
@@ -596,7 +576,7 @@ GenTree** LocalsGenTreeList::GetForwardEdge(GenTree* node)
 // Return Value:
 //     The edge, such that *edge == node.
 //
-GenTree** LocalsGenTreeList::GetBackwardEdge(GenTree* node)
+GenTree** LocalsGenTreeList::GetBackwardEdge(GenTreeLclVarCommon* node)
 {
     if (node->gtNext == nullptr)
     {
@@ -616,7 +596,7 @@ GenTree** LocalsGenTreeList::GetBackwardEdge(GenTree* node)
 // Arguments:
 //     node - the local node that should be part of this list.
 //
-void LocalsGenTreeList::Remove(GenTree* node)
+void LocalsGenTreeList::Remove(GenTreeLclVarCommon* node)
 {
     GenTree** forwardEdge  = GetForwardEdge(node);
     GenTree** backwardEdge = GetBackwardEdge(node);
@@ -634,7 +614,10 @@ void LocalsGenTreeList::Remove(GenTree* node)
 //     newFirstNode - The start of the replacement sub list.
 //     newLastNode - The last node of the replacement sub list.
 //
-void LocalsGenTreeList::Replace(GenTree* firstNode, GenTree* lastNode, GenTree* newFirstNode, GenTree* newLastNode)
+void LocalsGenTreeList::Replace(GenTreeLclVarCommon* firstNode,
+                                GenTreeLclVarCommon* lastNode,
+                                GenTreeLclVarCommon* newFirstNode,
+                                GenTreeLclVarCommon* newLastNode)
 {
     assert((newFirstNode != nullptr) && (newLastNode != nullptr));
 
@@ -648,22 +631,6 @@ void LocalsGenTreeList::Replace(GenTree* firstNode, GenTree* lastNode, GenTree* 
     *backwardEdge        = newLastNode;
     newFirstNode->gtPrev = prev;
     newLastNode->gtNext  = next;
-}
-
-//------------------------------------------------------------------------
-// LocalOccurrence::GetAccessSize:
-//   Get the size of a direct local access.
-//
-// Arguments:
-//   compiler - The compiler instance.
-//
-// Return Value:
-//   The access size in bytes.
-//
-unsigned LocalOccurrence::GetAccessSize(Compiler* compiler) const
-{
-    assert(!m_node->OperIs(GT_LCL_ADDR));
-    return m_node->TypeIs(TYP_STRUCT) ? m_node->GetLayout(compiler)->GetSize() : genTypeSize(m_node->TypeGet());
 }
 
 //-----------------------------------------------------------
@@ -695,6 +662,23 @@ LocalsGenTreeList Statement::LocalsTreeList()
 {
     assert(JitTls::GetCompiler()->fgNodeThreading == NodeThreading::AllLocals);
     return LocalsGenTreeList(this);
+}
+
+/*****************************************************************************
+ *
+ *  Walk all basic blocks and call the given function pointer for all tree
+ *  nodes contained therein.
+ */
+
+void Compiler::fgWalkAllTreesPre(fgWalkPreFn* visitor, void* pCallBackData)
+{
+    for (BasicBlock* const block : Blocks())
+    {
+        for (Statement* const stmt : block->Statements())
+        {
+            fgWalkTreePre(stmt->GetRootNodePointer(), visitor, pCallBackData);
+        }
+    }
 }
 
 //-----------------------------------------------------------
@@ -873,46 +857,44 @@ bool GenTree::gtHasReg(Compiler* comp) const
 int GenTree::GetRegisterDstCount(Compiler* compiler) const
 {
     assert(!isContained());
-
-#if FEATURE_MULTIREG_RET
-    if (IsMultiRegCall())
+    if (!IsMultiRegNode())
+    {
+        return IsValue() ? 1 : 0;
+    }
+    else if (IsMultiRegCall())
     {
         return AsCall()->GetReturnTypeDesc()->GetReturnRegCount();
     }
-
+    else if (IsCopyOrReload())
+    {
+        return gtGetOp1()->GetRegisterDstCount(compiler);
+    }
 #if !defined(TARGET_64BIT)
-    if (OperIsMultiRegOp())
+    else if (OperIsMultiRegOp())
     {
         assert(OperIs(GT_MUL_LONG));
         return 2;
     }
 #endif
-#endif // FEATURE_MULTIREG_RET
-
-    if (IsCopyOrReload())
-    {
-        return gtGetOp1()->GetRegisterDstCount(compiler);
-    }
-
 #ifdef FEATURE_HW_INTRINSICS
-    if (OperIsHWIntrinsic())
+    else if (OperIsHWIntrinsic())
     {
-        const NamedIntrinsic intrinsicId = AsHWIntrinsic()->GetHWIntrinsicId();
+        assert(TypeIs(TYP_STRUCT));
 
-        if (HWIntrinsicInfo::IsMultiReg(intrinsicId))
-        {
-            return HWIntrinsicInfo::GetMultiRegCount(intrinsicId);
-        }
+        const GenTreeHWIntrinsic* intrinsic   = AsHWIntrinsic();
+        const NamedIntrinsic      intrinsicId = intrinsic->GetHWIntrinsicId();
+        assert(HWIntrinsicInfo::IsMultiReg(intrinsicId));
+
+        return HWIntrinsicInfo::GetMultiRegCount(intrinsicId);
     }
 #endif // FEATURE_HW_INTRINSICS
 
-    if (IsMultiRegLclVar())
+    if (OperIsScalarLocal())
     {
         return AsLclVar()->GetFieldCount(compiler);
     }
-
-    assert(!IsMultiRegNode());
-    return IsValue() ? 1 : 0;
+    assert(!"Unexpected multi-reg node");
+    return 0;
 }
 
 //-----------------------------------------------------------------------------------
@@ -945,7 +927,7 @@ bool GenTree::IsMultiRegNode() const
 #endif
 #endif // FEATURE_MULTIREG_RET
 
-    if (IsCopyOrReload())
+    if (OperIs(GT_COPY, GT_RELOAD))
     {
         return true;
     }
@@ -1024,30 +1006,6 @@ bool GenTree::NeedsConsecutiveRegisters() const
 }
 #endif
 
-#ifdef TARGET_WASM
-//-----------------------------------------------------------------------------------
-// GetImmOp: Get the single immediate operand of this hardware intrinsic node.
-//
-// Return Value:
-//     The immediate operand.
-//
-// Notes:
-//     Wasm SIMD intrinsics have at most one immediate operand.
-//
-GenTree* GenTreeHWIntrinsic::GetImmOp() const
-{
-    int imm1Pos = -1;
-    int imm2Pos = -1;
-    HWIntrinsicInfo::GetImmOpsPositions(GetHWIntrinsicId(), &imm1Pos, &imm2Pos);
-
-    // We only expect one immediate operand for Wasm SIMD
-    assert(imm1Pos >= 0 && imm2Pos < 0);
-
-    return Op(imm1Pos);
-}
-#endif // TARGET_WASM
-
-#if HAS_FIXED_REGISTER_SET
 //---------------------------------------------------------------
 // gtGetContainedRegMask: Get the reg mask of the node including
 //    contained nodes (recursive).
@@ -1118,7 +1076,6 @@ regMaskTP GenTree::gtGetRegMask() const
 
     return resultMask;
 }
-#endif // HAS_FIXED_REGISTER_SET
 
 void GenTreeFieldList::AddField(Compiler* compiler, GenTree* node, unsigned offset, var_types type)
 {
@@ -1201,11 +1158,12 @@ bool CallArg::IsArgAddedLate() const
     // static_cast to "enum class" for old gcc support
     switch (static_cast<WellKnownArg>(m_wellKnownArg))
     {
-#define WELL_KNOWN_ARG(name, shortName, isILArg, addedByMorph)                                                         \
-    case WellKnownArg::name:                                                                                           \
-        return addedByMorph;
-#include "wellknownargs.h"
-
+        case WellKnownArg::WrapperDelegateCell:
+        case WellKnownArg::VirtualStubCell:
+        case WellKnownArg::PInvokeCookie:
+        case WellKnownArg::PInvokeTarget:
+        case WellKnownArg::R2RIndirectionCell:
+            return true;
         default:
             return false;
     }
@@ -1215,18 +1173,18 @@ bool CallArg::IsArgAddedLate() const
 // IsUserArg: Check if this is an argument that can be treated as
 //   user-defined (in IL).
 //
+// Remarks:
+//   "this" and ShiftLow/ShiftHigh are recognized as user-defined
+//
 bool CallArg::IsUserArg() const
 {
     switch (static_cast<WellKnownArg>(m_wellKnownArg))
     {
         case WellKnownArg::None:
+        case WellKnownArg::ShiftLow:
+        case WellKnownArg::ShiftHigh:
+        case WellKnownArg::ThisPointer:
             return true;
-
-#define WELL_KNOWN_ARG(name, shortName, isILArg, addedByMorph)                                                         \
-    case WellKnownArg::name:                                                                                           \
-        return isILArg;
-#include "wellknownargs.h"
-
         default:
             return false;
     }
@@ -1236,6 +1194,10 @@ CallArgs::CallArgs()
     : m_head(nullptr)
     , m_lateHead(nullptr)
     , m_argsStackSize(0)
+#ifdef UNIX_X86_ABI
+    , m_stkSizeBytes(0)
+    , m_padStkAlign(0)
+#endif
     , m_hasThisPointer(false)
     , m_hasRetBuffer(false)
     , m_isVarArgs(false)
@@ -1245,6 +1207,9 @@ CallArgs::CallArgs()
     , m_hasStackArgs(false)
     , m_argsComplete(false)
     , m_needsTemps(false)
+#ifdef UNIX_X86_ABI
+    , m_alignmentDone(false)
+#endif
 {
 }
 
@@ -1548,13 +1513,10 @@ void CallArgs::RemovedWellKnownArg(WellKnownArg arg)
 //   comp - The compiler.
 //   cc   - The calling convention.
 //   arg  - The kind of argument.
-//   reg  - [out] The custom register assigned to the argument. Can be REG_NA for a non-ABI argument.
 //
 // Returns:
-//   True if this is a specially passed argument. If so "reg" is set to the
-//   register to use for passing the argument, or REG_NA if the argument is not
-//   actually passed (used to represent arbitrary uses that are later expanded
-//   out for some cases).
+//   The custom register assignment, or REG_NA if this is a normally treated
+//   argument.
 //
 // Remarks:
 //   Many JIT helpers have custom calling conventions in order to improve
@@ -1563,89 +1525,84 @@ void CallArgs::RemovedWellKnownArg(WellKnownArg arg)
 //   them. Note that we only support passing such arguments in custom registers
 //   and generally never on stack.
 //
-bool CallArgs::GetCustomRegister(Compiler* comp, CorInfoCallConvExtension cc, WellKnownArg arg, regNumber* reg)
+regNumber CallArgs::GetCustomRegister(Compiler* comp, CorInfoCallConvExtension cc, WellKnownArg arg)
 {
     switch (arg)
     {
-#if HAS_FIXED_REGISTER_SET
 #if defined(TARGET_X86) || defined(TARGET_ARM)
         // The x86 and arm32 CORINFO_HELP_INIT_PINVOKE_FRAME helpers have a custom calling convention.
         case WellKnownArg::PInvokeFrame:
-            *reg = REG_PINVOKE_FRAME;
-            return true;
+            return REG_PINVOKE_FRAME;
+#endif
+#if defined(TARGET_ARM)
+        // A non-standard calling convention using wrapper delegate invoke is used
+        // on ARM, only, for wrapper delegates. It is used for VSD delegate calls
+        // where the VSD custom calling convention ABI requires passing R4, a
+        // callee-saved register, with a special value. Since R4 is a callee-saved
+        // register, its value needs to be preserved. Thus, the VM uses a wrapper
+        // delegate IL stub, which preserves R4 and also sets up R4 correctly for
+        // the VSD call. The VM is simply reusing an existing mechanism (wrapper
+        // delegate IL stub) to achieve its goal for delegate VSD call. See
+        // COMDelegate::NeedsWrapperDelegate() in the VM for details.
+        case WellKnownArg::WrapperDelegateCell:
+            return comp->virtualStubParamInfo->GetReg();
 #endif
 #if defined(TARGET_X86)
         // The x86 shift helpers have custom calling conventions and expect the lo
         // part of the long to be in EAX and the hi part to be in EDX.
         case WellKnownArg::ShiftLow:
-            *reg = REG_LNGARG_LO;
-            return true;
+            return REG_LNGARG_LO;
         case WellKnownArg::ShiftHigh:
-            *reg = REG_LNGARG_HI;
-            return true;
+            return REG_LNGARG_HI;
 #endif
         case WellKnownArg::RetBuffer:
             if (hasFixedRetBuffReg(cc))
             {
-                *reg = theFixedRetBuffReg(cc);
-                return true;
+                return theFixedRetBuffReg(cc);
             }
 
             break;
 
         case WellKnownArg::VirtualStubCell:
-            *reg = comp->virtualStubParamInfo->GetReg();
-            return true;
+            return comp->virtualStubParamInfo->GetReg();
+
+        case WellKnownArg::PInvokeCookie:
+            return REG_PINVOKE_COOKIE_PARAM;
+
+        case WellKnownArg::PInvokeTarget:
+            return REG_PINVOKE_TARGET_PARAM;
 
         case WellKnownArg::R2RIndirectionCell:
-            *reg = REG_R2R_INDIRECT_PARAM;
-            return true;
+            return REG_R2R_INDIRECT_PARAM;
 
         case WellKnownArg::ValidateIndirectCallTarget:
             if (REG_VALIDATE_INDIRECT_CALL_ADDR != REG_ARG_0)
             {
-                *reg = REG_VALIDATE_INDIRECT_CALL_ADDR;
-                return true;
+                return REG_VALIDATE_INDIRECT_CALL_ADDR;
             }
 
             break;
 
-#ifdef REG_DISPATCH_INDIRECT_CALL_ADDR
+#ifdef REG_DISPATCH_INDIRECT_CELL_ADDR
         case WellKnownArg::DispatchIndirectCallTarget:
-            *reg = REG_DISPATCH_INDIRECT_CALL_ADDR;
-            return true;
+            return REG_DISPATCH_INDIRECT_CALL_ADDR;
 #endif
 
 #ifdef SWIFT_SUPPORT
         case WellKnownArg::SwiftError:
             assert(cc == CorInfoCallConvExtension::Swift);
-            *reg = REG_SWIFT_ERROR;
-            return true;
+            return REG_SWIFT_ERROR;
 
         case WellKnownArg::SwiftSelf:
             assert(cc == CorInfoCallConvExtension::Swift);
-            *reg = REG_SWIFT_SELF;
-            return true;
+            return REG_SWIFT_SELF;
 #endif // SWIFT_SUPPORT
-#endif // HAS_FIXED_REGISTER_SET
-
-        case WellKnownArg::StackArrayLocal:
-        case WellKnownArg::AsyncAwaiter:
-        case WellKnownArg::AsyncExecutionContext:
-        case WellKnownArg::AsyncSynchronizationContext:
-        case WellKnownArg::AsyncResumedUse:
-        case WellKnownArg::AsyncResumedDef:
-            // These are pseudo-args; they are not actual arguments, but we
-            // reuse the argument mechanism to represent them as arbitrary uses
-            // that are later expanded out.
-            *reg = REG_NA;
-            return true;
 
         default:
             break;
     }
 
-    return false;
+    return REG_NA;
 }
 
 //---------------------------------------------------------------
@@ -1662,8 +1619,7 @@ bool CallArgs::GetCustomRegister(Compiler* comp, CorInfoCallConvExtension cc, We
 //
 bool CallArgs::IsNonStandard(Compiler* comp, GenTreeCall* call, CallArg* arg)
 {
-    regNumber reg;
-    return GetCustomRegister(comp, call->GetUnmanagedCallConv(), arg->GetWellKnownArg(), &reg) && (reg != REG_NA);
+    return GetCustomRegister(comp, call->GetUnmanagedCallConv(), arg->GetWellKnownArg()) != REG_NA;
 }
 
 //---------------------------------------------------------------
@@ -1962,16 +1918,16 @@ bool GenTreeCall::NeedsVzeroupper(Compiler* comp)
         {
             // A few special cases exist that can't be found by signature alone, so we handle
             // those explicitly here instead.
-            needsVzeroupper =
-                IsHelperCall(CORINFO_HELP_BULK_WRITEBARRIER) || IsHelperCall(CORINFO_HELP_BULK_WRITEBARRIER_SMALL);
+            needsVzeroupper = IsHelperCall(comp, CORINFO_HELP_BULK_WRITEBARRIER);
 
             // Most other helpers are well known to not use any floating-point or SIMD logic internally, but
             // a few do exist so we need to ensure they are handled. They are identified by taking or
             // returning a floating-point or SIMD type, regardless of how it is actually passed/returned but
             // are excluded if we know they are implemented in managed.
-            checkSignature = !needsVzeroupper && !IsHelperCall(CORINFO_HELP_DBL2INT_OVF) &&
-                             !IsHelperCall(CORINFO_HELP_DBL2LNG_OVF) && !IsHelperCall(CORINFO_HELP_DBL2UINT_OVF) &&
-                             !IsHelperCall(CORINFO_HELP_DBL2ULNG_OVF);
+            checkSignature = !needsVzeroupper && !IsHelperCall(comp, CORINFO_HELP_DBL2INT_OVF) &&
+                             !IsHelperCall(comp, CORINFO_HELP_DBL2LNG_OVF) &&
+                             !IsHelperCall(comp, CORINFO_HELP_DBL2UINT_OVF) &&
+                             !IsHelperCall(comp, CORINFO_HELP_DBL2ULNG_OVF);
             break;
         }
 
@@ -2053,23 +2009,24 @@ bool GenTreeCall::IsPure(Compiler* compiler) const
 {
     if (IsHelperCall())
     {
-        return compiler->s_helperCallProperties.IsPure(GetHelperNum());
+        return compiler->s_helperCallProperties.IsPure(compiler->eeGetHelperNum(gtCallMethHnd));
     }
     // If needed, we can annotate other special intrinsic methods as pure as well.
     return IsSpecialIntrinsic(compiler, NI_System_Type_GetTypeFromHandle);
 }
 
 //------------------------------------------------------------------------------
-// getArrayLengthFromAllocation: Return the length for an allocation whose length
-//                               is represented by GT_ARR_LENGTH.
+// getArrayLengthFromAllocation: Return the array length for an array allocation
+//                               helper call.
 //
 // Arguments:
-//    tree - The array allocation helper call.
+//    tree           - The array allocation helper call.
+//    block          - tree's basic block.
 //
 // Return Value:
 //    Return the array length node.
 
-GenTree* Compiler::getArrayLengthFromAllocation(GenTree* tree)
+GenTree* Compiler::getArrayLengthFromAllocation(GenTree* tree DEBUGARG(BasicBlock* block))
 {
     assert(tree != nullptr);
 
@@ -2081,7 +2038,7 @@ GenTree* Compiler::getArrayLengthFromAllocation(GenTree* tree)
 
         if (call->IsHelperCall())
         {
-            CorInfoHelpFunc helper = call->GetHelperNum();
+            CorInfoHelpFunc helper = eeGetHelperNum(call->gtCallMethHnd);
             switch (helper)
             {
                 case CORINFO_HELP_NEWARR_1_MAYBEFROZEN:
@@ -2100,13 +2057,6 @@ GenTree* Compiler::getArrayLengthFromAllocation(GenTree* tree)
             }
 
             assert((arrayLength == nullptr) || ((optMethodFlags & OMF_HAS_NEWARRAY) != 0));
-        }
-        else if (call->IsSpecialIntrinsic(this, NI_System_String_FastAllocateString))
-        {
-            // String characters start at a different offset than array data, but string length itself is a
-            // GT_ARR_LENGTH.
-            assert(call->gtArgs.CountUserArgs() == 2);
-            arrayLength = call->gtArgs.GetUserArgByIndex(1)->GetNode();
         }
     }
 
@@ -2254,7 +2204,7 @@ bool GenTreeCall::HasSideEffects(Compiler* compiler, bool ignoreExceptions, bool
         return true;
     }
 
-    CorInfoHelpFunc       helper           = GetHelperNum();
+    CorInfoHelpFunc       helper           = compiler->eeGetHelperNum(gtCallMethHnd);
     HelperCallProperties& helperProperties = compiler->s_helperCallProperties;
 
     // We definitely care about the side effects if MutatesHeap is true
@@ -2272,7 +2222,7 @@ bool GenTreeCall::HasSideEffects(Compiler* compiler, bool ignoreExceptions, bool
     // Consider array allocators side-effect free for constant length (if it's not negative and fits into i32)
     if (helperProperties.IsAllocator(helper))
     {
-        GenTree* arrLen = compiler->getArrayLengthFromAllocation((GenTree*)this);
+        GenTree* arrLen = compiler->getArrayLengthFromAllocation((GenTree*)this DEBUGARG(nullptr));
         // if arrLen is nullptr it means it wasn't an array allocator
         if ((arrLen != nullptr) && arrLen->IsIntCnsFitsInI32())
         {
@@ -2285,7 +2235,7 @@ bool GenTreeCall::HasSideEffects(Compiler* compiler, bool ignoreExceptions, bool
     }
 
     // If we also care about exceptions then check if the helper can throw
-    if (!ignoreExceptions && !helperProperties.NoThrow(helper, compiler->IsNativeAot()))
+    if (!ignoreExceptions && !helperProperties.NoThrow(helper))
     {
         return true;
     }
@@ -2315,7 +2265,7 @@ bool GenTreeCall::HasSideEffects(Compiler* compiler, bool ignoreExceptions, bool
 //   those cases the JIT does not know (and does not need to know) which arg is
 //   the async continuation.
 //
-//   The VM also uses the AsyncHelpers.AsyncCallContinuation() intrinsic in the
+//   The VM also uses the StubHelpers.AsyncCallContinuation() intrinsic in the
 //   stubs discussed above. The JIT must take care in those cases to still mark
 //   the preceding call as an async call; this is required for correct LSRA
 //   behavior and GC reporting around the returned async continuation. This is
@@ -2324,6 +2274,24 @@ bool GenTreeCall::HasSideEffects(Compiler* compiler, bool ignoreExceptions, bool
 bool GenTreeCall::IsAsync() const
 {
     return (gtCallMoreFlags & GTF_CALL_M_ASYNC) != 0;
+}
+
+//-------------------------------------------------------------------------
+// IsAsyncAndAlwaysSavesAndRestoresExecutionContext:
+//   Check if this is an async call that always saves and restores the
+//   ExecutionContext around it.
+//
+// Return Value:
+//   True if so.
+//
+// Remarks:
+//   Normal user await calls have this behavior, while custom awaiters (via
+//   AsyncHelpers.AwaitAwaiter) only saves and restores the ExecutionContext if
+//   actual suspension happens.
+//
+bool GenTreeCall::IsAsyncAndAlwaysSavesAndRestoresExecutionContext() const
+{
+    return IsAsync() && (GetAsyncInfo().ExecutionContextHandling == ExecutionContextHandling::SaveAndRestore);
 }
 
 //-------------------------------------------------------------------------
@@ -2364,12 +2332,6 @@ bool GenTreeCall::HasNonStandardAddedArgs(Compiler* compiler) const
 //
 int GenTreeCall::GetNonStandardAddedArgCount(Compiler* compiler) const
 {
-#if defined(TARGET_WASM)
-    // TODO-WASM: may need adjustments for other hidden args
-    // For now: managed calls get extra SP + PortableEntryPoint args.
-    return IsUnmanaged() ? 0 : 2;
-#endif // defined(TARGET_WASM)
-
     if (IsUnmanaged() && !compiler->opts.ShouldUsePInvokeHelpers())
     {
         // R11 = PInvoke cookie param
@@ -2380,6 +2342,12 @@ int GenTreeCall::GetNonStandardAddedArgCount(Compiler* compiler) const
         // R11 = Virtual stub param
         return 1;
     }
+    else if ((gtCallType == CT_INDIRECT) && (gtCallCookie != nullptr))
+    {
+        // R10 = PInvoke target param
+        // R11 = PInvoke cookie param
+        return 2;
+    }
     return 0;
 }
 
@@ -2389,33 +2357,20 @@ int GenTreeCall::GetNonStandardAddedArgCount(Compiler* compiler) const
 //                              is devirtualized.
 //
 // Arguments:
-//     compiler    - [In]  the compiler instance so that we can call eeFindHelper
+//     compiler - the compiler instance so that we can call eeFindHelper
 //
 // Return Value:
 //     Returns true if this GT_CALL node is a devirtualization candidate.
 //
 bool GenTreeCall::IsDevirtualizationCandidate(Compiler* compiler) const
 {
-    return IsVirtual() || (IsGenericVirtual(compiler) && (JitConfig.JitEnableGenericVirtualDevirtualization() != 0));
+    return IsVirtual() ||
+           (gtCallType == CT_INDIRECT && (gtCallAddr->IsHelperCall(compiler, CORINFO_HELP_VIRTUAL_FUNC_PTR) ||
+                                          gtCallAddr->IsHelperCall(compiler, CORINFO_HELP_GVMLOOKUP_FOR_SLOT)));
 }
 
 //-------------------------------------------------------------------------
 // IsHelperCall: Determine if this GT_CALL node is a specific helper call.
-//
-// Arguments:
-//     helper - the CorInfoFunc helper
-//
-// Return Value:
-//     Returns true if this GT_CALL node is a call to the specified helper.
-//
-bool GenTreeCall::IsHelperCall(unsigned helper) const
-{
-    return IsHelperCall(Compiler::eeFindHelper(helper));
-}
-
-//-------------------------------------------------------------------------
-// IsHelperCallOrUserEquivalent: Determine if this GT_CALL node is a specific helper call
-//     or its CT_USER equivalent.
 //
 // Arguments:
 //     compiler - the compiler instance so that we can call eeFindHelper
@@ -2423,22 +2378,9 @@ bool GenTreeCall::IsHelperCall(unsigned helper) const
 // Return Value:
 //     Returns true if this GT_CALL node is a call to the specified helper.
 //
-bool GenTreeCall::IsHelperCallOrUserEquivalent(Compiler* compiler, unsigned helper) const
+bool GenTreeCall::IsHelperCall(Compiler* compiler, unsigned helper) const
 {
-    CORINFO_METHOD_HANDLE helperCallHnd = Compiler::eeFindHelper(helper);
-    if (IsHelperCall())
-    {
-        return helperCallHnd == gtCallMethHnd;
-    }
-
-    if (gtCallType == CT_USER_FUNC)
-    {
-        CORINFO_METHOD_HANDLE userCallHnd = NO_METHOD_HANDLE;
-        return compiler->impInlineRoot()->HelperToManagedMapLookup(helperCallHnd, &userCallHnd) &&
-               (userCallHnd == gtCallMethHnd);
-    }
-
-    return false;
+    return IsHelperCall(compiler->eeFindHelper(helper));
 }
 
 //-------------------------------------------------------------------------
@@ -2452,7 +2394,12 @@ bool GenTreeCall::IsHelperCallOrUserEquivalent(Compiler* compiler, unsigned help
 //
 bool GenTreeCall::IsRuntimeLookupHelperCall(Compiler* compiler) const
 {
-    switch (GetHelperNum())
+    if (!IsHelperCall())
+    {
+        return false;
+    }
+
+    switch (compiler->eeGetHelperNum(gtCallMethHnd))
     {
         case CORINFO_HELP_RUNTIMEHANDLE_METHOD:
         case CORINFO_HELP_RUNTIMEHANDLE_CLASS:
@@ -2489,23 +2436,6 @@ CorInfoHelpFunc GenTreeCall::GetHelperNum() const
     return IsHelperCall() ? Compiler::eeGetHelperNum(gtCallMethHnd) : CORINFO_HELP_UNDEF;
 }
 
-//-------------------------------------------------------------------------
-// CallExceptions: Get the exception set this call may throw.
-//
-// Return Value:
-//     A bit set of exceptions this call may throw.
-//
-ExceptionSetFlags GenTreeCall::CallExceptions(Compiler* comp) const
-{
-    CorInfoHelpFunc helper = GetHelperNum();
-    if (helper == CORINFO_HELP_UNDEF)
-    {
-        return ExceptionSetFlags::UnknownException;
-    }
-
-    return Compiler::s_helperCallProperties.ThrownExceptions(helper, comp->IsNativeAot());
-}
-
 //--------------------------------------------------------------------------
 // Equals: Check if 2 CALL nodes are equal.
 //
@@ -2514,25 +2444,11 @@ ExceptionSetFlags GenTreeCall::CallExceptions(Compiler* comp) const
 //    c2 - The second call node
 //
 // Return Value:
-//    true if the 2 CALL nodes have the same call semantics and operands
+//    true if the 2 CALL nodes have the same type and operands
 //
 bool GenTreeCall::Equals(GenTreeCall* c1, GenTreeCall* c2)
 {
     assert(c1->OperGet() == c2->OperGet());
-
-    constexpr GenTreeFlags CallNodeFlags =
-        GTF_CALL_UNMANAGED | GTF_CALL_VIRT_KIND_MASK | GTF_CALL_NULLCHECK | GTF_CALL_POP_ARGS | GTF_TLS_GET_ADDR;
-    if ((c1->gtFlags & CallNodeFlags) != (c2->gtFlags & CallNodeFlags))
-    {
-        return false;
-    }
-
-    // Conservatively require that all the call more flags match.
-    //
-    if (c1->gtCallMoreFlags != c2->gtCallMoreFlags)
-    {
-        return false;
-    }
 
     if (c1->TypeGet() != c2->TypeGet())
     {
@@ -2544,42 +2460,6 @@ bool GenTreeCall::Equals(GenTreeCall* c1, GenTreeCall* c2)
         return false;
     }
 
-    if (c1->gtReturnType != c2->gtReturnType)
-    {
-        return false;
-    }
-
-    if (varTypeIsStruct(c1->gtReturnType) && (c1->gtRetClsHnd != c2->gtRetClsHnd))
-    {
-        return false;
-    }
-
-    if (c1->gtArgs.IsVarArgs() != c2->gtArgs.IsVarArgs())
-    {
-        return false;
-    }
-
-    if (c1->GetUnmanagedCallConv() != c2->GetUnmanagedCallConv())
-    {
-        return false;
-    }
-
-    if (c1->IsAsync())
-    {
-        const AsyncCallInfo& i1 = c1->GetAsyncInfo();
-        const AsyncCallInfo& i2 = c2->GetAsyncInfo();
-        if ((i1.ContinuationContextHandling != i2.ContinuationContextHandling) ||
-            (i1.IsValueTaskAsTask != i2.IsValueTaskAsTask) || (i1.IsTailAwait != i2.IsTailAwait) ||
-            (i1.DefinesResumedIndicator != i2.DefinesResumedIndicator))
-        {
-            return false;
-        }
-    }
-
-    auto sameLookup = [](const CORINFO_CONST_LOOKUP& l1, const CORINFO_CONST_LOOKUP& l2) {
-        return (l1.accessType == l2.accessType) && (l1.addr == l2.addr);
-    };
-
     if (c1->gtCallType != CT_INDIRECT)
     {
         if (c1->gtCallMethHnd != c2->gtCallMethHnd)
@@ -2587,40 +2467,38 @@ bool GenTreeCall::Equals(GenTreeCall* c1, GenTreeCall* c2)
             return false;
         }
 
-        if (c1->IsVirtualStub() && (c1->gtStubCallStubAddr != c2->gtStubCallStubAddr))
+        if (c1->IsHelperCall() && ((c1->gtCallMoreFlags & GTF_CALL_M_CAST_OBJ_NONNULL) !=
+                                   (c2->gtCallMoreFlags & GTF_CALL_M_CAST_OBJ_NONNULL)))
         {
             return false;
         }
 
 #ifdef FEATURE_READYTORUN
-        if (!sameLookup(c1->gtEntryPoint, c2->gtEntryPoint))
+        if (c1->gtEntryPoint.addr != c2->gtEntryPoint.addr)
         {
             return false;
         }
 #endif
 
-        if (c1->IsHelperCall())
+        if ((c1->gtCallType == CT_USER_FUNC) &&
+            ((c1->gtFlags & GTF_CALL_VIRT_KIND_MASK) != (c2->gtFlags & GTF_CALL_VIRT_KIND_MASK)))
         {
-            CorInfoHelpFunc helper = c1->GetHelperNum();
+            return false;
+        }
 
-            if (Compiler::IsStaticHelperEligibleForExpansion(c1) && (c1->gtInitClsHnd != c2->gtInitClsHnd))
-            {
-                return false;
-            }
-
-            if (Compiler::s_helperCallProperties.IsAllocator(helper) &&
-                (c1->compileTimeHelperArgumentHandle != c2->compileTimeHelperArgumentHandle))
-            {
-                return false;
-            }
+        // For virtual stub calls the stub addresses must agree.
+        if (c1->IsVirtualStub() && (c1->gtStubCallStubAddr != c2->gtStubCallStubAddr))
+        {
+            return false;
         }
     }
-
-    auto sameArgMetadata = [](CallArg* a1, CallArg* a2) {
-        return (a1->GetSignatureType() == a2->GetSignatureType()) &&
-               (a1->GetSignatureClassHandle() == a2->GetSignatureClassHandle()) &&
-               (a1->GetWellKnownArg() == a2->GetWellKnownArg());
-    };
+    else
+    {
+        if (!Compare(c1->gtCallAddr, c2->gtCallAddr))
+        {
+            return false;
+        }
+    }
 
     {
         CallArgs::ArgIterator i1   = c1->gtArgs.Args().begin();
@@ -2630,11 +2508,6 @@ bool GenTreeCall::Equals(GenTreeCall* c1, GenTreeCall* c2)
 
         for (; (i1 != end1) && (i2 != end2); ++i1, ++i2)
         {
-            if (!sameArgMetadata(i1.GetArg(), i2.GetArg()))
-            {
-                return false;
-            }
-
             if (!Compare(i1->GetEarlyNode(), i2->GetEarlyNode()))
             {
                 return false;
@@ -2753,7 +2626,7 @@ AGAIN:
     }
 
     /* Sensible flags must be equal */
-    if (op1->IsUnsigned() != op2->IsUnsigned())
+    if ((op1->gtFlags & (GTF_UNSIGNED)) != (op2->gtFlags & (GTF_UNSIGNED)))
     {
         return false;
     }
@@ -2764,19 +2637,6 @@ AGAIN:
         {
             return false;
         }
-    }
-
-    // Ordered and unordered floating-point relops differ for NaN operands.
-    if (op1->OperIsCompare() && ((op1->gtFlags & GTF_RELOP_NAN_UN) != (op2->gtFlags & GTF_RELOP_NAN_UN)))
-    {
-        return false;
-    }
-
-    // Indirection flags are semantic and some of them (e.g. GTF_IND_NONFAULTING) are only valid
-    // in the context of the original node, so they must be equal for all indirection-like nodes.
-    if (op1->OperIsIndirOrArrMetaData() && ((op1->gtFlags & GTF_IND_FLAGS) != (op2->gtFlags & GTF_IND_FLAGS)))
-    {
-        return false;
     }
 
     /* Figure out what kind of nodes we're comparing */
@@ -2790,21 +2650,11 @@ AGAIN:
         switch (oper)
         {
             case GT_CNS_INT:
-            {
-                GenTreeIntCon* const con1 = op1->AsIntCon();
-                GenTreeIntCon* const con2 = op2->AsIntCon();
-
-                // Field sequences carry field identity (and thus type info) just like
-                // GT_FIELD_ADDR's field handle, so they must match too. The same goes for
-                // the handle kind and the compile-time handle.
-                if ((con1->IconValue() == con2->IconValue()) && (con1->GetFieldSeq() == con2->GetFieldSeq()) &&
-                    ((op1->gtFlags & GTF_ICON_HDL_MASK) == (op2->gtFlags & GTF_ICON_HDL_MASK)) &&
-                    (!con1->IsIconHandle() || (con1->GetCompileTimeHandle() == con2->GetCompileTimeHandle())))
+                if (op1->AsIntCon()->gtIconVal == op2->AsIntCon()->gtIconVal)
                 {
                     return true;
                 }
                 break;
-            }
 
             case GT_CNS_LNG:
             {
@@ -2888,16 +2738,10 @@ AGAIN:
                 }
                 return true;
 
-            case GT_ASYNC_RESUME_INFO:
-            case GT_CONTINUATION_MEMBER_OFFSET:
-                return op1->AsVal()->gtVal1 == op2->AsVal()->gtVal1;
-
             case GT_NOP:
             case GT_LABEL:
-            case GT_FTN_ENTRY:
             case GT_SWIFT_ERROR:
             case GT_GCPOLL:
-            case GT_WASM_THROW_REF:
                 return true;
 
             default:
@@ -2916,6 +2760,11 @@ AGAIN:
             if (op1->TypeIs(TYP_STRUCT))
             {
                 // Rare case -- need contextual information to check equality in some cases.
+                return false;
+            }
+
+            if ((op1->gtFlags & GTF_IND_FLAGS) != (op2->gtFlags & GTF_IND_FLAGS))
+            {
                 return false;
             }
         }
@@ -2966,6 +2815,12 @@ AGAIN:
                     {
                         return false;
                     }
+
+                    if ((op1->gtFlags & GTF_IND_FLAGS) != (op2->gtFlags & GTF_IND_FLAGS))
+                    {
+                        return false;
+                    }
+
                     break;
 
                 case GT_FIELD_ADDR:
@@ -2975,32 +2830,14 @@ AGAIN:
                     }
                     break;
 
-                case GT_ARR_ADDR:
-                    if ((op1->AsArrAddr()->GetElemType() != op2->AsArrAddr()->GetElemType()) ||
-                        (op1->AsArrAddr()->GetElemClassHandle() != op2->AsArrAddr()->GetElemClassHandle()) ||
-                        (op1->AsArrAddr()->GetFirstElemOffset() != op2->AsArrAddr()->GetFirstElemOffset()) ||
-                        ((op1->gtFlags & GTF_ARR_ADDR_NONNULL) != (op2->gtFlags & GTF_ARR_ADDR_NONNULL)))
-                    {
-                        return false;
-                    }
-                    break;
-
-                case GT_BOX:
-                    // Boxes are tied to their (upstream) allocation and copy statements.
-                    if ((op1->AsBox()->gtDefStmtWhenInlinedBoxValue != op2->AsBox()->gtDefStmtWhenInlinedBoxValue) ||
-                        (op1->AsBox()->gtCopyStmtWhenInlinedBoxValue != op2->AsBox()->gtCopyStmtWhenInlinedBoxValue))
-                    {
-                        return false;
-                    }
-                    break;
-
                 // For the ones below no extra argument matters for comparison.
+                case GT_BOX:
                 case GT_RUNTIMELOOKUP:
+                case GT_ARR_ADDR:
                     break;
 
                 default:
                     assert(!"unexpected unary ExOp operator");
-                    return false;
             }
         }
         return Compare(op1->AsOp()->gtOp1, op2->AsOp()->gtOp1);
@@ -3019,9 +2856,13 @@ AGAIN:
                     {
                         return false;
                     }
-                    break;
+                    FALLTHROUGH;
 
                 case GT_STOREIND:
+                    if ((op1->gtFlags & GTF_IND_FLAGS) != (op2->gtFlags & GTF_IND_FLAGS))
+                    {
+                        return false;
+                    }
                     break;
 
                 case GT_INTRINSIC:
@@ -3047,13 +2888,7 @@ AGAIN:
                     }
                     break;
                 case GT_INDEX_ADDR:
-                    if ((op1->AsIndexAddr()->gtElemSize != op2->AsIndexAddr()->gtElemSize) ||
-                        (op1->AsIndexAddr()->gtElemType != op2->AsIndexAddr()->gtElemType) ||
-                        (op1->AsIndexAddr()->gtStructElemClass != op2->AsIndexAddr()->gtStructElemClass) ||
-                        (op1->AsIndexAddr()->gtLenOffset != op2->AsIndexAddr()->gtLenOffset) ||
-                        (op1->AsIndexAddr()->gtElemOffset != op2->AsIndexAddr()->gtElemOffset) ||
-                        ((op1->gtFlags & (GTF_INX_RNGCHK | GTF_INX_ADDR_NONNULL)) !=
-                         (op2->gtFlags & (GTF_INX_RNGCHK | GTF_INX_ADDR_NONNULL))))
+                    if (op1->AsIndexAddr()->gtElemSize != op2->AsIndexAddr()->gtElemSize)
                     {
                         return false;
                     }
@@ -3065,7 +2900,6 @@ AGAIN:
 
                 default:
                     assert(!"unexpected binary ExOp operator");
-                    return false;
             }
         }
 
@@ -3132,10 +2966,7 @@ AGAIN:
                 return false;
             }
 
-            if (op1->AsArrElem()->gtArrElemSize != op2->AsArrElem()->gtArrElemSize)
-            {
-                return false;
-            }
+            // NOTE: gtArrElemSize may need to be handled
 
             unsigned dim;
             for (dim = 0; dim < op1->AsArrElem()->gtArrRank; dim++)
@@ -3160,9 +2991,6 @@ AGAIN:
             return Compare(op1->AsCmpXchg()->Addr(), op2->AsCmpXchg()->Addr()) &&
                    Compare(op1->AsCmpXchg()->Data(), op2->AsCmpXchg()->Data()) &&
                    Compare(op1->AsCmpXchg()->Comparand(), op2->AsCmpXchg()->Comparand());
-
-        case GT_SELECT:
-            return GenTreeConditional::Equals(op1->AsConditional(), op2->AsConditional());
 
         default:
             assert(!"unexpected operator");
@@ -3351,16 +3179,6 @@ inline unsigned genTreeHashAdd(unsigned old, void* add)
     return genTreeHashAdd(old, (unsigned)(size_t)add);
 }
 
-inline unsigned genTreeHashAdd(unsigned old, ValueSize add)
-{
-    static_assert(sizeof(ValueSize) == sizeof(uint64_t));
-    uint64_t data = *reinterpret_cast<uint64_t*>(&add);
-    unsigned hash = old;
-    hash          = genTreeHashAdd(hash, (unsigned)data);
-    hash          = genTreeHashAdd(hash, (unsigned)(data >> (8 * sizeof(unsigned))));
-    return hash;
-}
-
 /*****************************************************************************
  *
  *  Given an arbitrary expression tree, compute a hash value for it.
@@ -3406,7 +3224,7 @@ AGAIN:
                 break;
 
             case GT_CNS_INT:
-                add = tree->AsIntCon()->IconValue();
+                add = tree->AsIntCon()->gtIconVal;
                 break;
             case GT_CNS_LNG:
                 bits = (UINT64)tree->AsLngCon()->gtLconVal;
@@ -3481,21 +3299,6 @@ AGAIN:
                         add = genTreeHashAdd(ulo32(add), vecCon->gtSimdVal.u32[0]);
                         break;
                     }
-
-#if defined(TARGET_ARM64)
-                    case TYP_SIMD:
-                    {
-                        simdscalable_t simdVal = vecCon->gtSimdScalableVal;
-
-                        add = genTreeHashAdd(ulo32(add), simdVal.gtSimdScalableKind);
-                        add = genTreeHashAdd(ulo32(add), simdVal.gtSimdScalableBaseType);
-                        add = genTreeHashAdd(ulo32(add), simdVal.gtSimdScalableIndexU32[0]);
-                        add = genTreeHashAdd(ulo32(add), simdVal.gtSimdScalableIndexU32[1]);
-                        add = genTreeHashAdd(ulo32(add), simdVal.gtSimdScalableStepU32[0]);
-                        add = genTreeHashAdd(ulo32(add), simdVal.gtSimdScalableStepU32[1]);
-                        break;
-                    }
-#endif // TARGET_ARM64
 
                     default:
                     {
@@ -3578,6 +3381,9 @@ AGAIN:
                 case GT_CAST:
                     hash ^= tree->AsCast()->gtCastType;
                     break;
+                case GT_INDEX_ADDR:
+                    hash += tree->AsIndexAddr()->gtElemSize;
+                    break;
                 case GT_ALLOCOBJ:
                     hash = genTreeHashAdd(hash, static_cast<unsigned>(
                                                     reinterpret_cast<uintptr_t>(tree->AsAllocObj()->gtAllocObjClsHnd)));
@@ -3599,13 +3405,7 @@ AGAIN:
 
                 // For the ones below no extra argument matters for comparison.
                 case GT_BOX:
-                    break;
-
                 case GT_ARR_ADDR:
-                    hash = genTreeHashAdd(hash, tree->AsArrAddr()->GetElemType());
-                    hash = genTreeHashAdd(hash, static_cast<unsigned>(reinterpret_cast<uintptr_t>(
-                                                    tree->AsArrAddr()->GetElemClassHandle())));
-                    hash = genTreeHashAdd(hash, tree->AsArrAddr()->GetFirstElemOffset());
                     break;
 
                 default:
@@ -3651,17 +3451,7 @@ AGAIN:
 
                 // For the ones below no extra argument matters for comparison.
                 case GT_QMARK:
-                    break;
-
                 case GT_INDEX_ADDR:
-                    hash = genTreeHashAdd(hash, tree->AsIndexAddr()->gtElemSize);
-                    hash = genTreeHashAdd(hash, tree->AsIndexAddr()->gtElemType);
-                    hash = genTreeHashAdd(hash, static_cast<unsigned>(reinterpret_cast<uintptr_t>(
-                                                    tree->AsIndexAddr()->gtStructElemClass)));
-                    hash = genTreeHashAdd(hash, tree->AsIndexAddr()->gtLenOffset);
-                    hash = genTreeHashAdd(hash, tree->AsIndexAddr()->gtElemOffset);
-                    hash = genTreeHashAdd(hash, static_cast<unsigned>(tree->gtFlags &
-                                                                      (GTF_INX_RNGCHK | GTF_INX_ADDR_NONNULL)));
                     break;
 
 #ifdef FEATURE_HW_INTRINSICS
@@ -3717,8 +3507,6 @@ AGAIN:
         case GT_ARR_ELEM:
 
             hash = genTreeHashAdd(hash, gtHashValue(tree->AsArrElem()->gtArrObj));
-            hash = genTreeHashAdd(hash, tree->AsArrElem()->gtArrRank);
-            hash = genTreeHashAdd(hash, tree->AsArrElem()->gtArrElemSize);
 
             unsigned dim;
             for (dim = 0; dim < tree->AsArrElem()->gtArrRank; dim++)
@@ -3744,7 +3532,7 @@ AGAIN:
 
             if (tree->AsCall()->gtCallType == CT_INDIRECT)
             {
-                temp = tree->AsCall()->gtControlExpr;
+                temp = tree->AsCall()->gtCallAddr;
                 assert(temp);
                 hash = genTreeHashAdd(hash, gtHashValue(temp));
             }
@@ -3823,17 +3611,17 @@ genTreeOps GenTree::ReverseRelop(genTreeOps relop)
 #endif
     };
 
-    static_assert(reverseOps[GT_EQ - GT_EQ] == GT_NE);
-    static_assert(reverseOps[GT_NE - GT_EQ] == GT_EQ);
-    static_assert(reverseOps[GT_LT - GT_EQ] == GT_GE);
-    static_assert(reverseOps[GT_LE - GT_EQ] == GT_GT);
-    static_assert(reverseOps[GT_GE - GT_EQ] == GT_LT);
-    static_assert(reverseOps[GT_GT - GT_EQ] == GT_LE);
-    static_assert(reverseOps[GT_TEST_EQ - GT_EQ] == GT_TEST_NE);
-    static_assert(reverseOps[GT_TEST_NE - GT_EQ] == GT_TEST_EQ);
+    static_assert_no_msg(reverseOps[GT_EQ - GT_EQ] == GT_NE);
+    static_assert_no_msg(reverseOps[GT_NE - GT_EQ] == GT_EQ);
+    static_assert_no_msg(reverseOps[GT_LT - GT_EQ] == GT_GE);
+    static_assert_no_msg(reverseOps[GT_LE - GT_EQ] == GT_GT);
+    static_assert_no_msg(reverseOps[GT_GE - GT_EQ] == GT_LT);
+    static_assert_no_msg(reverseOps[GT_GT - GT_EQ] == GT_LE);
+    static_assert_no_msg(reverseOps[GT_TEST_EQ - GT_EQ] == GT_TEST_NE);
+    static_assert_no_msg(reverseOps[GT_TEST_NE - GT_EQ] == GT_TEST_EQ);
 #ifdef TARGET_XARCH
-    static_assert(reverseOps[GT_BITTEST_EQ - GT_EQ] == GT_BITTEST_NE);
-    static_assert(reverseOps[GT_BITTEST_NE - GT_EQ] == GT_BITTEST_EQ);
+    static_assert_no_msg(reverseOps[GT_BITTEST_EQ - GT_EQ] == GT_BITTEST_NE);
+    static_assert_no_msg(reverseOps[GT_BITTEST_NE - GT_EQ] == GT_BITTEST_EQ);
 #endif
 
     assert(OperIsCompare(relop));
@@ -3865,17 +3653,17 @@ genTreeOps GenTree::SwapRelop(genTreeOps relop)
 #endif
     };
 
-    static_assert(swapOps[GT_EQ - GT_EQ] == GT_EQ);
-    static_assert(swapOps[GT_NE - GT_EQ] == GT_NE);
-    static_assert(swapOps[GT_LT - GT_EQ] == GT_GT);
-    static_assert(swapOps[GT_LE - GT_EQ] == GT_GE);
-    static_assert(swapOps[GT_GE - GT_EQ] == GT_LE);
-    static_assert(swapOps[GT_GT - GT_EQ] == GT_LT);
-    static_assert(swapOps[GT_TEST_EQ - GT_EQ] == GT_TEST_EQ);
-    static_assert(swapOps[GT_TEST_NE - GT_EQ] == GT_TEST_NE);
+    static_assert_no_msg(swapOps[GT_EQ - GT_EQ] == GT_EQ);
+    static_assert_no_msg(swapOps[GT_NE - GT_EQ] == GT_NE);
+    static_assert_no_msg(swapOps[GT_LT - GT_EQ] == GT_GT);
+    static_assert_no_msg(swapOps[GT_LE - GT_EQ] == GT_GE);
+    static_assert_no_msg(swapOps[GT_GE - GT_EQ] == GT_LE);
+    static_assert_no_msg(swapOps[GT_GT - GT_EQ] == GT_LT);
+    static_assert_no_msg(swapOps[GT_TEST_EQ - GT_EQ] == GT_TEST_EQ);
+    static_assert_no_msg(swapOps[GT_TEST_NE - GT_EQ] == GT_TEST_NE);
 #ifdef TARGET_XARCH
-    static_assert(swapOps[GT_BITTEST_EQ - GT_EQ] == GT_BITTEST_EQ);
-    static_assert(swapOps[GT_BITTEST_NE - GT_EQ] == GT_BITTEST_NE);
+    static_assert_no_msg(swapOps[GT_BITTEST_EQ - GT_EQ] == GT_BITTEST_EQ);
+    static_assert_no_msg(swapOps[GT_BITTEST_NE - GT_EQ] == GT_BITTEST_NE);
 #endif
 
     assert(OperIsCompare(relop));
@@ -3884,19 +3672,12 @@ genTreeOps GenTree::SwapRelop(genTreeOps relop)
     return swapOps[relop - GT_EQ];
 }
 
-//------------------------------------------------------------------------
-// gtTryReverseCond: Try to reverse the meaning of the given test condition
-//    in-place, without introducing any new IR nodes.
-//
-// Arguments:
-//    tree - The condition tree to reverse
-//
-// Return Value:
-//    True if the condition was reversed in-place. False if reversing the
-//    condition would require introducing a new node (e.g. wrapping the tree
-//    in a "tree == 0" comparison); in that case, the tree is not modified.
-//
-bool Compiler::gtTryReverseCond(GenTree* tree)
+/*****************************************************************************
+ *
+ *  Reverse the meaning of the given test condition.
+ */
+
+GenTree* Compiler::gtReverseCond(GenTree* tree)
 {
     if (tree->OperIsCompare())
     {
@@ -3910,106 +3691,24 @@ bool Compiler::gtTryReverseCond(GenTree* tree)
         {
             tree->gtFlags ^= GTF_RELOP_NAN_UN;
         }
-        return true;
     }
-    if (tree->OperIs(GT_JCC, GT_SETCC))
+    else if (tree->OperIs(GT_JCC, GT_SETCC))
     {
         GenTreeCC* cc   = tree->AsCC();
         cc->gtCondition = GenCondition::Reverse(cc->gtCondition);
-        return true;
     }
-    if (tree->OperIs(GT_JCMP, GT_JTEST))
+    else if (tree->OperIs(GT_JCMP, GT_JTEST))
     {
         GenTreeOpCC* opCC = tree->AsOpCC();
         opCC->gtCondition = GenCondition::Reverse(opCC->gtCondition);
-        return true;
     }
-    if (tree->IsIntegralConst())
+    else
     {
-        GenTreeIntConCommon* con = tree->AsIntConCommon();
-        con->SetIntegralValue(con->IsIntegralConst(0) ? 1 : 0);
-        return true;
-    }
-
-    return false;
-}
-
-//------------------------------------------------------------------------
-// gtReverseCond: Reverse the meaning of the given test condition.
-//
-// Arguments:
-//    tree - The condition tree to reverse
-//
-// Return Value:
-//    The reversed condition tree. This is normally the same node as the
-//    input tree, with its operator (or condition) reversed in-place. If the
-//    tree cannot be reversed in-place, a new GT_EQ node comparing the tree
-//    to zero is returned instead.
-//
-GenTree* Compiler::gtReverseCond(GenTree* tree)
-{
-    if (!gtTryReverseCond(tree))
-    {
-        tree = gtNewOperNode(GT_EQ, TYP_INT, tree, gtNewZeroConNode(TYP_INT));
+        tree = gtNewOperNode(GT_NOT, TYP_INT, tree);
     }
 
     return tree;
 }
-
-#ifdef TARGET_XARCH
-//------------------------------------------------------------------------
-// GetCompareSize: Get the operand size of a lowered xarch comparison.
-//
-// Return Value:
-//    The comparison width in bytes.
-//
-// Remarks:
-//    Requires completed containment checking. Mixed signed/unsigned small types
-//    use 4 bytes unless containment has proved that both values fit the memory
-//    operand's range, in which case its size is used (e.g. 2 bytes for a contained
-//    short compared with a byte). Without that proof, TYP_BYTE versus TYP_UBYTE
-//    uses 4 bytes, preserving sign/zero extension so -1 and 255 remain distinct.
-//    GTF_UNSIGNED, not this size, determines the comparison's signedness.
-//
-//    Codegen may further narrow TEST immediates when the allocated registers
-//    support a byte operation.
-//
-unsigned GenTreeOp::GetCompareSize() const
-{
-    assert(OperIsCompare() || OperIs(GT_CMP, GT_TEST, GT_BT));
-
-    var_types op1Type = gtOp1->TypeGet();
-    var_types op2Type = gtOp2->TypeGet();
-
-    if (OperIs(GT_BITTEST_EQ, GT_BITTEST_NE, GT_BT))
-    {
-        // BT uses the index modulo the operand width, so its type is independent
-        // of the index's type.
-        return genTypeSize(genActualType(op1Type));
-    }
-
-    if (gtOp1->isContained() && !gtOp1->IsCnsIntOrI())
-    {
-        return genTypeSize(op1Type);
-    }
-
-    if (gtOp2->isContained() && !gtOp2->IsCnsIntOrI())
-    {
-        return genTypeSize(op2Type);
-    }
-
-    if (op1Type == op2Type)
-    {
-        return genTypeSize(op1Type);
-    }
-
-    // Different small types must be extended before comparison. Mixes involving
-    // long operands must have been handled by lowering.
-    unsigned size = ((genTypeSize(op1Type) == 8) && (genTypeSize(op2Type) == 8)) ? 8 : 4;
-    assert(size >= max(genTypeSize(op1Type), genTypeSize(op2Type)));
-    return size;
-}
-#endif // TARGET_XARCH
 
 #if !defined(TARGET_64BIT) || defined(TARGET_ARM64)
 //------------------------------------------------------------------------------
@@ -4216,815 +3915,123 @@ unsigned Compiler::gtSetCallArgsOrder(CallArgs* args, bool lateArgs, int* callCo
 unsigned Compiler::gtSetMultiOpOrder(GenTreeMultiOp* multiOp)
 {
     // Most HWI nodes are simple arithmetic operations.
+    //
     int      costEx = 1;
     int      costSz = 1;
     unsigned level  = 0;
 
-    bool     optsEnabled = opts.OptimizationEnabled();
-    int      opCount     = static_cast<int>(multiOp->GetOperandCount());
-    GenTree* addrOp      = nullptr;
+    bool optsEnabled = opts.OptimizationEnabled();
 
 #if defined(FEATURE_HW_INTRINSICS)
     if (multiOp->OperIs(GT_HWINTRINSIC) && optsEnabled)
     {
-        GenTreeHWIntrinsic* hwTree       = multiOp->AsHWIntrinsic();
-        NamedIntrinsic      intrinsicId  = hwTree->GetHWIntrinsicId();
-        var_types           retType      = hwTree->TypeGet();
-        var_types           simdBaseType = hwTree->GetSimdBaseType();
-        unsigned            simdSize     = hwTree->GetSimdSize();
-
+        GenTreeHWIntrinsic* hwTree = multiOp->AsHWIntrinsic();
 #if defined(TARGET_XARCH)
-        if ((retType == TYP_SIMD64) || (simdSize == 64))
+        if ((hwTree->GetOperandCount() == 1) && hwTree->OperIsMemoryLoadOrStore())
         {
-            costSz = 6;
-        }
-        else
-        {
-            costSz = 4;
-        }
+            costEx = IND_COST_EX;
+            costSz = 2;
 
-        bool isLoad = hwTree->OperIsMemoryLoad(&addrOp);
+            GenTree* const addrNode = hwTree->Op(1);
+            level                   = gtSetEvalOrder(addrNode);
+            GenTree* const addr     = addrNode->gtEffectiveVal();
 
-        if (isLoad || hwTree->OperIsMemoryStore(&addrOp))
-        {
-            costEx = FLT_IND_COST_EX;
-
-            if (simdSize != 16)
+            // See if we can form a complex addressing mode.
+            if (addr->OperIs(GT_ADD) && gtMarkAddrMode(addr, &costEx, &costSz, hwTree->TypeGet()))
             {
-                if (simdSize == 32)
-                {
-                    costEx += 1;
-                }
-                else
-                {
-                    costEx += 2;
-                }
-            }
-
-            if (!isLoad)
-            {
-                costEx += 2;
-            }
-
-            switch (intrinsicId)
-            {
-                case NI_X86Base_StoreAlignedNonTemporal:
-                case NI_X86Base_StoreNonTemporal:
-                case NI_X86Base_X64_StoreNonTemporal:
-                case NI_AVX_StoreAlignedNonTemporal:
-                case NI_AVX512_StoreAlignedNonTemporal:
-                {
-                    costEx += 38;
-                    break;
-                }
-
-                case NI_AVX_MaskStore:
-                case NI_AVX2_MaskStore:
-                {
-                    costEx += 5;
-                    break;
-                }
-
-                case NI_AVX2_GatherVector128:
-                case NI_AVX2_GatherVector256:
-                case NI_AVX2_GatherMaskVector128:
-                case NI_AVX2_GatherMaskVector256:
-                {
-                    if (varTypeIsLong(simdBaseType))
-                    {
-                        costEx += (simdSize == 16) ? 13 : 14;
-                    }
-                    else
-                    {
-                        costEx += (simdSize == 16) ? 15 : 16;
-                    }
-                    break;
-                }
-
-                case NI_AVX2_MultiplyNoFlags:
-                case NI_AVX2_X64_MultiplyNoFlags:
-                {
-                    costEx = 4 + IND_COST_EX;
-                    break;
-                }
-
-                case NI_AVX512_CompressStoreMask:
-                case NI_AVX512_ExpandLoadMask:
-                case NI_AVX512_MaskLoadMask:
-                case NI_AVX512_MaskLoadAlignedMask:
-                case NI_AVX512_MaskStoreMask:
-                case NI_AVX512_MaskStoreAlignedMask:
-                {
-                    costEx += 3;
-                    break;
-                }
-
-                default:
-                {
-                    // The default costing is correct
-                    break;
-                }
-            }
-
-            // Can we form an addressing mode with this indirection?
-            level = gtSetEvalOrder(addrOp);
-
-            int addrCostEx = 0;
-            int addrCostSz = 0;
-
-            if (gtGetAddrNodeCost(addrOp, retType, false, &addrCostEx, &addrCostSz))
-            {
-                costEx += addrCostEx;
-                costSz += addrCostSz;
+                // Nothing to do, costs have been set.
             }
             else
             {
-                addrOp = nullptr;
+                costEx += addr->GetCostEx();
+                costSz += addr->GetCostSz();
             }
+
+            hwTree->SetCosts(costEx, costSz);
+            return level;
         }
-        else
+#endif
+        switch (hwTree->GetHWIntrinsicId())
         {
-            if (varTypeUsesIntReg(simdBaseType))
+            case NI_Vector128_Create:
+            case NI_Vector128_CreateScalar:
+            case NI_Vector128_CreateScalarUnsafe:
+#if defined(TARGET_XARCH)
+            case NI_Vector256_Create:
+            case NI_Vector256_CreateScalar:
+            case NI_Vector256_CreateScalarUnsafe:
+            case NI_Vector512_Create:
+            case NI_Vector512_CreateScalar:
+            case NI_Vector512_CreateScalarUnsafe:
+#elif defined(TARGET_ARM64)
+            case NI_Vector64_Create:
+            case NI_Vector64_CreateScalar:
+            case NI_Vector64_CreateScalarUnsafe:
+#endif
             {
-                costEx = HWIntrinsicInfo::lookupIntCost(intrinsicId);
-            }
-            else
-            {
-                costEx = HWIntrinsicInfo::lookupFltCost(intrinsicId);
-            }
-
-            if (costEx == -1)
-            {
-                switch (intrinsicId)
+                if ((hwTree->GetOperandCount() == 1) && hwTree->Op(1)->OperIsConst())
                 {
-                    case NI_Vector_ConditionalSelect:
-                    {
-                        // We either become `(o2 & op1) | (op3 & ~op1)`
-                        // or we get optimized into some kind of single
-                        // instruction variant, so average the cost at 2
-
-                        costEx = 2;
-                        costSz *= 2;
-                        break;
-                    }
-
-                    case NI_Vector_Create:
-                    {
-                        // We shouldn't have "all constants" as they get transformed to CNS_VEC
-
-                        if (opCount == 1)
-                        {
-                            // We will end up as a broadcast
-                            costEx = (simdSize == 16) ? 1 : 3;
-                        }
-                        else
-                        {
-                            // We will end up as a sequence of opCount inserts
-
-                            costEx = opCount;
-                            costSz *= opCount;
-
-                            if (varTypeIsIntegral(simdBaseType))
-                            {
-                                costEx *= 4;
-                            }
-                        }
-                        break;
-                    }
-
-                    case NI_Vector_CreateScalar:
-                    case NI_Vector_CreateScalarUnsafe:
-                    {
-                        // We shouldn't have "all constants" as they get transformed to CNS_VEC
-
-                        if (varTypeIsIntegral(simdBaseType))
-                        {
-                            costEx = 3;
-
-#if defined(TARGET_X86)
-                            if (varTypeIsLong(simdBaseType))
-                            {
-                                costEx += 4;
-                                costSz *= 2;
-                            }
-#endif // TARGET_X86
-                        }
-                        else
-                        {
-                            costEx = 1;
-                        }
-                        break;
-                    }
-
-                    case NI_Vector_Dot:
-                    {
-                        uint32_t elementCount = static_cast<uint32_t>(16 / genTypeSize(simdBaseType));
-
-                        if (varTypeIsIntegral(simdBaseType))
-                        {
-                            // We have a multiply, 0-2 additions to reduce down to
-                            // V128 and then log2(V128<T>.Count) add operations
-
-                            costEx = 5 + (3 * BitOperations::Log2(elementCount));
-                            costSz = costSz + (costSz * BitOperations::Log2(elementCount));
-                        }
-                        else
-                        {
-                            costEx = (simdBaseType == TYP_DOUBLE) ? 9 : 13;
-                        }
-
-                        if (simdSize != 16)
-                        {
-                            if (simdSize == 32)
-                            {
-                                costEx += 1;
-                            }
-                            else
-                            {
-                                costEx += 2;
-                            }
-                        }
-                        break;
-                    }
-
-                    case NI_Vector_ExtractMostSignificantBits:
-                    {
-                        costEx = 3;
-
-                        if (simdSize != 16)
-                        {
-                            if (simdSize == 32)
-                            {
-                                costEx += 2;
-                            }
-                            else
-                            {
-                                // Convert vector to mask, then extract
-                                costEx += 3;
-                                costSz += 6;
-                            }
-                        }
-                        break;
-                    }
-
-                    case NI_Vector_GetElement:
-                    {
-                        GenTree* op2 = hwTree->Op(2);
-
-                        if (op2->OperIsConst())
-                        {
-                            // We can extract the value, possibly
-                            // after extracting a particular V128
-
-                            if (varTypeIsIntegral(simdBaseType))
-                            {
-                                costEx = 4;
-                            }
-                            else
-                            {
-                                costEx = 1;
-                            }
-
-                            if (op2->AsIntCon()->IconValue() >= static_cast<ssize_t>(16 / genTypeSize(simdBaseType)))
-                            {
-                                costEx += 3;
-                                costSz *= 2;
-                            }
-                        }
-                        else
-                        {
-                            // We need a spill + load
-                            costEx = FLT_IND_COST_EX;
-
-                            if (simdSize != 16)
-                            {
-                                if (simdSize == 32)
-                                {
-                                    costEx += 1;
-                                }
-                                else
-                                {
-                                    costEx += 2;
-                                }
-                            }
-
-                            if (varTypeIsIntegral(simdBaseType))
-                            {
-                                costEx += IND_COST_EX + 1;
-                                costSz += 4;
-
-                                if (varTypeIsSmall(simdBaseType))
-                                {
-                                    costEx += 1;
-                                    costSz += 1;
-                                }
-                            }
-                            else
-                            {
-                                costEx = FLT_IND_COST_EX + 2;
-                                costSz += 6;
-                            }
-                        }
-                        break;
-                    }
-
-                    case NI_Vector_GetLower:
-                    {
-                        assert((simdSize == 32) || (simdSize == 64));
-                        assert(genTypeSize(retType) == (simdSize / 2));
-                        costEx = 1;
-                        break;
-                    }
-
-                    case NI_Vector_GetLower128:
-                    {
-                        assert(simdSize == 64);
-                        assert(retType == TYP_SIMD16);
-                        costEx = 1;
-                        break;
-                    }
-
-                    case NI_Vector_GetUpper:
-                    {
-                        assert((simdSize == 32) || (simdSize == 64));
-                        assert(genTypeSize(retType) == (simdSize / 2));
-                        costEx = 3;
-                        break;
-                    }
-
-                    case NI_Vector_Shuffle:
-                    case NI_Vector_ShuffleNative:
-                    case NI_Vector_ShuffleNativeFallback:
-                    case NI_Vector_CreateGeometricSequence:
-                    {
-                        // These are likely becoming calls
-                        costEx = 5 + (3 * IND_COST_EX);
-                        costSz = 5;
-                        break;
-                    }
-
-                    case NI_Vector_ToScalar:
-                    {
-                        costEx = varTypeIsIntegral(simdBaseType) ? 3 : 1;
-                        break;
-                    }
-
-                    case NI_Vector_ToVector256:
-                    case NI_Vector_ToVector256Unsafe:
-                    case NI_Vector_ToVector512:
-                    case NI_Vector_ToVector512Unsafe:
-                    {
-                        assert((simdSize == 16) || (simdSize == 32));
-                        costEx = 1;
-                        break;
-                    }
-
-                    case NI_Vector_WithElement:
-                    {
-                        GenTree* op2 = hwTree->Op(2);
-
-                        if (op2->OperIsConst())
-                        {
-                            // We can insert the value, possibly
-                            // after extracting a particular V128,
-                            // and then reinserting the V128 as well
-
-                            if (varTypeIsIntegral(simdBaseType))
-                            {
-                                costEx = 4;
-                            }
-                            else
-                            {
-                                costEx = 1;
-                            }
-
-                            if (op2->AsIntCon()->IconValue() >= static_cast<ssize_t>(16 / genTypeSize(simdBaseType)))
-                            {
-                                costEx += 6;
-                                costSz *= 3;
-                            }
-                        }
-                        else
-                        {
-                            // We need a spill + write + load
-                            costEx = FLT_IND_COST_EX;
-
-                            if (simdSize != 16)
-                            {
-                                if (simdSize == 32)
-                                {
-                                    costEx += 1;
-                                }
-                                else
-                                {
-                                    costEx += 2;
-                                }
-                            }
-
-                            if (varTypeIsIntegral(simdBaseType))
-                            {
-                                costEx += IND_COST_EX + IND_COST_EX + 1;
-                                costSz += 8;
-
-                                if (varTypeIsSmall(simdBaseType))
-                                {
-                                    costEx += 2;
-                                    costSz += 2;
-                                }
-                            }
-                            else
-                            {
-                                costEx = FLT_IND_COST_EX + FLT_IND_COST_EX + 2;
-                                costSz += 12;
-                            }
-                        }
-                        break;
-                    }
-
-                    case NI_Vector_WithLower:
-                    case NI_Vector_WithUpper:
-                    {
-                        assert((simdSize == 32) || (simdSize == 64));
-                        assert(genTypeSize(retType) == simdSize);
-                        costEx = 3;
-                        break;
-                    }
-
-                    case NI_Vector_op_Division:
-                    {
-                        // We generate a fairly complex sequence involving
-                        // comparisons, two branches, conversions, and a fp
-                        // division
-
-                        costEx = 46;
-                        costSz = (costSz * 11) + 4;
-                        break;
-                    }
-
-                    case NI_Vector_op_Equality:
-                    case NI_Vector_op_Inequality:
-                    {
-                        // We emit a simd compare, get mask, integer compare,
-                        // and a branch or setcc
-
-                        if (varTypeIsIntegral(simdBaseType))
-                        {
-                            costEx = 6;
-                            costSz = (costSz * 2) + 3;
-                        }
-                        else
-                        {
-                            costEx = 9;
-                            costSz = (costSz * 2) + 3;
-                        }
-                        break;
-                    }
-
-                    case NI_X86Base_Divide:
-                    case NI_X86Base_DivideScalar:
-                    case NI_AVX_Divide:
-                    case NI_AVX512_Divide:
-                    case NI_AVX512_DivideScalar:
-                    case NI_AVX10v1_DivideScalar:
-                    {
-                        costEx = (simdBaseType == TYP_DOUBLE) ? 14 : 11;
-                        break;
-                    }
-
-                    case NI_X86Base_DotProduct:
-                    {
-                        costEx = (simdBaseType == TYP_DOUBLE) ? 9 : 13;
-                        break;
-                    }
-
-                    case NI_X86Base_LoadFence:
-                    {
-                        costEx = 4;
-                        break;
-                    }
-
-                    case NI_X86Base_MemoryFence:
-                    {
-                        costEx = 33;
-                        break;
-                    }
-
-                    case NI_X86Base_MultiplyLow:
-                    case NI_AVX2_MultiplyLow:
-                    {
-                        costEx = varTypeIsInt(simdBaseType) ? 10 : 5;
-                        break;
-                    }
-
-                    case NI_X86Base_Pause:
-                    {
-                        costEx = 140;
-                        break;
-                    }
-
-                    case NI_X86Base_Prefetch0:
-                    case NI_X86Base_Prefetch1:
-                    case NI_X86Base_Prefetch2:
-                    case NI_X86Base_PrefetchNonTemporal:
-                    {
-                        costEx = 1;
-                        break;
-                    }
-
-                    case NI_X86Base_Sqrt:
-                    case NI_X86Base_SqrtScalar:
-                    case NI_AVX_Sqrt:
-                    case NI_AVX512_Sqrt:
-                    case NI_AVX512_SqrtScalar:
-                    case NI_AVX10v1_SqrtScalar:
-                    {
-                        costEx = (simdBaseType == TYP_DOUBLE) ? 16 : 12;
-                        break;
-                    }
-
-                    case NI_X86Base_StoreFence:
-                    {
-                        costEx = 6;
-                        break;
-                    }
-
-                    case NI_AVX_TestC:
-                    case NI_AVX_TestNotZAndNotC:
-                    case NI_AVX_TestZ:
-                    {
-                        costEx = (simdSize == 16) ? 3 : 5;
-                        break;
-                    }
-
-                    case NI_AVX512_AlignRight32:
-                    case NI_AVX512_AlignRight64:
-                    {
-                        costEx = (simdSize == 16) ? 1 : 3;
-                        break;
-                    }
-
-                    case NI_AVX512_ConvertToVector128Byte:
-                    case NI_AVX512_ConvertToVector128ByteWithSaturation:
-                    case NI_AVX512_ConvertToVector128Int16:
-                    case NI_AVX512_ConvertToVector128Int16WithSaturation:
-                    case NI_AVX512_ConvertToVector128Int32WithSaturation:
-                    case NI_AVX512_ConvertToVector128SByte:
-                    case NI_AVX512_ConvertToVector128SByteWithSaturation:
-                    case NI_AVX512_ConvertToVector128UInt16:
-                    case NI_AVX512_ConvertToVector128UInt16WithSaturation:
-                    case NI_AVX512_ConvertToVector128UInt32WithSaturation:
-                    case NI_AVX512_ConvertToVector256Byte:
-                    case NI_AVX512_ConvertToVector256ByteWithSaturation:
-                    case NI_AVX512_ConvertToVector256Int16:
-                    case NI_AVX512_ConvertToVector256Int16WithSaturation:
-                    case NI_AVX512_ConvertToVector256Int32WithSaturation:
-                    case NI_AVX512_ConvertToVector256SByte:
-                    case NI_AVX512_ConvertToVector256SByteWithSaturation:
-                    case NI_AVX512_ConvertToVector256UInt16:
-                    case NI_AVX512_ConvertToVector256UInt16WithSaturation:
-                    case NI_AVX512_ConvertToVector256UInt32WithSaturation:
-                    {
-                        costEx = (simdSize == 16) ? 2 : 4;
-                        break;
-                    }
-
-                    case NI_AVX512_ConvertToVector128Int32:
-                    {
-                        costEx = (simdSize == 16) ? 1 : 3;
-                        break;
-                    }
-
-                    case NI_AVX512_ConvertToVector128Double:
-                    case NI_AVX512_ConvertToVector256Double:
-                    case NI_AVX512_ConvertToVector512Double:
-                    {
-                        if (varTypeIsLong(simdBaseType))
-                        {
-                            costEx = 4;
-                        }
-                        else
-                        {
-                            costEx = (retType == TYP_SIMD16) ? 5 : 7;
-                        }
-                        break;
-                    }
-
-                    case NI_AVX512_ConvertToVector128Int64:
-                    case NI_AVX512_ConvertToVector128Int64WithTruncation:
-                    {
-                        if (simdBaseType == TYP_DOUBLE)
-                        {
-                            costEx = 4;
-                        }
-                        else
-                        {
-                            costEx = (retType == TYP_SIMD16) ? 5 : 7;
-                        }
-                        break;
-                    }
-
-                    case NI_AVX512_ConvertToVector128Single:
-                    case NI_AVX512_ConvertToVector256Single:
-                    case NI_AVX512_ConvertToVector512Single:
-                    {
-                        if (varTypeIsLong(simdBaseType))
-                        {
-                            costEx = (simdSize == 16) ? 5 : 7;
-                        }
-                        else
-                        {
-                            costEx = 4;
-                        }
-                        break;
-                    }
-
-                    case NI_AVX512_ConvertToVector128UInt32:
-                    case NI_AVX512_ConvertToVector128UInt32WithTruncation:
-                    case NI_AVX512_ConvertToVector256Int32:
-                    case NI_AVX512_ConvertToVector256Int32WithTruncation:
-                    case NI_AVX512_ConvertToVector256UInt32:
-                    case NI_AVX512_ConvertToVector256UInt32WithTruncation:
-                    case NI_AVX10v2_ConvertToVectorInt32WithTruncatedSaturation:
-                    case NI_AVX10v2_ConvertToVectorUInt32WithTruncatedSaturation:
-                    {
-                        if (varTypeIsIntegral(simdBaseType))
-                        {
-                            costEx = (simdSize == 16) ? 1 : 3;
-                        }
-                        else if (simdBaseType == TYP_DOUBLE)
-                        {
-                            costEx = (simdSize == 16) ? 5 : 7;
-                        }
-                        else
-                        {
-                            costEx = 4;
-                        }
-                        break;
-                    }
-
-                    case NI_AVX512_ConvertToVector128UInt64:
-                    case NI_AVX512_ConvertToVector128UInt64WithTruncation:
-                    case NI_AVX512_ConvertToVector256Int64:
-                    case NI_AVX512_ConvertToVector256Int64WithTruncation:
-                    case NI_AVX512_ConvertToVector256UInt64:
-                    case NI_AVX512_ConvertToVector256UInt64WithTruncation:
-                    case NI_AVX512_ConvertToVector512Int64:
-                    case NI_AVX512_ConvertToVector512Int64WithTruncation:
-                    case NI_AVX512_ConvertToVector512UInt64:
-                    case NI_AVX512_ConvertToVector512UInt64WithTruncation:
-                    case NI_AVX10v2_ConvertToVectorInt64WithTruncatedSaturation:
-                    case NI_AVX10v2_ConvertToVectorUInt64WithTruncatedSaturation:
-                    {
-                        if (simdBaseType == TYP_FLOAT)
-                        {
-                            costEx = (retType == TYP_SIMD16) ? 5 : 7;
-                        }
-                        else
-                        {
-                            costEx = 4;
-                        }
-                        break;
-                    }
-
-                    case NI_AVX512_DetectConflicts:
-                    {
-                        if (simdSize == 16)
-                        {
-                            costEx = varTypeIsLong(simdBaseType) ? 4 : 11;
-                        }
-                        else if (simdSize == 32)
-                        {
-                            costEx = varTypeIsLong(simdBaseType) ? 13 : 16;
-                        }
-                        else
-                        {
-                            costEx = varTypeIsLong(simdBaseType) ? 17 : 26;
-                        }
-                        break;
-                    }
-
-                    case NI_AVX512_Reciprocal14:
-                    case NI_AVX512_Reciprocal14Scalar:
-                    case NI_AVX512_ReciprocalSqrt14:
-                    case NI_AVX512_ReciprocalSqrt14Scalar:
-                    {
-                        if (simdBaseType == TYP_FLOAT)
-                        {
-                            costEx = (simdSize == 64) ? 7 : 4;
-                        }
-                        else
-                        {
-                            costEx = 4;
-                        }
-                        break;
-                    }
-
-                    case NI_X86Serialize_Serialize:
-                    {
-                        costEx = 105;
-                        break;
-                    }
-
-                    case NI_AVX_PTEST:
-                    {
-                        if (varTypeIsIntegral(simdBaseType))
-                        {
-                            costEx = (simdSize == 16) ? 4 : 6;
-                        }
-                        else
-                        {
-                            costEx = (simdSize == 16) ? 3 : 5;
-                        }
-                        break;
-                    }
-
-                    case NI_AVX512_ConvertMaskToVector:
-                    {
-                        costEx = varTypeIsSmall(simdBaseType) ? 3 : 1;
-                        break;
-                    }
-
-                    default:
-                    {
-                        assert(!"Unhandled costing for HWIntrinsic");
-                        costEx = varTypeIsIntegral(simdBaseType) ? 1 : 4;
-                        break;
-                    }
+                    // Vector.Create(cns) is cheap but not that cheap to be (1,1)
+                    costEx = IND_COST_EX;
+                    costSz = 2;
+                    level  = gtSetEvalOrder(hwTree->Op(1));
+                    hwTree->SetCosts(costEx, costSz);
+                    return level;
                 }
+                break;
             }
+            default:
+                break;
         }
-#endif // TARGET_XARCH
     }
-#endif // FEATURE_HW_INTRINSICS
+#endif // defined(FEATURE_SIMD) || defined(FEATURE_HW_INTRINSICS)
 
     // The binary case is special because of GTF_REVERSE_OPS.
-    if (opCount == 2)
+    if (multiOp->GetOperandCount() == 2)
     {
         unsigned lvl2 = 0;
 
-        GenTree* op1 = multiOp->Op(1);
-        GenTree* op2 = multiOp->Op(2);
-
-        unsigned addrLevel = level;
-
-        if (op1 != addrOp)
-        {
-            level = gtSetEvalOrder(op1);
-
-            if (optsEnabled)
-            {
-                costEx += op1->GetCostEx();
-                costSz += op1->GetCostSz();
-            }
-        }
-
-        if (op2 != addrOp)
-        {
-            lvl2 = gtSetEvalOrder(op2);
-
-            if (optsEnabled)
-            {
-                costEx += op2->GetCostEx();
-                costSz += op2->GetCostSz();
-            }
-        }
-        else
-        {
-            lvl2 = addrLevel;
-        }
-
         // This way we have "level" be the complexity of the
         // first tree to be evaluated, and "lvl2" - the second.
-
         if (multiOp->IsReverseOp())
         {
             assert(!multiOp->AsHWIntrinsic()->IsUserCall());
 
-            std::swap(op1, op2);
-            std::swap(level, lvl2);
+            level = gtSetEvalOrder(multiOp->Op(2));
+            lvl2  = gtSetEvalOrder(multiOp->Op(1));
+        }
+        else
+        {
+            level = gtSetEvalOrder(multiOp->Op(1));
+            lvl2  = gtSetEvalOrder(multiOp->Op(2));
         }
 
         // We want the more complex tree to be evaluated first.
-        if ((level < lvl2) && !multiOp->AsHWIntrinsic()->IsUserCall() && gtCanSwapOrder(op1, op2))
+        if (level < lvl2)
         {
-#if defined(TARGET_WASM)
-            // TODO-WASM-CQ: Wasm's stack-machine codegen requires operands to be evaluated in
-            // source order, so we cannot honor GTF_REVERSE_OPS here. For commutative HW
-            // intrinsics we could instead physically swap multiOp->Op(1)/Op(2) to retain the
-            // CQ benefit (mirroring the binary commutative path in gtSetEvalOrder). For now,
-            // just skip the swap to keep evaluation order intact.
-#else
-            if (multiOp->IsReverseOp())
+            bool canSwap = false;
+
+            if (!multiOp->AsHWIntrinsic()->IsUserCall())
             {
-                multiOp->ClearReverseOp();
-            }
-            else
-            {
-                multiOp->SetReverseOp();
+                canSwap = multiOp->IsReverseOp() ? gtCanSwapOrder(multiOp->Op(2), multiOp->Op(1))
+                                                 : gtCanSwapOrder(multiOp->Op(1), multiOp->Op(2));
             }
 
-            std::swap(level, lvl2);
-#endif // TARGET_WASM
+            if (canSwap)
+            {
+                assert(!multiOp->AsHWIntrinsic()->IsUserCall());
+
+                if (multiOp->IsReverseOp())
+                {
+                    multiOp->ClearReverseOp();
+                }
+                else
+                {
+                    multiOp->SetReverseOp();
+                }
+
+                std::swap(level, lvl2);
+            }
         }
 
         if (level < 1)
@@ -5035,34 +4042,22 @@ unsigned Compiler::gtSetMultiOpOrder(GenTreeMultiOp* multiOp)
         {
             level += 1;
         }
-    }
-    else if (opCount == 1)
-    {
-        GenTree* op1 = multiOp->Op(1);
 
-        if (op1 != addrOp)
+        if (optsEnabled)
         {
-            level = gtSetEvalOrder(op1);
-
-            if (optsEnabled)
-            {
-                costEx += op1->GetCostEx();
-                costSz += op1->GetCostSz();
-            }
+            // We don't need/have costs in MinOpts
+            costEx += (multiOp->Op(1)->GetCostEx() + multiOp->Op(2)->GetCostEx());
+            costSz += (multiOp->Op(1)->GetCostSz() + multiOp->Op(2)->GetCostSz());
         }
     }
     else
     {
         for (size_t i = multiOp->GetOperandCount(); i >= 1; i--)
         {
-            GenTree* op = multiOp->Op(i);
+            GenTree* op  = multiOp->Op(i);
+            unsigned lvl = gtSetEvalOrder(op);
 
-            if (op == addrOp)
-            {
-                continue;
-            }
-
-            level = max(gtSetEvalOrder(op), level + 1);
+            level = max(lvl, level + 1);
 
             if (optsEnabled)
             {
@@ -5243,7 +4238,7 @@ bool Compiler::gtIsLikelyRegVar(GenTree* tree)
 
     // If this is an EH-live var, return false if it is a def,
     // as it will have to go to memory.
-    if (varDsc->lvTracked && varDsc->IsLiveInOutOfHandler() && ((tree->gtFlags & GTF_VAR_DEF) != 0))
+    if (varDsc->lvLiveInOutOfHndlr && ((tree->gtFlags & GTF_VAR_DEF) != 0))
     {
         return false;
     }
@@ -5270,22 +4265,6 @@ bool Compiler::gtIsLikelyRegVar(GenTree* tree)
 #endif
 
     return true;
-}
-
-//------------------------------------------------------------------------
-// IsEHVarARegCandidate:
-//   Check if a local is a candidate to go in a register even though it is live
-//   into EH.
-//
-// Arguments:
-//   varDsc - Info about the local
-//
-// Returns:
-//   True if so.
-//
-bool Compiler::IsEHVarARegCandidate(LclVarDsc* varDsc)
-{
-    return lvaEnregEHVars && varDsc->lvSingleDefRegCandidate && varDsc->lvRefCnt() > 1;
 }
 
 //------------------------------------------------------------------------
@@ -5394,8 +4373,9 @@ bool Compiler::gtGetIndNodeCost(GenTreeIndir* node, int* pCostEx, int* pCostSz)
     assert(node->isIndir());
 
     // Indirections have a costEx of IND_COST_EX.
-    int costEx = IND_COST_EX;
-    int costSz = 2;
+    int  costEx           = IND_COST_EX;
+    int  costSz           = 2;
+    bool includesAddrCost = false;
 
     // If we have to sign-extend or zero-extend, bump the cost.
     if (varTypeIsSmall(node))
@@ -5403,96 +4383,30 @@ bool Compiler::gtGetIndNodeCost(GenTreeIndir* node, int* pCostEx, int* pCostSz)
         costEx += 1;
         costSz += 1;
     }
-#if defined(TARGET_XARCH)
-    else if (!varTypeUsesIntReg(node))
-    {
-        assert(varTypeIsFloating(node) || varTypeIsSIMD(node) || varTypeIsMask(node));
 
-        if (node->TypeIs(TYP_SIMD64))
-        {
-            costEx = FLT_IND_COST_EX + 2;
-            costSz = 6;
-        }
-        else if (node->TypeIs(TYP_SIMD32))
-        {
-            costEx = FLT_IND_COST_EX + 1;
-            costSz = 4;
-        }
-        else
-        {
-            costEx = FLT_IND_COST_EX;
-            costSz = 4;
-        }
-    }
-#elif defined(TARGET_ARM)
-    else if (varTypeIsFloating(node))
+#ifdef TARGET_ARM
+    if (varTypeIsFloating(node))
     {
         costSz += 2;
     }
-#endif
+#endif // TARGET_ARM
 
     // Can we form an addressing mode with this indirection?
-
-    int addrCostEx = 0;
-    int addrCostSz = 0;
-
-    bool includesAddrCost =
-        gtGetAddrNodeCost(node->Addr(), node->TypeGet(), node->IsVolatile(), &addrCostEx, &addrCostSz);
-
-    if (includesAddrCost)
-    {
-        costEx += addrCostEx;
-        costSz += addrCostSz;
-    }
-
-    *pCostEx = costEx;
-    *pCostSz = costSz;
-
-    return includesAddrCost;
-}
-
-//------------------------------------------------------------------------
-// gtGetAddrNodeCost: Calculate the cost for the address of an indirection node.
-//
-// Used for both loads and stores.
-//
-// Arguments:
-//    addr           - The address node in question
-//    type           - The type of the indirection
-//    isVolatile     - true if the indirection is volatile
-//    pCostEx        - [out] parameter for the execution cost
-//    pCostSz        - [out] parameter for the size cost
-//
-// Return Value:
-//    Whether the cost calculated includes that of address.
-//
-bool Compiler::gtGetAddrNodeCost(GenTree* addr, var_types type, bool isVolatile, int* pCostEx, int* pCostSz)
-{
-    assert(addr != nullptr);
-
-    assert(pCostEx != nullptr);
-    assert(pCostSz != nullptr);
-
-    int costEx = 0;
-    int costSz = 0;
-
-    bool includesAddrCost = false;
+    GenTree* addr = node->Addr();
 
     if (addr->gtEffectiveVal()->OperIs(GT_ADD))
     {
         // See if we can form a complex addressing mode.
         bool doAddrMode = true;
-
 #ifdef TARGET_ARM64
-        if (isVolatile)
+        if (node->IsVolatile())
         {
             // For volatile store/loads when address is contained we always emit `dmb`
             // if it's not - we emit one-way barriers i.e. ldar/stlr
             doAddrMode = false;
         }
 #endif // TARGET_ARM64
-
-        if (doAddrMode && gtMarkAddrMode(addr, &costEx, &costSz, type))
+        if (doAddrMode && gtMarkAddrMode(addr, &costEx, &costSz, node->TypeGet()))
         {
             includesAddrCost = true;
         }
@@ -5514,7 +4428,6 @@ bool Compiler::gtGetAddrNodeCost(GenTree* addr, var_types type, bool isVolatile,
 
     *pCostEx = costEx;
     *pCostSz = costSz;
-
     return includesAddrCost;
 }
 
@@ -5565,7 +4478,7 @@ bool Compiler::gtCanSwapOrder(GenTree* firstNode, GenTree* secondNode)
         // op1 has side efects that can't be reordered.
         // Check for some special cases where we still may be able to swap.
 
-        if (secondNode->gtFlags & (strictEffects | GTF_ORDER_SIDEEFF))
+        if (secondNode->gtFlags & strictEffects)
         {
             // op2 has also has non reorderable side effects - can't swap.
             canSwap = false;
@@ -5586,61 +4499,6 @@ bool Compiler::gtCanSwapOrder(GenTree* firstNode, GenTree* secondNode)
         }
     }
     return canSwap;
-}
-
-//------------------------------------------------------------------------
-// gtCanReorderWithoutTemp: Check whether operands can be evaluated in either order.
-//
-// Arguments:
-//    firstOp  - The operand that must be evaluated first
-//    secondOp - The operand that may be evaluated first in the resulting tree
-//
-// Notes:
-//    A pure read in firstOp can observe secondOp's writes even when gtCanSwapOrder
-//    permits swapping the operands.
-//
-bool Compiler::gtCanReorderWithoutTemp(GenTree* firstOp, GenTree* secondOp)
-{
-    // Rationalization sequences replacement trees before the compilation enters LIR.
-    assert((fgOrder == FGOrderTree) || ((fgNodeThreading == NodeThreading::AllTrees) && !compRationalIRForm));
-
-    if (impIsInvariant(firstOp) || impIsInvariant(secondOp))
-    {
-        // Invariant operands need no sequencing.
-        return true;
-    }
-
-    if ((secondOp->gtFlags & (GTF_PERSISTENT_SIDE_EFFECTS | GTF_ORDER_SIDEEFF)) != 0)
-    {
-        // The second operand may change the value read by the first.
-        return false;
-    }
-
-    return gtCanSwapOrder(firstOp, secondOp);
-}
-
-//------------------------------------------------------------------------
-// gtPrepareOperandsForReordering: Preserve firstOp's evaluation before secondOp when
-//    constructing a tree that uses secondOp before firstOp.
-//
-// Arguments:
-//    firstOp  - [in, out] The operand that must be evaluated first
-//    secondOp - [in, out] The operand that will occur first in the resulting tree
-//
-// Notes:
-//    Morph does not consistently honor GTF_REVERSE_OPS, so capture firstOp in a temp
-//    at the start of secondOp when their effects cannot be reordered.
-//
-void Compiler::gtPrepareOperandsForReordering(GenTree** firstOp, GenTree** secondOp)
-{
-    if (gtCanReorderWithoutTemp(*firstOp, *secondOp))
-    {
-        return;
-    }
-
-    TempInfo temp = fgMakeTemp(*firstOp);
-    *firstOp      = temp.load;
-    *secondOp     = gtNewOperNode(GT_COMMA, (*secondOp)->TypeGet(), temp.store, *secondOp);
 }
 
 //------------------------------------------------------------------------
@@ -5893,19 +4751,6 @@ bool Compiler::gtMarkAddrMode(GenTree* addr, int* pCostEx, int* pCostSz, var_typ
                 addrModeCostSz += 4;
             }
         }
-#elif defined(TARGET_WASM)
-        // Only "base + cns" is an addressing mode on Wasm. The constant folds into the memarg, which grows by
-        // the size of its ULEB encoding.
-        //
-        assert((base != nullptr) && (idx == nullptr));
-
-        addrModeCostEx += base->GetCostEx();
-        addrModeCostSz += base->GetCostSz();
-
-        for (target_size_t value = static_cast<target_size_t>(cns); value >= 0x80; value >>= 7)
-        {
-            addrModeCostSz += 1;
-        }
 #else
 #error "Unknown TARGET"
 #endif
@@ -5952,39 +4797,9 @@ bool Compiler::gtMarkAddrMode(GenTree* addr, int* pCostEx, int* pCostSz, var_typ
         gtWalkOp(&op2, &op1, nullptr, true);
 #endif // defined(TARGET_XARCH)
 
-        bool noCSE = (op2 != nullptr) && op2->OperIs(GT_LSH, GT_MUL);
-#if defined(TARGET_RISCV64)
-        noCSE = noCSE && this->compOpportunisticallyDependsOn(InstructionSet_Zba);
-#else
-        noCSE = noCSE && (mul > 1);
-#endif // defined(TARGET_RISCV64)
-
-        if (noCSE)
+        if ((mul > 1) && (op2 != nullptr) && op2->OperIs(GT_LSH, GT_MUL))
         {
             op2->gtFlags |= GTF_ADDRMODE_NO_CSE;
-#if defined(TARGET_RISCV64)
-            // RISC-V addressing mode follows the form: (base + index*scale) + offset.
-            // To emit sh1/2/3add.uw, GT_ADD + GT_LSH/MUL + GT_CAST(zero-extend) nodes are required (Zba extension).
-            // Disabling CSE for GT_CAST prevents breaking the pattern and ensures emitting sh1/2/3add.uw.
-            // Note that emitting sh1/2/3add instructions (without .uw) don't require a GT_CAST node.
-            //
-            // Example:
-            //      ADD
-            //      |- ADD
-            //      |  |- LCL_VAR       (base)
-            //      |  |- LSH (or MUL)  (index * scale)
-            //      |     |- GT_CAST    (index, CSE must be disabled here to emit sh1/2/3add.uw)
-            //      |        |- OP1     (CSE/ConstCSE allowed here)
-            //      |     |- CNS_INT    (scale)
-            //      |- CNS_INT          (offset)
-
-            GenTree* index = op2->gtGetOp1();
-            if ((index != nullptr) && index->OperIs(GT_CAST))
-            {
-                assert(index->TypeIs(TYP_I_IMPL));
-                index->gtFlags |= GTF_ADDRMODE_NO_CSE;
-            }
-#endif // defined(TARGET_RISCV64)
         }
 
         // Finally, adjust the costs on the parenting COMMAs.
@@ -6013,11 +4828,6 @@ bool Compiler::gtMarkAddrMode(GenTree* addr, int* pCostEx, int* pCostSz, var_typ
 static void SetIndirectStoreEvalOrder(Compiler* comp, GenTreeIndir* store, bool* allowReversal)
 {
     assert(store->OperIs(GT_STORE_BLK, GT_STOREIND));
-
-#if defined(TARGET_WASM)
-    *allowReversal = false;
-    return;
-#endif
 
     GenTree* addr  = store->Addr();
     GenTree* data  = store->Data();
@@ -6342,55 +5152,9 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
 
             case GT_CNS_LNG:
             case GT_CNS_INT:
-            {
-                GenTreeIntConCommon* con            = tree->AsIntConCommon();
-                bool                 iconNeedsReloc = con->ImmedValNeedsReloc(this);
-                bool                 addrNeedsReloc = con->AddrNeedsReloc(this);
-                ssize_t              imm            = static_cast<ssize_t>(con->LngValue());
-                emitAttr             size           = EA_SIZE(emitActualTypeSize(tree));
-
-                if (iconNeedsReloc || addrNeedsReloc)
-                {
-                    // auipc + addi
-                    costSz = 8;
-                    costEx = 2;
-                }
-                else
-                {
-                    int instructionCount = GetEmitter()->emitLoadImmediate<false>(size, REG_NA, imm);
-
-                    assert(instructionCount != 0);
-
-                    if (instructionCount == -1)
-                    {
-                        // Cannot emit code in a 5 instruction sequence
-                        // Create a 8-byte constant(8) and load it with auipc(4) + ld(4)
-                        costSz = 16;
-                        costEx = 1 + IND_COST_EX;
-                    }
-                    else
-                    {
-                        costSz = 4 * instructionCount;
-                        costEx = instructionCount;
-                    }
-                }
+                costEx = 1;
+                costSz = 4;
                 goto COMMON_CNS;
-            }
-#elif defined(TARGET_WASM)
-            case GT_CNS_STR:
-                costEx = IND_COST_EX + 2;
-                costSz = 7;
-                goto COMMON_CNS;
-
-            case GT_CNS_LNG:
-            case GT_CNS_INT:
-            {
-                GenTreeIntConCommon* con = tree->AsIntConCommon();
-                int64_t              imm = con->IntegralValue();
-                costEx                   = 1;
-                costSz                   = 1 + (int)emitter::SizeOfSLEB128(imm);
-                goto COMMON_CNS;
-            }
 #else
             case GT_CNS_STR:
             case GT_CNS_LNG:
@@ -6416,19 +5180,20 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
 #if defined(TARGET_XARCH)
                 if (tree->IsFloatPositiveZero() || tree->IsFloatAllBitsSet())
                 {
-                    // Zero:       vxorps   xmm0, xmm0, xmm0
-                    // AllBitsSet: vpcmpeqd xmm0, xmm0, xmm0
+                    // We generate `xorp* tgtReg, tgtReg` for PositiveZero and
+                    // `pcmpeqd tgtReg, tgtReg` for AllBitsSet which is 3-5 bytes
+                    // but which can be elided by the instruction decoder.
 
                     costEx = 1;
-                    costSz = 4;
+                    costSz = 2;
                 }
                 else
                 {
-                    // float:  vmovss xmm0, [reloc @RWD00]
-                    // double: vmovsd xmm0, [reloc @RWD00]
+                    // We generate `movs* tgtReg, [mem]` which is 4-6 bytes
+                    // and which has the same cost as an indirection.
 
-                    costEx = FLT_IND_COST_EX;
-                    costSz = 8;
+                    costEx = IND_COST_EX;
+                    costSz = 2;
                 }
 #elif defined(TARGET_ARM)
                 var_types targetType = tree->TypeGet();
@@ -6467,9 +5232,6 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                 // TODO-RISCV64-CQ: tune the costs.
                 costEx = 2;
                 costSz = 8;
-#elif defined(TARGET_WASM)
-                costEx = 2;
-                costSz = tree->TypeIs(TYP_FLOAT) ? 5 : 9;
 #else
 #error "Unknown TARGET"
 #endif
@@ -6481,61 +5243,24 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
             {
                 level = 0;
 
-                GenTreeVecCon* vecCon = tree->AsVecCon();
+                if (tree->AsVecCon()->IsAllBitsSet() || tree->AsVecCon()->IsZero())
+                {
+                    // We generate `cmpeq* tgtReg, tgtReg`, which is 4-5 bytes, for AllBitsSet
+                    // and generate `xorp* tgtReg, tgtReg`, which is 3-5 bytes, for Zero
+                    // both of which can be elided by the instruction decoder.
 
-#if defined(TARGET_XARCH)
-                if (vecCon->IsZero())
-                {
-                    // vxorps xmm0, xmm0, xmm0
-                    costEx = 1;
-                    costSz = 4;
-                }
-                else if (vecCon->IsAllBitsSet())
-                {
-                    if (vecCon->TypeIs(TYP_SIMD64))
-                    {
-                        // vpternlogd xmm0, xmm0, xmm0, -1
-                        costEx = 1;
-                        costSz = 7;
-                    }
-                    else
-                    {
-                        // vpcmpeqd xmm0, xmm0, xmm0
-                        costEx = 1;
-                        costSz = 4;
-                    }
-                }
-                else
-                {
-                    // vmovups xmm0, [reloc @RWD00]
-
-                    costEx = FLT_IND_COST_EX;
-                    costSz = 8;
-
-                    if (tree->TypeIs(TYP_SIMD32))
-                    {
-                        costEx += 1;
-                    }
-                    else if (tree->TypeIs(TYP_SIMD64))
-                    {
-                        costEx += 2;
-                        costSz += 2;
-                    }
-                }
-                break;
-#else
-                if (vecCon->IsAllBitsSet() || vecCon->IsZero())
-                {
                     costEx = 1;
                     costSz = 2;
                 }
                 else
                 {
+                    // We generate `movup* tgtReg, [mem]` which is 4-6 bytes
+                    // and which has the same cost as an indirection.
+
                     costEx = IND_COST_EX;
                     costSz = 2;
                 }
                 break;
-#endif
             }
 #endif // FEATURE_SIMD
 
@@ -6544,26 +5269,7 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
             {
                 level = 0;
 
-                GenTreeMskCon* mskCon = tree->AsMskCon();
-
-#if defined(TARGET_XARCH)
-                if (mskCon->IsZero() || mskCon->IsAllBitsSet())
-                {
-                    // Zero:       kxorq  k1, k1, k1
-                    // AllBitsSet: kxnorq k1, k1, k1
-
-                    costEx = 1;
-                    costSz = 5;
-                }
-                else
-                {
-                    // kmovq k1, [reloc @RWD00]
-                    costEx = IND_COST_EX;
-                    costSz = 9;
-                }
-                break;
-#else
-                if (mskCon->IsAllBitsSet() || mskCon->IsZero())
+                if (tree->AsMskCon()->IsAllBitsSet() || tree->AsMskCon()->IsZero())
                 {
                     costEx = 1;
                     costSz = 2;
@@ -6574,7 +5280,6 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                     costSz = 2;
                 }
                 break;
-#endif
             }
 #endif // FEATURE_MASKED_HW_INTRINSICS
 
@@ -6675,7 +5380,6 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                     break;
 
                 case GT_CAST:
-                {
 #if defined(TARGET_ARM)
                     costEx = 1;
                     costSz = 1;
@@ -6696,337 +5400,11 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                     costEx = 1;
                     costSz = 2;
 
-                    var_types op1Type  = op1->TypeGet();
-                    bool      isOp1Flt = varTypeIsFloating(op1Type);
-
-                    if (isflt)
+                    if (isflt || varTypeIsFloating(op1->TypeGet()))
                     {
-                        if (isOp1Flt)
-                        {
-                            // float:  vcvtss2sd xmm0, xmm1
-                            // double: vcvtsd2ss xmm0, xmm1
-
-                            costEx = 4;
-                            costSz = 4;
-                        }
-                        else if (varTypeIsLong(op1Type))
-                        {
-#if defined(TARGET_AMD64)
-                            if (tree->IsUnsigned())
-                            {
-                                if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
-                                {
-                                    // vxorps     xmm0, xmm0, xmm0
-                                    // vcvtusi2s* xmm0, xmm0, rcx
-
-                                    costEx = 1 + 5; // 6
-                                    costSz = 4 + 6; // 10
-                                }
-                                else
-                                {
-                                    // vxorps    xmm0, xmm0, xmm0
-                                    // mov       rdx, rcx
-                                    // shr       rdx, 1
-                                    // mov       eax, ecx
-                                    // and       eax, 1
-                                    // or        rax, rdx
-                                    // test      rcx, rcx
-                                    // cmovns    rax, rcx
-                                    // vcvtsi2s* xmm0, rax
-                                    // jns       LABEL
-                                    // vadds*    xmm0, xmm0
-
-                                    costEx = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 5 + 2 + 4; // 19
-                                    costSz = 4 + 3 + 3 + 2 + 3 + 3 + 3 + 4 + 5 + 2 + 4; // 36
-                                }
-                            }
-                            else
-                            {
-                                // vxorps    xmm0, xmm0, xmm0
-                                // vcvtsi2s* xmm0, xmm0, rcx
-
-                                costEx = 1 + 5; // 6
-                                costSz = 4 + 5; // 9
-                            }
-#else
-                            if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
-                            {
-                                // unsigned: vmovq      xmm0, [mem]
-                                //           vcvtuqq2p* xmm0, xmm0
-                                //
-                                // signed:   vmovq      xmm0, [mem]
-                                //           vcvtqq2p*  xmm0, xmm0
-
-                                costEx = FLT_IND_COST_EX + 4; // 4 + FLT_IND_COST_EX
-                                costSz = 6 + 6;               // 12
-                            }
-                            else if (tree->IsUnsigned())
-                            {
-                                // unsigned float:  call CORINFO_HELP_ULNG2FLT
-                                //          double: call CORINFO_HELP_ULNG2DBL
-                                //
-                                // signed   float:  call CORINFO_HELP_LNG2FLT
-                                //          double: call CORINFO_HELP_LNG2DBL
-
-                                costEx = 5 + (3 * IND_COST_EX); // CALL
-                                costSz = 5;                     // 5
-
-                                level++;
-                            }
-#endif
-                        }
-                        else if (tree->IsUnsigned())
-                        {
-                            if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
-                            {
-                                // vxorps     xmm0, xmm0, xmm0
-                                // vcvtusi2s* xmm0, xmm0, ecx
-
-                                costEx = 1 + 5; // 6
-                                costSz = 4 + 6; // 10
-                            }
-                            else
-                            {
-#if defined(TARGET_AMD64)
-                                // vxorps    xmm0, xmm0, xmm0
-                                // vcvtsi2s* xmm0, xmm0, rax
-
-                                costEx = 1 + 5; // 6
-                                costSz = 4 + 5; // 9
-#else
-                                // vxorps    xmm0, xmm0, xmm0
-                                // vcvtsi2sd xmm0, xmm0, ecx
-                                // vaddsd    xmm1, xmm0, [@RWD00]
-                                // vblendvpd xmm0, xmm0, xmm1, xmm0
-                                // ...
-
-                                costEx = 1 + 5 + (4 + FLT_IND_COST_EX) + 1; // 10 + FLT_IND_COST_EX
-                                costSz = 4 + 4 + 8 + 6;                     // 22
-
-                                if (tree->TypeIs(TYP_FLOAT))
-                                {
-                                    // ...
-                                    // vcvtpd2ps xmm0, xmm0
-
-                                    costEx += 5; // 15 + FLT_IND_COST_EX
-                                    costSz += 4; // 26
-                                }
-#endif
-                            }
-                        }
-                        else
-                        {
-                            // vxorps    xmm0, xmm0, xmm0
-                            // vcvtsi2s* xmm0, xmm0, ecx
-
-                            costEx = 1 + 5; // 6
-                            costSz = 4 + 4; // 8
-                        }
-                    }
-                    else if (isOp1Flt)
-                    {
-                        var_types dstType = tree->AsCast()->CastToType();
-
-                        if (compOpportunisticallyDependsOn(InstructionSet_AVX10v2))
-                        {
-#if defined(TARGET_X86)
-                            if (varTypeIsLong(dstType))
-                            {
-                                // unsigned: vcvttp*2uqqs xmm0, xmm0
-                                //           vmovq        [mem], xmm0
-                                //
-                                // signed:   vcvttp*2qqs  xmm0, xmm0
-                                //           vmovq        [mem], xmm0
-
-                                costEx = 4 + FLT_IND_COST_EX; // 4 + FLT_IND_COST_EX
-                                costSz = 6 + 6;               // 12
-
-                                if (op1Type == TYP_FLOAT)
-                                {
-                                    // vector widening float->long instructions take 1 extra cycle
-                                    // compared to same-size conversion
-                                    costEx += 1;
-                                }
-                            }
-                            else
-#endif
-                            {
-                                // unsigned: vcvtts*2usis eax, xmm0
-                                // signed:   vcvtts*2sis  eax, xmm0
-
-                                costEx = 7;
-                                costSz = 6;
-                            }
-                        }
-                        else if (varTypeIsLong(dstType))
-                        {
-#if defined(TARGET_AMD64)
-                            if (varTypeIsUnsigned(dstType))
-                            {
-                                if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
-                                {
-                                    // vxorps      xmm1, xmm1, xmm1
-                                    // vmaxs*      xmm0, xmm0, xmm1
-                                    // vcvtts*2usi rax, xmm0
-
-                                    costEx = 1 + 4 + 7; // 12
-                                    costSz = 4 + 4 + 6; // 14
-                                }
-                                else
-                                {
-                                    // vxorps     xmm1, xmm1, xmm1
-                                    // vmaxs*     xmm1, xmm0, xmm1
-                                    // vmovs*     xmm2, [reloc @RWD00]
-                                    // vsubs*     xmm3, xmm0, xmm2
-                                    // vcvtts*2si rax, xmm1
-                                    // vcvtts*2si rcx, xmm3
-                                    // mov        rdx, rax
-                                    // sar        rdx, 63
-                                    // and        rcx, rdx
-                                    // mov        rdx, -1
-                                    // or         rax, rcx
-                                    // vucomis*   xmm0, xmm2
-                                    // cmovae     rax, rdx
-
-                                    costEx = 1 + 4 + FLT_IND_COST_EX + 4 + 7 + 7 + 1 + 1 + 1 + 1 + 1 + 3 +
-                                             1;                                                  // 32 + FLT_IND_COST_EX
-                                    costSz = 4 + 4 + 8 + 4 + 5 + 5 + 3 + 4 + 3 + 10 + 3 + 4 + 4; // 61
-                                }
-                            }
-                            else
-                            {
-                                // vcmpords*  xmm1, xmm0, xmm0
-                                // vandp*     xmm1, xmm1, xmm0
-                                // mov        rax, 0x7FFFFFFFFFFFFFFF
-                                // vcvtts*2si rcx, xmm1
-                                // vucomis*   xmm0, [reloc @RWD00]
-                                // cmovb      rax, rcx
-
-                                costEx = 4 + 1 + 1 + 7 + (3 + FLT_IND_COST_EX) + 1; // 17 + FLT_IND_COST_EX
-                                costSz = 5 + 4 + 10 + 5 + 8 + 4;                    // 36
-                            }
-#else
-                            if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
-                            {
-                                if (varTypeIsUnsigned(dstType))
-                                {
-                                    // vxorps       xmm1, xmm1, xmm1
-                                    // vmaxs*       xmm0, xmm0, xmm1
-                                    // vcvttp*2uqq  xmm0, xmm0
-                                    // vmovq        [mem], xmm0
-
-                                    costEx = 1 + 4 + 4 + FLT_IND_COST_EX; // 9 + FLT_IND_COST_EX
-                                    costSz = 4 + 4 + 6 + 6;               // 20
-                                }
-                                else
-                                {
-                                    // vcmpords*    k1, xmm0, xmm0
-                                    // vcmpge_oqs*  k2, xmm0, qword ptr [@RWD00]
-                                    // vcvttp*2qq   xmm0 {k1}{z}, xmm0
-                                    // vpblendmq    xmm0 {k2}, xmm0, qword ptr [@RWD08] {1to2}
-                                    // vmovq        [mem], xmm0
-
-                                    costEx = 4 + (4 + FLT_IND_COST_EX) + 4 + (1 + FLT_IND_COST_EX) +
-                                             FLT_IND_COST_EX;     // 13 + (3 * FLT_IND_COST_EX)
-                                    costSz = 7 + 11 + 6 + 10 + 6; // 40
-                                }
-
-                                if (op1Type == TYP_FLOAT)
-                                {
-                                    // vector widening float->long instructions take 1 extra cycle
-                                    // compared to same-size conversion
-                                    costEx += 1;
-                                }
-                            }
-                            else
-                            {
-                                // unsigned: ...
-                                //           call CORINFO_HELP_DBL2ULNG
-                                //
-                                // signed:   ...
-                                //           call CORINFO_HELP_DBL2ULNG
-
-                                costEx = 5 + (3 * IND_COST_EX); // CALL
-                                costSz = 5;                     // 5
-
-                                level++;
-
-                                if (op1Type == TYP_FLOAT)
-                                {
-                                    // vcvtss2sd xmm0, xmm0, xmm0
-                                    // ...
-
-                                    costEx += 4; // 4 + CALL
-                                    costSz += 4; // 9
-                                }
-                            }
-#endif
-                        }
-                        else if (varTypeIsUnsigned(dstType))
-                        {
-                            if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
-                            {
-                                // vxorps      xmm1, xmm1, xmm1
-                                // vmaxs*      xmm0, xmm0, xmm1
-                                // vcvtts*2usi eax, xmm0
-
-                                costEx = 1 + 4 + 7; // 12
-                                costSz = 4 + 4 + 6; // 14
-                            }
-                            else
-                            {
-#if defined(TARGET_AMD64)
-                                // vxorps     xmm1, xmm1, xmm1
-                                // vmaxss     xmm1, xmm0, xmm1
-                                // mov        eax, 0xFFFFFFFF
-                                // vcvtts*2si rcx, xmm1
-                                // vucomis*   xmm0, [reloc @RWD00]
-                                // cmovb      eax, ecx
-
-                                costEx = 1 + 4 + 1 + 7 + (3 + FLT_IND_COST_EX) + 1; // 17 + FLT_IND_COST_EX
-                                costSz = 4 + 4 + 5 + 5 + 8 + 3;                     // 29
-#else
-                                // vxorps     xmm1, xmm1, xmm1
-                                // vmaxs*     xmm1, xmm0, xmm1
-                                // vmovs*     xmm2, [@RWD00]
-                                // ...
-                                // vsubs*     xmm3, xmm0, xmm2
-                                // vcvttp*2dq xmm1, xmm1
-                                // vcvttp*2dq xmm3, xmm3
-                                // vblendvp*  xmm1, xmm1, xmm3, xmm1
-                                // mov        eax, 0xFFFFFFFF
-                                // vmovd      edx, xmm1
-                                // vucomis*   xmm0, xmm2
-                                // cmovb      eax, edx
-
-                                costEx =
-                                    1 + 4 + FLT_IND_COST_EX + 4 + 4 + 4 + 1 + 1 + 3 + 3 + 1; // 26 + FLT_IND_COST_EX
-                                costSz = 4 + 4 + 8 + 4 + 4 + 4 + 6 + 5 + 4 + 4 + 3;          // 50
-
-                                if (op1Type == TYP_DOUBLE)
-                                {
-                                    // ...
-                                    // vroundsd xmm3, xmm0, xmm0, 3
-                                    // ...
-
-                                    costEx += 8; // 34 + FLT_IND_COST_EX
-                                    costSz += 6; // 56
-                                }
-#endif
-                            }
-                        }
-                        else
-                        {
-                            // vcmpords*  xmm1, xmm0, xmm0
-                            // vandp*     xmm1, xmm1, xmm0
-                            // mov        eax, 0x7FFFFFFF
-                            // vcvtts*2si ecx, xmm1
-                            // vucomis*   xmm0, [reloc @RWD00]
-                            // cmovb      eax, ecx
-
-                            costEx = 4 + 1 + 1 + 7 + (3 + FLT_IND_COST_EX) + 1; // 17 + FLT_IND_COST_EX
-                            costSz = 5 + 4 + 5 + 4 + 8 + 3;                     // 29
-                        }
+                        /* cast involving floats always go through memory */
+                        costEx = IND_COST_EX * 2;
+                        costSz = 6;
                     }
 #elif defined(TARGET_LOONGARCH64)
                     // TODO-LoongArch64-CQ: tune the costs.
@@ -7036,12 +5414,6 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                     // TODO-RISCV64-CQ: tune the costs.
                     costEx = 1;
                     costSz = 4;
-#elif defined(TARGET_WASM)
-                    // TODO-WASM: Determine if we need a better costing model for casts.
-                    // Some operations may use 2-byte opcodes, and some operations may need
-                    // multiple wasm instructions.
-                    costEx = 2;
-                    costSz = varTypeIsFloating(op1) && !varTypeIsFloating(tree->TypeGet()) ? 2 : 1;
 #else
 #error "Unknown TARGET"
 #endif
@@ -7054,7 +5426,6 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                     }
 
                     break;
-                }
 
                 case GT_INTRINSIC:
                     intrinsic = tree->AsIntrinsic();
@@ -7073,38 +5444,9 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                             break;
 
                         case NI_System_Math_Abs:
-                        {
-#if defined(TARGET_XARCH)
-                            // vandp* xmm0, xmm0, [reloc @RWD00]
-                            costEx = 1 + FLT_IND_COST_EX;
-                            costSz = 8;
-                            break;
-#else
                             costEx = 5;
                             costSz = 15;
                             break;
-#endif
-                        }
-
-                        case NI_PRIMITIVE_SaturateToInt8:
-                        case NI_PRIMITIVE_SaturateToInt16:
-                        case NI_PRIMITIVE_SaturateToUInt8:
-                        case NI_PRIMITIVE_SaturateToUInt16:
-                        {
-#if defined(TARGET_ARM)
-                            // Single SSAT/USAT instruction.
-                            costEx = 1;
-                            costSz = 4;
-#else
-                            // Targets without saturating ALU ops (e.g. RISC-V64, LoongArch64)
-                            // expand this into a normalize, two bound materializations, and two
-                            // compare/branch/move pairs (~7 instructions), so it is materially
-                            // more expensive.
-                            costEx = 7;
-                            costSz = 28;
-#endif
-                            break;
-                        }
 
                         case NI_System_Math_Acos:
                         case NI_System_Math_Acosh:
@@ -7112,16 +5454,27 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                         case NI_System_Math_Asinh:
                         case NI_System_Math_Atan:
                         case NI_System_Math_Atanh:
+                        case NI_System_Math_Atan2:
                         case NI_System_Math_Cbrt:
                         case NI_System_Math_Ceiling:
                         case NI_System_Math_Cos:
                         case NI_System_Math_Cosh:
                         case NI_System_Math_Exp:
                         case NI_System_Math_Floor:
+                        case NI_System_Math_FusedMultiplyAdd:
                         case NI_System_Math_ILogB:
                         case NI_System_Math_Log:
                         case NI_System_Math_Log2:
                         case NI_System_Math_Log10:
+#if defined(TARGET_RISCV64)
+                        case NI_System_Math_Max:
+                        case NI_System_Math_MaxNumber:
+                        case NI_System_Math_MaxUnsigned:
+                        case NI_System_Math_Min:
+                        case NI_System_Math_MinNumber:
+                        case NI_System_Math_MinUnsigned:
+#endif // TARGET_RISCV64
+                        case NI_System_Math_Pow:
                         case NI_System_Math_Round:
                         case NI_System_Math_Sin:
                         case NI_System_Math_Sinh:
@@ -7130,9 +5483,8 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                         case NI_System_Math_Tanh:
                         case NI_System_Math_Truncate:
                         case NI_PRIMITIVE_LeadingZeroCount:
-                        case NI_PRIMITIVE_Log2:
-                        case NI_PRIMITIVE_PopCount:
                         case NI_PRIMITIVE_TrailingZeroCount:
+                        case NI_PRIMITIVE_PopCount:
                         {
                             // Giving intrinsics a large fixed execution cost is because we'd like to CSE
                             // them, even if they are implemented by calls. This is different from modeling
@@ -7146,44 +5498,8 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                             }
                             else
                             {
-#if defined(TARGET_XARCH)
-                                switch (intrinsic->gtIntrinsicName)
-                                {
-                                    case NI_System_Math_Ceiling:
-                                    case NI_System_Math_Floor:
-                                    case NI_System_Math_Round:
-                                    case NI_System_Math_Truncate:
-                                    {
-                                        // Ceiling:  vrounds* xmm0, xmm0, xmm0, 10
-                                        // Floor:    vrounds* xmm0, xmm0, xmm0,  9
-                                        // Round:    vrounds* xmm0, xmm0, xmm0,  4
-                                        // Truncate: vrounds* xmm0, xmm0, xmm0, 11
-
-                                        costEx = 8;
-                                        costSz = 6;
-                                        break;
-                                    }
-
-                                    case NI_System_Math_Sqrt:
-                                    {
-                                        // vsqrts* xmm0, xmm0, xmm0
-                                        costEx = tree->TypeIs(TYP_FLOAT) ? 12 : 16;
-                                        costSz = 4;
-                                        break;
-                                    }
-
-                                    default:
-                                    {
-                                        // There are other non user call intrinsics, but they are
-                                        // specially imported as HWIntrinsic nodes or are non unary,
-                                        // so should never be encountered here.
-                                        unreached();
-                                    }
-                                }
-#else
                                 costEx = 3;
                                 costSz = 4;
-#endif
                             }
                             break;
                         }
@@ -7200,14 +5516,6 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                         case NI_SIMD_UpperRestore:
                         case NI_SIMD_UpperSave:
                         {
-#if defined(TARGET_XARCH)
-                            // UpperSave:    vextractf128 xmm0, ymm1, 1
-                            // UpperRestore: vinsertf128  ymm1, xmm0, 1
-
-                            costEx = 3;
-                            costSz = 6;
-                            break;
-#else
                             // TODO-CQ: 1 Ex/Sz isn't necessarily "accurate" but it is what the previous
                             // cost was computed as, in gtSetMultiOpOrder, when this was handled by the
                             // older SIMD intrinsic support.
@@ -7215,7 +5523,6 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                             costEx = 1;
                             costSz = 1;
                             break;
-#endif
                         }
 #endif // FEATURE_SIMD
                     }
@@ -7224,14 +5531,6 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
 
                 case GT_NOT:
                 case GT_NEG:
-#if defined(TARGET_XARCH)
-                    if (isflt)
-                    {
-                        // vxorp* xmm0, xmm0, [reloc @RWD00]
-                        costEx = 1 + FLT_IND_COST_EX;
-                        costSz = 8;
-                    }
-#endif
                     // We need to ensure that -x is evaluated before x or else
                     // we get burned while adjusting genFPstkLevel in x*-x where
                     // the rhs x is the last use of the enregistered x.
@@ -7383,15 +5682,9 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
 
                 if (isflt)
                 {
-#if defined(TARGET_XARCH)
-                    // vdivs* xmm0, xmm0, xmm0
-                    costEx = tree->TypeIs(TYP_FLOAT) ? 11 : 14;
-                    costSz = 4;
-#else
                     /* fp division is very expensive to execute */
                     costEx = 36; // TYP_DOUBLE
                     costSz += 3;
-#endif
                 }
                 else
                 {
@@ -7408,15 +5701,9 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
 
                 if (isflt)
                 {
-#if defined(TARGET_XARCH)
-                    // vmuls* xmm0, xmm0, xmm0
-                    costEx = 4;
-                    costSz = 4;
-#else
                     /* FP multiplication instructions are more expensive */
                     costEx += 4;
                     costSz += 3;
-#endif
                 }
                 else
                 {
@@ -7449,19 +5736,10 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
             case GT_SUB:
                 if (isflt)
                 {
-#if defined(TARGET_XARCH)
-                    // add: vadds* xmm0, xmm0, xmm0
-                    // sub: vsubs* xmm0, xmm0, xmm0
-
-                    costEx = 4;
-                    costSz = 4;
-                    break;
-#else
                     /* FP instructions are a bit more expensive */
                     costEx += 4;
                     costSz += 3;
                     break;
-#endif
                 }
 
                 /* Overflow check are more expensive */
@@ -7502,18 +5780,13 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
             case GT_LE:
             case GT_GE:
             case GT_GT:
+                /* Float compares remove both operands from the FP stack */
+                /* Also FP comparison uses EAX for flags */
+
                 if (varTypeIsFloating(op1->TypeGet()))
                 {
-#if defined(TARGET_XARCH)
-                    // vucomis* xmm0, xmm1
-                    costEx = 3;
-                    costSz = 4;
-#else
-                    // TODO-CQ: This is a historical artifact from when the x87 FPU was used
-                    // it should be properly adjusted for all platforms
                     level++;
                     lvl2++;
-#endif
                 }
                 if ((tree->gtFlags & GTF_RELOP_JMP_USED) == 0)
                 {
@@ -7550,25 +5823,16 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
 
 #if defined(TARGET_RISCV64)
                     case NI_System_Math_Max:
+                    case NI_System_Math_MaxNumber:
                     case NI_System_Math_MaxUnsigned:
-                    case NI_System_Math_MaxNative:
                     case NI_System_Math_Min:
+                    case NI_System_Math_MinNumber:
                     case NI_System_Math_MinUnsigned:
-                    case NI_System_Math_MinNative:
                     {
                         level++;
                         break;
                     }
-#elif defined(TARGET_WASM)
-                    // WASM lowers MaxNative/MinNative to native min/max instructions. Used
-                    // both by user calls and by morph's float -> small int saturating clamp.
-                    case NI_System_Math_MaxNative:
-                    case NI_System_Math_MinNative:
-                    {
-                        level++;
-                        break;
-                    }
-#endif // TARGET_RISCV64 || TARGET_WASM
+#endif // TARGET_RISCV64
 
                     default:
                         assert(!"Unknown binary GT_INTRINSIC operator");
@@ -7710,13 +5974,8 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                         break;
 
                     default:
-
-#if defined(TARGET_WASM)
-                        // For WASM if we can't swap the operands or swap the operator, don't swap.
-#else
                         // Mark the operand's evaluation order to be swapped.
                         tree->gtFlags ^= GTF_REVERSE_OPS;
-#endif
                         break;
                 }
             }
@@ -7777,7 +6036,12 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
 
             if (call->gtCallType == CT_INDIRECT)
             {
-                GenTree* indirect = call->gtControlExpr;
+                // pinvoke-calli cookie is a constant, or constant indirection
+                // or a non-tree if this is a managed call.
+                assert(call->IsVirtualStub() || (call->gtCallCookie == nullptr) ||
+                       call->gtCallCookie->OperIs(GT_CNS_INT, GT_IND));
+
+                GenTree* indirect = call->gtCallAddr;
 
                 lvl2 = gtSetEvalOrder(indirect);
                 if (level < lvl2)
@@ -7839,12 +6103,6 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
 
             level += 5;
             costEx += 3 * IND_COST_EX;
-
-            // ReadyToRun runtime lookups call a helper that performs a generic dictionary lookup.
-            if (IsAot() && call->IsHelperCall() && (call->GetHelperNum() == CORINFO_HELP_READYTORUN_GENERIC_HANDLE))
-            {
-                costEx += 11 * IND_COST_EX;
-            }
             break;
 
 #if defined(FEATURE_HW_INTRINSICS)
@@ -8067,13 +6325,8 @@ unsigned Compiler::gtSetEvalOrderMinOpts(GenTree* tree)
                 }
                 else
                 {
-
-#if defined(TARGET_WASM)
-                    // For WASM if we can't swap the operands or swap the operator, don't swap.
-#else
                     // Mark the operand's evaluation order to be swapped.
                     tree->gtFlags ^= GTF_REVERSE_OPS;
-#endif
                 }
             }
         }
@@ -8249,80 +6502,9 @@ bool Compiler::gtTreeHasLocalRead(GenTree* tree, unsigned lclNum)
     return visitor.WalkTree(&tree, nullptr) == WALK_ABORT;
 }
 
-//------------------------------------------------------------------------
-// gtTreeHasLocalStore: Check if a tree has a store that affects the specified local,
-// taking promotion into account.
-//
-// Parameters:
-//   tree   - The tree to check.
-//   lclNum - The local to look for.
-//
-// Returns:
-//   True if there is any definition that affects "lclNum".
-//
-bool Compiler::gtTreeHasLocalStore(GenTree* tree, unsigned lclNum)
-{
-    class Visitor final : public GenTreeVisitor<Visitor>
-    {
-    public:
-        enum
-        {
-            DoPreOrder = true,
-        };
-
-        unsigned   m_lclNum;
-        LclVarDsc* m_lclDsc;
-
-        Visitor(Compiler* compiler, unsigned lclNum)
-            : GenTreeVisitor(compiler)
-            , m_lclNum(lclNum)
-        {
-            m_lclDsc = compiler->lvaGetDesc(lclNum);
-            assert(!m_lclDsc->IsAddressExposed());
-        }
-
-        Compiler::fgWalkResult PreOrderVisit(GenTree** use, GenTree* user)
-        {
-            GenTree* node = *use;
-            if ((node->gtFlags & GTF_ASG) == 0)
-            {
-                return WALK_SKIP_SUBTREES;
-            }
-
-            auto visit = [&](const auto& def) {
-                unsigned lclNum = def.GetLclNum();
-                if (lclNum == m_lclNum)
-                {
-                    return GenTree::VisitResult::Abort;
-                }
-                if (m_lclDsc->lvPromoted && (lclNum >= m_lclDsc->lvFieldLclStart) &&
-                    (lclNum < m_lclDsc->lvFieldLclStart + m_lclDsc->lvFieldCnt))
-                {
-                    return GenTree::VisitResult::Abort;
-                }
-                return GenTree::VisitResult::Continue;
-            };
-
-            if (node->VisitLogicalLocalDefs(m_compiler, visit) == GenTree::VisitResult::Abort)
-            {
-                return WALK_ABORT;
-            }
-
-            return WALK_CONTINUE;
-        }
-    };
-
-    Visitor visitor(this, lclNum);
-    return visitor.WalkTree(&tree, nullptr) == WALK_ABORT;
-}
-
 #ifdef DEBUG
 bool GenTree::OperSupportsReverseOpEvalOrder(Compiler* comp) const
 {
-#if defined(TARGET_WASM)
-    return false;
-#endif
-
     if (OperIsBinary())
     {
         if ((AsOp()->gtGetOp1() == nullptr) || (AsOp()->gtGetOp2() == nullptr))
@@ -8387,9 +6569,9 @@ unsigned GenTree::GetScaleIndexShf()
 
 /*****************************************************************************
  *
- *  If the given tree is a scaled index (i.e. "op * 4" or "op << 2") that does
- *  not require an overflow check, returns the multiplier: 2, 4, or 8; otherwise
- *  returns 0. Note that "1" is never returned.
+ *  If the given tree is a scaled index (i.e. "op * 4" or "op << 2"), returns
+ *  the multiplier: 2, 4, or 8; otherwise returns 0. Note that "1" is never
+ *  returned.
  */
 
 unsigned GenTree::GetScaledIndex()
@@ -8402,7 +6584,7 @@ unsigned GenTree::GetScaledIndex()
     switch (gtOper)
     {
         case GT_MUL:
-            return gtOverflow() ? 0 : AsOp()->gtOp2->GetScaleIndexMul();
+            return AsOp()->gtOp2->GetScaleIndexMul();
 
 #ifdef TARGET_RISCV64
         case GT_SLLI_UW:
@@ -8434,178 +6616,251 @@ bool GenTree::TryGetUse(GenTree* operand, GenTree*** pUse)
     assert(operand != nullptr);
     assert(pUse != nullptr);
 
-    if (OperIsLeaf())
+    switch (OperGet())
     {
-        return false;
-    }
+        // Leaf nodes
+        case GT_LCL_VAR:
+        case GT_LCL_FLD:
+        case GT_LCL_ADDR:
+        case GT_CATCH_ARG:
+        case GT_ASYNC_CONTINUATION:
+        case GT_LABEL:
+        case GT_FTN_ADDR:
+        case GT_RET_EXPR:
+        case GT_CNS_INT:
+        case GT_CNS_LNG:
+        case GT_CNS_DBL:
+        case GT_CNS_STR:
+#if defined(FEATURE_SIMD)
+        case GT_CNS_VEC:
+#endif // FEATURE_SIMD
+#if defined(FEATURE_MASKED_HW_INTRINSICS)
+        case GT_CNS_MSK:
+#endif // FEATURE_MASKED_HW_INTRINSICS
+        case GT_MEMORYBARRIER:
+        case GT_JMP:
+        case GT_JCC:
+        case GT_SETCC:
+        case GT_NO_OP:
+        case GT_START_NONGC:
+        case GT_START_PREEMPTGC:
+        case GT_PROF_HOOK:
+#if defined(FEATURE_EH_WINDOWS_X86)
+        case GT_END_LFIN:
+#endif // FEATURE_EH_WINDOWS_X86
+        case GT_PHI_ARG:
+        case GT_JMPTABLE:
+        case GT_PHYSREG:
+        case GT_EMITNOP:
+        case GT_PINVOKE_PROLOG:
+        case GT_PINVOKE_EPILOG:
+        case GT_IL_OFFSET:
+        case GT_NOP:
+        case GT_SWIFT_ERROR:
+        case GT_GCPOLL:
+            return false;
 
-    if (OperIsSpecial())
-    {
-        switch (OperGet())
-        {
+        // Standard unary operators
+        case GT_STORE_LCL_VAR:
+        case GT_STORE_LCL_FLD:
+        case GT_NOT:
+        case GT_NEG:
+        case GT_COPY:
+        case GT_RELOAD:
+        case GT_ARR_LENGTH:
+        case GT_MDARR_LENGTH:
+        case GT_MDARR_LOWER_BOUND:
+        case GT_CAST:
+        case GT_BITCAST:
+        case GT_CKFINITE:
+        case GT_LCLHEAP:
+        case GT_IND:
+        case GT_BLK:
+        case GT_BOX:
+        case GT_ALLOCOBJ:
+        case GT_RUNTIMELOOKUP:
+        case GT_ARR_ADDR:
+        case GT_INIT_VAL:
+        case GT_JTRUE:
+        case GT_SWITCH:
+        case GT_NULLCHECK:
+        case GT_PUTARG_REG:
+        case GT_PUTARG_STK:
+        case GT_RETURNTRAP:
+        case GT_RETURN:
+        case GT_RETFILT:
+        case GT_RETURN_SUSPEND:
+        case GT_BSWAP:
+        case GT_BSWAP16:
+        case GT_KEEPALIVE:
+        case GT_INC_SATURATE:
+            if (operand == this->AsUnOp()->gtOp1)
+            {
+                *pUse = &this->AsUnOp()->gtOp1;
+                return true;
+            }
+            return false;
+
 #if defined(FEATURE_HW_INTRINSICS)
-            case GT_HWINTRINSIC:
-                for (GenTree** opUse : AsMultiOp()->UseEdges())
+        case GT_HWINTRINSIC:
+            for (GenTree** opUse : this->AsMultiOp()->UseEdges())
+            {
+                if (*opUse == operand)
                 {
-                    if (*opUse == operand)
-                    {
-                        *pUse = opUse;
-                        return true;
-                    }
+                    *pUse = opUse;
+                    return true;
                 }
-                return false;
+            }
+            return false;
 #endif // FEATURE_HW_INTRINSICS
 
-            // Special nodes
-            case GT_PHI:
+        // Special nodes
+        case GT_PHI:
+            for (GenTreePhi::Use& phiUse : AsPhi()->Uses())
             {
-                for (GenTreePhi::Use& phiUse : AsPhi()->Uses())
+                if (phiUse.GetNode() == operand)
                 {
-                    if (phiUse.GetNode() == operand)
-                    {
-                        *pUse = &phiUse.NodeRef();
-                        return true;
-                    }
+                    *pUse = &phiUse.NodeRef();
+                    return true;
                 }
-                return false;
             }
+            return false;
 
-            case GT_FIELD_LIST:
+        case GT_FIELD_LIST:
+            for (GenTreeFieldList::Use& fieldUse : AsFieldList()->Uses())
             {
-                for (GenTreeFieldList::Use& fieldUse : AsFieldList()->Uses())
+                if (fieldUse.GetNode() == operand)
                 {
-                    if (fieldUse.GetNode() == operand)
-                    {
-                        *pUse = &fieldUse.NodeRef();
-                        return true;
-                    }
+                    *pUse = &fieldUse.NodeRef();
+                    return true;
                 }
-                return false;
             }
+            return false;
 
-            case GT_CMPXCHG:
+        case GT_CMPXCHG:
+        {
+            GenTreeCmpXchg* const cmpXchg = this->AsCmpXchg();
+            if (operand == cmpXchg->Addr())
             {
-                GenTreeCmpXchg* const cmpXchg = AsCmpXchg();
-
-                if (operand == cmpXchg->Addr())
-                {
-                    *pUse = &cmpXchg->Addr();
-                    return true;
-                }
-
-                if (operand == cmpXchg->Data())
-                {
-                    *pUse = &cmpXchg->Data();
-                    return true;
-                }
-
-                if (operand == cmpXchg->Comparand())
-                {
-                    *pUse = &cmpXchg->Comparand();
-                    return true;
-                }
-                return false;
+                *pUse = &cmpXchg->Addr();
+                return true;
             }
-
-            case GT_ARR_ELEM:
+            if (operand == cmpXchg->Data())
             {
-                GenTreeArrElem* const arrElem = AsArrElem();
-
-                if (operand == arrElem->gtArrObj)
-                {
-                    *pUse = &arrElem->gtArrObj;
-                    return true;
-                }
-
-                for (unsigned i = 0; i < arrElem->gtArrRank; i++)
-                {
-                    if (operand == arrElem->gtArrInds[i])
-                    {
-                        *pUse = &arrElem->gtArrInds[i];
-                        return true;
-                    }
-                }
-                return false;
+                *pUse = &cmpXchg->Data();
+                return true;
             }
-
-            case GT_CALL:
+            if (operand == cmpXchg->Comparand())
             {
-                GenTreeCall* const call = AsCall();
-
-                if (operand == call->gtControlExpr)
-                {
-                    *pUse = &call->gtControlExpr;
-                    return true;
-                }
-
-                for (CallArg& arg : call->gtArgs.Args())
-                {
-                    if (arg.GetEarlyNode() == operand)
-                    {
-                        *pUse = &arg.EarlyNodeRef();
-                        return true;
-                    }
-                    if (arg.GetLateNode() == operand)
-                    {
-                        *pUse = &arg.LateNodeRef();
-                        return true;
-                    }
-                }
-                return false;
+                *pUse = &cmpXchg->Comparand();
+                return true;
             }
-
-#ifdef TARGET_ARM64
-            case GT_SELECT_NEG:
-            case GT_SELECT_INV:
-            case GT_SELECT_INC:
-#endif
-#ifdef TARGET_WASM
-            case GT_WASM_SELECT:
-#endif
-            case GT_SELECT:
-            {
-                GenTreeConditional* const conditional = AsConditional();
-
-                if (operand == conditional->gtCond)
-                {
-                    *pUse = &conditional->gtCond;
-                    return true;
-                }
-
-                if (operand == conditional->gtOp1)
-                {
-                    *pUse = &conditional->gtOp1;
-                    return true;
-                }
-
-                if (operand == conditional->gtOp2)
-                {
-                    *pUse = &conditional->gtOp2;
-                    return true;
-                }
-                return false;
-            }
-
-            default:
-            {
-                assert(!"unhandled special oper");
-                return false;
-            }
+            return false;
         }
+
+        case GT_ARR_ELEM:
+        {
+            GenTreeArrElem* const arrElem = this->AsArrElem();
+            if (operand == arrElem->gtArrObj)
+            {
+                *pUse = &arrElem->gtArrObj;
+                return true;
+            }
+            for (unsigned i = 0; i < arrElem->gtArrRank; i++)
+            {
+                if (operand == arrElem->gtArrInds[i])
+                {
+                    *pUse = &arrElem->gtArrInds[i];
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        case GT_CALL:
+        {
+            GenTreeCall* const call = this->AsCall();
+            if (operand == call->gtControlExpr)
+            {
+                *pUse = &call->gtControlExpr;
+                return true;
+            }
+            if (call->gtCallType == CT_INDIRECT)
+            {
+                if (!call->IsVirtualStub() && (operand == call->gtCallCookie))
+                {
+                    *pUse = &call->gtCallCookie;
+                    return true;
+                }
+                if (operand == call->gtCallAddr)
+                {
+                    *pUse = &call->gtCallAddr;
+                    return true;
+                }
+            }
+            for (CallArg& arg : call->gtArgs.Args())
+            {
+                if (arg.GetEarlyNode() == operand)
+                {
+                    *pUse = &arg.EarlyNodeRef();
+                    return true;
+                }
+                if (arg.GetLateNode() == operand)
+                {
+                    *pUse = &arg.LateNodeRef();
+                    return true;
+                }
+            }
+            return false;
+        }
+#ifdef TARGET_ARM64
+        case GT_SELECT_NEG:
+        case GT_SELECT_INV:
+        case GT_SELECT_INC:
+#endif
+        case GT_SELECT:
+        {
+            GenTreeConditional* const conditional = this->AsConditional();
+            if (operand == conditional->gtCond)
+            {
+                *pUse = &conditional->gtCond;
+                return true;
+            }
+            if (operand == conditional->gtOp1)
+            {
+                *pUse = &conditional->gtOp1;
+                return true;
+            }
+            if (operand == conditional->gtOp2)
+            {
+                *pUse = &conditional->gtOp2;
+                return true;
+            }
+            return false;
+        }
+
+        // Binary nodes
+        default:
+            assert(this->OperIsBinary());
+            return TryGetUseBinOp(operand, pUse);
     }
+}
 
-    assert(OperIsUnary() || OperIsBinary());
-    GenTreeOp* const opNode = AsOp();
+bool GenTree::TryGetUseBinOp(GenTree* operand, GenTree*** pUse)
+{
+    assert(operand != nullptr);
+    assert(pUse != nullptr);
+    assert(this->OperIsBinary());
 
-    if (operand == opNode->gtOp1)
+    GenTreeOp* const binOp = this->AsOp();
+    if (operand == binOp->gtOp1)
     {
-        *pUse = &opNode->gtOp1;
+        *pUse = &binOp->gtOp1;
         return true;
     }
-
-    if (OperIsBinary() && (operand == opNode->gtOp2))
+    if (operand == binOp->gtOp2)
     {
-        *pUse = &opNode->gtOp2;
+        *pUse = &binOp->gtOp2;
         return true;
     }
     return false;
@@ -8690,9 +6945,10 @@ bool GenTree::OperRequiresAsgFlag() const
         case GT_MEMORYBARRIER:
             return true;
 
+        // If the call has return buffer argument, it produced a definition and hence
+        // should be marked with GTF_ASG.
         case GT_CALL:
-            return AsCall()->IsOptimizingRetBufAsLocal() ||
-                   (AsCall()->IsAsync() && AsCall()->GetAsyncInfo().DefinesResumedIndicator);
+            return AsCall()->IsOptimizingRetBufAsLocal();
 
 #ifdef FEATURE_HW_INTRINSICS
         case GT_HWINTRINSIC:
@@ -8716,12 +6972,8 @@ bool GenTree::OperRequiresCallFlag(Compiler* comp) const
         case GT_CALL:
         case GT_GCPOLL:
         case GT_KEEPALIVE:
-        case GT_LCLHEAP:
         case GT_ASYNC_CONTINUATION:
         case GT_RETURN_SUSPEND:
-        case GT_PATCHPOINT:
-        case GT_PATCHPOINT_FORCED:
-        case GT_NONLOCAL_JMP:
             return true;
 
         case GT_SWIFT_ERROR:
@@ -8826,9 +7078,8 @@ bool GenTree::OperIsImplicitIndir() const
 //    A bit set of exceptions this tree may throw.
 //
 // Remarks:
-//   The ExceptionSetFlags::UnknownException must generally be handled
-//   specially by the consumer; when it is present it means we can say nothing
-//   precise about the thrown exceptions.
+//    Should not be used on calls given that we can say nothing precise about
+//    those.
 //
 ExceptionSetFlags GenTree::OperExceptions(Compiler* comp)
 {
@@ -8871,21 +7122,17 @@ ExceptionSetFlags GenTree::OperExceptions(Compiler* comp)
 
         case GT_INTRINSIC:
             // If this is an intrinsic that represents the object.GetType(), it can throw an NullReferenceException.
+            // Currently, this is the only intrinsic that can throw an exception.
             if (AsIntrinsic()->gtIntrinsicName == NI_System_Object_GetType)
             {
                 return ExceptionSetFlags::NullReferenceException;
             }
 
-            // The signed Log2 fallback throws ArgumentOutOfRangeException for negative inputs.
-            if (AsIntrinsic()->gtIntrinsicName == NI_PRIMITIVE_Log2)
-            {
-                return ExceptionSetFlags::UnknownException;
-            }
-
             return ExceptionSetFlags::None;
 
         case GT_CALL:
-            return AsCall()->CallExceptions(comp);
+            assert(!"Unexpected GT_CALL in OperExceptions");
+            return ExceptionSetFlags::All;
 
         case GT_LOCKADD:
         case GT_XAND:
@@ -8920,17 +7167,7 @@ ExceptionSetFlags GenTree::OperExceptions(Compiler* comp)
             return ExceptionSetFlags::None;
 
         case GT_BOUNDS_CHECK:
-            switch (AsBoundsChk()->gtThrowKind)
-            {
-                case SCK_RNGCHK_FAIL:
-                    return ExceptionSetFlags::IndexOutOfRangeException;
-                case SCK_ARG_EXCPN:
-                    return ExceptionSetFlags::ArgumentException;
-                case SCK_ARG_RNG_EXCPN:
-                    return ExceptionSetFlags::ArgumentOutOfRangeException;
-                default:
-                    unreached();
-            }
+            return ExceptionSetFlags::IndexOutOfRangeException;
 
         case GT_INDEX_ADDR:
             return ExceptionSetFlags::NullReferenceException | ExceptionSetFlags::IndexOutOfRangeException;
@@ -8938,16 +7175,13 @@ ExceptionSetFlags GenTree::OperExceptions(Compiler* comp)
         case GT_CKFINITE:
             return ExceptionSetFlags::ArithmeticException;
 
-        case GT_WASM_THROW_REF:
-            return ExceptionSetFlags::UnknownException;
+        case GT_LCLHEAP:
+            return ExceptionSetFlags::StackOverflowException;
 
 #ifdef FEATURE_HW_INTRINSICS
         case GT_HWINTRINSIC:
         {
-            if ((gtFlags & GTF_HW_USER_CALL) != 0)
-            {
-                return ExceptionSetFlags::UnknownException;
-            }
+            assert((gtFlags & GTF_HW_USER_CALL) == 0);
 
             GenTreeHWIntrinsic* hwIntrinsicNode = this->AsHWIntrinsic();
 
@@ -8961,17 +7195,12 @@ ExceptionSetFlags GenTree::OperExceptions(Compiler* comp)
 
 #ifdef TARGET_XARCH
             NamedIntrinsic intrinsicId = hwIntrinsicNode->GetHWIntrinsicId();
-
-            if (intrinsicId == NI_Vector_op_Division)
+            if ((intrinsicId == NI_Vector128_op_Division) || (intrinsicId == NI_Vector256_op_Division) ||
+                (intrinsicId == NI_Vector512_op_Division))
             {
                 // We currently don't try to avoid setting these flags and GTF_EXCEPT when
                 // we know that the operation in fact cannot overflow/divide by zero.
                 assert(varTypeIsInt(AsHWIntrinsic()->GetSimdBaseType()));
-                flags |= ExceptionSetFlags::OverflowException | ExceptionSetFlags::DivideByZeroException;
-            }
-            else if ((intrinsicId == NI_X86Base_DivRem) || (intrinsicId == NI_X86Base_X64_DivRem))
-            {
-                // div/idiv fault on a zero divisor and on a quotient that doesn't fit.
                 flags |= ExceptionSetFlags::OverflowException | ExceptionSetFlags::DivideByZeroException;
             }
 #endif
@@ -8998,6 +7227,32 @@ ExceptionSetFlags GenTree::OperExceptions(Compiler* comp)
 //
 bool GenTree::OperMayThrow(Compiler* comp)
 {
+    if (OperIs(GT_CALL))
+    {
+        CorInfoHelpFunc helper;
+        helper = comp->eeGetHelperNum(this->AsCall()->gtCallMethHnd);
+        return ((helper == CORINFO_HELP_UNDEF) || !comp->s_helperCallProperties.NoThrow(helper));
+    }
+#ifdef FEATURE_HW_INTRINSICS
+    else if (OperIsHWIntrinsic())
+    {
+        if ((gtFlags & GTF_HW_USER_CALL) != 0)
+        {
+            return true;
+        }
+
+#ifdef TARGET_XARCH
+        NamedIntrinsic intrinsicId = this->AsHWIntrinsic()->GetHWIntrinsicId();
+        if (intrinsicId == NI_Vector128_op_Division || intrinsicId == NI_Vector256_op_Division ||
+            intrinsicId == NI_Vector512_op_Division)
+        {
+            assert(varTypeIsInt(AsHWIntrinsic()->GetSimdBaseType()));
+            return true;
+        }
+#endif // TARGET_XARCH
+    }
+#endif // FEATURE_HW_INTRINSICS
+
     return OperExceptions(comp) != ExceptionSetFlags::None;
 }
 
@@ -9057,7 +7312,7 @@ bool GenTree::OperRequiresGlobRefFlag(Compiler* comp) const
         case GT_LCL_FLD:
         case GT_STORE_LCL_VAR:
         case GT_STORE_LCL_FLD:
-            return comp->lvaGetDesc(AsLclVarCommon())->RequiresGlobRefFlag();
+            return comp->lvaGetDesc(AsLclVarCommon())->IsAddressExposed();
 
         case GT_IND:
         case GT_BLK:
@@ -9077,12 +7332,8 @@ bool GenTree::OperRequiresGlobRefFlag(Compiler* comp) const
         case GT_CMPXCHG:
         case GT_MEMORYBARRIER:
         case GT_KEEPALIVE:
-        case GT_LCLHEAP:
         case GT_ASYNC_CONTINUATION:
         case GT_RETURN_SUSPEND:
-        case GT_PATCHPOINT:
-        case GT_PATCHPOINT_FORCED:
-        case GT_NONLOCAL_JMP:
         case GT_SWIFT_ERROR:
         case GT_GCPOLL:
             return true;
@@ -9099,7 +7350,7 @@ bool GenTree::OperRequiresGlobRefFlag(Compiler* comp) const
 #endif // FEATURE_HW_INTRINSICS
 
         default:
-            assert(!OperRequiresCallFlag(comp) || OperIs(GT_INTRINSIC, GT_LSH, GT_RSH, GT_RSZ));
+            assert(!OperRequiresCallFlag(comp) || OperIs(GT_INTRINSIC));
             assert((!OperIsIndir() || OperIs(GT_NULLCHECK)) && !OperRequiresAsgFlag());
             return false;
     }
@@ -9128,9 +7379,6 @@ bool GenTree::OperSupportsOrderingSideEffect() const
 
     switch (OperGet())
     {
-        case GT_ARR_LENGTH:
-        case GT_MDARR_LENGTH:
-        case GT_MDARR_LOWER_BOUND:
         case GT_ARR_ADDR:
         case GT_BOUNDS_CHECK:
         case GT_IND:
@@ -9145,33 +7393,11 @@ bool GenTree::OperSupportsOrderingSideEffect() const
         case GT_LOCKADD:
         case GT_CMPXCHG:
         case GT_MEMORYBARRIER:
-        // DIV/UDIV/MOD/UMOD support an ordering side effect so that, once assertion
-        // propagation proves the divide cannot throw (GTF_DIV_MOD_NO_BY_ZERO for any of
-        // them, plus GTF_DIV_MOD_NO_OVERFLOW for the signed ones) and the node would
-        // otherwise look movable, it stays pinned below the dominating check that
-        // justified the flag.
-        case GT_DIV:
-        case GT_UDIV:
-        case GT_MOD:
-        case GT_UMOD:
         case GT_CATCH_ARG:
         case GT_ASYNC_CONTINUATION:
         case GT_RETURN_SUSPEND:
-        case GT_PATCHPOINT:
-        case GT_PATCHPOINT_FORCED:
-        case GT_NONLOCAL_JMP:
         case GT_SWIFT_ERROR:
             return true;
-#ifdef FEATURE_HW_INTRINSICS
-        // Vector element access with a non-constant index is only in range due to
-        // its bounds check. Once that check is removed, the access must stay below
-        // whatever proved the index in range.
-        case GT_HWINTRINSIC:
-        {
-            NamedIntrinsic id = AsHWIntrinsic()->GetHWIntrinsicId();
-            return HWIntrinsicInfo::IsVectorGetElement(id) || (id == NI_Vector_WithElement);
-        }
-#endif // FEATURE_HW_INTRINSICS
         default:
             return false;
     }
@@ -9182,13 +7408,12 @@ bool GenTree::OperSupportsOrderingSideEffect() const
 // excluding its children.
 //
 // Arguments:
-//    comp              - Compiler instance
-//    preciseExceptions - [out] Precise exceptions this node may throw
+//    comp -  Compiler instance
 //
 // Return Value:
 //    The effect flags.
 //
-GenTreeFlags GenTree::OperEffects(Compiler* comp, ExceptionSetFlags* preciseExceptions)
+GenTreeFlags GenTree::OperEffects(Compiler* comp)
 {
     GenTreeFlags flags = gtFlags & GTF_ALL_EFFECT;
 
@@ -9202,17 +7427,9 @@ GenTreeFlags GenTree::OperEffects(Compiler* comp, ExceptionSetFlags* preciseExce
         flags &= ~GTF_CALL;
     }
 
-    if ((flags & GTF_EXCEPT) != 0)
+    if (((flags & GTF_EXCEPT) != 0) && !OperMayThrow(comp))
     {
-        *preciseExceptions = OperExceptions(comp);
-        if (*preciseExceptions == ExceptionSetFlags::None)
-        {
-            flags &= ~GTF_EXCEPT;
-        }
-    }
-    else
-    {
-        *preciseExceptions = ExceptionSetFlags::None;
+        flags &= ~GTF_EXCEPT;
     }
 
     if (((flags & GTF_GLOB_REF) != 0) && !OperRequiresGlobRefFlag(comp))
@@ -9357,15 +7574,6 @@ GenTree::VtablePtr GenTree::GetVtableForOper(genTreeOps oper)
         }
         break;
 
-#ifdef TARGET_WASM
-        case GT_WASM_SELECT:
-        {
-            GenTreeConditional gt;
-            res = *reinterpret_cast<VtablePtr*>(&gt);
-        }
-        break;
-#endif
-
             // We don't need to handle GTSTRUCT_N for LclVarCommon, since all those allowed opers are specified
             // in their proper subtype. Similarly for GenTreeIndir.
 
@@ -9435,79 +7643,11 @@ GenTreeQmark* Compiler::gtNewQmarkNode(var_types type, GenTree* cond, GenTreeCol
     return result;
 }
 
-#if defined(TARGET_ARM64)
-GenTreeBfm* Compiler::gtNewBfxNode(var_types type, GenTree* base, unsigned offset, unsigned width)
-{
-    GenTreeBfm* result = new (this, GT_BFX) GenTreeBfm(GT_BFX, type, base, nullptr, offset, width);
-    result->gtFlags |= (base->gtFlags & GTF_ALL_EFFECT);
-    return result;
-}
-#endif
-
 GenTreeIntCon* Compiler::gtNewIconNode(ssize_t value, var_types type)
 {
     assert(genActualType(type) == type);
     return new (this, GT_CNS_INT) GenTreeIntCon(type, value);
 }
-
-//------------------------------------------------------------------------
-// gtNewValueSize: Create a node that produces a value size in bytes.
-//
-// Arguments:
-//    size -- An exact size or the platform vector length.
-//    type -- The integral result type.
-//
-// Return Value:
-//    A node that produces the size in bytes.
-//
-GenTree* Compiler::gtNewValueSize(ValueSize size, var_types type)
-{
-    assert(varTypeIsIntegral(type));
-    assert(genActualType(type) == type);
-
-    if (size.IsExact())
-    {
-        return gtNewIconNode(size.GetExact(), type);
-    }
-
-#ifdef FEATURE_SIMD
-    if (size.IsVector())
-    {
-        return gtNewVectorTSizeNode(type);
-    }
-#endif
-
-    unreached();
-}
-
-#ifdef FEATURE_SIMD
-//------------------------------------------------------------------------
-// gtNewVectorTSizeNode: Create a node that produces the Vector<T> length in bytes.
-//
-// Arguments:
-//    type -- The integral result type.
-//
-// Return Value:
-//    A node that produces the Vector<T> length in bytes.
-//
-GenTree* Compiler::gtNewVectorTSizeNode(var_types type)
-{
-    assert(varTypeIsIntegral(type));
-    assert(genActualType(type) == type);
-
-    uint32_t vectorLength = getCompileTimeVectorTByteLength();
-
-#ifdef TARGET_ARM64
-    if (vectorLength == SIZE_UNKNOWN)
-    {
-        GenTree* pattern = gtNewIconNode(SVE_PATTERN_ALL);
-        return gtNewScalarHWIntrinsicNode(type, pattern, NI_Sve_Count8BitElements);
-    }
-#endif
-
-    return gtNewIconNode(vectorLength, type);
-}
-#endif
 
 GenTreeIntCon* Compiler::gtNewIconNodeWithVN(Compiler* comp, ssize_t value, var_types type)
 {
@@ -9535,22 +7675,6 @@ GenTreeIntCon* Compiler::gtNewTrue()
 GenTreeIntCon* Compiler::gtNewFalse()
 {
     return gtNewIconNode(0, TYP_INT);
-}
-
-//-----------------------------------------------------------------------------------------
-// gtNewILOffsetNode:
-//   Create a GT_IL_OFFSET node with the specified debug information.
-//
-// Arguments:
-//    di         - The debug information
-//    lastOffset - Offset corresponding to the IL instruction after this one
-//
-// Return Value:
-//    New node.
-//
-GenTreeILOffset* Compiler::gtNewILOffsetNode(const DebugInfo& di DEBUGARG(IL_OFFSET lastOffset))
-{
-    return new (this, GT_IL_OFFSET) GenTreeILOffset(di DEBUGARG(lastOffset));
 }
 
 // return a new node representing the value in a physical register
@@ -9637,36 +7761,6 @@ GenTree* Compiler::gtNewIndOfIconHandleNode(var_types indType, size_t addr, GenT
     return indNode;
 }
 
-//------------------------------------------------------------------------
-// gtNewIconEmbHndNode: Create a tree that computes a constant lookup.
-//
-// Arguments:
-//    pLookup           - The lookup
-//    handleKind        - The handle kind of the computed value
-//    compileTimeHandle - The compile-time handle of the computed value
-//
-// Return Value:
-//    "CNS_INT" or "IND(CNS_INT)" that computes "pLookup".
-//
-GenTree* Compiler::gtNewIconEmbHndNode(CORINFO_CONST_LOOKUP* pLookup, GenTreeFlags handleKind, void* compileTimeHandle)
-{
-    CORINFO_GENERIC_HANDLE handle       = nullptr;
-    void*                  pIndirection = nullptr;
-    assert(pLookup->accessType != IAT_PPVALUE && pLookup->accessType != IAT_RELPVALUE);
-
-    if (pLookup->accessType == IAT_VALUE)
-    {
-        handle = pLookup->handle;
-    }
-    else if (pLookup->accessType == IAT_PVALUE)
-    {
-        pIndirection = pLookup->addr;
-    }
-
-    GenTree* addr = gtNewIconEmbHndNode(handle, pIndirection, handleKind, compileTimeHandle);
-    return addr;
-}
-
 /*****************************************************************************
  *
  *  Allocates a integer constant entry that represents a HANDLE to something.
@@ -9703,15 +7797,15 @@ GenTree* Compiler::gtNewIconEmbHndNode(void* value, void* pValue, GenTreeFlags i
         handleNode = gtNewIndir(TYP_I_IMPL, iconNode, GTF_IND_NONFAULTING | GTF_IND_INVARIANT);
     }
 
-    iconNode->SetCompileTimeHandle((size_t)compileTimeHandle);
+    iconNode->gtCompileTimeHandle = (size_t)compileTimeHandle;
 #ifdef DEBUG
-    if (iconNode->IsIconHandle(GTF_ICON_CLASS_HDL, GTF_ICON_METHOD_HDL, GTF_ICON_FTN_ADDR))
+    if (iconFlags == GTF_ICON_FTN_ADDR)
     {
-        iconNode->SetTargetHandle((size_t)compileTimeHandle);
+        iconNode->gtTargetHandle = (size_t)compileTimeHandle;
     }
-    if (iconNode->IsIconHandle(GTF_ICON_OBJ_HDL))
+    if (iconFlags == GTF_ICON_OBJ_HDL)
     {
-        iconNode->SetTargetHandle((value != nullptr) ? (size_t)value : (size_t)pValue);
+        iconNode->gtTargetHandle = (size_t)value;
     }
 #endif
     return handleNode;
@@ -9731,13 +7825,13 @@ GenTree* Compiler::gtNewStringLiteralNode(InfoAccessType iat, void* pValue)
         case IAT_PVALUE: // The value needs to be accessed via an indirection
             // Create an indirection
             tree = gtNewIndOfIconHandleNode(TYP_REF, (size_t)pValue, GTF_ICON_STR_HDL);
-            INDEBUG(tree->gtGetOp1()->AsIntCon()->SetTargetHandle((size_t)pValue));
+            INDEBUG(tree->gtGetOp1()->AsIntCon()->gtTargetHandle = (size_t)pValue);
             break;
 
         case IAT_PPVALUE: // The value needs to be accessed via a double indirection
             // Create the first indirection.
             tree = gtNewIndOfIconHandleNode(TYP_I_IMPL, (size_t)pValue, GTF_ICON_CONST_PTR);
-            INDEBUG(tree->gtGetOp1()->AsIntCon()->SetTargetHandle((size_t)pValue));
+            INDEBUG(tree->gtGetOp1()->AsIntCon()->gtTargetHandle = (size_t)pValue);
             // Create the second indirection.
             tree = gtNewIndir(TYP_REF, tree, GTF_IND_NONFAULTING | GTF_IND_INVARIANT | GTF_IND_NONNULL);
             break;
@@ -9816,62 +7910,16 @@ GenTree* Compiler::gtNewSconNode(int CPX, CORINFO_MODULE_HANDLE scpHandle)
 #if defined(FEATURE_SIMD)
 GenTreeVecCon* Compiler::gtNewVconNode(var_types type)
 {
-#if defined(TARGET_ARM64)
-    assert(type != TYP_SIMD);
-#endif // defined(TARGET_ARM64)
-
     GenTreeVecCon* vecCon = new (this, GT_CNS_VEC) GenTreeVecCon(type);
     return vecCon;
 }
 
-GenTreeVecCon* Compiler::gtNewVconNode(var_types type, const void* data)
+GenTreeVecCon* Compiler::gtNewVconNode(var_types type, void* data)
 {
-#if defined(TARGET_ARM64)
-    if (type == TYP_SIMD)
-    {
-        // Call the scalable version
-        simdscalable_t scalableData;
-        memcpy(&scalableData, data, sizeof(scalableData));
-        return gtNewSimdVconNode(type, &scalableData);
-    }
-#endif // TARGET_ARM64
-
     GenTreeVecCon* vecCon = new (this, GT_CNS_VEC) GenTreeVecCon(type);
     memcpy(&vecCon->gtSimdVal, data, genTypeSize(type));
     return vecCon;
 }
-
-#if defined(TARGET_ARM64)
-GenTreeVecCon* Compiler::gtNewSimdVconNode(
-    var_types type, var_types baseType, SimdScalableKind kind, uint64_t index, uint64_t step)
-{
-    assert(type == TYP_SIMD);
-    assert(!varTypeIsSIMD(baseType));
-
-    GenTreeVecCon* vecCon                            = new (this, GT_CNS_VEC) GenTreeVecCon(type);
-    vecCon->gtSimdScalableVal.gtSimdScalableKind     = kind;
-    vecCon->gtSimdScalableVal.gtSimdScalableBaseType = baseType;
-    uint64_t elementMask                             = SimdAllBitsSetForElementType(baseType);
-    vecCon->gtSimdScalableVal.gtSimdScalableIndex    = index & elementMask;
-    vecCon->gtSimdScalableVal.gtSimdScalableStep     = step & elementMask;
-    return vecCon;
-}
-
-GenTreeVecCon* Compiler::gtNewScalableRepeatedConstant(float value)
-{
-    GenTreeVecCon* result = gtNewSimdVconNode(TYP_SIMD, TYP_FLOAT, SimdScalableRepeated, 0);
-    result->gtSimdScalableVal.gtSimdScalableIndexF32[0] = value;
-    return result;
-}
-
-GenTreeVecCon* Compiler::gtNewScalableRepeatedConstant(double value)
-{
-    GenTreeVecCon* result = gtNewSimdVconNode(TYP_SIMD, TYP_DOUBLE, SimdScalableRepeated, 0);
-    result->gtSimdScalableVal.gtSimdScalableIndexF64[0] = value;
-    return result;
-}
-#endif // TARGET_ARM64
-
 #endif // FEATURE_SIMD
 
 #if defined(FEATURE_MASKED_HW_INTRINSICS)
@@ -9880,27 +7928,11 @@ GenTreeMskCon* Compiler::gtNewMskConNode(var_types type)
     GenTreeMskCon* mskCon = new (this, GT_CNS_MSK) GenTreeMskCon(type);
     return mskCon;
 }
-
-#if defined(TARGET_ARM64)
-GenTreeMskCon* Compiler::gtNewMskConNode(var_types type, var_types baseType, bool index)
-{
-    GenTreeMskCon* mskCon                                    = gtNewMskConNode(type);
-    mskCon->gtSimdScalableMaskVal.gtSimdMaskScalableBaseType = baseType;
-    mskCon->gtSimdScalableMaskVal.gtSimdMaskScalableIndex    = index;
-    return mskCon;
-}
-#endif // TARGET_ARM64
 #endif // FEATURE_MASKED_HW_INTRINSICS
 
 GenTree* Compiler::gtNewAllBitsSetConNode(var_types type)
 {
 #ifdef FEATURE_SIMD
-#if defined(TARGET_ARM64)
-    if (type == TYP_SIMD)
-    {
-        return gtNewSimdVconNode(type, TYP_BYTE, SimdScalableRepeated, 0xFF);
-    }
-#endif // TARGET_ARM64
     if (varTypeIsSIMD(type))
     {
         GenTreeVecCon* allBitsSet = gtNewVconNode(type);
@@ -9945,35 +7977,13 @@ GenTree* Compiler::gtNewAllBitsSetConNode(var_types type)
 GenTree* Compiler::gtNewZeroConNode(var_types type)
 {
 #ifdef FEATURE_SIMD
-#if defined(TARGET_ARM64)
-    if (type == TYP_SIMD)
-    {
-        return gtNewSimdVconNode(type, TYP_BYTE, SimdScalableRepeated, 0);
-    }
-#endif // TARGET_ARM64
     if (varTypeIsSIMD(type))
     {
         GenTreeVecCon* vecCon = gtNewVconNode(type);
         vecCon->gtSimdVal     = simd_t::Zero();
         return vecCon;
     }
-#ifdef FEATURE_MASKED_HW_INTRINSICS
-    else if (varTypeIsMask(type))
-    {
-        GenTreeMskCon* mskCon = gtNewMskConNode(TYP_MASK);
-        mskCon->gtSimdMaskVal = simdmask_t::Zero();
-        return mskCon;
-    }
-#endif // FEATURE_MASKED_HW_INTRINSICS
 #endif // FEATURE_SIMD
-
-#if defined(FEATURE_MASKED_HW_INTRINSICS)
-    if (varTypeIsMask(type))
-    {
-        // The GenTreeMskCon constructor already zero-initializes the mask value.
-        return gtNewMskConNode(type);
-    }
-#endif // FEATURE_MASKED_HW_INTRINSICS
 
     type = genActualType(type);
     switch (type)
@@ -10006,23 +8016,6 @@ GenTree* Compiler::gtNewZeroConNode(var_types type)
 GenTree* Compiler::gtNewOneConNode(var_types type, var_types simdBaseType /* = TYP_UNDEF */)
 {
 #if defined(FEATURE_SIMD)
-#if defined(TARGET_ARM64)
-    if (type == TYP_SIMD)
-    {
-        GenTree* one = nullptr;
-        if (varTypeIsIntegral(simdBaseType))
-        {
-            one = varTypeIsLong(simdBaseType) ? gtNewLconNode(1) : gtNewIconNode(1);
-        }
-        else
-        {
-            assert(varTypeIsFloating(simdBaseType));
-            one = gtNewDconNode(1.0, simdBaseType);
-        }
-
-        return gtNewSimdCreateBroadcastNode(type, one, simdBaseType, SIZE_UNKNOWN);
-    }
-#endif // TARGET_ARM64
     if (varTypeIsSIMD(type))
     {
         GenTreeVecCon* one = gtNewVconNode(type);
@@ -10270,14 +8263,6 @@ GenTree* Compiler::gtNewConWithPattern(var_types type, uint8_t pattern)
             memset(&node->gtSimdVal, pattern, sizeof(node->gtSimdVal));
             return node;
         }
-
-#if defined(TARGET_ARM64)
-        case TYP_SIMD:
-        {
-            return gtNewSimdVconNode(type, TYP_BYTE, SimdScalableRepeated, pattern);
-        }
-#endif // TARGET_ARM64
-
 #endif // FEATURE_SIMD
 
         default:
@@ -10301,7 +8286,7 @@ GenTreeLclVar* Compiler::gtNewStoreLclVarNode(unsigned lclNum, GenTree* value)
     var_types      type   = varDsc->lvNormalizeOnLoad() ? varDsc->TypeGet() : genActualType(varDsc);
     GenTreeLclVar* store  = new (this, GT_STORE_LCL_VAR) GenTreeLclVar(type, lclNum, value);
     store->gtFlags |= (GTF_VAR_DEF | GTF_ASG);
-    if (varDsc->RequiresGlobRefFlag())
+    if (varDsc->IsAddressExposed())
     {
         store->gtFlags |= GTF_GLOB_REF;
     }
@@ -10335,7 +8320,7 @@ GenTreeLclFld* Compiler::gtNewStoreLclFldNode(
     {
         store->gtFlags |= GTF_VAR_USEASG;
     }
-    if (lvaGetDesc(lclNum)->RequiresGlobRefFlag())
+    if (lvaGetDesc(lclNum)->IsAddressExposed())
     {
         store->gtFlags |= GTF_GLOB_REF;
     }
@@ -10358,30 +8343,29 @@ GenTreeCall* Compiler::gtNewCallNode(gtCallTypes           callType,
     GenTreeCall* node = new (this, GT_CALL) GenTreeCall(genActualType(type));
 
     node->gtFlags |= (GTF_CALL | GTF_GLOB_REF);
-    node->gtCallType = callType;
-    INDEBUG_OR_WASM(node->callSig = nullptr;)
+#ifdef UNIX_X86_ABI
+    if (callType == CT_INDIRECT || callType == CT_HELPER)
+        node->gtFlags |= GTF_CALL_POP_ARGS;
+#endif // UNIX_X86_ABI
+    node->gtCallType    = callType;
+    node->gtCallMethHnd = callHnd;
+    INDEBUG(node->callSig = nullptr;)
     node->tailCallInfo    = nullptr;
     node->gtRetClsHnd     = nullptr;
+    node->gtControlExpr   = nullptr;
     node->gtCallMoreFlags = GTF_CALL_M_EMPTY;
     INDEBUG(node->gtCallDebugFlags = GTF_CALL_MD_EMPTY);
-    node->ClearInlineInfo();
+    node->gtInlineInfoCount = 0;
 
     if (callType == CT_INDIRECT)
     {
-        node->gtCallMethHnd = NO_METHOD_HANDLE;
-        node->gtControlExpr = (GenTree*)callHnd;
+        node->gtCallCookie = nullptr;
     }
     else
     {
-        node->gtCallMethHnd = callHnd;
-        node->gtControlExpr = nullptr;
+        node->ClearInlineInfo();
     }
     node->gtReturnType = type;
-
-    if (node->CallExceptions(this) != ExceptionSetFlags::None)
-    {
-        node->gtFlags |= GTF_EXCEPT;
-    }
 
 #ifdef FEATURE_READYTORUN
     node->gtEntryPoint.addr       = nullptr;
@@ -10442,39 +8426,6 @@ GenTreeCall* Compiler::gtNewCallNode(gtCallTypes           callType,
     return node;
 }
 
-//------------------------------------------------------------------------
-// gtNewUserCallNode: Create a new user function (CT_USER_FUNC) call node.
-//
-// Arguments:
-//   handle - The method handle of the call.
-//   type   - The return type of the call.
-//   di     - Debug info to associate with the call.
-//
-// Return Value:
-//   The new call node.
-//
-// Remarks:
-//   Unlike gtNewCallNode, this also sets the Ready-to-Run entrypoint on the
-//   call so that it is marked R2R-relative-indirect. This is required for
-//   JIT-synthesized calls that do not otherwise get an entrypoint assigned
-//   through the importer. It is a no-op when not compiling for Ready-to-Run.
-//
-GenTreeCall* Compiler::gtNewUserCallNode(CORINFO_METHOD_HANDLE handle, var_types type, const DebugInfo& di)
-{
-    GenTreeCall* call = gtNewCallNode(CT_USER_FUNC, handle, type, di);
-
-#ifdef FEATURE_READYTORUN
-    if (IsReadyToRun())
-    {
-        CORINFO_CONST_LOOKUP entryPoint;
-        info.compCompHnd->getFunctionEntryPoint(handle, &entryPoint);
-        call->setEntryPoint(entryPoint);
-    }
-#endif
-
-    return call;
-}
-
 GenTreeLclVar* Compiler::gtNewLclvNode(unsigned lnum, var_types type DEBUGARG(IL_OFFSET offs))
 {
     assert(type != TYP_VOID);
@@ -10483,7 +8434,7 @@ GenTreeLclVar* Compiler::gtNewLclvNode(unsigned lnum, var_types type DEBUGARG(IL
     if (varTypeIsStruct(type))
     {
         // Make an exception for implicit by-ref parameters during global morph, since
-        // their lvType has been updated to a pointer but their appearances have not yet all
+        // their lvType has been updated to byref but their appearances have not yet all
         // been rewritten and so may have struct type still.
         LclVarDsc* varDsc = lvaGetDesc(lnum);
 
@@ -10493,7 +8444,7 @@ GenTreeLclVar* Compiler::gtNewLclvNode(unsigned lnum, var_types type DEBUGARG(IL
         simd12ToSimd16Widening = (type == TYP_SIMD16) && (varDsc->lvType == TYP_SIMD12);
 #endif // FEATURE_SIMD
         assert((type == varDsc->lvType) || simd12ToSimd16Widening ||
-               (lvaIsImplicitByRefLocal(lnum) && fgGlobalMorph && (varDsc->lvType == lvaGetImplicitByRefParamType())));
+               (lvaIsImplicitByRefLocal(lnum) && fgGlobalMorph && (varDsc->lvType == TYP_BYREF)));
     }
     GenTreeLclVar* node = new (this, GT_LCL_VAR) GenTreeLclVar(GT_LCL_VAR, type, lnum DEBUGARG(offs));
 
@@ -10514,7 +8465,7 @@ GenTreeLclVar* Compiler::gtNewLclVarNode(unsigned lclNum, var_types type)
     }
 
     GenTreeLclVar* lclVar = gtNewLclvNode(lclNum, type);
-    if (varDsc->RequiresGlobRefFlag())
+    if (varDsc->IsAddressExposed())
     {
         lclVar->gtFlags |= GTF_GLOB_REF;
     }
@@ -10529,10 +8480,10 @@ GenTreeLclVar* Compiler::gtNewLclLNode(unsigned lnum, var_types type DEBUGARG(IL
     if (varTypeIsStruct(type))
     {
         // Make an exception for implicit by-ref parameters during global morph, since
-        // their lvType has been updated to a pointer but their appearances have not yet all
+        // their lvType has been updated to byref but their appearances have not yet all
         // been rewritten and so may have struct type still.
-        assert(type == lvaTable[lnum].lvType || (lvaIsImplicitByRefLocal(lnum) && fgGlobalMorph &&
-                                                 (lvaTable[lnum].lvType == lvaGetImplicitByRefParamType())));
+        assert(type == lvaTable[lnum].lvType ||
+               (lvaIsImplicitByRefLocal(lnum) && fgGlobalMorph && (lvaTable[lnum].lvType == TYP_BYREF)));
     }
     // This local variable node may later get transformed into a large node
     assert(GenTree::s_gtNodeSizes[LargeOpOpcode()] > GenTree::s_gtNodeSizes[GT_LCL_VAR]);
@@ -10572,11 +8523,6 @@ GenTreeFieldList* Compiler::gtNewFieldList()
 GenTreeLclFld* Compiler::gtNewLclFldNode(unsigned lnum, var_types type, unsigned offset, ClassLayout* layout)
 {
     GenTreeLclFld* node = new (this, GT_LCL_FLD) GenTreeLclFld(GT_LCL_FLD, type, lnum, offset, layout);
-    if (lvaGetDesc(lnum)->RequiresGlobRefFlag())
-    {
-        node->gtFlags |= GTF_GLOB_REF;
-    }
-
     return node;
 }
 
@@ -10639,7 +8585,8 @@ GenTreeFieldAddr* Compiler::gtNewFieldAddrNode(var_types type, CORINFO_FIELD_HAN
 //------------------------------------------------------------------------
 // gtInitializeStoreNode: Initialize a store node.
 //
-// Common initialization for all STORE nodes.
+// Common initialization for all STORE nodes. Marks SIMD locals as "used in
+// a HW intrinsic".
 //
 // Arguments:
 //    store - The store node
@@ -10649,6 +8596,38 @@ void Compiler::gtInitializeStoreNode(GenTree* store, GenTree* value)
 {
     // TODO-ASG: add asserts that the types match here.
     assert(store->Data() == value);
+
+#if defined(FEATURE_SIMD)
+#ifndef TARGET_X86
+    if (varTypeIsSIMD(store))
+    {
+        // TODO-ASG: delete this zero-diff quirk.
+        if (!value->IsCall() || !value->AsCall()->ShouldHaveRetBufArg())
+        {
+            // We want to track SIMD stores as being intrinsics since they are
+            // functionally SIMD `mov` instructions and are more efficient when
+            // we don't promote, particularly when it occurs due to inlining.
+            SetOpLclRelatedToSIMDIntrinsic(store);
+            SetOpLclRelatedToSIMDIntrinsic(value);
+        }
+    }
+#else // TARGET_X86
+    // TODO-Cleanup: merge into the all-arch.
+    if (varTypeIsSIMD(value) || varTypeIsMask(value))
+    {
+        bool isRelatedToSimdIntrinsic = value->OperIs(GT_HWINTRINSIC, GT_CNS_VEC);
+
+#if defined(FEATURE_MASKED_HW_INTRINSICS)
+        isRelatedToSimdIntrinsic |= value->OperIs(GT_CNS_MSK);
+#endif // FEATURE_MASKED_HW_INTRINSICS
+
+        if (isRelatedToSimdIntrinsic)
+        {
+            SetOpLclRelatedToSIMDIntrinsic(store);
+        }
+    }
+#endif // TARGET_X86
+#endif // FEATURE_SIMD
 }
 
 //------------------------------------------------------------------------
@@ -10761,14 +8740,7 @@ GenTree* Compiler::gtNewLoadValueNode(var_types type, ClassLayout* layout, GenTr
     {
         unsigned   lclNum = addr->AsLclFld()->GetLclNum();
         LclVarDsc* varDsc = lvaGetDesc(lclNum);
-#if defined(TARGET_SUNOS) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wnonnull"
-#endif
         if ((varDsc->TypeGet() == type) && ((type != TYP_STRUCT) || layout->CanAssignFrom(varDsc->GetLayout())))
-#if defined(TARGET_SUNOS) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
         {
             return gtNewLclvNode(lclNum, type);
         }
@@ -11030,12 +9002,7 @@ bool GenTreeOp::UsesDivideByConstOptimized(Compiler* comp)
             // x / -1 can't be optimized because INT_MIN / -1 is required to throw an exception.
             return false;
         }
-        // Match the lowering acceptance for absolute value: lowering's TryLowerConstIntDivOrMod
-        // turns negative pow2 divisors into shift+neg and negative non-pow2 divisors into
-        // signed magic-divide sequences, both of which require the divisor be a literal.
-        size_t absDivisorValue = (divisorValue == SSIZE_T_MIN) ? static_cast<size_t>(divisorValue)
-                                                               : static_cast<size_t>(std::abs(divisorValue));
-        if (isPow2(absDivisorValue))
+        else if (isPow2(divisorValue))
         {
             return true;
         }
@@ -11063,11 +9030,7 @@ bool GenTreeOp::UsesDivideByConstOptimized(Compiler* comp)
         if (isSignedDivide)
         {
             // If the divisor is the minimum representable integer value then the result is either 0 or 1
-            if ((divType == TYP_INT && divisorValue == INT_MIN)
-#if defined(TARGET_64BIT)
-                || (divType == TYP_LONG && divisorValue == INT64_MIN)
-#endif
-            )
+            if ((divType == TYP_INT && divisorValue == INT_MIN) || (divType == TYP_LONG && divisorValue == INT64_MIN))
             {
                 return true;
             }
@@ -11085,9 +9048,7 @@ bool GenTreeOp::UsesDivideByConstOptimized(Compiler* comp)
 
 // TODO-ARM-CQ: Currently there's no GT_MULHI for ARM32
 #if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
-    // For signed divides also accept negative magic divisors (e.g. -3, -5); lowering generates
-    // a reciprocal-multiply sequence for those, see TryLowerConstIntDivOrMod.
-    if (!comp->opts.MinOpts() && (!isSignedDivide || (divisorValue >= 3) || (divisorValue <= -3)))
+    if (!comp->opts.MinOpts() && ((divisorValue >= 3) || !isSignedDivide))
     {
         // All checks pass we can perform the division operation using a reciprocal multiply.
         return true;
@@ -11184,17 +9145,21 @@ GenTreeAllocObj* Compiler::gtNewAllocObjNode(CORINFO_RESOLVED_TOKEN* pResolvedTo
                                              CORINFO_METHOD_HANDLE   callerHandle,
                                              bool                    useParent)
 {
+    const bool      mustRestoreHandle     = true;
+    bool* const     pRuntimeLookup        = nullptr;
     bool            usingReadyToRunHelper = false;
     CorInfoHelpFunc helper                = CORINFO_HELP_UNDEF;
-    GenTree*        opHandle              = impTokenToHandle(pResolvedToken, nullptr, useParent);
+    GenTree*        opHandle = impTokenToHandle(pResolvedToken, pRuntimeLookup, mustRestoreHandle, useParent);
 
 #ifdef FEATURE_READYTORUN
     CORINFO_CONST_LOOKUP lookup = {};
 
     if (IsAot())
     {
-        helper                = CORINFO_HELP_READYTORUN_NEW;
-        usingReadyToRunHelper = info.compCompHnd->getReadyToRunHelper(pResolvedToken, helper, callerHandle, &lookup);
+        helper                                        = CORINFO_HELP_READYTORUN_NEW;
+        CORINFO_LOOKUP_KIND* const pGenericLookupKind = nullptr;
+        usingReadyToRunHelper =
+            info.compCompHnd->getReadyToRunHelper(pResolvedToken, pGenericLookupKind, helper, callerHandle, &lookup);
     }
 #endif
 
@@ -11260,17 +9225,16 @@ GenTree* Compiler::gtClone(GenTree* tree, bool complexOK)
 #if defined(LATE_DISASM)
             if (tree->IsIconHandle())
             {
-                copy =
-                    gtNewIconHandleNode(tree->AsIntCon()->IconValue(), tree->gtFlags, tree->AsIntCon()->GetFieldSeq());
-                copy->AsIntCon()->SetCompileTimeHandle(tree->AsIntCon()->GetCompileTimeHandle());
-                copy->gtType = tree->gtType;
+                copy = gtNewIconHandleNode(tree->AsIntCon()->gtIconVal, tree->gtFlags, tree->AsIntCon()->gtFieldSeq);
+                copy->AsIntCon()->gtCompileTimeHandle = tree->AsIntCon()->gtCompileTimeHandle;
+                copy->gtType                          = tree->gtType;
             }
             else
 #endif
             {
                 copy = new (this, GT_CNS_INT)
-                    GenTreeIntCon(tree->gtType, tree->AsIntCon()->IconValue(), tree->AsIntCon()->GetFieldSeq());
-                copy->AsIntCon()->SetCompileTimeHandle(tree->AsIntCon()->GetCompileTimeHandle());
+                    GenTreeIntCon(tree->gtType, tree->AsIntCon()->gtIconVal, tree->AsIntCon()->gtFieldSeq);
+                copy->AsIntCon()->gtCompileTimeHandle = tree->AsIntCon()->gtCompileTimeHandle;
             }
             break;
 
@@ -11444,20 +9408,20 @@ GenTree* Compiler::gtCloneExpr(GenTree* tree)
 #if defined(LATE_DISASM)
                 if (tree->IsIconHandle())
                 {
-                    copy = gtNewIconHandleNode(tree->AsIntCon()->IconValue(), tree->gtFlags,
-                                               tree->AsIntCon()->GetFieldSeq());
-                    copy->AsIntCon()->SetCompileTimeHandle(tree->AsIntCon()->GetCompileTimeHandle());
-                    copy->gtType = tree->gtType;
+                    copy =
+                        gtNewIconHandleNode(tree->AsIntCon()->gtIconVal, tree->gtFlags, tree->AsIntCon()->gtFieldSeq);
+                    copy->AsIntCon()->gtCompileTimeHandle = tree->AsIntCon()->gtCompileTimeHandle;
+                    copy->gtType                          = tree->gtType;
                 }
                 else
 #endif
                 {
-                    copy = gtNewIconNode(tree->AsIntCon()->IconValue(), tree->gtType);
+                    copy = gtNewIconNode(tree->AsIntCon()->gtIconVal, tree->gtType);
 #ifdef DEBUG
-                    copy->AsIntCon()->SetTargetHandle(tree->AsIntCon()->GetTargetHandle());
+                    copy->AsIntCon()->gtTargetHandle = tree->AsIntCon()->gtTargetHandle;
 #endif
-                    copy->AsIntCon()->SetCompileTimeHandle(tree->AsIntCon()->GetCompileTimeHandle());
-                    copy->AsIntCon()->SetFieldSeq(tree->AsIntCon()->GetFieldSeq());
+                    copy->AsIntCon()->gtCompileTimeHandle = tree->AsIntCon()->gtCompileTimeHandle;
+                    copy->AsIntCon()->gtFieldSeq          = tree->AsIntCon()->gtFieldSeq;
                 }
                 goto DONE;
 
@@ -11538,17 +9502,15 @@ GenTree* Compiler::gtCloneExpr(GenTree* tree)
             case GT_NO_OP:
             case GT_NOP:
             case GT_LABEL:
-            case GT_FTN_ENTRY:
             case GT_SWIFT_ERROR:
             case GT_GCPOLL:
-            case GT_WASM_THROW_REF:
                 copy = new (this, oper) GenTree(oper, tree->gtType);
                 goto DONE;
 
+#if defined(FEATURE_EH_WINDOWS_X86)
+            case GT_END_LFIN:
+#endif // FEATURE_EH_WINDOWS_X86
             case GT_JMP:
-            case GT_RECORD_ASYNC_RESUME:
-            case GT_ASYNC_RESUME_INFO:
-            case GT_CONTINUATION_MEMBER_OFFSET:
                 copy = new (this, oper) GenTreeVal(oper, tree->gtType, tree->AsVal()->gtVal1);
                 goto DONE;
 
@@ -11798,9 +9760,9 @@ GenTree* Compiler::gtCloneExpr(GenTree* tree)
         case GT_HWINTRINSIC:
             copy = new (this, GT_HWINTRINSIC)
                 GenTreeHWIntrinsic(tree->TypeGet(), IntrinsicNodeBuilder(getAllocator(CMK_ASTNode), tree->AsMultiOp()),
-                                   tree->AsHWIntrinsic()->GetHWIntrinsicId(), tree->AsHWIntrinsic()->GetSimdBaseType(),
-                                   tree->AsHWIntrinsic()->GetSimdSize());
-            copy->AsHWIntrinsic()->SetAuxiliaryType(tree->AsHWIntrinsic()->GetAuxiliaryType());
+                                   tree->AsHWIntrinsic()->GetHWIntrinsicId(),
+                                   tree->AsHWIntrinsic()->GetSimdBaseJitType(), tree->AsHWIntrinsic()->GetSimdSize());
+            copy->AsHWIntrinsic()->SetAuxiliaryJitType(tree->AsHWIntrinsic()->GetAuxiliaryJitType());
 
             if (tree->AsHWIntrinsic()->IsUserCall())
             {
@@ -11913,6 +9875,9 @@ void CallArgs::InternalCopyFrom(Compiler* comp, CallArgs* other, CopyNodeFunc co
     m_argsComplete             = other->m_argsComplete;
     m_needsTemps               = other->m_needsTemps;
 
+    // Unix x86 flags related to stack alignment intentionally not copied as
+    // they depend on where the call will be inserted.
+
     CallArg** tail = &m_head;
     for (CallArg& arg : other->Args())
     {
@@ -11976,7 +9941,7 @@ GenTreeCall* Compiler::gtCloneExprCallHelper(GenTreeCall* tree)
     // we only really need one physical copy of it. Therefore a shallow pointer copy will suffice.
     // (Note that this still holds even if the tree we are cloning was created by an inlinee compiler,
     // because the inlinee still uses the inliner's memory allocator anyway.)
-    INDEBUG_OR_WASM(copy->callSig = tree->callSig;)
+    INDEBUG(copy->callSig = tree->callSig;)
 
     if (tree->IsUnmanaged())
     {
@@ -11998,15 +9963,22 @@ GenTreeCall* Compiler::gtCloneExprCallHelper(GenTreeCall* tree)
     copy->gtStubCallStubAddr = tree->gtStubCallStubAddr;
 
     /* Copy the union */
-    copy->gtInlineCandidateInfo = tree->gtInlineCandidateInfo;
-
     if (tree->gtCallType == CT_INDIRECT)
     {
-        copy->gtCallMethHnd = NO_METHOD_HANDLE;
+        if (tree->IsVirtualStub())
+        {
+            copy->gtCallCookie = tree->gtCallCookie;
+        }
+        else
+        {
+            copy->gtCallCookie = tree->gtCallCookie ? gtCloneExpr(tree->gtCallCookie) : nullptr;
+        }
+        copy->gtCallAddr = tree->gtCallAddr ? gtCloneExpr(tree->gtCallAddr) : nullptr;
     }
     else
     {
-        copy->gtCallMethHnd = tree->gtCallMethHnd;
+        copy->gtCallMethHnd         = tree->gtCallMethHnd;
+        copy->gtInlineCandidateInfo = tree->gtInlineCandidateInfo;
     }
 
     copy->gtInlineInfoCount          = tree->gtInlineInfoCount;
@@ -12143,15 +10115,6 @@ void Compiler::gtUpdateStmtSideEffects(Statement* stmt)
         {
             GenTree* tree = *use;
             tree->gtFlags &= ~(GTF_ASG | GTF_CALL | GTF_EXCEPT);
-
-            // Attempt to clear stale GTF_ORDER_SIDEEFF bits
-            // If this node does indeed need GTF_ORDER_SIDEEFF, then the bit will later be propagated up and re-set
-            // during the child's post-order visit
-            if (((tree->gtFlags & GTF_ORDER_SIDEEFF) != 0) && !tree->OperSupportsOrderingSideEffect())
-            {
-                tree->gtFlags &= ~GTF_ORDER_SIDEEFF;
-            }
-
             return WALK_CONTINUE;
         }
 
@@ -12203,7 +10166,7 @@ void Compiler::gtUpdateStmtSideEffects(Statement* stmt)
 //    tree            - Tree to update the side effects on
 //
 // Notes:
-//    This method currently only updates GTF_EXCEPT, GTF_ASG, GTF_CALL, and GTF_ORDER_SIDEEFF flags.
+//    This method currently only updates GTF_EXCEPT, GTF_ASG, and GTF_CALL flags.
 //    The other side effect flags may remain unnecessarily (conservatively) set.
 //    The caller of this method is expected to update the flags based on the children's flags.
 //
@@ -12239,13 +10202,6 @@ void Compiler::gtUpdateNodeOperSideEffects(GenTree* tree)
     {
         tree->gtFlags &= ~GTF_CALL;
     }
-
-    // Clear stale side effect flags here.  This is safe as
-    // callers are expected to recalculate this flag based on tree's children
-    if (((tree->gtFlags & GTF_ORDER_SIDEEFF) != 0) && !tree->OperSupportsOrderingSideEffect())
-    {
-        tree->gtFlags &= ~GTF_ORDER_SIDEEFF;
-    }
 }
 
 //------------------------------------------------------------------------
@@ -12256,7 +10212,7 @@ void Compiler::gtUpdateNodeOperSideEffects(GenTree* tree)
 //    tree            - Tree to update the side effects on
 //
 // Notes:
-//    This method currently only updates GTF_EXCEPT, GTF_ASG, GTF_CALL, and GTF_ORDER_SIDEEFF flags.
+//    This method currently only updates GTF_EXCEPT, GTF_ASG, and GTF_CALL flags.
 //    The other side effect flags may remain unnecessarily (conservatively) set.
 //
 void Compiler::gtUpdateNodeSideEffects(GenTree* tree)
@@ -12301,11 +10257,8 @@ GenTreeUseEdgeIterator::GenTreeUseEdgeIterator(GenTree* node)
         case GT_LCL_ADDR:
         case GT_CATCH_ARG:
         case GT_ASYNC_CONTINUATION:
-        case GT_ASYNC_RESUME_INFO:
-        case GT_CONTINUATION_MEMBER_OFFSET:
         case GT_LABEL:
         case GT_FTN_ADDR:
-        case GT_FTN_ENTRY:
         case GT_RET_EXPR:
         case GT_CNS_INT:
         case GT_CNS_LNG:
@@ -12325,19 +10278,19 @@ GenTreeUseEdgeIterator::GenTreeUseEdgeIterator(GenTree* node)
         case GT_START_NONGC:
         case GT_START_PREEMPTGC:
         case GT_PROF_HOOK:
+#if defined(FEATURE_EH_WINDOWS_X86)
+        case GT_END_LFIN:
+#endif // FEATURE_EH_WINDOWS_X86
         case GT_PHI_ARG:
         case GT_JMPTABLE:
         case GT_PHYSREG:
-#ifdef TARGET_WASM
-        case GT_FRAME_SIZE:
-#endif // TARGET_WASM
+        case GT_EMITNOP:
+        case GT_PINVOKE_PROLOG:
+        case GT_PINVOKE_EPILOG:
         case GT_IL_OFFSET:
-        case GT_RECORD_ASYNC_RESUME:
         case GT_NOP:
         case GT_SWIFT_ERROR:
         case GT_GCPOLL:
-        case GT_WASM_THROW_REF:
-        case GT_WASM_JEXCEPT:
             m_state = -1;
             return;
 
@@ -12373,21 +10326,10 @@ GenTreeUseEdgeIterator::GenTreeUseEdgeIterator(GenTree* node)
         case GT_INC_SATURATE:
         case GT_RETURNTRAP:
         case GT_RETURN_SUSPEND:
-        case GT_PATCHPOINT_FORCED:
-        case GT_NONLOCAL_JMP:
             m_edge = &m_node->AsUnOp()->gtOp1;
             assert(*m_edge != nullptr);
             m_advance = &GenTreeUseEdgeIterator::Terminate;
             return;
-
-#ifdef TARGET_ARM64
-        case GT_BFX:
-            assert(m_node->AsOp()->gtOp2 == nullptr);
-            m_edge = &m_node->AsOp()->gtOp1;
-            assert(*m_edge != nullptr);
-            m_advance = &GenTreeUseEdgeIterator::Terminate;
-            return;
-#endif
 
         // Unary operators with an optional operand
         case GT_FIELD_ADDR:
@@ -12465,13 +10407,6 @@ GenTreeUseEdgeIterator::GenTreeUseEdgeIterator(GenTree* node)
             assert(*m_edge != nullptr);
             m_advance = &GenTreeUseEdgeIterator::AdvanceConditional;
             return;
-#ifdef TARGET_WASM
-        case GT_WASM_SELECT:
-            m_edge = &m_node->AsConditional()->gtOp1;
-            assert(*m_edge != nullptr);
-            m_advance = &GenTreeUseEdgeIterator::AdvanceWasmSelect;
-            return;
-#endif
 
         // Binary nodes
         default:
@@ -12589,31 +10524,6 @@ void GenTreeUseEdgeIterator::AdvanceConditional()
 
     assert(*m_edge != nullptr);
 }
-
-#ifdef TARGET_WASM
-//------------------------------------------------------------------------
-// GenTreeUseEdgeIterator::AdvanceWasmSelect: produces the next operand in Wasm stack order.
-//
-void GenTreeUseEdgeIterator::AdvanceWasmSelect()
-{
-    GenTreeConditional* const select = m_node->AsConditional();
-    switch (m_state)
-    {
-        case 0:
-            m_edge  = &select->gtOp2;
-            m_state = 1;
-            break;
-        case 1:
-            m_edge    = &select->gtCond;
-            m_advance = &GenTreeUseEdgeIterator::Terminate;
-            break;
-        default:
-            unreached();
-    }
-
-    assert(*m_edge != nullptr);
-}
-#endif // TARGET_WASM
 
 //------------------------------------------------------------------------
 // GenTreeUseEdgeIterator::AdvanceBinOp: produces the next operand of a binary node and advances the state.
@@ -12782,12 +10692,42 @@ void GenTreeUseEdgeIterator::AdvanceCall()
         case CALL_CONTROL_EXPR:
             if (call->gtControlExpr != nullptr)
             {
-                m_edge    = &call->gtControlExpr;
-                m_advance = &GenTreeUseEdgeIterator::Terminate;
+                if (call->gtCallType == CT_INDIRECT)
+                {
+                    m_advance = &GenTreeUseEdgeIterator::AdvanceCall<CALL_COOKIE>;
+                }
+                else
+                {
+                    m_advance = &GenTreeUseEdgeIterator::Terminate;
+                }
+                m_edge = &call->gtControlExpr;
+                return;
             }
-            else
+            else if (call->gtCallType != CT_INDIRECT)
             {
                 m_state = -1;
+                return;
+            }
+            FALLTHROUGH;
+
+        case CALL_COOKIE:
+            assert(call->gtCallType == CT_INDIRECT);
+
+            m_advance = &GenTreeUseEdgeIterator::AdvanceCall<CALL_ADDRESS>;
+            if (!call->IsVirtualStub() && (call->gtCallCookie != nullptr))
+            {
+                m_edge = &call->gtCallCookie;
+                return;
+            }
+            FALLTHROUGH;
+
+        case CALL_ADDRESS:
+            assert(call->gtCallType == CT_INDIRECT);
+
+            m_advance = &GenTreeUseEdgeIterator::Terminate;
+            if (call->gtCallAddr != nullptr)
+            {
+                m_edge = &call->gtCallAddr;
             }
             return;
 
@@ -12929,7 +10869,7 @@ bool GenTree::HandleKindDataIsNotNull(GenTreeFlags flags)
 
 #ifdef DEBUG
 
-/* static */ int GenTree::gtDispFlags(GenTreeFlags flags)
+/* static */ int GenTree::gtDispFlags(GenTreeFlags flags, GenTreeDebugFlags debugFlags)
 {
     int charsDisplayed = 10; // the "baseline" number of flag characters displayed
 
@@ -12937,7 +10877,9 @@ bool GenTree::HandleKindDataIsNotNull(GenTreeFlags flags)
     printf("%c", (flags & GTF_CALL) ? 'C' : '-');
     printf("%c", (flags & GTF_EXCEPT) ? 'X' : '-');
     printf("%c", (flags & GTF_GLOB_REF) ? 'G' : '-');
-    printf("%c", (flags & GTF_ORDER_SIDEEFF) ? 'O' : '-');
+    printf("%c", (debugFlags & GTF_DEBUG_NODE_MORPHED) ? '+' : // First print '+' if GTF_DEBUG_NODE_MORPHED is set
+                     (flags & GTF_ORDER_SIDEEFF) ? 'O'
+                                                 : '-'); // otherwise print 'O' or '-'
     printf("%c", (flags & GTF_COLON_COND) ? '?' : '-');
     printf("%c", (flags & GTF_DONT_CSE) ? 'N' : // N is for No cse
                      (flags & GTF_MAKE_CSE) ? 'H'
@@ -13478,17 +11420,26 @@ void Compiler::gtDispNode(GenTree* tree, IndentStack* indentStack, _In_ _In_opt_
         /* Then print the general purpose flags */
         GenTreeFlags flags = tree->gtFlags;
 
-        if (tree->IsPartOfAddressMode())
+        if (tree->OperIsBinary() || tree->OperIsMultiOp())
         {
-            flags |= GTF_DONT_CSE; // Force the GTF_ADDRMODE_NO_CSE flag to print out like GTF_DONT_CSE
+            genTreeOps oper = tree->OperGet();
+
+            // Check for GTF_ADDRMODE_NO_CSE flag on add/mul/shl Binary Operators
+            if ((oper == GT_ADD) || (oper == GT_MUL) || (oper == GT_LSH))
+            {
+                if ((tree->gtFlags & GTF_ADDRMODE_NO_CSE) != 0)
+                {
+                    flags |= GTF_DONT_CSE; // Force the GTF_ADDRMODE_NO_CSE flag to print out like GTF_DONT_CSE
+                }
+            }
         }
-        if (!(tree->OperIsBinary() || tree->OperIsMultiOp()))
+        else // !(tree->OperIsBinary() || tree->OperIsMultiOp())
         {
             // the GTF_REVERSE flag only applies to binary operations (which some MultiOp nodes are).
             flags &= ~GTF_REVERSE_OPS;
         }
 
-        msgLength -= GenTree::gtDispFlags(flags);
+        msgLength -= GenTree::gtDispFlags(flags, tree->gtDebugFlags);
         /*
             printf("%c", (flags & GTF_ASG           ) ? 'A' : '-');
             printf("%c", (flags & GTF_CALL          ) ? 'C' : '-');
@@ -13541,7 +11492,7 @@ void Compiler::gtDispNode(GenTree* tree, IndentStack* indentStack, _In_ _In_opt_
         msgLength = 0;
     }
 
-    printf(isLIR ? " %*s" : " %-*s", static_cast<int>(msgLength), msg);
+    printf(isLIR ? " %+*s" : " %-*s", msgLength, msg);
 
     /* Indent the node accordingly */
     if (!isLIR || hasOperands)
@@ -13639,7 +11590,11 @@ void Compiler::gtDispNode(GenTree* tree, IndentStack* indentStack, _In_ _In_opt_
 
             if (tree->OperIs(GT_RUNTIMELOOKUP))
             {
-                printf(" %p", dspPtr(tree->AsRuntimeLookup()->gtHnd));
+#ifdef TARGET_64BIT
+                printf(" 0x%llx", dspPtr(tree->AsRuntimeLookup()->gtHnd));
+#else
+                printf(" 0x%x", dspPtr(tree->AsRuntimeLookup()->gtHnd));
+#endif
 
                 switch (tree->AsRuntimeLookup()->gtHndType)
                 {
@@ -13664,18 +11619,18 @@ void Compiler::gtDispNode(GenTree* tree, IndentStack* indentStack, _In_ _In_opt_
             }
         }
 
-#if HAS_FIXED_REGISTER_SET
         // for tracking down problems in reguse prediction or liveness tracking
+
         if (verbose && 0)
         {
             printf(" RR=");
             dspRegMask(JitTls::GetCompiler()->codeGen->internalRegisters.GetAll(tree));
             printf("\n");
         }
-#endif // HAS_FIXED_REGISTER_SET
     }
 }
 
+#if FEATURE_MULTIREG_RET
 //----------------------------------------------------------------------------------
 // gtDispMultiRegCount: determine how many registers to print for a multi-reg node
 //
@@ -13721,6 +11676,7 @@ unsigned Compiler::gtDispMultiRegCount(GenTree* tree)
         return tree->GetMultiRegCount(this);
     }
 }
+#endif // FEATURE_MULTIREG_RET
 
 //----------------------------------------------------------------------------------
 // gtDispRegVal: Print the register(s) defined by the given node
@@ -13743,6 +11699,7 @@ void Compiler::gtDispRegVal(GenTree* tree)
             return;
     }
 
+#if FEATURE_MULTIREG_RET
     if (tree->IsMultiRegNode())
     {
         // 0th reg is GetRegNum(), which is already printed above.
@@ -13756,6 +11713,7 @@ void Compiler::gtDispRegVal(GenTree* tree)
             printf(",%s", genIsValidReg(reg) ? compRegVarName(reg) : "NA");
         }
     }
+#endif
 }
 
 // We usually/commonly don't expect to print anything longer than this string,
@@ -13769,20 +11727,6 @@ void Compiler::gtGetLclVarNameInfo(unsigned lclNum, const char** ilKindOut, cons
     const char* ilName = nullptr;
 
     unsigned ilNum = compMap2ILvarNum(lclNum);
-#if defined(TARGET_WASM)
-    int wasmSpillSlotIndex = -1;
-    if (m_wasmSpillSlots != nullptr)
-    {
-        for (unsigned i = 0; i < m_wasmSpillSlots->size(); i++)
-        {
-            if (m_wasmSpillSlots->at(i).lclNum == lclNum)
-            {
-                wasmSpillSlotIndex = i;
-                break;
-            }
-        }
-    }
-#endif
 
     if (ilNum == (unsigned)ICorDebugInfo::RETBUF_ILNUM)
     {
@@ -13795,10 +11739,6 @@ void Compiler::gtGetLclVarNameInfo(unsigned lclNum, const char** ilKindOut, cons
     else if (ilNum == (unsigned)ICorDebugInfo::TYPECTXT_ILNUM)
     {
         ilName = "TypeCtx";
-    }
-    else if (ilNum == (unsigned)ICorDebugInfo::ASYNC_CONTINUATION_ILNUM)
-    {
-        ilName = "AsyncCont";
     }
     else if (ilNum == (unsigned)ICorDebugInfo::UNKNOWN_ILNUM)
     {
@@ -13846,16 +11786,18 @@ void Compiler::gtGetLclVarNameInfo(unsigned lclNum, const char** ilKindOut, cons
                 ilName = "OutArgs";
             }
 #endif // FEATURE_FIXED_OUT_ARGS
+#if defined(FEATURE_EH_WINDOWS_X86)
+            else if (lclNum == lvaShadowSPslotsVar)
+            {
+                ilName = "EHSlots";
+            }
+#endif // FEATURE_EH_WINDOWS_X86
 #ifdef JIT32_GCENCODER
             else if (lclNum == lvaLocAllocSPvar)
             {
                 ilName = "LocAllocSP";
             }
 #endif // JIT32_GCENCODER
-            else if (lclNum == lvaAsyncContinuationArg)
-            {
-                ilName = "AsyncCont";
-            }
             else
             {
                 ilKind = "tmp";
@@ -13872,9 +11814,13 @@ void Compiler::gtGetLclVarNameInfo(unsigned lclNum, const char** ilKindOut, cons
     }
     else if (lclNum < (compIsForInlining() ? impInlineInfo->InlinerCompiler->info.compArgsCount : info.compArgsCount))
     {
-        if ((ilNum == 0) && !info.compIsStatic)
+        if (ilNum == 0 && !info.compIsStatic)
         {
             ilName = "this";
+        }
+        else if (lclNum == lvaAsyncContinuationArg)
+        {
+            ilName = "AsyncCont";
         }
         else
         {
@@ -13896,26 +11842,6 @@ void Compiler::gtGetLclVarNameInfo(unsigned lclNum, const char** ilKindOut, cons
             ilNum -= info.compILargsCount;
         }
     }
-
-#if defined(TARGET_WASM)
-    if (lclNum == lvaWasmSpArg)
-    {
-        ilName = "SP";
-    }
-    else if (lclNum == lvaWasmVirtualIP)
-    {
-        ilName = "VirtualIP";
-    }
-    else if (lclNum == lvaWasmFunctionIndex)
-    {
-        ilName = "FuncIndex";
-    }
-    else if (wasmSpillSlotIndex > -1)
-    {
-        ilKind = "spill";
-        ilNum  = wasmSpillSlotIndex;
-    }
-#endif // defined(TARGET_WASM)
 
     *ilKindOut = ilKind;
     *ilNameOut = ilName;
@@ -14007,7 +11933,7 @@ void Compiler::gtDispLclVar(unsigned lclNum, bool padForBiggestDisp)
 
     if (padForBiggestDisp && (charsPrinted < (int)LONGEST_COMMON_LCL_VAR_DISPLAY_LENGTH))
     {
-        printf("%*c", static_cast<int>(LONGEST_COMMON_LCL_VAR_DISPLAY_LENGTH) - charsPrinted, ' ');
+        printf("%*c", LONGEST_COMMON_LCL_VAR_DISPLAY_LENGTH - charsPrinted, ' ');
     }
 }
 
@@ -14111,7 +12037,7 @@ void Compiler::gtDispConst(GenTree* tree)
         case GT_CNS_INT:
             if (tree->IsIconHandle(GTF_ICON_STR_HDL))
             {
-                printf(" 0x%zX [ICON_STR_HDL]", static_cast<size_t>(dspPtr(tree->AsIntCon()->IconValue())));
+                printf(" 0x%X [ICON_STR_HDL]", dspPtr(tree->AsIntCon()->gtIconVal));
             }
             else if (tree->IsIconHandle(GTF_ICON_OBJ_HDL))
             {
@@ -14119,7 +12045,7 @@ void Compiler::gtDispConst(GenTree* tree)
             }
             else
             {
-                ssize_t iconVal    = tree->AsIntCon()->IconValue();
+                ssize_t iconVal    = tree->AsIntCon()->gtIconVal;
                 ssize_t dspIconVal = tree->IsIconHandle() ? dspPtr(iconVal) : iconVal;
 
                 if (tree->TypeIs(TYP_REF))
@@ -14130,23 +12056,23 @@ void Compiler::gtDispConst(GenTree* tree)
                     }
                     else
                     {
-                        printf(" 0x%zx", static_cast<size_t>(dspIconVal));
+                        printf(" 0x%llx", dspIconVal);
                     }
                 }
                 else if ((iconVal > -1000) && (iconVal < 1000))
                 {
-                    printf(" %zd", dspIconVal);
+                    printf(" %ld", dspIconVal);
                 }
 #ifdef TARGET_64BIT
                 else if ((iconVal & 0xFFFFFFFF00000000LL) != 0)
                 {
                     if (dspIconVal >= 0)
                     {
-                        printf(" 0x%zx", static_cast<size_t>(dspIconVal));
+                        printf(" 0x%llx", dspIconVal);
                     }
                     else
                     {
-                        printf(" -0x%zx", static_cast<size_t>(-dspIconVal));
+                        printf(" -0x%llx", -dspIconVal);
                     }
                 }
 #endif
@@ -14154,11 +12080,11 @@ void Compiler::gtDispConst(GenTree* tree)
                 {
                     if (dspIconVal >= 0)
                     {
-                        printf(" 0x%zX", static_cast<size_t>(dspIconVal));
+                        printf(" 0x%X", dspIconVal);
                     }
                     else
                     {
-                        printf(" -0x%zX", static_cast<size_t>(-dspIconVal));
+                        printf(" -0x%X", -dspIconVal);
                     }
                 }
 
@@ -14214,15 +12140,15 @@ void Compiler::gtDispConst(GenTree* tree)
                 }
             }
 
-            if (tree->AsIntCon()->GetFieldSeq() != nullptr)
+            if (tree->AsIntCon()->gtFieldSeq != nullptr)
             {
-                FieldSeq* fieldSeq = tree->AsIntCon()->GetFieldSeq();
+                FieldSeq* fieldSeq = tree->AsIntCon()->gtFieldSeq;
                 gtDispFieldSeq(fieldSeq, tree->AsIntCon()->IconValue() - fieldSeq->GetOffset());
             }
             break;
 
         case GT_CNS_LNG:
-            printf(" 0x%016llx", static_cast<unsigned long long>(tree->AsLngCon()->gtLconVal));
+            printf(" 0x%016I64x", tree->AsLngCon()->gtLconVal);
             break;
 
         case GT_CNS_DBL:
@@ -14235,9 +12161,9 @@ void Compiler::gtDispConst(GenTree* tree)
             else if (FloatingPointUtils::isNaN(dcon))
             {
                 uint64_t bits;
-                static_assert(sizeof(bits) == sizeof(dcon));
+                static_assert_no_msg(sizeof(bits) == sizeof(dcon));
                 memcpy(&bits, &dcon, sizeof(dcon));
-                printf(" %#.17g(0x%llx)\n", dcon, static_cast<unsigned long long>(bits));
+                printf(" %#.17g(0x%llx)\n", dcon, bits);
             }
             else
             {
@@ -14290,149 +12216,20 @@ void Compiler::gtDispConst(GenTree* tree)
 #if defined(TARGET_XARCH)
                 case TYP_SIMD32:
                 {
-                    printf("<0x%016llx, 0x%016llx, 0x%016llx, 0x%016llx>",
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[0]),
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[1]),
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[2]),
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[3]));
+                    printf("<0x%016llx, 0x%016llx, 0x%016llx, 0x%016llx>", vecCon->gtSimdVal.u64[0],
+                           vecCon->gtSimdVal.u64[1], vecCon->gtSimdVal.u64[2], vecCon->gtSimdVal.u64[3]);
                     break;
                 }
 
                 case TYP_SIMD64:
                 {
                     printf("<0x%016llx, 0x%016llx, 0x%016llx, 0x%016llx, 0x%016llx, 0x%016llx, 0x%016llx, 0x%016llx>",
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[0]),
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[1]),
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[2]),
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[3]),
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[4]),
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[5]),
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[6]),
-                           static_cast<unsigned long long>(vecCon->gtSimdVal.u64[7]));
+                           vecCon->gtSimdVal.u64[0], vecCon->gtSimdVal.u64[1], vecCon->gtSimdVal.u64[2],
+                           vecCon->gtSimdVal.u64[3], vecCon->gtSimdVal.u64[4], vecCon->gtSimdVal.u64[5],
+                           vecCon->gtSimdVal.u64[6], vecCon->gtSimdVal.u64[7]);
                     break;
                 }
 
-#elif defined(TARGET_ARM64)
-                case TYP_SIMD:
-                {
-                    const simdscalable_t& simdVal      = vecCon->gtSimdScalableVal;
-                    const var_types       simdBaseType = simdVal.gtSimdScalableBaseType;
-
-                    auto printElement = [&](unsigned elementIndex) {
-                        switch (simdBaseType)
-                        {
-                            case TYP_BYTE:
-                            case TYP_UBYTE:
-                            {
-                                uint8_t element = simdVal.gtSimdScalableIndexU8[0];
-                                if (simdVal.gtSimdScalableKind == SimdScalableSequence)
-                                {
-                                    element = static_cast<uint8_t>(element +
-                                                                   (elementIndex * simdVal.gtSimdScalableStepU8[0]));
-                                }
-                                else if ((simdVal.gtSimdScalableKind == SimdScalableScalar) && (elementIndex != 0))
-                                {
-                                    element = 0;
-                                }
-                                printf("0x%02x", static_cast<unsigned>(element));
-                                break;
-                            }
-
-                            case TYP_SHORT:
-                            case TYP_USHORT:
-                            {
-                                uint16_t element = simdVal.gtSimdScalableIndexU16[0];
-                                if (simdVal.gtSimdScalableKind == SimdScalableSequence)
-                                {
-                                    element = static_cast<uint16_t>(element +
-                                                                    (elementIndex * simdVal.gtSimdScalableStepU16[0]));
-                                }
-                                else if ((simdVal.gtSimdScalableKind == SimdScalableScalar) && (elementIndex != 0))
-                                {
-                                    element = 0;
-                                }
-                                printf("0x%04x", static_cast<unsigned>(element));
-                                break;
-                            }
-
-                            case TYP_INT:
-                            case TYP_UINT:
-                            {
-                                uint32_t element = simdVal.gtSimdScalableIndexU32[0];
-                                if (simdVal.gtSimdScalableKind == SimdScalableSequence)
-                                {
-                                    element = static_cast<uint32_t>(element +
-                                                                    (elementIndex * simdVal.gtSimdScalableStepU32[0]));
-                                }
-                                else if ((simdVal.gtSimdScalableKind == SimdScalableScalar) && (elementIndex != 0))
-                                {
-                                    element = 0;
-                                }
-                                printf("0x%08x", element);
-                                break;
-                            }
-
-                            case TYP_LONG:
-                            case TYP_ULONG:
-                            {
-                                uint64_t element = simdVal.gtSimdScalableIndexU64[0];
-                                if (simdVal.gtSimdScalableKind == SimdScalableSequence)
-                                {
-                                    element += elementIndex * simdVal.gtSimdScalableStepU64[0];
-                                }
-                                else if ((simdVal.gtSimdScalableKind == SimdScalableScalar) && (elementIndex != 0))
-                                {
-                                    element = 0;
-                                }
-                                printf("0x%016llx", static_cast<unsigned long long>(element));
-                                break;
-                            }
-
-                            case TYP_FLOAT:
-                            {
-                                float element = simdVal.gtSimdScalableIndexF32[0];
-                                if (simdVal.gtSimdScalableKind == SimdScalableSequence)
-                                {
-                                    element += elementIndex * simdVal.gtSimdScalableStepF32[0];
-                                }
-                                else if ((simdVal.gtSimdScalableKind == SimdScalableScalar) && (elementIndex != 0))
-                                {
-                                    element = 0.0;
-                                }
-                                printf("%#.9g", element);
-                                break;
-                            }
-
-                            case TYP_DOUBLE:
-                            {
-                                double element = simdVal.gtSimdScalableIndexF64[0];
-                                if (simdVal.gtSimdScalableKind == SimdScalableSequence)
-                                {
-                                    element += elementIndex * simdVal.gtSimdScalableStepF64[0];
-                                }
-                                else if ((simdVal.gtSimdScalableKind == SimdScalableScalar) && (elementIndex != 0))
-                                {
-                                    element = 0.0;
-                                }
-                                printf("%#.17g", element);
-                                break;
-                            }
-
-                            default:
-                                unreached();
-                        }
-                    };
-
-                    printf("%-6s <", varTypeName(simdBaseType));
-                    printElement(0);
-                    printf(", ");
-                    printElement(1);
-                    printf(", ");
-                    printElement(2);
-                    printf("...>");
-
-                    break;
-                }
 #endif // TARGET_XARCH
 
                 default:
@@ -14449,17 +12246,6 @@ void Compiler::gtDispConst(GenTree* tree)
         case GT_CNS_MSK:
         {
             GenTreeMskCon* mskCon = tree->AsMskCon();
-#if defined(TARGET_ARM64) && defined(DEBUG)
-            if (JitConfig.JitUseScalableVectorT())
-            {
-                printf("%-6s <0x%x, 0x%x, 0x%x...>",
-                       varTypeName(mskCon->gtSimdScalableMaskVal.gtSimdMaskScalableBaseType),
-                       mskCon->gtSimdScalableMaskVal.gtSimdMaskScalableIndex,
-                       mskCon->gtSimdScalableMaskVal.gtSimdMaskScalableIndex,
-                       mskCon->gtSimdScalableMaskVal.gtSimdMaskScalableIndex);
-                break;
-            }
-#endif // TARGET_ARM64 && DEBUG
             printf("<0x%08x, 0x%08x>", mskCon->gtSimdMaskVal.u32[0], mskCon->gtSimdMaskVal.u32[1]);
             break;
         }
@@ -14542,6 +12328,12 @@ void Compiler::gtDispLeaf(GenTree* tree, IndentStack* indentStack)
         }
         break;
 
+#if defined(FEATURE_EH_WINDOWS_X86)
+        case GT_END_LFIN:
+            printf(" ehID=%d", tree->AsVal()->gtVal1);
+            break;
+#endif // FEATURE_EH_WINDOWS_X86
+
             // Vanilla leaves. No qualifying information available. So do nothing
 
         case GT_NOP:
@@ -14551,23 +12343,12 @@ void Compiler::gtDispLeaf(GenTree* tree, IndentStack* indentStack)
         case GT_PROF_HOOK:
         case GT_CATCH_ARG:
         case GT_ASYNC_CONTINUATION:
-        case GT_FTN_ENTRY:
         case GT_MEMORYBARRIER:
+        case GT_PINVOKE_PROLOG:
         case GT_JMPTABLE:
         case GT_SWIFT_ERROR:
         case GT_GCPOLL:
-        case GT_WASM_THROW_REF:
-        case GT_WASM_JEXCEPT:
             break;
-
-        case GT_CONTINUATION_MEMBER_OFFSET:
-        {
-            printf(" index=%zu ", tree->AsVal()->gtVal1);
-
-            const ContinuationMember& member = GetContinuationMember(tree->AsVal()->gtVal1);
-            member.Print();
-            break;
-        }
 
         case GT_RET_EXPR:
         {
@@ -14591,11 +12372,6 @@ void Compiler::gtDispLeaf(GenTree* tree, IndentStack* indentStack)
         case GT_IL_OFFSET:
             printf(" ");
             tree->AsILOffset()->gtStmtDI.Dump(true);
-            break;
-
-        case GT_RECORD_ASYNC_RESUME:
-        case GT_ASYNC_RESUME_INFO:
-            printf(" state=%zu", tree->AsVal()->gtVal1);
             break;
 
         case GT_JCC:
@@ -14730,14 +12506,21 @@ void Compiler::gtDispTree(GenTree*                    tree,
 {
     if (tree == nullptr)
     {
-        printf(" [%p] <NULL>\n", tree);
-        fflush(jitstdout());
+        printf(" [%08X] <NULL>\n", tree);
+        printf(""); // null string means flush
         return;
     }
 
     if (indentStack == nullptr)
     {
         indentStack = new (this, CMK_DebugOnly) IndentStack(this);
+    }
+
+    if (IsUninitialized(tree))
+    {
+        /* Value used to initialize nodes */
+        printf("Uninitialized tree node!\n");
+        return;
     }
 
     if (tree->gtOper >= GT_COUNT)
@@ -14808,7 +12591,7 @@ void Compiler::gtDispTree(GenTree*                    tree,
             var_types finalType = tree->TypeGet();
 
             /* if GTF_UNSIGNED is set then force fromType to an unsigned type */
-            if (tree->IsUnsigned())
+            if (tree->gtFlags & GTF_UNSIGNED)
             {
                 fromType = varTypeToUnsigned(fromType);
             }
@@ -14839,6 +12622,18 @@ void Compiler::gtDispTree(GenTree*                    tree,
             {
                 switch (tree->AsBlk()->gtBlkOpKind)
                 {
+                    case GenTreeBlk::BlkOpKindCpObjUnroll:
+                        printf(" (CpObjUnroll)");
+                        break;
+#ifdef TARGET_XARCH
+                    case GenTreeBlk::BlkOpKindCpObjRepInstr:
+                        printf(" (CpObjRepInstr)");
+                        break;
+
+                    case GenTreeBlk::BlkOpKindRepInstr:
+                        printf(" (RepInstr)");
+                        break;
+#endif
                     case GenTreeBlk::BlkOpKindUnroll:
                         printf(" (Unroll)");
                         break;
@@ -14850,12 +12645,6 @@ void Compiler::gtDispTree(GenTree*                    tree,
                     case GenTreeBlk::BlkOpKindLoop:
                         printf(" (Loop)");
                         break;
-
-#ifdef TARGET_WASM
-                    case GenTreeBlk::BlkOpKindNativeOpcode:
-                        printf(" (memory.%s)", tree->OperIsCopyBlkOp() ? "copy" : "fill");
-                        break;
-#endif
 
                     default:
                         unreached();
@@ -14964,8 +12753,8 @@ void Compiler::gtDispTree(GenTree*                    tree,
                 case NI_System_Math_Max:
                     printf(" max");
                     break;
-                case NI_System_Math_MaxNative:
-                    printf(" maxNative");
+                case NI_System_Math_MaxNumber:
+                    printf(" maxNumber");
                     break;
                 case NI_System_Math_MaxUnsigned:
                     printf(" maxUnsigned");
@@ -14973,34 +12762,13 @@ void Compiler::gtDispTree(GenTree*                    tree,
                 case NI_System_Math_Min:
                     printf(" min");
                     break;
-                case NI_System_Math_MinNative:
-                    printf(" minNative");
+                case NI_System_Math_MinNumber:
+                    printf(" minNumber");
                     break;
                 case NI_System_Math_MinUnsigned:
                     printf(" minUnsigned");
                     break;
-                case NI_PRIMITIVE_LeadingZeroCount:
-                    printf(" leadingZeroCount");
-                    break;
-                case NI_PRIMITIVE_TrailingZeroCount:
-                    printf(" trailingZeroCount");
-                    break;
-                case NI_PRIMITIVE_PopCount:
-                    printf(" popCount");
-                    break;
 #endif // TARGET_RISCV64
-                case NI_PRIMITIVE_SaturateToInt8:
-                    printf(" saturateToInt8");
-                    break;
-                case NI_PRIMITIVE_SaturateToInt16:
-                    printf(" saturateToInt16");
-                    break;
-                case NI_PRIMITIVE_SaturateToUInt8:
-                    printf(" saturateToUInt8");
-                    break;
-                case NI_PRIMITIVE_SaturateToUInt16:
-                    printf(" saturateToUInt16");
-                    break;
                 case NI_System_Math_Pow:
                     printf(" pow");
                     break;
@@ -15030,9 +12798,6 @@ void Compiler::gtDispTree(GenTree*                    tree,
                     break;
                 case NI_System_Runtime_CompilerServices_RuntimeHelpers_IsKnownConstant:
                     printf(" isKnownConst");
-                    break;
-                case NI_System_Runtime_CompilerServices_RuntimeHelpers_WriteBarrier:
-                    printf(" WriteBarrier");
                     break;
 #if defined(FEATURE_SIMD)
                 case NI_SIMD_UpperRestore:
@@ -15214,17 +12979,23 @@ void Compiler::gtDispTree(GenTree*                    tree,
 
                 gtDispArgList(call, lastChild, indentStack);
 
-                for (CallArg& arg : call->gtArgs.LateArgs())
+                if (call->gtCallType == CT_INDIRECT)
                 {
-                    IndentInfo arcType = (arg.GetLateNode() == lastChild) ? IIArcBottom : IIArc;
-                    gtGetLateArgMsg(call, &arg, buf, sizeof(buf));
-                    gtDispChild(arg.GetLateNode(), indentStack, arcType, buf, topOnly);
+                    gtDispChild(call->gtCallAddr, indentStack, (call->gtCallAddr == lastChild) ? IIArcBottom : IIArc,
+                                "calli tgt", topOnly);
                 }
 
                 if (call->gtControlExpr != nullptr)
                 {
                     gtDispChild(call->gtControlExpr, indentStack,
                                 (call->gtControlExpr == lastChild) ? IIArcBottom : IIArc, "control expr", topOnly);
+                }
+
+                for (CallArg& arg : call->gtArgs.LateArgs())
+                {
+                    IndentInfo arcType = (arg.GetLateNext() == nullptr) ? IIArcBottom : IIArc;
+                    gtGetLateArgMsg(call, &arg, buf, sizeof(buf));
+                    gtDispChild(arg.GetLateNode(), indentStack, arcType, buf, topOnly);
                 }
             }
         }
@@ -15234,14 +13005,7 @@ void Compiler::gtDispTree(GenTree*                    tree,
         case GT_HWINTRINSIC:
         {
             GenTreeHWIntrinsic* node = tree->AsHWIntrinsic();
-            if (node->GetSimdSize() == SIZE_UNKNOWN)
-            {
-                printf(" SCALABLE");
-            }
-            else
-            {
-                printf(" %u", node->GetSimdSize());
-            }
+            printf(" %u", node->GetSimdSize());
             if (node->GetSimdBaseType() != TYP_UNKNOWN)
             {
                 printf(" %s", varTypeName(node->GetSimdBaseType()));
@@ -15295,22 +13059,10 @@ void Compiler::gtDispTree(GenTree*                    tree,
             break;
 
         case GT_SELECT:
-#ifdef TARGET_WASM
-        case GT_WASM_SELECT:
-#endif
             gtDispCommonEndLine(tree);
 
             if (!topOnly)
             {
-#ifdef TARGET_WASM
-                if (tree->OperIs(GT_WASM_SELECT))
-                {
-                    gtDispChild(tree->AsConditional()->gtOp1, indentStack, IIArc, childMsg, topOnly);
-                    gtDispChild(tree->AsConditional()->gtOp2, indentStack, IIArc, childMsg, topOnly);
-                    gtDispChild(tree->AsConditional()->gtCond, indentStack, IIArcBottom, childMsg, topOnly);
-                    break;
-                }
-#endif
                 gtDispChild(tree->AsConditional()->gtCond, indentStack, IIArc, childMsg, topOnly);
                 gtDispChild(tree->AsConditional()->gtOp1, indentStack, IIArc, childMsg, topOnly);
                 gtDispChild(tree->AsConditional()->gtOp2, indentStack, IIArcBottom, childMsg, topOnly);
@@ -15326,7 +13078,7 @@ void Compiler::gtDispTree(GenTree*                    tree,
             else
             {
                 printf("<DON'T KNOW HOW TO DISPLAY THIS NODE> :");
-                fflush(jitstdout());
+                printf(""); // null string means flush
             }
             break;
     }
@@ -15339,11 +13091,47 @@ const char* Compiler::gtGetWellKnownArgNameForArgMsg(WellKnownArg arg)
 {
     switch (arg)
     {
-#define WELL_KNOWN_ARG(name, shortName, isILArg, addedByMorph)                                                         \
-    case WellKnownArg::name:                                                                                           \
-        return shortName;
-#include "wellknownargs.h"
-
+        case WellKnownArg::ThisPointer:
+            return "this";
+        case WellKnownArg::VarArgsCookie:
+            return "va cookie";
+        case WellKnownArg::InstParam:
+            return "gctx";
+        case WellKnownArg::AsyncContinuation:
+            return "async";
+        case WellKnownArg::RetBuffer:
+            return "retbuf";
+        case WellKnownArg::PInvokeFrame:
+            return "pinv frame";
+        case WellKnownArg::WrapperDelegateCell:
+            return "wrap cell";
+        case WellKnownArg::ShiftLow:
+            return "shift low";
+        case WellKnownArg::ShiftHigh:
+            return "shift high";
+        case WellKnownArg::VirtualStubCell:
+            return "vsd cell";
+        case WellKnownArg::PInvokeCookie:
+            return "pinv cookie";
+        case WellKnownArg::PInvokeTarget:
+            return "pinv tgt";
+        case WellKnownArg::R2RIndirectionCell:
+            return "r2r cell";
+        case WellKnownArg::ValidateIndirectCallTarget:
+        case WellKnownArg::DispatchIndirectCallTarget:
+            return "cfg tgt";
+        case WellKnownArg::SwiftError:
+            return "swift error";
+        case WellKnownArg::SwiftSelf:
+            return "swift self";
+        case WellKnownArg::X86TailCallSpecialArg:
+            return "tail call";
+        case WellKnownArg::StackArrayLocal:
+            return "&lcl arr";
+        case WellKnownArg::RuntimeMethodHandle:
+            return "meth hnd";
+        case WellKnownArg::AsyncSuspendedIndicator:
+            return "async susp";
         default:
             return nullptr;
     }
@@ -15480,7 +13268,6 @@ void Compiler::gtPrintABILocation(const ABIPassingInformation& abiInfo, char** b
     {
         if (segment.IsPassedInRegister())
         {
-#if HAS_FIXED_REGISTER_SET
             regMaskTP regs = segment.GetRegisterMask();
             while (regs != RBM_NONE)
             {
@@ -15501,24 +13288,6 @@ void Compiler::gtPrintABILocation(const ABIPassingInformation& abiInfo, char** b
                     lastReg  = reg;
                 }
             }
-#else  // !HAS_FIXED_REGISTER_SET
-            regNumber reg = segment.GetRegister();
-            if (firstReg == REG_NA)
-            {
-                firstReg = reg;
-                lastReg  = reg;
-            }
-            else if (REG_NEXT(lastReg) == reg)
-            {
-                lastReg = reg;
-            }
-            else
-            {
-                printRegs();
-                firstReg = reg;
-                lastReg  = reg;
-            }
-#endif // !HAS_FIXED_REGISTER_SET
         }
         else
         {
@@ -15711,9 +13480,17 @@ void Compiler::gtDispLIRNode(GenTree* node, const char* prefixMsg /* = nullptr *
         if (nodeIsCall)
         {
             GenTreeCall* call = node->AsCall();
-            if (operand == call->gtControlExpr)
+            if (operand == call->gtCallAddr)
+            {
+                displayOperand(operand, "calli tgt", operandArc, indentStack, prefixIndent);
+            }
+            else if (operand == call->gtControlExpr)
             {
                 displayOperand(operand, "control expr", operandArc, indentStack, prefixIndent);
+            }
+            else if (operand == call->gtCallCookie)
+            {
+                displayOperand(operand, "cookie", operandArc, indentStack, prefixIndent);
             }
             else
             {
@@ -15763,32 +13540,25 @@ void Compiler::gtDispLIRNode(GenTree* node, const char* prefixMsg /* = nullptr *
 
 GenTree* Compiler::gtFoldExpr(GenTree* tree)
 {
-    // We should never be called from CSE. Various optimizations below
-    // assume that it is safe to swap operands if one is a constant.
-    assert(!optValnumCSE_phase);
+    unsigned kind = tree->OperKind();
+
+    /* We must have a simple operation to fold */
+
+    // If we're in CSE, it's not safe to perform tree
+    // folding given that it can will potentially
+    // change considered CSE candidates.
+    if (optValnumCSE_phase)
+    {
+        return tree;
+    }
 
     if (!opts.Tier0OptimizationEnabled())
     {
         return tree;
     }
 
-    if (tree->OperIsLeaf())
+    if (!(kind & GTK_SMPOP))
     {
-        // Nothing to fold
-        return tree;
-    }
-    else if (tree->OperIsBinary())
-    {
-        return gtFoldExprBinary(tree->AsOp());
-    }
-    else if (tree->OperIsUnary())
-    {
-        return gtFoldExprUnary(tree->AsUnOp());
-    }
-    else
-    {
-        assert(tree->OperIsSpecial());
-
         if (tree->OperIsConditional())
         {
             return gtFoldExprConditional(tree);
@@ -15803,126 +13573,65 @@ GenTree* Compiler::gtFoldExpr(GenTree* tree)
 
         return tree;
     }
-}
 
-//------------------------------------------------------------------------
-// gtFoldExprUnary: see if a unary operation is foldable
-//
-// Arguments:
-//    tree - tree to examine
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprUnary(GenTreeUnOp* tree)
-{
-    assert(tree->OperIsUnary());
-    assert(!optValnumCSE_phase);
-    assert(opts.Tier0OptimizationEnabled());
+    GenTree* op1 = tree->AsOp()->gtOp1;
 
-    GenTree* op1 = tree->gtGetOp1();
+    /* Filter out non-foldable trees that can have constant children */
 
-    if ((op1 == nullptr) || tree->OperIs(GT_RETFILT, GT_RETURN, GT_IND))
+    assert(kind & (GTK_UNOP | GTK_BINOP));
+    switch (tree->gtOper)
     {
-        // Filter out non-foldable trees
-        return tree;
-    }
-
-    if (op1->OperIsConst())
-    {
-        return gtFoldExprUnaryConst(tree);
-    }
-
-    genTreeOps oper = tree->OperGet();
-
-    // We intentionally do not destroy the nodes as some places check if
-    // folding produces a constant and throws the result away otherwise
-
-    switch (oper)
-    {
-        case GT_NOT:
-        {
-            if (op1->OperIs(oper))
-            {
-                JITDUMP("Folding ~(~a) => a\n")
-                return op1->gtGetOp1();
-            }
-            break;
-        }
-
-        case GT_NEG:
-        {
-            if (op1->OperIs(oper))
-            {
-                JITDUMP("Folding -(-a) => a\n")
-                return op1->gtGetOp1();
-            }
-            break;
-        }
-
+        case GT_RETFILT:
+        case GT_RETURN:
+        case GT_IND:
+            return tree;
         default:
-        {
             break;
-        }
     }
 
-    return tree;
-}
+    /* try to fold the current node */
 
-//------------------------------------------------------------------------
-// gtFoldExprBinary: see if a binary operation is foldable
-//
-// Arguments:
-//    tree - tree to examine
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprBinary(GenTreeOp* tree)
-{
-    assert(tree->OperIsBinary());
-    assert(!optValnumCSE_phase);
-    assert(opts.Tier0OptimizationEnabled());
-
-    GenTree* op1 = tree->gtGetOp1();
-    GenTree* op2 = tree->gtGetOp2();
-
-    if ((op1 == nullptr) || (op2 == nullptr) || tree->OperIsAtomicOp())
+    if ((kind & GTK_UNOP) && op1)
     {
-        // Filter out non-foldable trees
-        // The atomic operations are exempted here because they are never computable statically; one of their arguments
-        // is an address.
-        return tree;
-    }
-
-    if (op1->OperIsConst())
-    {
-        if (op2->OperIsConst())
+        if (op1->OperIsConst())
         {
-            // both nodes are constants - fold the expression
-            return gtFoldExprBinaryConst(tree);
+            return gtFoldExprConst(tree);
         }
-        else if (opts.OptimizationEnabled())
+    }
+    else if ((kind & GTK_BINOP) && op1 && tree->AsOp()->gtOp2)
+    {
+        GenTree* op2 = tree->AsOp()->gtOp2;
+
+        // The atomic operations are exempted here because they are never computable statically;
+        // one of their arguments is an address.
+        if (op1->OperIsConst() && op2->OperIsConst() && !tree->OperIsAtomicOp())
         {
-            // Too heavy for tier0, so only do when opts are enabled
+            /* both nodes are constants - fold the expression */
+            return gtFoldExprConst(tree);
+        }
+        else if (op1->OperIsConst() || op2->OperIsConst())
+        {
+            // At least one is a constant - see if we have a
+            // special operator that can use only one constant
+            // to fold - e.g. booleans
+
+            if (opts.OptimizationDisabled())
+            {
+                // Too heavy for tier0
+                return tree;
+            }
+
             return gtFoldExprSpecial(tree);
         }
-    }
-    else if (op2->OperIsConst())
-    {
-        if (opts.OptimizationEnabled())
+        else if (tree->OperIsCompare())
         {
-            // Too heavy for tier0, so only do when opts are enabled
-            return gtFoldExprSpecial(tree);
+            /* comparisons of two local variables can sometimes be folded */
+
+            return gtFoldExprCompare(tree);
         }
     }
-    else if (tree->OperIsCompare())
-    {
-        // comparisons of two local variables can sometimes be folded
-        return gtFoldExprCompare(tree);
-    }
+
+    /* Return the original node (folded/bashed or not) */
 
     return tree;
 }
@@ -15968,8 +13677,8 @@ GenTree* Compiler::gtFoldExprCall(GenTreeCall* call)
     {
         case NI_System_Enum_HasFlag:
         {
-            GenTree* thisOp = call->gtArgs.GetUserArgByIndex(0)->GetNode();
-            GenTree* flagOp = call->gtArgs.GetUserArgByIndex(1)->GetNode();
+            GenTree* thisOp = call->gtArgs.GetArgByIndex(0)->GetNode();
+            GenTree* flagOp = call->gtArgs.GetArgByIndex(1)->GetNode();
             GenTree* result = gtOptimizeEnumHasFlag(thisOp, flagOp);
 
             if (result != nullptr)
@@ -15979,60 +13688,12 @@ GenTree* Compiler::gtFoldExprCall(GenTreeCall* call)
             break;
         }
 
-        case NI_System_Enum_Equals:
-        {
-            assert(call->AsCall()->gtArgs.CountUserArgs() == 2);
-            GenTree* arg0 = call->AsCall()->gtArgs.GetUserArgByIndex(0)->GetNode();
-            GenTree* arg1 = call->AsCall()->gtArgs.GetUserArgByIndex(1)->GetNode();
-
-            bool isArg0Exact;
-            bool isArg1Exact;
-            bool isArg0NonNull;
-            bool isArg1NonNull;
-
-            CORINFO_CLASS_HANDLE cls0 = gtGetClassHandle(arg0, &isArg0Exact, &isArg0NonNull);
-            CORINFO_CLASS_HANDLE cls1 = gtGetClassHandle(arg1, &isArg1Exact, &isArg1NonNull);
-            // A null receiver should throw, but a null argument must return false.
-            // Shared enum types may have the same canonical handle but different runtime types.
-            if ((cls0 != cls1) || (cls0 == NO_CLASS_HANDLE) || !isArg0Exact || !isArg1Exact || !isArg1NonNull ||
-                eeIsSharedInst(cls0))
-            {
-                break;
-            }
-
-            assert(info.compCompHnd->isEnum(cls1, nullptr) == TypeCompareState::Must);
-
-            CorInfoType corTyp = info.compCompHnd->getTypeForPrimitiveValueClass(cls1);
-            if (corTyp == CORINFO_TYPE_UNDEF)
-            {
-                break;
-            }
-
-            var_types typ = JITtype2varType(corTyp);
-            if (!varTypeIsIntegral(typ))
-            {
-                // Ignore non-integral enums e.g. enums based on float/double
-                break;
-            }
-
-            // Unbox both integral arguments and compare their underlying values
-            GenTree* offset  = gtNewIconNode(TARGET_POINTER_SIZE, TYP_I_IMPL);
-            GenTree* addr0   = gtNewOperNode(GT_ADD, TYP_BYREF, arg0, offset);
-            GenTree* addr1   = gtNewOperNode(GT_ADD, TYP_BYREF, arg1, gtCloneExpr(offset));
-            GenTree* cmpNode = gtNewOperNode(GT_EQ, TYP_INT, gtNewIndir(typ, addr0), gtNewIndir(typ, addr1));
-            JITDUMP("Optimized Enum.Equals call to comparison of underlying values:\n");
-            DISPTREE(cmpNode);
-            JITDUMP("\n");
-
-            return gtFoldExpr(cmpNode);
-        }
-
         case NI_System_Type_op_Equality:
         case NI_System_Type_op_Inequality:
         {
             noway_assert(call->TypeIs(TYP_INT));
-            GenTree* op1 = call->gtArgs.GetUserArgByIndex(0)->GetNode();
-            GenTree* op2 = call->gtArgs.GetUserArgByIndex(1)->GetNode();
+            GenTree* op1 = call->gtArgs.GetArgByIndex(0)->GetNode();
+            GenTree* op2 = call->gtArgs.GetArgByIndex(1)->GetNode();
 
             // If either operand is known to be a RuntimeType, this can be folded
             GenTree* result = gtFoldTypeEqualityCall(ni == NI_System_Type_op_Equality, op1, op2);
@@ -16332,7 +13993,7 @@ GenTree* Compiler::gtFoldTypeCompare(GenTree* tree)
     if (((op2Kind == TPK_Null) && (op1Kind == TPK_Handle)) || ((op1Kind == TPK_Null) && (op2Kind == TPK_Handle)))
     {
         GenTree* call   = op1Kind == TPK_Handle ? op1 : op2;
-        GenTree* handle = call->AsCall()->gtArgs.GetUserArgByIndex(0)->GetNode();
+        GenTree* handle = call->AsCall()->gtArgs.GetArgByIndex(0)->GetNode();
         if (gtGetHelperArgClassHandle(handle) != NO_CLASS_HANDLE)
         {
             return oper == GT_EQ ? gtNewFalse() : gtNewTrue();
@@ -16344,10 +14005,10 @@ GenTree* Compiler::gtFoldTypeCompare(GenTree* tree)
     if ((op1Kind == TPK_Handle) && (op2Kind == TPK_Handle))
     {
         JITDUMP("Optimizing compare of types-from-handles to instead compare handles\n");
-        assert((tree->AsOp()->gtGetOp1()->AsCall()->gtArgs.CountUserArgs() == 1) &&
-               (tree->AsOp()->gtGetOp2()->AsCall()->gtArgs.CountUserArgs() == 1));
-        GenTree* op1ClassFromHandle  = tree->AsOp()->gtGetOp1()->AsCall()->gtArgs.GetUserArgByIndex(0)->GetNode();
-        GenTree* op2ClassFromHandle  = tree->AsOp()->gtGetOp2()->AsCall()->gtArgs.GetUserArgByIndex(0)->GetNode();
+        assert((tree->AsOp()->gtGetOp1()->AsCall()->gtArgs.CountArgs() == 1) &&
+               (tree->AsOp()->gtGetOp2()->AsCall()->gtArgs.CountArgs() == 1));
+        GenTree* op1ClassFromHandle  = tree->AsOp()->gtGetOp1()->AsCall()->gtArgs.GetArgByIndex(0)->GetNode();
+        GenTree* op2ClassFromHandle  = tree->AsOp()->gtGetOp2()->AsCall()->gtArgs.GetArgByIndex(0)->GetNode();
         CORINFO_CLASS_HANDLE cls1Hnd = NO_CLASS_HANDLE;
         CORINFO_CLASS_HANDLE cls2Hnd = NO_CLASS_HANDLE;
 
@@ -16449,13 +14110,25 @@ GenTree* Compiler::gtFoldTypeCompare(GenTree* tree)
     GenTree* const opOther  = (op1Kind == TPK_Handle) ? op2 : op1;
 
     // Tunnel through the handle operand to get at the class handle involved.
-    GenTree* const       opHandleArgument = opHandle->AsCall()->gtArgs.GetUserArgByIndex(0)->GetNode();
+    GenTree* const       opHandleArgument = opHandle->AsCall()->gtArgs.GetArgByIndex(0)->GetNode();
     CORINFO_CLASS_HANDLE clsHnd           = gtGetHelperArgClassHandle(opHandleArgument);
 
     // If we couldn't find the class handle, give up.
     if (clsHnd == NO_CLASS_HANDLE)
     {
         return tree;
+    }
+
+    // Check if an object of this type can even exist
+    if (info.compCompHnd->getExactClasses(clsHnd, 0, nullptr) == 0)
+    {
+        JITDUMP("Runtime reported %p (%s) is never allocated\n", dspPtr(clsHnd), eeGetClassName(clsHnd));
+
+        const bool operatorIsEQ  = (oper == GT_EQ);
+        const int  compareResult = operatorIsEQ ? 0 : 1;
+        JITDUMP("Runtime reports comparison is known at jit time: %u\n", compareResult);
+        GenTree* result = gtNewIconNode(compareResult);
+        return result;
     }
 
     // We're good to go.
@@ -16476,20 +14149,6 @@ GenTree* Compiler::gtFoldTypeCompare(GenTree* tree)
     else
     {
         objOp = opOther->AsCall()->gtArgs.GetThisArg()->GetNode();
-    }
-
-    // Check if an object of this type can even exist
-    if (info.compCompHnd->getExactClasses(clsHnd, 0, nullptr) == 0)
-    {
-        JITDUMP("Runtime reported %p (%s) is never allocated\n", dspPtr(clsHnd), eeGetClassName(clsHnd));
-
-        const bool operatorIsEQ  = (oper == GT_EQ);
-        const int  compareResult = operatorIsEQ ? 0 : 1;
-        JITDUMP("Runtime reports comparison is known at jit time: %u\n", compareResult);
-
-        GenTree* result      = gtNewIconNode(compareResult);
-        GenTree* sideEffects = fgAddrCouldBeNull(objOp) ? gtNewNullCheck(objOp) : objOp;
-        return gtWrapWithSideEffects(result, sideEffects, GTF_ALL_EFFECT);
     }
 
     bool                 isExact   = false;
@@ -16556,7 +14215,7 @@ CORINFO_CLASS_HANDLE Compiler::gtGetHelperArgClassHandle(GenTree* tree)
     if (tree->OperIs(GT_CNS_INT) && tree->TypeIs(TYP_I_IMPL))
     {
         assert(tree->IsIconHandle(GTF_ICON_CLASS_HDL));
-        result = (CORINFO_CLASS_HANDLE)tree->AsIntCon()->GetCompileTimeHandle();
+        result = (CORINFO_CLASS_HANDLE)tree->AsIntCon()->gtCompileTimeHandle;
     }
     // Or the result of a runtime lookup
     else if (tree->OperIs(GT_RUNTIMELOOKUP))
@@ -16576,7 +14235,7 @@ CORINFO_CLASS_HANDLE Compiler::gtGetHelperArgClassHandle(GenTree* tree)
             {
                 // These handle constants should be class handles.
                 assert(handleTreeInternal->IsIconHandle(GTF_ICON_CLASS_HDL));
-                result = (CORINFO_CLASS_HANDLE)handleTreeInternal->AsIntCon()->GetCompileTimeHandle();
+                result = (CORINFO_CLASS_HANDLE)handleTreeInternal->AsIntCon()->gtCompileTimeHandle;
             }
         }
     }
@@ -16602,7 +14261,7 @@ CORINFO_METHOD_HANDLE Compiler::gtGetHelperArgMethodHandle(GenTree* tree)
     if (tree->OperIs(GT_CNS_INT) && tree->TypeIs(TYP_I_IMPL))
     {
         assert(tree->IsIconHandle(GTF_ICON_METHOD_HDL));
-        result = (CORINFO_METHOD_HANDLE)tree->AsIntCon()->GetCompileTimeHandle();
+        result = (CORINFO_METHOD_HANDLE)tree->AsIntCon()->gtCompileTimeHandle;
     }
     // Or the result of a runtime lookup
     else if (tree->OperIs(GT_RUNTIMELOOKUP))
@@ -16622,7 +14281,7 @@ CORINFO_METHOD_HANDLE Compiler::gtGetHelperArgMethodHandle(GenTree* tree)
             {
                 // These handle constants should be method handles.
                 assert(handleTreeInternal->IsIconHandle(GTF_ICON_METHOD_HDL));
-                result = (CORINFO_METHOD_HANDLE)handleTreeInternal->AsIntCon()->GetCompileTimeHandle();
+                result = (CORINFO_METHOD_HANDLE)handleTreeInternal->AsIntCon()->gtCompileTimeHandle;
             }
         }
     }
@@ -16659,25 +14318,15 @@ GenTree* Compiler::gtFoldExprSpecial(GenTree* tree)
         return tree;
     }
 
-    // A COMMA has no fold in this one-const path; bail before the float dispatch
-    // below, which would otherwise misroute it based on op1's unrelated type.
-    if (oper == GT_COMMA)
-    {
-        return tree;
-    }
-
-    // Floating-point operators, including compares (which have an integral
-    // result but floating-point operands), are handled separately.
-    if (varTypeIsFloating(op1))
-    {
-        return gtFoldExprSpecialFloating(tree);
-    }
-
     /* We only consider TYP_INT for folding
      * Do not fold pointer arithmetic (e.g. addressing modes!) */
 
     if (oper != GT_QMARK && !varTypeIsIntOrI(type))
     {
+        if (varTypeIsFloating(type))
+        {
+            return gtFoldExprSpecialFloating(tree);
+        }
         return tree;
     }
 
@@ -16702,6 +14351,13 @@ GenTree* Compiler::gtFoldExprSpecial(GenTree* tree)
 
     val = cons->AsIntConCommon()->IconValue();
 
+    // Helper function that creates a new IntCon node and morphs it, if required
+    auto NewMorphedIntConNode = [&](int value) -> GenTreeIntCon* {
+        GenTreeIntCon* icon = gtNewIconNode(value);
+        icon->SetMorphed(this);
+        return icon;
+    };
+
     auto NewZeroExtendNode = [&](var_types type, GenTree* op1, var_types castToType) -> GenTree* {
         assert(varTypeIsIntegral(type));
         assert(!varTypeIsSmall(type));
@@ -16709,11 +14365,13 @@ GenTree* Compiler::gtFoldExprSpecial(GenTree* tree)
         assert(varTypeIsUnsigned(castToType));
 
         GenTreeCast* cast = gtNewCastNode(TYP_INT, op1, false, castToType);
+        cast->SetMorphed(this);
         fgMorphTreeDone(cast);
 
         if (type == TYP_LONG)
         {
             cast = gtNewCastNode(TYP_LONG, cast, true, TYP_LONG);
+            cast->SetMorphed(this);
             fgMorphTreeDone(cast);
         }
 
@@ -16738,7 +14396,7 @@ GenTree* Compiler::gtFoldExprSpecial(GenTree* tree)
             if (tree->IsUnsigned() && (val == 0) && (op1 == cons))
             {
                 // unsigned (0 <= x) is always true
-                op = gtWrapWithSideEffects(gtNewIconNode(1), op, GTF_ALL_EFFECT);
+                op = gtWrapWithSideEffects(NewMorphedIntConNode(1), op, GTF_ALL_EFFECT);
                 goto DONE_FOLD;
             }
             break;
@@ -16749,7 +14407,7 @@ GenTree* Compiler::gtFoldExprSpecial(GenTree* tree)
             if (tree->IsUnsigned() && (val == 0) && (op2 == cons))
             {
                 // unsigned (x >= 0) is always true
-                op = gtWrapWithSideEffects(gtNewIconNode(1), op, GTF_ALL_EFFECT);
+                op = gtWrapWithSideEffects(NewMorphedIntConNode(1), op, GTF_ALL_EFFECT);
                 goto DONE_FOLD;
             }
             break;
@@ -16760,7 +14418,7 @@ GenTree* Compiler::gtFoldExprSpecial(GenTree* tree)
             if (tree->IsUnsigned() && (val == 0) && (op2 == cons))
             {
                 // unsigned (x < 0) is always false
-                op = gtWrapWithSideEffects(gtNewIconNode(0), op, GTF_ALL_EFFECT);
+                op = gtWrapWithSideEffects(NewMorphedIntConNode(0), op, GTF_ALL_EFFECT);
                 goto DONE_FOLD;
             }
             break;
@@ -16771,7 +14429,7 @@ GenTree* Compiler::gtFoldExprSpecial(GenTree* tree)
             if (tree->IsUnsigned() && (val == 0) && (op1 == cons))
             {
                 // unsigned (0 > x) is always false
-                op = gtWrapWithSideEffects(gtNewIconNode(0), op, GTF_ALL_EFFECT);
+                op = gtWrapWithSideEffects(NewMorphedIntConNode(0), op, GTF_ALL_EFFECT);
                 goto DONE_FOLD;
             }
         }
@@ -16831,7 +14489,7 @@ GenTree* Compiler::gtFoldExprSpecial(GenTree* tree)
                         compareResult = 1;
                     }
 
-                    GenTree* newTree = gtNewIconNode(compareResult);
+                    GenTree* newTree = NewMorphedIntConNode(compareResult);
                     if (wrapEffects)
                     {
                         newTree = gtWrapWithSideEffects(newTree, op, GTF_ALL_EFFECT);
@@ -16965,8 +14623,7 @@ GenTree* Compiler::gtFoldExprSpecial(GenTree* tree)
             // Clear colon flags only if the qmark itself is not conditionally executed
             if ((tree->gtFlags & GTF_COLON_COND) == 0)
             {
-                ClearColonCondVisitor clearColonCond(this);
-                clearColonCond.WalkTree(&op, nullptr);
+                fgWalkTreePre(&op, gtClearColonCond);
             }
             goto DONE_FOLD;
         }
@@ -16985,6 +14642,7 @@ DONE_FOLD:
     DISPTREE(tree);
     JITDUMP("Transformed into:\n");
     DISPTREE(op);
+    op->SetMorphed(this);
     return op;
 }
 
@@ -17000,14 +14658,12 @@ DONE_FOLD:
 //
 GenTree* Compiler::gtFoldExprSpecialFloating(GenTree* tree)
 {
+    assert(varTypeIsFloating(tree->TypeGet()));
     assert(tree->OperKind() & GTK_BINOP);
 
     GenTree*   op1  = tree->AsOp()->gtOp1;
     GenTree*   op2  = tree->AsOp()->gtOp2;
     genTreeOps oper = tree->OperGet();
-
-    // Compares have an integral result but floating-point operands.
-    assert(varTypeIsFloating(op1) && varTypeIsFloating(op2));
 
     GenTree* op;
     GenTree* cons;
@@ -17038,16 +14694,17 @@ GenTree* Compiler::gtFoldExprSpecialFloating(GenTree* tree)
     /* Get the constant value */
     val = cons->AsDblCon()->DconValue();
 
+    // Helper function that creates a new IntCon node and morphs it, if required
+    auto NewMorphedIntConNode = [&](int value) -> GenTreeIntCon* {
+        GenTreeIntCon* icon = gtNewIconNode(value);
+
+        icon->SetMorphed(this);
+
+        return icon;
+    };
+
     // Here `op` is the non-constant operand, `cons` is the constant operand
     // and `val` is the constant value.
-
-    if (((op->gtFlags & GTF_SIDE_EFFECT) != 0) && tree->OperIsCompare() && ((tree->gtFlags & GTF_RELOP_JMP_USED) != 0))
-    {
-        // TODO-CQ: Some phases currently have an invariant that JTRUE(x)
-        // must have x be a relational operator. As such, we cannot currently
-        // fold such cases and need to preserve the tree as is.
-        return tree;
-    }
 
     switch (oper)
     {
@@ -17095,7 +14752,18 @@ GenTree* Compiler::gtFoldExprSpecialFloating(GenTree* tree)
         }
 
         case GT_EQ:
-        case GT_NE:
+        {
+            assert((tree->gtFlags & GTF_RELOP_NAN_UN) == 0);
+
+            if (FloatingPointUtils::isNaN(val))
+            {
+                // Comparison with NaN is always false
+                op = gtWrapWithSideEffects(NewMorphedIntConNode(0), op, GTF_ALL_EFFECT);
+                goto DONE_FOLD;
+            }
+            break;
+        }
+
         case GT_GE:
         case GT_GT:
         case GT_LE:
@@ -17103,9 +14771,16 @@ GenTree* Compiler::gtFoldExprSpecialFloating(GenTree* tree)
         {
             if (FloatingPointUtils::isNaN(val))
             {
-                // Ordered comparison with NaN is always false; unordered is always true
-                int result = ((tree->gtFlags & GTF_RELOP_NAN_UN) != 0) ? 1 : 0;
-                op         = gtWrapWithSideEffects(gtNewIconNode(result), op, GTF_ALL_EFFECT);
+                if ((tree->gtFlags & GTF_RELOP_NAN_UN) != 0)
+                {
+                    // Unordered comparison with NaN is always true
+                    op = gtWrapWithSideEffects(NewMorphedIntConNode(1), op, GTF_ALL_EFFECT);
+                }
+                else
+                {
+                    // Comparison with NaN is always false
+                    op = gtWrapWithSideEffects(NewMorphedIntConNode(0), op, GTF_ALL_EFFECT);
+                }
                 goto DONE_FOLD;
             }
             break;
@@ -17132,6 +14807,19 @@ GenTree* Compiler::gtFoldExprSpecialFloating(GenTree* tree)
 
             // We cannot handle `x *  0 ==  0` or ` 0 * x ==  0` since `-0 *  0 == -0`
             // We cannot handle `x * -0 == -0` or `-0 * x == -0` since `-0 * -0 ==  0`
+            break;
+        }
+
+        case GT_NE:
+        {
+            assert((tree->gtFlags & GTF_RELOP_NAN_UN) == 0);
+
+            if (FloatingPointUtils::isNaN(val))
+            {
+                // Comparison with NaN is always true
+                op = gtWrapWithSideEffects(NewMorphedIntConNode(1), op, GTF_ALL_EFFECT);
+                goto DONE_FOLD;
+            }
             break;
         }
 
@@ -17173,6 +14861,7 @@ DONE_FOLD:
     DISPTREE(tree);
     JITDUMP("Transformed into:\n");
     DISPTREE(op);
+    op->SetMorphed(this);
 
     return op;
 }
@@ -17233,7 +14922,7 @@ GenTree* Compiler::gtFoldBoxNullable(GenTree* tree)
 
     GenTreeCall* const call = op->AsCall();
 
-    if (!call->IsHelperCall(CORINFO_HELP_BOX_NULLABLE))
+    if (!call->IsHelperCall(this, CORINFO_HELP_BOX_NULLABLE))
     {
         return tree;
     }
@@ -17246,7 +14935,7 @@ GenTree* Compiler::gtFoldBoxNullable(GenTree* tree)
 
     JITDUMP("\nReplacing BOX_NULLABLE(&x) %s null [%06u] with x.hasValue\n", GenTree::OpName(oper), dspTreeID(tree));
 
-    static_assert(OFFSETOF__CORINFO_NullableOfT__hasValue == 0);
+    static_assert_no_msg(OFFSETOF__CORINFO_NullableOfT__hasValue == 0);
     GenTree* srcAddr      = call->gtArgs.GetArgByIndex(1)->GetNode();
     GenTree* hasValueNode = gtNewIndir(TYP_UBYTE, srcAddr);
 
@@ -17357,14 +15046,14 @@ GenTree* Compiler::gtTryRemoveBoxUpstreamEffects(GenTree* op, BoxRemovalOptions 
 
             // In R2R expansions the handle may not be an explicit operand to the helper,
             // so we can't remove the box.
-            if (newobjCall->gtArgs.CountUserArgs() == 0)
+            if (newobjCall->gtArgs.IsEmpty())
             {
-                assert(newobjCall->IsHelperCall(CORINFO_HELP_READYTORUN_NEW));
+                assert(newobjCall->IsHelperCall(this, CORINFO_HELP_READYTORUN_NEW));
                 JITDUMP(" bailing; newobj via R2R helper\n");
                 return nullptr;
             }
 
-            boxTypeHandle = newobjCall->gtArgs.GetUserArgByIndex(0)->GetNode();
+            boxTypeHandle = newobjCall->gtArgs.GetArgByIndex(0)->GetNode();
         }
         else
         {
@@ -17694,6 +15383,11 @@ GenTree* Compiler::gtOptimizeEnumHasFlag(GenTree* thisOp, GenTree* flagOp)
         Statement*     thisStoreStmt = thisOp->AsBox()->gtCopyStmtWhenInlinedBoxValue;
         thisStoreStmt->SetRootNode(thisStore);
         thisValOpt = gtNewLclvNode(thisTmp, type);
+
+        // If this is invoked during global morph we are adding code to a remote tree
+        // Despite this being a store, we can't meaningfully add assertions
+        //
+        thisStore->SetMorphed(this);
     }
 
     if (flagVal->IsIntegralConst())
@@ -17711,6 +15405,11 @@ GenTree* Compiler::gtOptimizeEnumHasFlag(GenTree* thisOp, GenTree* flagOp)
         flagStoreStmt->SetRootNode(flagStore);
         flagValOpt     = gtNewLclvNode(flagTmp, type);
         flagValOptCopy = gtNewLclvNode(flagTmp, type);
+
+        // If this is invoked during global morph we are adding code to a remote tree
+        // Despite this being a store, we can't meaningfully add assertions
+        //
+        flagStore->SetMorphed(this);
     }
 
     // Turn the call into (thisValTmp & flagTmp) == flagTmp.
@@ -17728,565 +15427,378 @@ GenTree* Compiler::gtOptimizeEnumHasFlag(GenTree* thisOp, GenTree* flagOp)
  */
 GenTree* Compiler::gtFoldExprConst(GenTree* tree)
 {
-    // We should never be called from CSE. Various optimizations below
-    // assume that it is safe to swap operands if one is a constant.
-    assert(!optValnumCSE_phase);
+    SSIZE_T   i1, i2, itemp;
+    INT64     lval1, lval2, ltemp;
+    float     f1, f2;
+    double    d1, d2;
+    var_types switchType;
+    FieldSeq* fieldSeq = nullptr; // default unless we override it when folding
+
+    assert(tree->OperIsUnary() || tree->OperIsBinary());
+
+    GenTree* op1 = tree->gtGetOp1();
+    GenTree* op2 = tree->gtGetOp2IfPresent();
 
     if (!opts.Tier0OptimizationEnabled())
     {
         return tree;
     }
 
+    if (tree->OperIs(GT_NOP, GT_ALLOCOBJ, GT_RUNTIMELOOKUP) || tree->OperIsStore() || tree->OperIsHWIntrinsic())
+    {
+        return tree;
+    }
+
     if (tree->OperIsUnary())
     {
-        return gtFoldExprUnaryConst(tree->AsUnOp());
-    }
-    else
-    {
-        assert(tree->OperIsBinary());
-        return gtFoldExprBinaryConst(tree->AsOp());
-    }
-}
+        assert(op1->OperIsConst());
 
-//------------------------------------------------------------------------
-// gtFoldExprUnaryConst: see if a unary const operation is foldable
-//
-// Arguments:
-//    tree - tree to examine
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprUnaryConst(GenTreeUnOp* tree)
-{
-    assert(tree->OperIsUnary());
-    assert(!optValnumCSE_phase);
-    assert(opts.Tier0OptimizationEnabled());
-
-    if (tree->OperIs(GT_ALLOCOBJ, GT_RUNTIMELOOKUP) || tree->OperIsStore())
-    {
-        return tree;
-    }
-
-    GenTree* op1 = tree->gtGetOp1();
-    assert(op1->OperIsConst());
-
-    switch (op1->TypeGet())
-    {
-        case TYP_INT:
+        switch (op1->TypeGet())
         {
-            return gtFoldExprUnaryConstInt(tree, op1->AsIntCon());
-        }
+            case TYP_INT:
 
-        case TYP_LONG:
-        {
-            return gtFoldExprUnaryConstLng(tree, op1->AsIntConCommon());
-        }
+                // Fold constant INT unary operator.
 
-        case TYP_FLOAT:
-        case TYP_DOUBLE:
-        {
-            return gtFoldExprUnaryConstDbl(tree, op1->AsDblCon());
-        }
-
-        default:
-        {
-            return tree;
-        }
-    }
-}
-
-//------------------------------------------------------------------------
-// gtFoldExprUnaryConstInt: see if a unary const operation for TYP_INT is foldable
-//
-// Arguments:
-//    tree   - tree to examine
-//    intCon - the integer constant operand for tree
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprUnaryConstInt(GenTreeUnOp* tree, GenTreeIntCon* intCon)
-{
-    assert(tree->OperIsUnary());
-    assert(!optValnumCSE_phase);
-    assert(opts.Tier0OptimizationEnabled());
-
-    assert(intCon == tree->gtGetOp1());
-
-    genTreeOps oper = tree->OperGet();
-
-    if (!intCon->ImmedValCanBeFolded(this, oper))
-    {
-        return tree;
-    }
-
-    int32_t iconVal = static_cast<int32_t>(intCon->IconValue());
-
-    switch (oper)
-    {
-        case GT_NOT:
-        {
-            iconVal = ~iconVal;
-            break;
-        }
-
-        case GT_NEG:
-        {
-            iconVal = static_cast<int32_t>(0 - static_cast<uint32_t>(iconVal));
-            break;
-        }
-
-        case GT_BSWAP:
-        {
-            uint32_t uconVal = static_cast<uint32_t>(iconVal);
-            iconVal          = static_cast<int32_t>(((uconVal >> 24) & 0xFF) | ((uconVal >> 8) & 0xFF00) |
-                                           ((uconVal << 8) & 0xFF0000) | ((uconVal << 24) & 0xFF000000));
-            break;
-        }
-
-        case GT_BSWAP16:
-        {
-            uint32_t uconVal = static_cast<uint32_t>(iconVal);
-            iconVal          = static_cast<int32_t>(((uconVal >> 8) & 0xFF) | ((uconVal << 8) & 0xFF00));
-            break;
-        }
-
-        case GT_CAST:
-        {
-            assert(genActualType(tree->CastToType()) == tree->TypeGet());
-
-            if (tree->gtOverflow() && CheckedOps::CastFromIntOverflows(iconVal, tree->CastToType(), tree->IsUnsigned()))
-            {
-                return gtFoldExprForOverflow(tree);
-            }
-
-            switch (tree->CastToType())
-            {
-                case TYP_BYTE:
-                {
-                    iconVal = static_cast<int8_t>(iconVal);
-                    break;
-                }
-
-                case TYP_UBYTE:
-                {
-                    iconVal = static_cast<uint8_t>(iconVal);
-                    break;
-                }
-
-                case TYP_SHORT:
-                {
-                    iconVal = static_cast<int16_t>(iconVal);
-                    break;
-                }
-
-                case TYP_USHORT:
-                {
-                    iconVal = static_cast<uint16_t>(iconVal);
-                    break;
-                }
-
-                case TYP_INT:
-                case TYP_UINT:
-                {
-                    break;
-                }
-
-                case TYP_ULONG:
-                case TYP_LONG:
-                {
-                    int64_t lconVal;
-
-                    if (tree->IsUnsigned())
-                    {
-                        lconVal = static_cast<uint32_t>(iconVal);
-                    }
-                    else
-                    {
-                        lconVal = iconVal;
-                    }
-                    return gtBashTreeToConstLng(tree, lconVal);
-                }
-
-                case TYP_FLOAT:
-                {
-                    double dconVal;
-
-                    if (tree->IsUnsigned() && (iconVal < 0))
-                    {
-                        dconVal = static_cast<float>(static_cast<uint32_t>(iconVal));
-                    }
-                    else
-                    {
-                        dconVal = static_cast<float>(iconVal);
-                    }
-                    return gtBashTreeToConstDbl(tree, dconVal);
-                }
-
-                case TYP_DOUBLE:
-                {
-                    double dconVal;
-
-                    if (tree->IsUnsigned() && (iconVal < 0))
-                    {
-                        dconVal = static_cast<double>(static_cast<uint32_t>(iconVal));
-                    }
-                    else
-                    {
-                        dconVal = static_cast<double>(iconVal);
-                    }
-                    return gtBashTreeToConstDbl(tree, dconVal);
-                }
-
-                default:
-                {
-                    assert(!"Bad CastToType() in gtFoldExprUnaryConst() for a cast from int");
-                    return tree;
-                }
-            }
-            break;
-        }
-
-        default:
-        {
-            return tree;
-        }
-    }
-
-    return gtBashTreeToConstInt(tree, iconVal);
-}
-
-//------------------------------------------------------------------------
-// gtFoldExprUnaryConst: see if a unary const operation for TYP_LONG is foldable
-//
-// Arguments:
-//    tree         - tree to examine
-//    intConCommon - the integer constant operand for tree
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprUnaryConstLng(GenTreeUnOp* tree, GenTreeIntConCommon* intConCommon)
-{
-    assert(tree->OperIsUnary());
-    assert(!optValnumCSE_phase);
-    assert(opts.Tier0OptimizationEnabled());
-
-    assert(intConCommon == tree->gtGetOp1());
-
-    genTreeOps oper = tree->OperGet();
-
-    if (!intConCommon->ImmedValCanBeFolded(this, tree->OperGet()))
-    {
-        return tree;
-    }
-
-    int64_t lconVal = intConCommon->LngValue();
-
-    switch (oper)
-    {
-        case GT_NOT:
-        {
-            lconVal = ~lconVal;
-            break;
-        }
-
-        case GT_NEG:
-        {
-            lconVal = static_cast<int64_t>(0 - static_cast<uint64_t>(lconVal));
-            break;
-        }
-
-        case GT_BSWAP:
-        {
-            uint64_t uconVal = static_cast<uint64_t>(lconVal);
-            lconVal          = static_cast<int64_t>(
-                ((uconVal >> 56) & 0xFF) | ((uconVal >> 40) & 0xFF00) | ((uconVal >> 24) & 0xFF0000) |
-                ((uconVal >> 8) & 0xFF000000) | ((uconVal << 8) & 0xFF00000000) | ((uconVal << 24) & 0xFF0000000000) |
-                ((uconVal << 40) & 0xFF000000000000) | ((uconVal << 56) & 0xFF00000000000000));
-            break;
-        }
-
-        case GT_CAST:
-        {
-            assert(genActualType(tree->CastToType()) == tree->TypeGet());
-
-            if (tree->gtOverflow() &&
-                CheckedOps::CastFromLongOverflows(lconVal, tree->CastToType(), tree->IsUnsigned()))
-            {
-                return gtFoldExprForOverflow(tree);
-            }
-
-            switch (tree->CastToType())
-            {
-                case TYP_BYTE:
-                {
-                    lconVal = static_cast<int8_t>(lconVal);
-                    break;
-                }
-
-                case TYP_UBYTE:
-                {
-                    lconVal = static_cast<uint8_t>(lconVal);
-                    break;
-                }
-
-                case TYP_SHORT:
-                {
-                    lconVal = static_cast<int16_t>(lconVal);
-                    break;
-                }
-
-                case TYP_USHORT:
-                {
-                    lconVal = static_cast<uint16_t>(lconVal);
-                    break;
-                }
-
-                case TYP_INT:
-                {
-                    lconVal = static_cast<int32_t>(lconVal);
-                    break;
-                }
-
-                case TYP_UINT:
-                {
-                    lconVal = static_cast<uint32_t>(lconVal);
-                    break;
-                }
-
-                case TYP_ULONG:
-                case TYP_LONG:
-                {
-                    return gtBashTreeToConstLng(tree, lconVal);
-                }
-
-                case TYP_FLOAT:
-                {
-                    double dconVal;
-
-                    if (tree->IsUnsigned() && (lconVal < 0))
-                    {
-                        dconVal = FloatingPointUtils::convertUInt64ToFloat(static_cast<uint64_t>(lconVal));
-                    }
-                    else
-                    {
-                        dconVal = static_cast<float>(lconVal);
-                    }
-                    return gtBashTreeToConstDbl(tree, dconVal);
-                }
-
-                case TYP_DOUBLE:
-                {
-                    double dconVal;
-
-                    if (tree->IsUnsigned() && (lconVal < 0))
-                    {
-                        dconVal = FloatingPointUtils::convertUInt64ToDouble(static_cast<uint64_t>(lconVal));
-                    }
-                    else
-                    {
-                        dconVal = static_cast<double>(lconVal);
-                    }
-                    return gtBashTreeToConstDbl(tree, dconVal);
-                }
-
-                default:
-                {
-                    assert(!"Bad CastToType() in gtFoldExprConst() for a cast from long");
-                    return tree;
-                }
-            }
-
-            return gtBashTreeToConstInt(tree, static_cast<int32_t>(lconVal));
-        }
-
-        default:
-        {
-            return tree;
-        }
-    }
-
-    return gtBashTreeToConstLng(tree, lconVal);
-}
-
-//------------------------------------------------------------------------
-// gtFoldExprUnaryConstDbl: see if a unary const operation for TYP_DOUBLE or TYP_FLOAT is foldable
-//
-// Arguments:
-//    tree   - tree to examine
-//    dblCon - the floating-point constant operand for tree
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprUnaryConstDbl(GenTreeUnOp* tree, GenTreeDblCon* dblCon)
-{
-    assert(tree->OperIsUnary());
-    assert(!optValnumCSE_phase);
-    assert(opts.Tier0OptimizationEnabled());
-
-    assert(dblCon == tree->gtGetOp1());
-
-    genTreeOps oper    = tree->OperGet();
-    double     dconVal = dblCon->DconValue();
-
-    switch (oper)
-    {
-        case GT_NEG:
-        {
-            dconVal = -dconVal;
-            break;
-        }
-
-        case GT_CAST:
-        {
-            var_types castToType = tree->CastToType();
-            assert(genActualType(castToType) == tree->TypeGet());
-
-            // The conversion overflows. The ECMA spec says, in III 3.27, that
-            // "...if overflow occurs converting a floating point type to an integer, ...,
-            // the value returned is unspecified."  However, it would at least be
-            // desirable to have the same value returned for casting an overflowing
-            // constant to an int as would be obtained by passing that constant as
-            // a parameter and then casting that parameter to an int type.
-            //
-            // Don't fold overflowing conversions, as the value returned by
-            // JIT's codegen doesn't always match with the C compiler's cast result.
-            // We want the behavior to be the same with or without folding.
-
-            if (dblCon->TypeIs(TYP_DOUBLE))
-            {
-                if (CheckedOps::CastFromDoubleOverflows(dconVal, castToType))
+                if (!op1->AsIntCon()->ImmedValCanBeFolded(this, tree->OperGet()))
                 {
                     return tree;
                 }
-            }
-            else
-            {
-                assert(dblCon->TypeIs(TYP_FLOAT));
 
-                if (CheckedOps::CastFromFloatOverflows(forceCastToFloat(dconVal), castToType))
+                i1 = (INT32)op1->AsIntCon()->IconValue();
+
+                switch (tree->OperGet())
+                {
+                    case GT_NOT:
+                        i1 = ~i1;
+                        break;
+
+                    case GT_NEG:
+                        i1 = -i1;
+                        break;
+
+                    case GT_BSWAP:
+                        i1 = ((i1 >> 24) & 0xFF) | ((i1 >> 8) & 0xFF00) | ((i1 << 8) & 0xFF0000) |
+                             ((i1 << 24) & 0xFF000000);
+                        break;
+
+                    case GT_BSWAP16:
+                        i1 = ((i1 >> 8) & 0xFF) | ((i1 << 8) & 0xFF00);
+                        break;
+
+                    case GT_CAST:
+                        // assert (genActualType(tree->CastToType()) == tree->TypeGet());
+
+                        if (tree->gtOverflow() &&
+                            CheckedOps::CastFromIntOverflows((INT32)i1, tree->CastToType(), tree->IsUnsigned()))
+                        {
+                            goto INTEGRAL_OVF;
+                        }
+
+                        switch (tree->CastToType())
+                        {
+                            case TYP_BYTE:
+                                i1 = INT32(INT8(i1));
+                                goto CNS_INT;
+
+                            case TYP_SHORT:
+                                i1 = INT32(INT16(i1));
+                                goto CNS_INT;
+
+                            case TYP_USHORT:
+                                i1 = INT32(UINT16(i1));
+                                goto CNS_INT;
+
+                            case TYP_UBYTE:
+                                i1 = INT32(UINT8(i1));
+                                goto CNS_INT;
+
+                            case TYP_UINT:
+                            case TYP_INT:
+                                goto CNS_INT;
+
+                            case TYP_ULONG:
+                                if (tree->IsUnsigned())
+                                {
+                                    lval1 = UINT64(UINT32(i1));
+                                }
+                                else
+                                {
+                                    lval1 = UINT64(INT32(i1));
+                                }
+                                goto CNS_LONG;
+
+                            case TYP_LONG:
+                                if (tree->IsUnsigned())
+                                {
+                                    lval1 = INT64(UINT32(i1));
+                                }
+                                else
+                                {
+                                    lval1 = INT64(INT32(i1));
+                                }
+                                goto CNS_LONG;
+
+                            case TYP_FLOAT:
+                            {
+#if defined(TARGET_64BIT)
+                                if (tree->IsUnsigned())
+                                {
+                                    f1 = (float)UINT32(i1);
+                                }
+                                else
+                                {
+                                    f1 = (float)INT32(i1);
+                                }
+#else
+                                // 32-bit currently does a 2-step conversion, which is incorrect
+                                // but which we are going to take a breaking change around early
+                                // in a release cycle.
+
+                                if (tree->IsUnsigned())
+                                {
+                                    f1 = forceCastToFloat(UINT32(i1));
+                                }
+                                else
+                                {
+                                    f1 = forceCastToFloat(INT32(i1));
+                                }
+#endif
+
+                                d1 = f1;
+                                goto CNS_DOUBLE;
+                            }
+
+                            case TYP_DOUBLE:
+                            {
+                                if (tree->IsUnsigned())
+                                {
+                                    d1 = (double)UINT32(i1);
+                                }
+                                else
+                                {
+                                    d1 = (double)INT32(i1);
+                                }
+                                goto CNS_DOUBLE;
+                            }
+
+                            default:
+                                assert(!"Bad CastToType() in gtFoldExprConst() for a cast from int");
+                                return tree;
+                        }
+
+                    default:
+                        return tree;
+                }
+
+                goto CNS_INT;
+
+            case TYP_LONG:
+
+                // Fold constant LONG unary operator.
+
+                if (!op1->AsIntConCommon()->ImmedValCanBeFolded(this, tree->OperGet()))
                 {
                     return tree;
                 }
-            }
 
-            int32_t iconVal = 0;
+                lval1 = op1->AsIntConCommon()->LngValue();
 
-            switch (castToType)
-            {
-                case TYP_BYTE:
+                switch (tree->OperGet())
                 {
-                    iconVal = static_cast<int8_t>(dconVal);
-                    break;
+                    case GT_NOT:
+                        lval1 = ~lval1;
+                        break;
+
+                    case GT_NEG:
+                        lval1 = -lval1;
+                        break;
+
+                    case GT_BSWAP:
+                        lval1 = ((lval1 >> 56) & 0xFF) | ((lval1 >> 40) & 0xFF00) | ((lval1 >> 24) & 0xFF0000) |
+                                ((lval1 >> 8) & 0xFF000000) | ((lval1 << 8) & 0xFF00000000) |
+                                ((lval1 << 24) & 0xFF0000000000) | ((lval1 << 40) & 0xFF000000000000) |
+                                ((lval1 << 56) & 0xFF00000000000000);
+                        break;
+
+                    case GT_CAST:
+                        assert(tree->TypeIs(genActualType(tree->CastToType())));
+
+                        if (tree->gtOverflow() &&
+                            CheckedOps::CastFromLongOverflows(lval1, tree->CastToType(), tree->IsUnsigned()))
+                        {
+                            goto INTEGRAL_OVF;
+                        }
+
+                        switch (tree->CastToType())
+                        {
+                            case TYP_BYTE:
+                                i1 = INT32(INT8(lval1));
+                                goto CNS_INT;
+
+                            case TYP_SHORT:
+                                i1 = INT32(INT16(lval1));
+                                goto CNS_INT;
+
+                            case TYP_USHORT:
+                                i1 = INT32(UINT16(lval1));
+                                goto CNS_INT;
+
+                            case TYP_UBYTE:
+                                i1 = INT32(UINT8(lval1));
+                                goto CNS_INT;
+
+                            case TYP_INT:
+                                i1 = INT32(lval1);
+                                goto CNS_INT;
+
+                            case TYP_UINT:
+                                i1 = UINT32(lval1);
+                                goto CNS_INT;
+
+                            case TYP_ULONG:
+                            case TYP_LONG:
+                                goto CNS_LONG;
+
+                            case TYP_FLOAT:
+                            {
+                                if (tree->IsUnsigned() && (lval1 < 0))
+                                {
+                                    f1 = FloatingPointUtils::convertUInt64ToFloat((uint64_t)lval1);
+                                }
+                                else
+                                {
+                                    f1 = (float)lval1;
+                                }
+
+                                d1 = f1;
+                                goto CNS_DOUBLE;
+                            }
+
+                            case TYP_DOUBLE:
+                            {
+                                if (tree->IsUnsigned() && (lval1 < 0))
+                                {
+                                    d1 = FloatingPointUtils::convertUInt64ToDouble((uint64_t)lval1);
+                                }
+                                else
+                                {
+                                    d1 = (double)lval1;
+                                }
+                                goto CNS_DOUBLE;
+                            }
+                            default:
+                                assert(!"Bad CastToType() in gtFoldExprConst() for a cast from long");
+                                return tree;
+                        }
+
+                    default:
+                        return tree;
                 }
 
-                case TYP_UBYTE:
+                goto CNS_LONG;
+
+            case TYP_FLOAT:
+            case TYP_DOUBLE:
+                assert(op1->OperIs(GT_CNS_DBL));
+
+                // Fold constant DOUBLE unary operator.
+
+                d1 = op1->AsDblCon()->DconValue();
+
+                switch (tree->OperGet())
                 {
-                    iconVal = static_cast<uint8_t>(dconVal);
-                    break;
+                    case GT_NEG:
+                        d1 = -d1;
+                        break;
+
+                    case GT_CAST:
+                        f1 = forceCastToFloat(d1);
+
+                        if ((op1->TypeIs(TYP_DOUBLE) && CheckedOps::CastFromDoubleOverflows(d1, tree->CastToType())) ||
+                            (op1->TypeIs(TYP_FLOAT) && CheckedOps::CastFromFloatOverflows(f1, tree->CastToType())))
+                        {
+                            // The conversion overflows. The ECMA spec says, in III 3.27, that
+                            // "...if overflow occurs converting a floating point type to an integer, ...,
+                            // the value returned is unspecified."  However, it would at least be
+                            // desirable to have the same value returned for casting an overflowing
+                            // constant to an int as would be obtained by passing that constant as
+                            // a parameter and then casting that parameter to an int type.
+
+                            // Don't fold overflowing conversions, as the value returned by
+                            // JIT's codegen doesn't always match with the C compiler's cast result.
+                            // We want the behavior to be the same with or without folding.
+
+                            return tree;
+                        }
+
+                        assert(tree->TypeIs(genActualType(tree->CastToType())));
+
+                        switch (tree->CastToType())
+                        {
+                            case TYP_BYTE:
+                                i1 = INT32(INT8(d1));
+                                goto CNS_INT;
+
+                            case TYP_SHORT:
+                                i1 = INT32(INT16(d1));
+                                goto CNS_INT;
+
+                            case TYP_USHORT:
+                                i1 = INT32(UINT16(d1));
+                                goto CNS_INT;
+
+                            case TYP_UBYTE:
+                                i1 = INT32(UINT8(d1));
+                                goto CNS_INT;
+
+                            case TYP_INT:
+                                i1 = INT32(d1);
+                                goto CNS_INT;
+
+                            case TYP_UINT:
+                                i1 = forceCastToUInt32(d1);
+                                goto CNS_INT;
+
+                            case TYP_LONG:
+                                lval1 = INT64(d1);
+                                goto CNS_LONG;
+
+                            case TYP_ULONG:
+                                lval1 = FloatingPointUtils::convertDoubleToUInt64(d1);
+                                goto CNS_LONG;
+
+                            case TYP_FLOAT:
+                                d1 = forceCastToFloat(d1);
+                                goto CNS_DOUBLE;
+
+                            case TYP_DOUBLE:
+                                if (op1->TypeIs(TYP_FLOAT))
+                                {
+                                    d1 = forceCastToFloat(d1); // Truncate precision.
+                                }
+                                goto CNS_DOUBLE; // Redundant cast.
+
+                            default:
+                                assert(!"Bad CastToType() in gtFoldExprConst() for a cast from double/float");
+                                break;
+                        }
+                        return tree;
+
+                    default:
+                        return tree;
                 }
+                goto CNS_DOUBLE;
 
-                case TYP_SHORT:
-                {
-                    iconVal = static_cast<int16_t>(dconVal);
-                    break;
-                }
-
-                case TYP_USHORT:
-                {
-                    iconVal = static_cast<uint16_t>(dconVal);
-                    break;
-                }
-
-                case TYP_INT:
-                {
-                    iconVal = static_cast<int32_t>(dconVal);
-                    break;
-                }
-
-                case TYP_UINT:
-                {
-                    iconVal = static_cast<uint32_t>(dconVal);
-                    break;
-                }
-
-                case TYP_LONG:
-                {
-                    int64_t lconVal = static_cast<int64_t>(dconVal);
-                    return gtBashTreeToConstLng(tree, lconVal);
-                }
-
-                case TYP_ULONG:
-                {
-                    int64_t lconVal = static_cast<int64_t>(FloatingPointUtils::convertDoubleToUInt64(dconVal));
-                    return gtBashTreeToConstLng(tree, lconVal);
-                }
-
-                case TYP_FLOAT:
-                {
-                    dconVal = forceCastToFloat(dconVal);
-                    return gtBashTreeToConstDbl(tree, dconVal);
-                }
-
-                case TYP_DOUBLE:
-                {
-                    if (dblCon->TypeIs(TYP_FLOAT))
-                    {
-                        dconVal = forceCastToFloat(dconVal);
-                    }
-                    return gtBashTreeToConstDbl(tree, dconVal);
-                }
-
-                default:
-                {
-                    assert(!"Bad CastToType() in gtFoldExprConst() for a cast from double/float");
-                    break;
-                }
-            }
-
-            return gtBashTreeToConstInt(tree, iconVal);
-        }
-
-        default:
-        {
-            return tree;
+            default:
+                // Not a foldable typ - e.g. RET const.
+                return tree;
         }
     }
 
-    return gtBashTreeToConstDbl(tree, dconVal);
-}
+    // We have a binary operator.
 
-//------------------------------------------------------------------------
-// gtFoldExprBinaryConst: see if a binary const operation is foldable
-//
-// Arguments:
-//    tree - tree to examine
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprBinaryConst(GenTreeOp* tree)
-{
     assert(tree->OperIsBinary());
-    assert(!optValnumCSE_phase);
-    assert(opts.Tier0OptimizationEnabled());
-
-    if (tree->OperIsStore())
-    {
-        return tree;
-    }
-
-    GenTree* op1 = tree->gtGetOp1();
-    GenTree* op2 = tree->gtGetOp2();
-
+    assert(op2 != nullptr);
     assert(op1->OperIsConst());
     assert(op2->OperIsConst());
 
@@ -18314,20 +15826,23 @@ GenTree* Compiler::gtFoldExprBinaryConst(GenTreeOp* tree)
         return tree;
     }
 
-    var_types switchType = op1->TypeGet();
+    switchType = op1->TypeGet();
 
     // Normally we will just switch on op1 types, but for the case where
     // only op2 is a GC type and op1 is not a GC type, we use the op2 type.
     // This makes us handle this as a case of folding for GC type.
-    if (varTypeIsGC(op2->TypeGet()) && !varTypeIsGC(switchType))
+    if (varTypeIsGC(op2->gtType) && !varTypeIsGC(op1->gtType))
     {
         switchType = op2->TypeGet();
     }
 
     switch (switchType)
     {
+            // Fold constant REF of BYREF binary operator.
+            // These can only be comparisons or null pointers.
+
         case TYP_REF:
-        {
+
             // String nodes are an RVA at this point.
             if (op1->OperIs(GT_CNS_STR) || op2->OperIs(GT_CNS_STR))
             {
@@ -18336,43 +15851,39 @@ GenTree* Compiler::gtFoldExprBinaryConst(GenTreeOp* tree)
                 {
                     if (tree->OperIs(GT_EQ))
                     {
-                        return gtBashTreeToConstInt(tree, 0);
+                        i1 = 0;
+                        goto FOLD_COND;
                     }
-
                     if (tree->OperIs(GT_NE) || (tree->OperIs(GT_GT) && tree->IsUnsigned()))
                     {
-                        return gtBashTreeToConstInt(tree, 1);
+                        i1 = 1;
+                        goto FOLD_COND;
                     }
                 }
                 return tree;
             }
 
             FALLTHROUGH;
-        }
 
         case TYP_BYREF:
-        {
-            ssize_t iconVal1 = op1->AsIntConCommon()->IconValue();
-            ssize_t iconVal2 = op2->AsIntConCommon()->IconValue();
+
+            i1 = op1->AsIntConCommon()->IconValue();
+            i2 = op2->AsIntConCommon()->IconValue();
 
             switch (tree->OperGet())
             {
                 case GT_EQ:
-                {
-                    return gtBashTreeToConstInt(tree, (iconVal1 == iconVal2) ? 1 : 0);
-                }
+                    i1 = (i1 == i2);
+                    goto FOLD_COND;
 
                 case GT_NE:
-                {
-                    return gtBashTreeToConstInt(tree, (iconVal1 != iconVal2) ? 1 : 0);
-                }
+                    i1 = (i1 != i2);
+                    goto FOLD_COND;
 
                 case GT_ADD:
-                {
                     noway_assert(!tree->TypeIs(TYP_REF));
-
                     // We only fold a GT_ADD that involves a null reference.
-                    if ((op1->TypeIs(TYP_REF) && (iconVal1 == 0)) || (op2->TypeIs(TYP_REF) && (iconVal2 == 0)))
+                    if ((op1->TypeIs(TYP_REF) && (i1 == 0)) || (op2->TypeIs(TYP_REF) && (i2 == 0)))
                     {
                         JITDUMP("\nFolding operator with constant nodes into a constant:\n");
                         DISPTREE(tree);
@@ -18384,780 +15895,600 @@ GenTree* Compiler::gtFoldExprBinaryConst(GenTreeOp* tree)
                         JITDUMP("\nFolded to null byref:\n");
                         DISPTREE(tree);
 
-                        tree->gtFlags &= ~GTF_ALL_EFFECT;
+                        goto DONE;
                     }
                     break;
-                }
 
                 default:
-                {
                     break;
-                }
             }
+
             return tree;
-        }
+
+            // Fold constant INT binary operator.
 
         case TYP_INT:
-        {
-            return gtFoldExprBinaryConstInt(tree, op1->AsIntCon(), op2->AsIntCon());
-        }
+
+            assert(tree->TypeIs(TYP_INT) || varTypeIsGC(tree));
+            // No GC pointer types should be folded here...
+            assert(!varTypeIsGC(op1->TypeGet()) && !varTypeIsGC(op2->TypeGet()));
+
+            if (!op1->AsIntConCommon()->ImmedValCanBeFolded(this, tree->OperGet()))
+            {
+                return tree;
+            }
+
+            if (!op2->AsIntConCommon()->ImmedValCanBeFolded(this, tree->OperGet()))
+            {
+                return tree;
+            }
+
+            i1 = op1->AsIntConCommon()->IconValue();
+            i2 = op2->AsIntConCommon()->IconValue();
+
+            switch (tree->OperGet())
+            {
+                case GT_EQ:
+                    i1 = (INT32(i1) == INT32(i2));
+                    break;
+                case GT_NE:
+                    i1 = (INT32(i1) != INT32(i2));
+                    break;
+
+                case GT_LT:
+                    if (tree->IsUnsigned())
+                    {
+                        i1 = (UINT32(i1) < UINT32(i2));
+                    }
+                    else
+                    {
+                        i1 = (INT32(i1) < INT32(i2));
+                    }
+                    break;
+
+                case GT_LE:
+                    if (tree->IsUnsigned())
+                    {
+                        i1 = (UINT32(i1) <= UINT32(i2));
+                    }
+                    else
+                    {
+                        i1 = (INT32(i1) <= INT32(i2));
+                    }
+                    break;
+
+                case GT_GE:
+                    if (tree->IsUnsigned())
+                    {
+                        i1 = (UINT32(i1) >= UINT32(i2));
+                    }
+                    else
+                    {
+                        i1 = (INT32(i1) >= INT32(i2));
+                    }
+                    break;
+
+                case GT_GT:
+                    if (tree->IsUnsigned())
+                    {
+                        i1 = (UINT32(i1) > UINT32(i2));
+                    }
+                    else
+                    {
+                        i1 = (INT32(i1) > INT32(i2));
+                    }
+                    break;
+
+                case GT_ADD:
+                    itemp = i1 + i2;
+                    if (tree->gtOverflow() && CheckedOps::AddOverflows(INT32(i1), INT32(i2), tree->IsUnsigned()))
+                    {
+                        goto INTEGRAL_OVF;
+                    }
+                    i1       = itemp;
+                    fieldSeq = GetFieldSeqStore()->Append(op1->AsIntCon()->gtFieldSeq, op2->AsIntCon()->gtFieldSeq);
+                    break;
+                case GT_SUB:
+                    itemp = i1 - i2;
+                    if (tree->gtOverflow() && CheckedOps::SubOverflows(INT32(i1), INT32(i2), tree->IsUnsigned()))
+                    {
+                        goto INTEGRAL_OVF;
+                    }
+                    i1 = itemp;
+                    break;
+                case GT_MUL:
+                    itemp = i1 * i2;
+                    if (tree->gtOverflow() && CheckedOps::MulOverflows(INT32(i1), INT32(i2), tree->IsUnsigned()))
+                    {
+                        goto INTEGRAL_OVF;
+                    }
+                    i1 = itemp;
+                    break;
+
+                case GT_OR:
+                    i1 |= i2;
+                    break;
+                case GT_XOR:
+                    i1 ^= i2;
+                    break;
+                case GT_AND:
+                    i1 &= i2;
+                    break;
+
+                case GT_LSH:
+                    i1 <<= (i2 & 0x1f);
+                    break;
+                case GT_RSH:
+                    i1 >>= (i2 & 0x1f);
+                    break;
+                case GT_RSZ:
+                    // logical shift -> make it unsigned to not propagate the sign bit.
+                    i1 = UINT32(i1) >> (i2 & 0x1f);
+                    break;
+                case GT_ROL:
+                    i1 = (i1 << (i2 & 0x1f)) | (UINT32(i1) >> ((32 - i2) & 0x1f));
+                    break;
+                case GT_ROR:
+                    i1 = (i1 << ((32 - i2) & 0x1f)) | (UINT32(i1) >> (i2 & 0x1f));
+                    break;
+
+                    // DIV and MOD can throw an exception - if the division is by 0
+                    // or there is overflow - when dividing MIN by -1.
+
+                case GT_DIV:
+                case GT_MOD:
+                case GT_UDIV:
+                case GT_UMOD:
+                    if (INT32(i2) == 0)
+                    {
+                        // Division by zero.
+                        // We have to evaluate this expression and throw an exception.
+                        return tree;
+                    }
+                    else if ((INT32(i2) == -1) && (UINT32(i1) == 0x80000000))
+                    {
+                        // Overflow Division.
+                        // We have to evaluate this expression and throw an exception.
+                        return tree;
+                    }
+
+                    if (tree->OperIs(GT_DIV))
+                    {
+                        i1 = INT32(i1) / INT32(i2);
+                    }
+                    else if (tree->OperIs(GT_MOD))
+                    {
+                        i1 = INT32(i1) % INT32(i2);
+                    }
+                    else if (tree->OperIs(GT_UDIV))
+                    {
+                        i1 = UINT32(i1) / UINT32(i2);
+                    }
+                    else
+                    {
+                        assert(tree->OperIs(GT_UMOD));
+                        i1 = UINT32(i1) % UINT32(i2);
+                    }
+                    break;
+
+                default:
+                    return tree;
+            }
+
+        // We get here after folding to a GT_CNS_INT type.
+        // change the node to the new type / value and make sure the node sizes are OK.
+        CNS_INT:
+        FOLD_COND:
+
+            JITDUMP("\nFolding operator with constant nodes into a constant:\n");
+            DISPTREE(tree);
+
+            // Also all conditional folding jumps here since the node hanging from
+            // GT_JTRUE has to be a GT_CNS_INT - value 0 or 1.
+
+            // Some operations are performed as 64 bit instead of 32 bit so the upper 32 bits
+            // need to be discarded. Since constant values are stored as ssize_t and the node
+            // has TYP_INT the result needs to be sign extended rather than zero extended.
+            tree->BashToConst(static_cast<int>(i1));
+            tree->AsIntCon()->gtFieldSeq = fieldSeq;
+
+            fgUpdateConstTreeValueNumber(tree);
+
+            JITDUMP("Bashed to int constant:\n");
+            DISPTREE(tree);
+
+            goto DONE;
+
+            // Fold constant LONG binary operator.
 
         case TYP_LONG:
-        {
-            return gtFoldExprBinaryConstLng(tree, op1->AsIntConCommon(), op2->AsIntConCommon());
-        }
+
+            // No GC pointer types should be folded here...
+            assert(!varTypeIsGC(op1->TypeGet()) && !varTypeIsGC(op2->TypeGet()));
+
+            // op1 is known to be a TYP_LONG, op2 is normally a TYP_LONG, unless we have a shift operator in which case
+            // it is a TYP_INT.
+            assert(op2->TypeIs(TYP_LONG, TYP_INT));
+
+            if (!op1->AsIntConCommon()->ImmedValCanBeFolded(this, tree->OperGet()))
+            {
+                return tree;
+            }
+
+            if (!op2->AsIntConCommon()->ImmedValCanBeFolded(this, tree->OperGet()))
+            {
+                return tree;
+            }
+
+            lval1 = op1->AsIntConCommon()->LngValue();
+
+            // For the shift operators we can have a op2 that is a TYP_INT.
+            // Thus we cannot just use LngValue(), as it will assert on 32 bit if op2 is not GT_CNS_LNG.
+            lval2 = op2->AsIntConCommon()->IntegralValue();
+
+            switch (tree->OperGet())
+            {
+                case GT_EQ:
+                    i1 = (lval1 == lval2);
+                    goto FOLD_COND;
+                case GT_NE:
+                    i1 = (lval1 != lval2);
+                    goto FOLD_COND;
+
+                case GT_LT:
+                    if (tree->IsUnsigned())
+                    {
+                        i1 = (UINT64(lval1) < UINT64(lval2));
+                    }
+                    else
+                    {
+                        i1 = (lval1 < lval2);
+                    }
+                    goto FOLD_COND;
+
+                case GT_LE:
+                    if (tree->IsUnsigned())
+                    {
+                        i1 = (UINT64(lval1) <= UINT64(lval2));
+                    }
+                    else
+                    {
+                        i1 = (lval1 <= lval2);
+                    }
+                    goto FOLD_COND;
+
+                case GT_GE:
+                    if (tree->IsUnsigned())
+                    {
+                        i1 = (UINT64(lval1) >= UINT64(lval2));
+                    }
+                    else
+                    {
+                        i1 = (lval1 >= lval2);
+                    }
+                    goto FOLD_COND;
+
+                case GT_GT:
+                    if (tree->IsUnsigned())
+                    {
+                        i1 = (UINT64(lval1) > UINT64(lval2));
+                    }
+                    else
+                    {
+                        i1 = (lval1 > lval2);
+                    }
+                    goto FOLD_COND;
+
+                case GT_ADD:
+                    ltemp = lval1 + lval2;
+                    if (tree->gtOverflow() && CheckedOps::AddOverflows(lval1, lval2, tree->IsUnsigned()))
+                    {
+                        goto INTEGRAL_OVF;
+                    }
+                    lval1 = ltemp;
+#ifdef TARGET_64BIT
+                    fieldSeq = GetFieldSeqStore()->Append(op1->AsIntCon()->gtFieldSeq, op2->AsIntCon()->gtFieldSeq);
+#endif
+                    break;
+
+                case GT_SUB:
+                    ltemp = lval1 - lval2;
+                    if (tree->gtOverflow() && CheckedOps::SubOverflows(lval1, lval2, tree->IsUnsigned()))
+                    {
+                        goto INTEGRAL_OVF;
+                    }
+                    lval1 = ltemp;
+                    break;
+
+                case GT_MUL:
+                    ltemp = lval1 * lval2;
+                    if (tree->gtOverflow() && CheckedOps::MulOverflows(lval1, lval2, tree->IsUnsigned()))
+                    {
+                        goto INTEGRAL_OVF;
+                    }
+                    lval1 = ltemp;
+                    break;
+
+                case GT_OR:
+                    lval1 |= lval2;
+                    break;
+                case GT_XOR:
+                    lval1 ^= lval2;
+                    break;
+                case GT_AND:
+                    lval1 &= lval2;
+                    break;
+
+                case GT_LSH:
+                    lval1 <<= (lval2 & 0x3f);
+                    break;
+                case GT_RSH:
+                    lval1 >>= (lval2 & 0x3f);
+                    break;
+                case GT_RSZ:
+                    // logical shift -> make it unsigned to not propagate the sign bit.
+                    lval1 = UINT64(lval1) >> (lval2 & 0x3f);
+                    break;
+                case GT_ROL:
+                    lval1 = (lval1 << (lval2 & 0x3f)) | (UINT64(lval1) >> ((64 - lval2) & 0x3f));
+                    break;
+                case GT_ROR:
+                    lval1 = (lval1 << ((64 - lval2) & 0x3f)) | (UINT64(lval1) >> (lval2 & 0x3f));
+                    break;
+
+                // Both DIV and IDIV on x86 raise an exception for min_int (and min_long) / -1.  So we preserve
+                // that behavior here.
+                case GT_DIV:
+                    if (lval2 == 0)
+                    {
+                        return tree;
+                    }
+                    if ((UINT64(lval1) == UINT64(0x8000000000000000)) && (lval2 == INT64(-1)))
+                    {
+                        return tree;
+                    }
+
+                    lval1 /= lval2;
+                    break;
+
+                case GT_MOD:
+                    if (lval2 == 0)
+                    {
+                        return tree;
+                    }
+                    if ((UINT64(lval1) == UINT64(0x8000000000000000)) && (lval2 == INT64(-1)))
+                    {
+                        return tree;
+                    }
+
+                    lval1 %= lval2;
+                    break;
+
+                case GT_UDIV:
+                    if (lval2 == 0)
+                    {
+                        return tree;
+                    }
+                    if ((UINT64(lval1) == UINT64(0x8000000000000000)) && (lval2 == INT64(-1)))
+                    {
+                        return tree;
+                    }
+
+                    lval1 = UINT64(lval1) / UINT64(lval2);
+                    break;
+
+                case GT_UMOD:
+                    if (lval2 == 0)
+                    {
+                        return tree;
+                    }
+                    if ((UINT64(lval1) == UINT64(0x8000000000000000)) && (lval2 == INT64(-1)))
+                    {
+                        return tree;
+                    }
+
+                    lval1 = UINT64(lval1) % UINT64(lval2);
+                    break;
+                default:
+                    return tree;
+            }
+
+        CNS_LONG:
+#if !defined(TARGET_64BIT)
+            if (fieldSeq != nullptr)
+            {
+                assert(!"Field sequences on CNS_LNG nodes!?");
+                return tree;
+            }
+#endif // !defined(TARGET_64BIT)
+
+            JITDUMP("\nFolding long operator with constant nodes into a constant:\n");
+            DISPTREE(tree);
+
+            assert((GenTree::s_gtNodeSizes[GT_CNS_NATIVELONG] == TREE_NODE_SZ_SMALL) ||
+                   (tree->gtDebugFlags & GTF_DEBUG_NODE_LARGE));
+
+            tree->BashToConst(lval1);
+#ifdef TARGET_64BIT
+            tree->AsIntCon()->gtFieldSeq = fieldSeq;
+#endif
+            fgUpdateConstTreeValueNumber(tree);
+
+            JITDUMP("Bashed to long constant:\n");
+            DISPTREE(tree);
+
+            goto DONE;
+
+            // Fold constant FLOAT or DOUBLE binary operator
 
         case TYP_FLOAT:
         case TYP_DOUBLE:
-        {
-            return gtFoldExprBinaryConstDbl(tree, op1->AsDblCon(), op2->AsDblCon());
-        }
+
+            if (tree->gtOverflowEx())
+            {
+                return tree;
+            }
+
+            assert(op1->OperIs(GT_CNS_DBL));
+            d1 = op1->AsDblCon()->DconValue();
+
+            assert(varTypeIsFloating(op2->TypeGet()));
+            assert(op2->OperIs(GT_CNS_DBL));
+            d2 = op2->AsDblCon()->DconValue();
+
+            // Special case - check if we have NaN operands.
+            // For comparisons if not an unordered operation always return 0.
+            // For unordered operations (i.e. the GTF_RELOP_NAN_UN flag is set)
+            // the result is always true - return 1.
+
+            if (FloatingPointUtils::isNaN(d1) || FloatingPointUtils::isNaN(d2))
+            {
+                JITDUMP("Double operator(s) is NaN\n");
+
+                if (tree->OperIsCompare())
+                {
+                    if (tree->gtFlags & GTF_RELOP_NAN_UN)
+                    {
+                        // Unordered comparison with NaN always succeeds.
+                        i1 = 1;
+                        goto FOLD_COND;
+                    }
+                    else
+                    {
+                        // Normal comparison with NaN always fails.
+                        i1 = 0;
+                        goto FOLD_COND;
+                    }
+                }
+            }
+
+            switch (tree->OperGet())
+            {
+                case GT_EQ:
+                    i1 = (d1 == d2);
+                    goto FOLD_COND;
+                case GT_NE:
+                    i1 = (d1 != d2);
+                    goto FOLD_COND;
+
+                case GT_LT:
+                    i1 = (d1 < d2);
+                    goto FOLD_COND;
+                case GT_LE:
+                    i1 = (d1 <= d2);
+                    goto FOLD_COND;
+                case GT_GE:
+                    i1 = (d1 >= d2);
+                    goto FOLD_COND;
+                case GT_GT:
+                    i1 = (d1 > d2);
+                    goto FOLD_COND;
+
+                // Floating point arithmetic should be done in declared
+                // precision while doing constant folding. For this reason though TYP_FLOAT
+                // constants are stored as double constants, while performing float arithmetic,
+                // double constants should be converted to float.  Here is an example case
+                // where performing arithmetic in double precision would lead to incorrect
+                // results.
+                //
+                // Example:
+                // float a = float.MaxValue;
+                // float b = a*a;   This will produce +inf in single precision and 1.1579207543382391e+077 in double
+                //                  precision.
+                // float c = b/b;   This will produce NaN in single precision and 1 in double precision.
+                case GT_ADD:
+                    if (op1->TypeIs(TYP_FLOAT))
+                    {
+                        f1 = forceCastToFloat(d1);
+                        f2 = forceCastToFloat(d2);
+                        d1 = forceCastToFloat(f1 + f2);
+                    }
+                    else
+                    {
+                        d1 += d2;
+                    }
+                    break;
+
+                case GT_SUB:
+                    if (op1->TypeIs(TYP_FLOAT))
+                    {
+                        f1 = forceCastToFloat(d1);
+                        f2 = forceCastToFloat(d2);
+                        d1 = forceCastToFloat(f1 - f2);
+                    }
+                    else
+                    {
+                        d1 -= d2;
+                    }
+                    break;
+
+                case GT_MUL:
+                    if (op1->TypeIs(TYP_FLOAT))
+                    {
+                        f1 = forceCastToFloat(d1);
+                        f2 = forceCastToFloat(d2);
+                        d1 = forceCastToFloat(f1 * f2);
+                    }
+                    else
+                    {
+                        d1 *= d2;
+                    }
+                    break;
+
+                case GT_DIV:
+                    // We do not fold division by zero, even for floating point.
+                    // This is because the result will be platform-dependent for an expression like 0d / 0d.
+                    if (d2 == 0)
+                    {
+                        return tree;
+                    }
+                    if (op1->TypeIs(TYP_FLOAT))
+                    {
+                        f1 = forceCastToFloat(d1);
+                        f2 = forceCastToFloat(d2);
+                        d1 = forceCastToFloat(f1 / f2);
+                    }
+                    else
+                    {
+                        d1 /= d2;
+                    }
+                    break;
+
+                default:
+                    return tree;
+            }
+
+        CNS_DOUBLE:
+
+            JITDUMP("\nFolding fp operator with constant nodes into a fp constant:\n");
+            DISPTREE(tree);
+
+            assert((GenTree::s_gtNodeSizes[GT_CNS_DBL] == TREE_NODE_SZ_SMALL) ||
+                   (tree->gtDebugFlags & GTF_DEBUG_NODE_LARGE));
+
+            tree->BashToConst(d1, tree->TypeGet());
+            fgUpdateConstTreeValueNumber(tree);
+
+            JITDUMP("Bashed to fp constant:\n");
+            DISPTREE(tree);
+
+            goto DONE;
 
         default:
-        {
+            // Not a foldable type.
             return tree;
-        }
-    }
-}
-
-//------------------------------------------------------------------------
-// gtFoldExprBinaryConstInt: see if a binary const operation for TYP_INT is foldable
-//
-// Arguments:
-//    tree    - tree to examine
-//    intCon1 - the first integer constant operand for tree
-//    intCon2 - the second integer constant operand for tree
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprBinaryConstInt(GenTreeOp* tree, GenTreeIntCon* intCon1, GenTreeIntCon* intCon2)
-{
-    assert(tree->OperIsBinary());
-    assert(!optValnumCSE_phase);
-    assert(opts.Tier0OptimizationEnabled());
-
-    assert(intCon1 == tree->gtGetOp1());
-    assert(intCon2 == tree->gtGetOp2());
-
-    assert(tree->TypeIs(TYP_INT) || varTypeIsGC(tree));
-    // No GC pointer types should be folded here...
-    assert(!varTypeIsGC(intCon1->TypeGet()) && !varTypeIsGC(intCon2->TypeGet()));
-
-    genTreeOps oper = tree->OperGet();
-
-    if (!intCon1->ImmedValCanBeFolded(this, oper))
-    {
-        return tree;
     }
 
-    if (!intCon2->ImmedValCanBeFolded(this, oper))
-    {
-        return tree;
-    }
+DONE:
 
-    int32_t iconVal1 = static_cast<int32_t>(intCon1->IconValue());
-    int32_t iconVal2 = static_cast<int32_t>(intCon2->IconValue());
-
-    switch (oper)
-    {
-        case GT_EQ:
-        {
-            iconVal1 = (iconVal1 == iconVal2) ? 1 : 0;
-            break;
-        }
-
-        case GT_NE:
-        {
-            iconVal1 = (iconVal1 != iconVal2) ? 1 : 0;
-            break;
-        }
-
-        case GT_LT:
-        {
-            if (tree->IsUnsigned())
-            {
-                iconVal1 = (static_cast<uint32_t>(iconVal1) < static_cast<uint32_t>(iconVal2)) ? 1 : 0;
-            }
-            else
-            {
-                iconVal1 = (iconVal1 < iconVal2) ? 1 : 0;
-            }
-            break;
-        }
-
-        case GT_LE:
-        {
-            if (tree->IsUnsigned())
-            {
-                iconVal1 = (static_cast<uint32_t>(iconVal1) <= static_cast<uint32_t>(iconVal2)) ? 1 : 0;
-            }
-            else
-            {
-                iconVal1 = (iconVal1 <= iconVal2) ? 1 : 0;
-            }
-            break;
-        }
-
-        case GT_GE:
-        {
-            if (tree->IsUnsigned())
-            {
-                iconVal1 = (static_cast<uint32_t>(iconVal1) >= static_cast<uint32_t>(iconVal2)) ? 1 : 0;
-            }
-            else
-            {
-                iconVal1 = (iconVal1 >= iconVal2) ? 1 : 0;
-            }
-            break;
-        }
-
-        case GT_GT:
-        {
-            if (tree->IsUnsigned())
-            {
-                iconVal1 = (static_cast<uint32_t>(iconVal1) > static_cast<uint32_t>(iconVal2)) ? 1 : 0;
-            }
-            else
-            {
-                iconVal1 = (iconVal1 > iconVal2) ? 1 : 0;
-            }
-            break;
-        }
-
-        case GT_ADD:
-        {
-            if (tree->gtOverflow() && CheckedOps::AddOverflows(iconVal1, iconVal2, tree->IsUnsigned()))
-            {
-                return gtFoldExprForOverflow(tree);
-            }
-
-            iconVal1 = static_cast<int32_t>(static_cast<uint32_t>(iconVal1) + static_cast<uint32_t>(iconVal2));
-
-            FieldSeq* fieldSeq = GetFieldSeqStore()->Append(intCon1->GetFieldSeq(), intCon2->GetFieldSeq());
-            return gtBashTreeToConstInt(tree, iconVal1, fieldSeq);
-        }
-
-        case GT_SUB:
-        {
-            if (tree->gtOverflow() && CheckedOps::SubOverflows(iconVal1, iconVal2, tree->IsUnsigned()))
-            {
-                return gtFoldExprForOverflow(tree);
-            }
-
-            iconVal1 = static_cast<int32_t>(static_cast<uint32_t>(iconVal1) - static_cast<uint32_t>(iconVal2));
-            break;
-        }
-
-        case GT_MUL:
-        {
-            if (tree->gtOverflow() && CheckedOps::MulOverflows(iconVal1, iconVal2, tree->IsUnsigned()))
-            {
-                return gtFoldExprForOverflow(tree);
-            }
-
-            iconVal1 = static_cast<int32_t>(static_cast<uint32_t>(iconVal1) * static_cast<uint32_t>(iconVal2));
-            break;
-        }
-
-        case GT_OR:
-        {
-            iconVal1 |= iconVal2;
-            break;
-        }
-
-        case GT_XOR:
-        {
-            iconVal1 ^= iconVal2;
-            break;
-        }
-
-        case GT_AND:
-        {
-            iconVal1 &= iconVal2;
-            break;
-        }
-
-        case GT_LSH:
-        {
-            iconVal1 = static_cast<int32_t>(static_cast<uint32_t>(iconVal1) << (iconVal2 & 0x1F));
-            break;
-        }
-
-        case GT_RSH:
-        {
-            iconVal1 >>= (iconVal2 & 0x1F);
-            break;
-        }
-
-        case GT_RSZ:
-        {
-            iconVal1 = static_cast<int32_t>(static_cast<uint32_t>(iconVal1) >> (iconVal2 & 0x1F));
-            break;
-        }
-
-        case GT_ROL:
-        {
-            uint32_t uconVal1 = static_cast<uint32_t>(iconVal1);
-            iconVal2 &= 0x1F;
-            iconVal1 = static_cast<int32_t>((uconVal1 << iconVal2) | (uconVal1 >> ((32 - iconVal2) & 0x1F)));
-            break;
-        }
-
-        case GT_ROR:
-        {
-            uint32_t uconVal1 = static_cast<uint32_t>(iconVal1);
-            iconVal2 &= 0x1F;
-            iconVal1 = static_cast<int32_t>((uconVal1 << ((32 - iconVal2) & 0x1F)) | (uconVal1 >> iconVal2));
-            break;
-        }
-
-        case GT_DIV:
-        case GT_MOD:
-        case GT_UDIV:
-        case GT_UMOD:
-        {
-            if (iconVal2 == 0)
-            {
-                // Division by zero.
-                // We have to evaluate this expression and throw an exception.
-                return tree;
-            }
-            else if ((iconVal2 == -1) && (iconVal1 == INT32_MIN))
-            {
-                // Overflow Division.
-                // We have to evaluate this expression and throw an exception.
-                return tree;
-            }
-
-            if (tree->OperIs(GT_DIV))
-            {
-                iconVal1 /= iconVal2;
-            }
-            else if (tree->OperIs(GT_MOD))
-            {
-                iconVal1 %= iconVal2;
-            }
-            else if (tree->OperIs(GT_UDIV))
-            {
-                iconVal1 = static_cast<int32_t>(static_cast<uint32_t>(iconVal1) / static_cast<uint32_t>(iconVal2));
-            }
-            else
-            {
-                assert(tree->OperIs(GT_UMOD));
-                iconVal1 = static_cast<int32_t>(static_cast<uint32_t>(iconVal1) % static_cast<uint32_t>(iconVal2));
-            }
-            break;
-        }
-
-        default:
-        {
-            return tree;
-        }
-    }
-
-    return gtBashTreeToConstInt(tree, iconVal1);
-}
-
-//------------------------------------------------------------------------
-// gtFoldExprBinaryConstLng: see if a binary const operation for TYP_LONG is foldable
-//
-// Arguments:
-//    tree          - tree to examine
-//    intConCommon1 - the first integer constant operand for tree
-//    intConCommon2 - the second integer constant operand for tree
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprBinaryConstLng(GenTreeOp*           tree,
-                                            GenTreeIntConCommon* intConCommon1,
-                                            GenTreeIntConCommon* intConCommon2)
-{
-    assert(tree->OperIsBinary());
-    assert(!optValnumCSE_phase);
-    assert(opts.Tier0OptimizationEnabled());
-
-    assert(intConCommon1 == tree->gtGetOp1());
-    assert(intConCommon2 == tree->gtGetOp2());
-
-    // No GC pointer types should be folded here...
-    assert(!varTypeIsGC(intConCommon1->TypeGet()) && !varTypeIsGC(intConCommon2->TypeGet()));
-
-    genTreeOps oper = tree->OperGet();
-
-    if (!intConCommon1->ImmedValCanBeFolded(this, oper))
-    {
-        return tree;
-    }
-
-    if (!intConCommon2->ImmedValCanBeFolded(this, oper))
-    {
-        return tree;
-    }
-
-    // lconVal2 might actually be TYP_INT for shift operators
-    int64_t lconVal1 = intConCommon1->LngValue();
-    int64_t lconVal2 = intConCommon2->IntegralValue();
-
-    switch (oper)
-    {
-        case GT_EQ:
-        {
-            return gtBashTreeToConstInt(tree, (lconVal1 == lconVal2) ? 1 : 0);
-        }
-
-        case GT_NE:
-        {
-            return gtBashTreeToConstInt(tree, (lconVal1 != lconVal2) ? 1 : 0);
-            break;
-        }
-
-        case GT_LT:
-        {
-            if (tree->IsUnsigned())
-            {
-                return gtBashTreeToConstInt(tree, (static_cast<uint64_t>(lconVal1) < static_cast<uint64_t>(lconVal2))
-                                                      ? 1
-                                                      : 0);
-            }
-            else
-            {
-                return gtBashTreeToConstInt(tree, (lconVal1 < lconVal2) ? 1 : 0);
-            }
-            break;
-        }
-
-        case GT_LE:
-        {
-            if (tree->IsUnsigned())
-            {
-                return gtBashTreeToConstInt(tree, (static_cast<uint64_t>(lconVal1) <= static_cast<uint64_t>(lconVal2))
-                                                      ? 1
-                                                      : 0);
-            }
-            else
-            {
-                return gtBashTreeToConstInt(tree, (lconVal1 <= lconVal2) ? 1 : 0);
-            }
-            break;
-        }
-
-        case GT_GE:
-        {
-            if (tree->IsUnsigned())
-            {
-                return gtBashTreeToConstInt(tree, (static_cast<uint64_t>(lconVal1) >= static_cast<uint64_t>(lconVal2))
-                                                      ? 1
-                                                      : 0);
-            }
-            else
-            {
-                return gtBashTreeToConstInt(tree, (lconVal1 >= lconVal2) ? 1 : 0);
-            }
-            break;
-        }
-
-        case GT_GT:
-        {
-            if (tree->IsUnsigned())
-            {
-                return gtBashTreeToConstInt(tree, (static_cast<uint64_t>(lconVal1) > static_cast<uint64_t>(lconVal2))
-                                                      ? 1
-                                                      : 0);
-            }
-            else
-            {
-                return gtBashTreeToConstInt(tree, (lconVal1 > lconVal2) ? 1 : 0);
-            }
-            break;
-        }
-
-        case GT_ADD:
-        {
-            if (tree->gtOverflow() && CheckedOps::AddOverflows(lconVal1, lconVal2, tree->IsUnsigned()))
-            {
-                return gtFoldExprForOverflow(tree);
-            }
-
-            lconVal1 = static_cast<int64_t>(static_cast<uint64_t>(lconVal1) + static_cast<uint64_t>(lconVal2));
-
-#if defined(TARGET_64BIT)
-            FieldSeq* fieldSeq = GetFieldSeqStore()->Append(intConCommon1->AsIntCon()->GetFieldSeq(),
-                                                            intConCommon2->AsIntCon()->GetFieldSeq());
-            return gtBashTreeToConstLng(tree, lconVal1, fieldSeq);
-#else
-            break;
-#endif
-        }
-
-        case GT_SUB:
-        {
-            if (tree->gtOverflow() && CheckedOps::SubOverflows(lconVal1, lconVal2, tree->IsUnsigned()))
-            {
-                return gtFoldExprForOverflow(tree);
-            }
-
-            lconVal1 = static_cast<int64_t>(static_cast<uint64_t>(lconVal1) - static_cast<uint64_t>(lconVal2));
-            break;
-        }
-
-        case GT_MUL:
-        {
-            if (tree->gtOverflow() && CheckedOps::MulOverflows(lconVal1, lconVal2, tree->IsUnsigned()))
-            {
-                return gtFoldExprForOverflow(tree);
-            }
-
-            lconVal1 = static_cast<int64_t>(static_cast<uint64_t>(lconVal1) * static_cast<uint64_t>(lconVal2));
-            break;
-        }
-
-        case GT_OR:
-        {
-            lconVal1 |= lconVal2;
-            break;
-        }
-
-        case GT_XOR:
-        {
-            lconVal1 ^= lconVal2;
-            break;
-        }
-
-        case GT_AND:
-        {
-            lconVal1 &= lconVal2;
-            break;
-        }
-
-        case GT_LSH:
-        {
-            lconVal1 = static_cast<int64_t>(static_cast<uint64_t>(lconVal1) << (lconVal2 & 0x3F));
-            break;
-        }
-
-        case GT_RSH:
-        {
-            lconVal1 >>= (lconVal2 & 0x3F);
-            break;
-        }
-
-        case GT_RSZ:
-        {
-            lconVal1 = static_cast<int64_t>(static_cast<uint64_t>(lconVal1) >> (lconVal2 & 0x3F));
-            break;
-        }
-
-        case GT_ROL:
-        {
-            uint64_t uconVal1 = static_cast<uint64_t>(lconVal1);
-            lconVal2 &= 0x3F;
-            lconVal1 = static_cast<int64_t>((uconVal1 << lconVal2) | (uconVal1 >> ((64 - lconVal2) & 0x3F)));
-            break;
-        }
-
-        case GT_ROR:
-        {
-            uint64_t uconVal1 = static_cast<uint64_t>(lconVal1);
-            lconVal2 &= 0x3F;
-            lconVal1 = static_cast<int64_t>((uconVal1 << ((64 - lconVal2) & 0x3F)) | (uconVal1 >> lconVal2));
-            break;
-        }
-
-        case GT_DIV:
-        case GT_MOD:
-        case GT_UDIV:
-        case GT_UMOD:
-        {
-            if (lconVal2 == 0)
-            {
-                // Division by zero.
-                // We have to evaluate this expression and throw an exception.
-                return tree;
-            }
-            else if ((lconVal2 == -1) && (lconVal1 == INT64_MIN))
-            {
-                // Overflow Division.
-                // We have to evaluate this expression and throw an exception.
-                return tree;
-            }
-
-            if (tree->OperIs(GT_DIV))
-            {
-                lconVal1 /= lconVal2;
-            }
-            else if (tree->OperIs(GT_MOD))
-            {
-                lconVal1 %= lconVal2;
-            }
-            else if (tree->OperIs(GT_UDIV))
-            {
-                lconVal1 = static_cast<int64_t>(static_cast<uint64_t>(lconVal1) / static_cast<uint64_t>(lconVal2));
-            }
-            else
-            {
-                assert(tree->OperIs(GT_UMOD));
-                lconVal1 = static_cast<int64_t>(static_cast<uint64_t>(lconVal1) % static_cast<uint64_t>(lconVal2));
-            }
-            break;
-        }
-
-        default:
-        {
-            return tree;
-        }
-    }
-
-    return gtBashTreeToConstLng(tree, lconVal1);
-}
-
-//------------------------------------------------------------------------
-// gtFoldExprBinaryConstDbl: see if a binary const operation for TYP_DOUBLE or TYP_FLOAT is foldable
-//
-// Arguments:
-//    tree    - tree to examine
-//    dblCon1 - the first floating-point constant operand for tree
-//    dblCon2 - the second floating-point constant operand for tree
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprBinaryConstDbl(GenTreeOp* tree, GenTreeDblCon* dblCon1, GenTreeDblCon* dblCon2)
-{
-    assert(tree->OperIsBinary());
-    assert(!optValnumCSE_phase);
-    assert(opts.Tier0OptimizationEnabled());
-
-    assert(dblCon1 == tree->gtGetOp1());
-    assert(dblCon2 == tree->gtGetOp2());
-
-    genTreeOps oper     = tree->OperGet();
-    double     dconVal1 = dblCon1->DconValue();
-    double     dconVal2 = dblCon2->DconValue();
-
-    if (tree->TypeIs(TYP_FLOAT))
-    {
-        dconVal1 = forceCastToFloat(dconVal1);
-        dconVal2 = forceCastToFloat(dconVal2);
-    }
-
-    assert(!tree->gtOverflowEx());
-
-    // Special case - check if we have NaN operands.
-    // For comparisons if not an unordered operation always return 0.
-    // For unordered operations (i.e. the GTF_RELOP_NAN_UN flag is set)
-    // the result is always true - return 1.
-
-    if (FloatingPointUtils::isNaN(dconVal1) || FloatingPointUtils::isNaN(dconVal2))
-    {
-        JITDUMP("Double operator(s) is NaN\n");
-
-        if (tree->OperIsCompare())
-        {
-            if ((tree->gtFlags & GTF_RELOP_NAN_UN) != 0)
-            {
-                // Unordered comparison with NaN always succeeds.
-                return gtBashTreeToConstInt(tree, 1);
-            }
-            else
-            {
-                // Normal comparison with NaN always fails.
-                return gtBashTreeToConstInt(tree, 0);
-            }
-        }
-    }
-
-    switch (oper)
-    {
-        case GT_EQ:
-        {
-            return gtBashTreeToConstInt(tree, (dconVal1 == dconVal2) ? 1 : 0);
-        }
-
-        case GT_NE:
-        {
-            return gtBashTreeToConstInt(tree, (dconVal1 != dconVal2) ? 1 : 0);
-        }
-
-        case GT_LT:
-        {
-            return gtBashTreeToConstInt(tree, (dconVal1 < dconVal2) ? 1 : 0);
-        }
-
-        case GT_LE:
-        {
-            return gtBashTreeToConstInt(tree, (dconVal1 <= dconVal2) ? 1 : 0);
-        }
-
-        case GT_GE:
-        {
-            return gtBashTreeToConstInt(tree, (dconVal1 >= dconVal2) ? 1 : 0);
-        }
-
-        case GT_GT:
-        {
-            return gtBashTreeToConstInt(tree, (dconVal1 > dconVal2) ? 1 : 0);
-        }
-
-        case GT_ADD:
-        {
-            dconVal1 += dconVal2;
-            break;
-        }
-
-        case GT_SUB:
-        {
-            dconVal1 -= dconVal2;
-            break;
-        }
-
-        case GT_MUL:
-        {
-            dconVal1 *= dconVal2;
-            break;
-        }
-
-        case GT_DIV:
-        {
-            if (dconVal2 == 0)
-            {
-                // We do not fold division by zero, even for floating point.
-                // This is because the result will be platform-dependent for an expression like 0d / 0d.
-                return tree;
-            }
-            dconVal1 /= dconVal2;
-            break;
-        }
-
-        default:
-        {
-            return tree;
-        }
-    }
-    return gtBashTreeToConstDbl(tree, dconVal1);
-}
-
-//------------------------------------------------------------------------
-// gtBashTreeToConstInt: bashes a tree into a constant integer node
-//
-// Arguments:
-//    tree     - the tree to bash
-//    iconVal  - the value of the constant
-//    fieldSeq - the field sequence, if any
-//
-// Returns:
-//    tree, bashed to GT_CNS_INT node
-//
-GenTree* Compiler::gtBashTreeToConstInt(GenTree* tree, int32_t iconVal, FieldSeq* fieldSeq)
-{
-    JITDUMP("\nFolding operator with constant nodes into a constant:\n");
-    DISPTREE(tree);
-
-    tree->BashToConst(iconVal);
-    tree->AsIntCon()->SetFieldSeq(fieldSeq);
-
-    fgUpdateConstTreeValueNumber(tree);
-
-    JITDUMP("Bashed to constant:\n");
-    DISPTREE(tree);
+    // Make sure no side effect flags are set on this constant node.
 
     tree->gtFlags &= ~GTF_ALL_EFFECT;
+
     return tree;
-}
 
-//------------------------------------------------------------------------
-// gtBashTreeToConstLng: bashes a tree into a constant integer node
-//
-// Arguments:
-//    tree     - the tree to bash
-//    lconVal  - the value of the constant
-//    fieldSeq - the field sequence, if any
-//
-// Returns:
-//    tree, bashed to GT_CNS_INT (64-bit target) or GT_CNS_LNG (32-bit target) node
-//
-// Notes:
-//    On 32-bit targets, fieldSeq should only ever be `null`; however, we return tree
-//    unmodified if we somehow end up with a field sequence anyways.
-//
-GenTree* Compiler::gtBashTreeToConstLng(GenTree* tree, int64_t lconVal, FieldSeq* fieldSeq)
-{
-#if !defined(TARGET_64BIT)
-    if (fieldSeq != nullptr)
-    {
-        assert(!"Field sequences on CNS_LNG nodes!?");
-        return tree;
-    }
-#endif
+INTEGRAL_OVF:
 
-    JITDUMP("\nFolding operator with constant nodes into a constant:\n");
-    DISPTREE(tree);
-
-    assert((GenTree::s_gtNodeSizes[GT_CNS_NATIVELONG] == TREE_NODE_SZ_SMALL) ||
-           (tree->gtDebugFlags & GTF_DEBUG_NODE_LARGE));
-
-    tree->BashToConst(lconVal);
-#ifdef TARGET_64BIT
-    tree->AsIntCon()->SetFieldSeq(fieldSeq);
-#endif
-
-    fgUpdateConstTreeValueNumber(tree);
-
-    JITDUMP("Bashed to constant:\n");
-    DISPTREE(tree);
-
-    tree->gtFlags &= ~GTF_ALL_EFFECT;
-    return tree;
-}
-
-//------------------------------------------------------------------------
-// gtBashTreeToConstDbl: bashes a tree into a constant floating-point node
-//
-// Arguments:
-//    tree     - the tree to bash
-//    dconVal  - the value of the constant
-//
-// Returns:
-//    tree, bashed to GT_CNS_DBL node
-//
-GenTree* Compiler::gtBashTreeToConstDbl(GenTree* tree, double dconVal)
-{
-    JITDUMP("\nFolding operator with constant nodes into a constant:\n");
-    DISPTREE(tree);
-
-    assert((GenTree::s_gtNodeSizes[GT_CNS_DBL] == TREE_NODE_SZ_SMALL) || (tree->gtDebugFlags & GTF_DEBUG_NODE_LARGE));
-
-    if (tree->TypeIs(TYP_FLOAT))
-    {
-        dconVal = forceCastToFloat(dconVal);
-    }
-
-    tree->BashToConst(dconVal, tree->TypeGet());
-    fgUpdateConstTreeValueNumber(tree);
-
-    JITDUMP("Bashed to constant:\n");
-    DISPTREE(tree);
-
-    tree->gtFlags &= ~GTF_ALL_EFFECT;
-    return tree;
-}
-
-//------------------------------------------------------------------------
-// gtFoldExprForOverflow: see if an overflowing operation is foldable
-//
-// Arguments:
-//    tree - tree to examine
-//
-// Returns:
-//    The original tree if no folding happened.
-//    An alternative tree if folding happens.
-//
-GenTree* Compiler::gtFoldExprForOverflow(GenTree* tree)
-{
     // This operation is going to cause an overflow exception. Morph into
     // an overflow helper. Put a dummy constant value for code generation.
     //
@@ -19168,36 +16499,43 @@ GenTree* Compiler::gtFoldExprForOverflow(GenTree* tree)
     //       "tree" node - otherwise we confuse the logic that checks if the folding
     //       was successful - instead use one of the operands, e.g. op1.
 
-    assert(tree->gtOverflow());
-    assert(tree->OperIs(GT_CAST, GT_ADD, GT_SUB, GT_MUL));
+    // Don't fold overflow operations if not global morph phase.
+    // The reason for this is that this optimization is replacing a GenTree node
+    // with another new GenTree node. Say a GT_CALL(arglist) has one 'arg'
+    // involving overflow arithmetic.  During assertion prop, it is possible
+    // that the 'arg' could be constant folded and the result could lead to an
+    // overflow.  In such a case 'arg' will get replaced with GT_COMMA node
+    // but fgMorphArgs() - see the logic around "if(lateArgsComputed)" - doesn't
+    // update args table. For this reason this optimization is enabled only
+    // for global morphing phase.
+    //
+    // TODO-CQ: Once fgMorphArgs() is fixed this restriction could be removed.
 
     if (!fgGlobalMorph)
     {
-        // Don't fold overflow operations if not global morph phase.
-        // The reason for this is that this optimization is replacing a GenTree node
-        // with another new GenTree node. Say a GT_CALL(arglist) has one 'arg'
-        // involving overflow arithmetic.  During assertion prop, it is possible
-        // that the 'arg' could be constant folded and the result could lead to an
-        // overflow.  In such a case 'arg' will get replaced with GT_COMMA node
-        // but fgMorphArgs() - see the logic around "if(lateArgsComputed)" - doesn't
-        // update args table. For this reason this optimization is enabled only
-        // for global morphing phase.
-        //
-        // TODO-CQ: Once fgMorphArgs() is fixed this restriction could be removed.
-
+        assert(tree->gtOverflow());
         return tree;
+    }
+
+    var_types type = genActualType(tree->TypeGet());
+    op1            = type == TYP_LONG ? gtNewLconNode(0) : gtNewIconNode(0);
+    if (vnStore != nullptr)
+    {
+        op1->gtVNPair.SetBoth(vnStore->VNZeroForType(type));
     }
 
     JITDUMP("\nFolding binary operator with constant nodes into a comma throw:\n");
     DISPTREE(tree);
 
-    var_types type = genActualType(tree->TypeGet());
-
     // We will change the cast to a GT_COMMA and attach the exception helper as AsOp()->gtOp1.
     // The constant expression zero becomes op2.
 
-    GenTree* op1 = gtNewHelperCallNode(CORINFO_HELP_OVERFLOW, TYP_VOID);
-    GenTree* op2 = gtNewZeroConNode(type);
+    assert(tree->gtOverflow());
+    assert(tree->OperIs(GT_ADD, GT_SUB, GT_CAST, GT_MUL));
+    assert(op1 != nullptr);
+
+    op2 = op1;
+    op1 = gtNewHelperCallNode(CORINFO_HELP_OVERFLOW, TYP_VOID, gtNewIconNode(compCurBB->bbTryIndex));
 
     // op1 is a call to the JIT helper that throws an Overflow exception.
     // Attach the ExcSet for VNF_OverflowExc(Void) to this call.
@@ -19207,10 +16545,11 @@ GenTree* Compiler::gtFoldExprForOverflow(GenTree* tree)
         op1->gtVNPair = vnStore->VNPWithExc(ValueNumPair(ValueNumStore::VNForVoid(), ValueNumStore::VNForVoid()),
                                             vnStore->VNPExcSetSingleton(vnStore->VNPairForFunc(TYP_REF, VNF_OverflowExc,
                                                                                                vnStore->VNPForVoid())));
-        op2->gtVNPair.SetBoth(vnStore->VNZeroForType(type));
     }
 
-    return gtNewOperNode(GT_COMMA, tree->TypeGet(), op1, op2);
+    tree = gtNewOperNode(GT_COMMA, tree->TypeGet(), op1, op2);
+
+    return tree;
 }
 
 //------------------------------------------------------------------------
@@ -19523,12 +16862,6 @@ bool Compiler::gtNodeHasSideEffects(GenTree* tree, GenTreeFlags flags, bool igno
             const bool         ignoreExceptions = (flags & GTF_EXCEPT) == 0;
             return call->HasSideEffects(this, ignoreExceptions, ignoreCctors);
         }
-
-        if (potentialCall->OperIs(GT_SWIFT_ERROR))
-        {
-            // Lowering and register allocation require this node even when the error is unused.
-            return true;
-        }
     }
 
     if (flags & GTF_EXCEPT)
@@ -19537,11 +16870,6 @@ bool Compiler::gtNodeHasSideEffects(GenTree* tree, GenTreeFlags flags, bool igno
         {
             return true;
         }
-    }
-
-    if (((flags & GTF_ORDER_SIDEEFF) != 0) && tree->OperIs(GT_IND, GT_BLK) && tree->AsIndir()->IsVolatile())
-    {
-        return true;
     }
 
     // Expressions declared as CSE by (e.g.) hoisting code are considered to have relevant side
@@ -19840,18 +17168,6 @@ bool Compiler::gtSplitTree(BasicBlock* block,
             }
 #endif
 
-            if ((*use)->OperIs(GT_COMMA))
-            {
-                // We might as well get rid of the comma while we're at it. This avoids unnecessarily nested trees and
-                // also handles splitting some irregular nodes when nested under commas
-                // (like COMMA(op1, FIELD_LIST(...))).
-                SplitOutUse(UseInfo{&(*use)->AsOp()->gtOp1, *use}, false);
-                *use = (*use)->gtGetOp2();
-                SplitOutUse(useInf, userIsReturned);
-                MadeChanges = true;
-                return;
-            }
-
             if ((*use)->OperIs(GT_FIELD_LIST, GT_INIT_VAL))
             {
                 for (GenTree** operandUse : (*use)->UseEdges())
@@ -19884,27 +17200,10 @@ bool Compiler::gtSplitTree(BasicBlock* block,
                     m_compiler->lvaGetDesc(lclNum)->lvIsMultiRegRet = true;
                 }
 
-                GenTree* value = *use;
-                GenTree* store = m_compiler->gtNewTempStore(lclNum, value);
-
-                LclVarDsc* const lclDsc = m_compiler->lvaGetDesc(lclNum);
-                lclDsc->lvSingleDef     = 1;
-                JITDUMP("Marked V%02u as a single def temp\n", lclNum);
-
-                if (value->TypeIs(TYP_REF))
-                {
-                    bool                 isExact   = false;
-                    bool                 isNonNull = false;
-                    CORINFO_CLASS_HANDLE clsHnd    = m_compiler->gtGetClassHandle(value, &isExact, &isNonNull);
-                    if (clsHnd != NO_CLASS_HANDLE)
-                    {
-                        m_compiler->lvaSetClass(lclNum, clsHnd, isExact);
-                    }
-                }
-
-                stmt        = m_compiler->fgNewStmtFromTree(store, m_splitStmt->GetDebugInfo());
-                *use        = m_compiler->gtNewLclvNode(lclNum, genActualType(value));
-                MadeChanges = true;
+                GenTree* store = m_compiler->gtNewTempStore(lclNum, *use);
+                stmt           = m_compiler->fgNewStmtFromTree(store, m_splitStmt->GetDebugInfo());
+                *use           = m_compiler->gtNewLclvNode(lclNum, genActualType(*use));
+                MadeChanges    = true;
             }
 
             if (stmt != nullptr)
@@ -19963,50 +17262,10 @@ GenTree* Compiler::gtWrapWithSideEffects(GenTree*     tree,
             comma->gtVNPair =
                 vnStore->VNPWithExc(tree->gtVNPair, vnStore->VNPExceptionSet(sideEffectsSource->gtVNPair));
         }
+        comma->SetMorphed(this);
         return comma;
     }
     return tree;
-}
-
-//------------------------------------------------------------------------
-// gtExtractSideEffectsFromUnusedNode: Converts an unused node to a null check
-//    when only its faulting behavior is needed.
-//
-// Arguments:
-//    node - the node whose value is unused
-//
-// Return Value:
-//    The converted node, the original node if no conversion applies, or
-//    nullptr if only the original node's operands need to be evaluated.
-//
-GenTree* Compiler::gtExtractSideEffectsFromUnusedNode(GenTree* node)
-{
-    if (node->OperIsBlk() && !node->OperIsStoreBlk() && !node->AsBlk()->IsVolatile())
-    {
-        JITDUMP("Replace an unused BLK node [%06d] with a NULLCHECK\n", dspTreeID(node));
-        gtChangeOperToNullCheck(node);
-        return node;
-    }
-
-    if (node->OperIs(GT_INTRINSIC) && (node->AsIntrinsic()->gtIntrinsicName == NI_System_Object_GetType))
-    {
-        GenTree* obj = node->gtGetOp1();
-        if (!fgAddrCouldBeNull(obj))
-        {
-            return nullptr;
-        }
-
-        JITDUMP("Replace an unused GetType node [%06d] with a NULLCHECK\n", dspTreeID(node));
-        ValueNumPair vnPair = node->gtVNPair;
-        node                = gtNewNullCheck(obj);
-        if ((vnStore != nullptr) && vnPair.BothDefined())
-        {
-            node->gtVNPair = vnStore->VNPWithExc(vnStore->VNPForVoid(), vnStore->VNPExceptionSet(vnPair));
-        }
-        return node;
-    }
-
-    return node;
 }
 
 //------------------------------------------------------------------------
@@ -20063,13 +17322,13 @@ void Compiler::gtExtractSideEffList(GenTree*     expr,
 
             if (m_compiler->gtNodeHasSideEffects(node, m_flags))
             {
-                GenTree* sideEffect = m_compiler->gtExtractSideEffectsFromUnusedNode(node);
-                if (sideEffect == nullptr)
+                if (node->OperIsBlk() && !node->OperIsStoreBlk())
                 {
-                    return Compiler::WALK_CONTINUE;
+                    JITDUMP("Replace an unused BLK node [%06d] with a NULLCHECK\n", dspTreeID(node));
+                    m_compiler->gtChangeOperToNullCheck(node);
                 }
 
-                Append(sideEffect);
+                Append(node);
                 return Compiler::WALK_SKIP_SUBTREES;
             }
 
@@ -20122,6 +17381,7 @@ void Compiler::gtExtractSideEffList(GenTree*     expr,
             }
 
             GenTree* comma = m_compiler->gtNewOperNode(GT_COMMA, TYP_VOID, m_result, node);
+            comma->SetMorphed(m_compiler);
 
             // Both should have valuenumbers defined for both or for neither
             // one (unless we are remorphing, in which case a prior transform
@@ -20186,7 +17446,7 @@ void dispNodeList(GenTree* list, bool verbose)
 
         if (verbose)
         {
-            printf("%p -> %p -> %p\n", last, list, next);
+            printf("%08X -> %08X -> %08X\n", last, list, next);
         }
 
         assert(!last || last->gtNext == list);
@@ -20201,9 +17461,48 @@ void dispNodeList(GenTree* list, bool verbose)
         last = list;
         list = next;
     }
-    fflush(jitstdout());
+    printf(""); // null string means flush
 }
 #endif
+
+/*****************************************************************************
+ * Callback to mark the nodes of a qmark-colon subtree that are conditionally
+ * executed.
+ */
+
+/* static */
+Compiler::fgWalkResult Compiler::gtMarkColonCond(GenTree** pTree, fgWalkData* data)
+{
+    assert(data->pCallbackData == nullptr);
+
+    (*pTree)->gtFlags |= GTF_COLON_COND;
+
+    return WALK_CONTINUE;
+}
+
+/*****************************************************************************
+ * Callback to clear the conditionally executed flags of nodes that no longer
+   will be conditionally executed. Note that when we find another colon we must
+   stop, as the nodes below this one WILL be conditionally executed. This callback
+   is called when folding a qmark condition (ie the condition is constant).
+ */
+
+/* static */
+Compiler::fgWalkResult Compiler::gtClearColonCond(GenTree** pTree, fgWalkData* data)
+{
+    GenTree* tree = *pTree;
+
+    assert(data->pCallbackData == nullptr);
+
+    if (tree->OperIs(GT_COLON))
+    {
+        // Nodes below this will be conditionally executed.
+        return WALK_SKIP_SUBTREES;
+    }
+
+    tree->gtFlags &= ~GTF_COLON_COND;
+    return WALK_CONTINUE;
+}
 
 Compiler::FindLinkData Compiler::gtFindLink(Statement* stmt, GenTree* node)
 {
@@ -20248,26 +17547,24 @@ Compiler::FindLinkData Compiler::gtFindLink(Statement* stmt, GenTree* node)
     return walker.GetResult();
 }
 
-//------------------------------------------------------------------------
-// gtHasCatchArg -- check if the tree contains a GT_CATCH_ARG.
-//
-// Arguments:
-//    tree - tree to examine
-//
-// Return Value:
-//    True if any subtree is a GT_CATCH_ARG; otherwise false.
-//
-// Notes:
-//    GT_CATCH_ARG sets GTF_ORDER_SIDEEFF on itself, and effect flags propagate
-//    to parents, so subtrees without the flag cannot contain one and are not
-//    descended into.
-//
+/*****************************************************************************
+ *
+ *  Callback that checks if a tree node has oper type GT_CATCH_ARG
+ */
+
+static Compiler::fgWalkResult gtFindCatchArg(GenTree** pTree, Compiler::fgWalkData* /* data */)
+{
+    return ((*pTree)->OperGet() == GT_CATCH_ARG) ? Compiler::WALK_ABORT : Compiler::WALK_CONTINUE;
+}
+
+/*****************************************************************************/
 bool Compiler::gtHasCatchArg(GenTree* tree)
 {
-    auto isCatchArg = [](GenTree* tree) {
-        return tree->OperIs(GT_CATCH_ARG);
-    };
-    return gtFindNodeInTree<GTF_ORDER_SIDEEFF>(tree, isCatchArg) != nullptr;
+    if (((tree->gtFlags & GTF_ORDER_SIDEEFF) != 0) && (fgWalkTreePre(&tree, gtFindCatchArg) == WALK_ABORT))
+    {
+        return true;
+    }
+    return false;
 }
 
 //------------------------------------------------------------------------
@@ -20321,7 +17618,7 @@ Compiler::TypeProducerKind Compiler::gtGetTypeProducerKind(GenTree* tree)
     {
         return TPK_GetType;
     }
-    else if (tree->OperIs(GT_CNS_INT) && (tree->AsIntCon()->IconValue() == 0))
+    else if (tree->OperIs(GT_CNS_INT) && (tree->AsIntCon()->gtIconVal == 0))
     {
         return TPK_Null;
     }
@@ -20351,7 +17648,8 @@ Compiler::TypeProducerKind Compiler::gtGetTypeProducerKind(GenTree* tree)
 
 bool Compiler::gtIsTypeHandleToRuntimeTypeHelper(GenTreeCall* call)
 {
-    return call->IsHelperCall(CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPE);
+    return call->gtCallMethHnd == eeFindHelper(CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPE) ||
+           call->gtCallMethHnd == eeFindHelper(CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPE_MAYBENULL);
 }
 
 //------------------------------------------------------------------------
@@ -20369,10 +17667,15 @@ bool Compiler::gtIsTypeHandleToRuntimeTypeHandleHelper(GenTreeCall* call, CorInf
 {
     CorInfoHelpFunc helper = CORINFO_HELP_UNDEF;
 
-    if (call->IsHelperCall(CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPEHANDLE))
+    if (call->gtCallMethHnd == eeFindHelper(CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPEHANDLE))
     {
         helper = CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPEHANDLE;
     }
+    else if (call->gtCallMethHnd == eeFindHelper(CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPEHANDLE_MAYBENULL))
+    {
+        helper = CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPEHANDLE_MAYBENULL;
+    }
+
     if (pHelper != nullptr)
     {
         *pHelper = helper;
@@ -20444,6 +17747,11 @@ ExceptionSetFlags Compiler::gtCollectExceptions(GenTree* tree)
         }
     };
 
+    // We only expect the caller to ask for precise exceptions for cases where
+    // it may help with disambiguating between exceptions. If the tree contains
+    // a call it can always throw arbitrary exceptions.
+    assert((tree->gtFlags & GTF_CALL) == 0);
+
     ExceptionsWalker walker(this);
     walker.WalkTree(&tree, nullptr);
     assert(((tree->gtFlags & GTF_EXCEPT) == 0) || (walker.GetFlags() != ExceptionSetFlags::None));
@@ -20477,7 +17785,7 @@ bool GenTree::IsLclVarAddr() const
 bool GenTree::IsPartialLclFld(Compiler* comp)
 {
     return OperIs(GT_LCL_FLD, GT_STORE_LCL_FLD) &&
-           (comp->lvaGetDesc(AsLclFld())->lvValueSize() != AsLclFld()->GetValueSize());
+           (comp->lvaGetDesc(AsLclFld())->lvExactSize() != AsLclFld()->GetSize());
 }
 
 //------------------------------------------------------------------------
@@ -20662,7 +17970,21 @@ bool GenTree::canBeContained() const
 bool GenTree::isContained() const
 {
     assert(OperIsLIR());
-    return (gtFlags & GTF_CONTAINED) != 0;
+    const bool isMarkedContained = ((gtFlags & GTF_CONTAINED) != 0);
+
+#ifdef DEBUG
+    if (!canBeContained())
+    {
+        assert(!isMarkedContained);
+    }
+
+    // if it's contained it can't be unused.
+    if (isMarkedContained)
+    {
+        assert(!IsUnusedValue());
+    }
+#endif // DEBUG
+    return isMarkedContained;
 }
 
 // return true if node is contained and an indir
@@ -20777,13 +18099,8 @@ ssize_t GenTreeIndir::Offset()
 
 unsigned GenTreeIndir::Size() const
 {
-    return ValueSize().GetExact();
-}
-
-ValueSize GenTreeIndir::ValueSize() const
-{
     assert(isIndir() || OperIsBlk());
-    return OperIsBlk() ? ::ValueSize(AsBlk()->Size()) : ValueSize::FromJitType(TypeGet());
+    return OperIsBlk() ? AsBlk()->Size() : genTypeSize(TypeGet());
 }
 
 //------------------------------------------------------------------------
@@ -20795,7 +18112,7 @@ ValueSize GenTreeIndir::ValueSize() const
 // Return Value:
 //    True if this immediate value requires us to record a relocation for it; false otherwise.
 
-bool GenTreeIntConCommon::ImmedValNeedsReloc(Compiler* comp) const
+bool GenTreeIntConCommon::ImmedValNeedsReloc(Compiler* comp)
 {
     return comp->opts.compReloc && IsIconHandle();
 }
@@ -20818,16 +18135,7 @@ bool GenTreeIntConCommon::ImmedValCanBeFolded(Compiler* comp, genTreeOps op)
     return !ImmedValNeedsReloc(comp) || (op == GT_EQ) || (op == GT_NE);
 }
 
-UINT64 GenTreeIntConCommon::UnsignedIntegralValue() const
-{
-    uint64_t mask = (UINT64_MAX >> (64 - (genTypeSize(this) * BITS_PER_BYTE)));
-
-    int64_t  signExtended = IntegralValue();
-    uint64_t zeroExtended = signExtended & mask;
-    return zeroExtended;
-}
-
-#if defined(TARGET_AMD64) || defined(TARGET_RISCV64)
+#ifdef TARGET_AMD64
 // Returns true if this absolute address fits within the base of an addr mode.
 // On Amd64 this effectively means, whether an absolute indirect address can
 // be encoded as 32-bit offset relative to IP or zero.
@@ -20845,7 +18153,7 @@ bool GenTreeIntConCommon::FitsInAddrBase(Compiler* comp)
     {
         // During AOT JIT is always asked to generate relocatable code.
         // Hence JIT will try to encode only icon handles as pc-relative offsets.
-        return IsIconHandle() && (comp->eeGetRelocTypeHint((void*)IconValue()) == CorInfoReloc::RELATIVE32);
+        return IsIconHandle() && (IMAGE_REL_BASED_REL32 == comp->eeGetRelocTypeHint((void*)IconValue()));
     }
     else
     {
@@ -20866,7 +18174,7 @@ bool GenTreeIntConCommon::FitsInAddrBase(Compiler* comp)
         // offsets.  Note that JIT will always attempt to relocate code addresses (.e.g call addr).
         // After an overflow, VM will assume any relocation recorded is for a code address and will
         // emit jump thunk if it cannot be encoded as pc-relative offset.
-        return (comp->eeGetRelocTypeHint((void*)IconValue()) == CorInfoReloc::RELATIVE32) || FitsInI32();
+        return (IMAGE_REL_BASED_REL32 == comp->eeGetRelocTypeHint((void*)IconValue())) || FitsInI32();
     }
 }
 
@@ -20877,11 +18185,11 @@ bool GenTreeIntConCommon::AddrNeedsReloc(Compiler* comp)
     {
         // During AOT JIT is always asked to generate relocatable code.
         // Hence JIT will try to encode only icon handles as pc-relative offsets.
-        return IsIconHandle() && (comp->eeGetRelocTypeHint((void*)IconValue()) == CorInfoReloc::RELATIVE32);
+        return IsIconHandle() && (IMAGE_REL_BASED_REL32 == comp->eeGetRelocTypeHint((void*)IconValue()));
     }
     else
     {
-        return comp->eeGetRelocTypeHint((void*)IconValue()) == CorInfoReloc::RELATIVE32;
+        return IMAGE_REL_BASED_REL32 == comp->eeGetRelocTypeHint((void*)IconValue());
     }
 }
 
@@ -20912,7 +18220,6 @@ bool GenTreeIntConCommon::AddrNeedsReloc(Compiler* comp)
 #if defined(FEATURE_HW_INTRINSICS)
 unsigned GenTreeVecCon::ElementCount(unsigned simdSize, var_types simdBaseType)
 {
-    assert(simdSize != SIZE_UNKNOWN);
     return simdSize / genTypeSize(simdBaseType);
 }
 
@@ -20929,7 +18236,7 @@ bool Compiler::IsValidForShuffle(
 
     if (simdSize == 32)
     {
-        if (!compOpportunisticallyDependsOn(InstructionSet_AVX2, isShuffleNative))
+        if (!compOpportunisticallyDependsOn(InstructionSet_AVX2))
         {
             // While we could accelerate some functions on hardware with only AVX support
             // it's likely not worth it overall given that IsHardwareAccelerated reports false
@@ -20938,7 +18245,7 @@ bool Compiler::IsValidForShuffle(
     }
     else if (simdSize == 64)
     {
-        if (varTypeIsByte(simdBaseType) && !compOpportunisticallyDependsOn(InstructionSet_AVX512v2, isShuffleNative))
+        if (varTypeIsByte(simdBaseType) && (!compOpportunisticallyDependsOn(InstructionSet_AVX512v2)))
         {
             // TYP_BYTE, TYP_UBYTE need AVX512v2.
             return false;
@@ -20947,6 +18254,12 @@ bool Compiler::IsValidForShuffle(
     else
     {
         assert(simdSize == 16);
+
+        if (varTypeIsSmall(simdBaseType) && (!compOpportunisticallyDependsOn(InstructionSet_SSE42)))
+        {
+            // TYP_BYTE, TYP_UBYTE, TYP_SHORT, and TYP_USHORT need SSSE3 to be able to shuffle any operation
+            return false;
+        }
 
         bool isVariableShuffle = !indices->IsCnsVec();
         if ((!isVariableShuffle) && isShuffleNative)
@@ -20962,16 +18275,16 @@ bool Compiler::IsValidForShuffle(
                 }
             }
         }
-    }
-#elif defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        if (canBecomeValid != nullptr)
+        if (isVariableShuffle && (!compOpportunisticallyDependsOn(InstructionSet_SSE42)))
         {
-            *canBecomeValid = false;
+            // the variable implementation for Vector128 Shuffle always needs SSSE3
+            // however, this can become valid later if it becomes constant
+            if (canBecomeValid != nullptr)
+            {
+                *canBecomeValid = true;
+            }
+            return false;
         }
-
-        return false;
     }
 #endif // TARGET_XARCH
 
@@ -20983,17 +18296,14 @@ bool Compiler::IsValidForShuffle(
 }
 
 //------------------------------------------------------------------------
-// GenTreeVecCon::TryEvaluateUnaryInPlace: Evaluates this constant using the given operation
+// GenTreeVecCon::EvaluateUnaryInPlace: Evaluates this constant using the given operation
 //
 // Arguments:
 //    oper     - the operation to use in the evaluation
 //    scalar   - true if this is a scalar operation; otherwise, false
 //    baseType - the base type of the constant being checked
 //
-//  Returns:
-//    true if the constant could be evaluated; otherwise false.
-//
-bool GenTreeVecCon::TryEvaluateUnaryInPlace(genTreeOps oper, bool scalar, var_types baseType)
+void GenTreeVecCon::EvaluateUnaryInPlace(genTreeOps oper, bool scalar, var_types baseType)
 {
     switch (gtType)
     {
@@ -21002,7 +18312,7 @@ bool GenTreeVecCon::TryEvaluateUnaryInPlace(genTreeOps oper, bool scalar, var_ty
             simd8_t result = {};
             EvaluateUnarySimd<simd8_t>(oper, scalar, baseType, &result, gtSimd8Val);
             gtSimd8Val = result;
-            return true;
+            break;
         }
 
         case TYP_SIMD12:
@@ -21010,7 +18320,7 @@ bool GenTreeVecCon::TryEvaluateUnaryInPlace(genTreeOps oper, bool scalar, var_ty
             simd12_t result = {};
             EvaluateUnarySimd<simd12_t>(oper, scalar, baseType, &result, gtSimd12Val);
             gtSimd12Val = result;
-            return true;
+            break;
         }
 
         case TYP_SIMD16:
@@ -21018,7 +18328,7 @@ bool GenTreeVecCon::TryEvaluateUnaryInPlace(genTreeOps oper, bool scalar, var_ty
             simd16_t result = {};
             EvaluateUnarySimd<simd16_t>(oper, scalar, baseType, &result, gtSimd16Val);
             gtSimd16Val = result;
-            return true;
+            break;
         }
 
 #if defined(TARGET_XARCH)
@@ -21027,7 +18337,7 @@ bool GenTreeVecCon::TryEvaluateUnaryInPlace(genTreeOps oper, bool scalar, var_ty
             simd32_t result = {};
             EvaluateUnarySimd<simd32_t>(oper, scalar, baseType, &result, gtSimd32Val);
             gtSimd32Val = result;
-            return true;
+            break;
         }
 
         case TYP_SIMD64:
@@ -21035,22 +18345,9 @@ bool GenTreeVecCon::TryEvaluateUnaryInPlace(genTreeOps oper, bool scalar, var_ty
             simd64_t result = {};
             EvaluateUnarySimd<simd64_t>(oper, scalar, baseType, &result, gtSimd64Val);
             gtSimd64Val = result;
-            return true;
+            break;
         }
 #endif // TARGET_XARCH
-
-#if defined(TARGET_ARM64)
-        case TYP_SIMD:
-        {
-            simdscalable_t result = {};
-            if (!TryEvaluateUnarySimdScalable(oper, scalar, baseType, &result, gtSimdScalableVal))
-            {
-                return false;
-            }
-            gtSimdScalableVal = result;
-            return true;
-        }
-#endif // TARGET_ARM64
 
         default:
         {
@@ -21060,7 +18357,7 @@ bool GenTreeVecCon::TryEvaluateUnaryInPlace(genTreeOps oper, bool scalar, var_ty
 }
 
 //------------------------------------------------------------------------
-// GenTreeVecCon::EvaluateBinaryInPlace: Evaluates this constant using the given operation
+// GenTreeVecCon::EvaluateUnaryInPlace: Evaluates this constant using the given operation
 //
 // Arguments:
 //    oper     - the operation to use in the evaluation
@@ -21358,7 +18655,6 @@ bool GenTreeVecCon::ContainsPositiveZero(var_types simdBaseType) const
     return EvaluateSimdAnyWhereAllBitsSet(simdBaseType, result, simdSize);
 }
 
-#if defined(FEATURE_MASKED_HW_INTRINSICS)
 //------------------------------------------------------------------------
 // GenTreeMskCon::EvaluateUnaryInPlace: Evaluates this constant using the given operation
 //
@@ -21392,11 +18688,14 @@ void GenTreeMskCon::EvaluateUnaryInPlace(genTreeOps oper, bool scalar, var_types
 void GenTreeMskCon::EvaluateBinaryInPlace(
     genTreeOps oper, bool scalar, var_types baseType, unsigned simdSize, GenTreeMskCon* other)
 {
+#if defined(FEATURE_MASKED_HW_INTRINSICS)
     simdmask_t result = {};
     EvaluateBinaryMask(oper, scalar, baseType, simdSize, &result, gtSimdMaskVal, other->gtSimdMaskVal);
     gtSimdMaskVal = result;
-}
+#else
+    unreached();
 #endif // FEATURE_MASKED_HW_INTRINSICS
+}
 #endif // FEATURE_HW_INTRINSICS*/
 
 //------------------------------------------------------------------------
@@ -21438,7 +18737,7 @@ bool GenTree::IsFieldAddr(Compiler* comp, GenTree** pBaseAddr, FieldSeq** pFldSe
         if (AsOp()->gtOp2->IsCnsIntOrI())
         {
             baseAddr = AsOp()->gtOp1;
-            fldSeq   = AsOp()->gtOp2->AsIntCon()->GetFieldSeq();
+            fldSeq   = AsOp()->gtOp2->AsIntCon()->gtFieldSeq;
             offset   = AsOp()->gtOp2->AsIntCon()->IconValue();
 
             if ((fldSeq != nullptr) && (fldSeq->GetKind() == FieldSeq::FieldKind::SimpleStaticKnownAddress))
@@ -21454,7 +18753,7 @@ bool GenTree::IsFieldAddr(Compiler* comp, GenTree** pBaseAddr, FieldSeq** pFldSe
     }
     else if (IsIconHandle(GTF_ICON_STATIC_HDL))
     {
-        fldSeq = AsIntCon()->GetFieldSeq();
+        fldSeq = AsIntCon()->gtFieldSeq;
         offset = AsIntCon()->IconValue();
         assert((fldSeq == nullptr) || (fldSeq->GetKind() == FieldSeq::FieldKind::SimpleStaticKnownAddress));
     }
@@ -21506,68 +18805,38 @@ bool GenTree::IsFieldAddr(Compiler* comp, GenTree** pBaseAddr, FieldSeq** pFldSe
 }
 
 //------------------------------------------------------------------------
-// gtStoreMayDefineField: Does the given parent store modify the given field?
+// gtStoreDefinesField: Does the given parent store modify the given field?
 //
 // Arguments:
-//    fieldVarDsc          - The field local
-//    offset               - Offset of the store, relative to the parent
-//    storeSize            - Size of the store in bytes
-//    pFieldRelativeOffset - [out] parameter for the store's offset relative
-//                           to the field local itself
-//    pFieldAffectedBytes  - [out] parameter for the amount of the field's
-//                           local's bytes affected by the store
+//    fieldVarDsc       - The field local
+//    offset            - Offset of the store, relative to the parent
+//    size              - Size of the store in bytes
+//    pFieldStoreOffset - [out] parameter for the store's offset relative
+//                        to the field local itself
+//    pFieldStoreSize   - [out] parameter for the amount of the field's
+//                        local's bytes affected by the store
 //
 // Return Value:
-//    If the given store may affect the given field local, "true", "false"
+//    If the given store affects the given field local, "true, "false"
 //    otherwise.
-//    If it is uncertain whether the store affects the field, the return value is
-//    "true" and "pFieldAffectedBytes" contains a ValueSize of type "Unknown".
 //
-bool Compiler::gtStoreMayDefineField(LclVarDsc* fieldVarDsc,
-                                     ssize_t    offset,
-                                     ValueSize  storeSize,
-                                     ssize_t*   pFieldRelativeOffset,
-                                     ValueSize* pFieldAffectedBytes)
+bool Compiler::gtStoreDefinesField(
+    LclVarDsc* fieldVarDsc, ssize_t offset, unsigned size, ssize_t* pFieldStoreOffset, unsigned* pFieldStoreSize)
 {
-    ssize_t   fieldOffset = fieldVarDsc->lvFldOffset;
-    ValueSize fieldSize   = fieldVarDsc->lvValueSize();
+    ssize_t  fieldOffset = fieldVarDsc->lvFldOffset;
+    unsigned fieldSize   = genTypeSize(fieldVarDsc); // No TYP_STRUCT field locals.
 
-    if ((offset == fieldOffset) && (fieldSize == storeSize))
+    ssize_t storeEndOffset = offset + static_cast<ssize_t>(size);
+    ssize_t fieldEndOffset = fieldOffset + static_cast<ssize_t>(fieldSize);
+    if ((fieldOffset < storeEndOffset) && (offset < fieldEndOffset))
     {
-        *pFieldRelativeOffset = 0;
-        *pFieldAffectedBytes  = fieldSize;
+        *pFieldStoreOffset = (offset < fieldOffset) ? 0 : (offset - fieldOffset);
+        *pFieldStoreSize   = static_cast<unsigned>(min(storeEndOffset, fieldEndOffset) - max(offset, fieldOffset));
+
         return true;
     }
-    else if (fieldSize.IsExact() && storeSize.IsExact())
-    {
-        ssize_t storeEndOffset = offset + static_cast<ssize_t>(storeSize.GetExact());
-        ssize_t fieldEndOffset = fieldOffset + static_cast<ssize_t>(fieldSize.GetExact());
-        if ((fieldOffset < storeEndOffset) && (offset < fieldEndOffset))
-        {
-            *pFieldRelativeOffset = (offset < fieldOffset) ? 0 : (offset - fieldOffset);
-            *pFieldAffectedBytes =
-                ValueSize(static_cast<unsigned>(min(storeEndOffset, fieldEndOffset) - max(offset, fieldOffset)));
 
-            return true;
-        }
-
-        return false;
-    }
-    else
-    {
-        // One of either the field size or store size is inexact, and the store is not entire, which means we
-        // can't determine precise overlap of the field and store bounds. We assume that this will define the
-        // field in this situation and allow the caller to decide on what to do with this, based on
-        // pFieldAffectedBytes having some inexact ValueSize.
-        //
-        // TODO-SVE:
-        //     * Can we check against inequalities with vector min/max sizes?
-        //     * Can we check for exact store ranges terminating before the start of the unknown size field?
-        //     * Can we check for exact field ranges terminating before the offset of the store?
-        *pFieldRelativeOffset = (offset < fieldOffset) ? 0 : (offset - fieldOffset);
-        *pFieldAffectedBytes  = ValueSize::Unknown();
-        return true;
-    }
+    return false;
 }
 
 //------------------------------------------------------------------------
@@ -21806,7 +19075,7 @@ CORINFO_CLASS_HANDLE Compiler::gtGetClassHandle(GenTree* tree, bool* pIsExact, b
 
                 if (op2->IsCnsIntOrI())
                 {
-                    FieldSeq* fieldSeq = op2->AsIntCon()->GetFieldSeq();
+                    FieldSeq* fieldSeq = op2->AsIntCon()->gtFieldSeq;
                     if ((fieldSeq != nullptr) && (fieldSeq->GetOffset() == op2->AsIntCon()->IconValue()))
                     {
                         // No benefit to calling gtGetFieldClassHandle here, as
@@ -21832,7 +19101,7 @@ CORINFO_CLASS_HANDLE Compiler::gtGetClassHandle(GenTree* tree, bool* pIsExact, b
             else if (base->IsIconHandle(GTF_ICON_CONST_PTR, GTF_ICON_STATIC_HDL))
             {
                 // Check if we have IND(ICON_HANDLE) that represents a static field
-                FieldSeq* fldSeq = base->AsIntCon()->GetFieldSeq();
+                FieldSeq* fldSeq = base->AsIntCon()->gtFieldSeq;
                 if ((fldSeq != nullptr) && (fldSeq->GetOffset() == base->AsIntCon()->IconValue()))
                 {
                     CORINFO_FIELD_HANDLE fldHandle = fldSeq->GetFieldHandle();
@@ -21887,18 +19156,6 @@ CORINFO_CLASS_HANDLE Compiler::gtGetClassHandle(GenTree* tree, bool* pIsExact, b
         }
     }
 
-    if ((objClass != NO_CLASS_HANDLE) && !*pIsNonNull)
-    {
-        // NOTE: We probably want to incorporate vnStore->IsKnownNonNull into fgAddrCouldBeNull,
-        // but that would make fgAddrCouldBeNull's behavior phase-dependent, whereas it is
-        // actively used in various diagnostic asserts (e.g., checking for no extra flags on a tree).
-        if (!fgAddrCouldBeNull(tree) ||
-            ((vnStore != nullptr) && vnStore->IsKnownNonNull(optConservativeNormalVN(tree))))
-        {
-            *pIsNonNull = true;
-        }
-    }
-
     return objClass;
 }
 
@@ -21927,17 +19184,19 @@ CORINFO_CLASS_HANDLE Compiler::gtGetHelperCallClassHandle(GenTreeCall* call, boo
     switch (helper)
     {
         case CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPE:
+        case CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPE_MAYBENULL:
         {
             // Note for some runtimes these helpers return exact types.
             //
             // But in those cases the types are also sealed, so there's no
             // need to claim exactness here.
-            CORINFO_CLASS_HANDLE runtimeType = info.compCompHnd->getBuiltinClass(CLASSID_RUNTIME_TYPE);
+            const bool           helperResultNonNull = (helper == CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPE);
+            CORINFO_CLASS_HANDLE runtimeType         = info.compCompHnd->getBuiltinClass(CLASSID_RUNTIME_TYPE);
 
             assert(runtimeType != NO_CLASS_HANDLE);
 
             objClass    = runtimeType;
-            *pIsNonNull = true;
+            *pIsNonNull = helperResultNonNull;
             break;
         }
 
@@ -21978,7 +19237,7 @@ CORINFO_CLASS_HANDLE Compiler::gtGetHelperCallClassHandle(GenTreeCall* call, boo
         case CORINFO_HELP_ISINSTANCEOFANY:
         {
             // Fetch the class handle from the helper call arglist
-            GenTree*             typeArg = call->gtArgs.GetUserArgByIndex(0)->GetNode();
+            GenTree*             typeArg = call->gtArgs.GetArgByIndex(0)->GetNode();
             CORINFO_CLASS_HANDLE castHnd = gtGetHelperArgClassHandle(typeArg);
 
             // We generally assume the type being cast to is the best type
@@ -22002,15 +19261,8 @@ CORINFO_CLASS_HANDLE Compiler::gtGetHelperCallClassHandle(GenTreeCall* call, boo
             // type from the value being cast instead.
             if (castHnd == nullptr)
             {
-                GenTree* valueArg = call->gtArgs.GetUserArgByIndex(1)->GetNode();
+                GenTree* valueArg = call->gtArgs.GetArgByIndex(1)->GetNode();
                 castHnd           = gtGetClassHandle(valueArg, pIsExact, pIsNonNull);
-
-                // A failed isinst returns null even for a non-null value, only cast helpers preserve non-nullness.
-                if ((helper == CORINFO_HELP_ISINSTANCEOFINTERFACE) || (helper == CORINFO_HELP_ISINSTANCEOFARRAY) ||
-                    (helper == CORINFO_HELP_ISINSTANCEOFCLASS) || (helper == CORINFO_HELP_ISINSTANCEOFANY))
-                {
-                    *pIsNonNull = false;
-                }
             }
 
             // We don't know at jit time if the cast will succeed or fail, but if it
@@ -22180,8 +19432,8 @@ bool Compiler::gtIsTypeof(GenTree* tree, CORINFO_CLASS_HANDLE* handle)
         GenTreeCall* call = tree->AsCall();
         if (gtIsTypeHandleToRuntimeTypeHelper(call))
         {
-            assert(call->gtArgs.CountUserArgs() == 1);
-            CORINFO_CLASS_HANDLE hClass = gtGetHelperArgClassHandle(call->gtArgs.GetUserArgByIndex(0)->GetEarlyNode());
+            assert(call->gtArgs.CountArgs() == 1);
+            CORINFO_CLASS_HANDLE hClass = gtGetHelperArgClassHandle(call->gtArgs.GetArgByIndex(0)->GetEarlyNode());
             if (hClass != NO_CLASS_HANDLE)
             {
                 if (handle != nullptr)
@@ -22241,27 +19493,28 @@ GenTreeLclVarCommon* Compiler::gtCallGetDefinedRetBufLclAddr(GenTreeCall* call)
 }
 
 //------------------------------------------------------------------------
-// gtCallGetDefinedAsyncResumedLclAddr:
-//   Get the tree corresponding to the address of the async resumed indicator that this call defines.
+// gtCallGetDefinedAsyncSuspendedIndicatorLclAddr:
+//   Get the tree corresponding to the address of the indicator local that this call defines.
 //
 // Parameters:
-//   call - The call node
+//   call - the Call node
 //
 // Returns:
 //   A tree representing the address of a local.
 //
-GenTreeLclVarCommon* Compiler::gtCallGetDefinedAsyncResumedLclAddr(GenTreeCall* call)
+GenTreeLclVarCommon* Compiler::gtCallGetDefinedAsyncSuspendedIndicatorLclAddr(GenTreeCall* call)
 {
-    if (!call->IsAsync() || !call->GetAsyncInfo().DefinesResumedIndicator)
+    if (!call->IsAsync() || !call->GetAsyncInfo().HasSuspensionIndicatorDef)
     {
         return nullptr;
     }
 
-    CallArg* arg = call->gtArgs.FindWellKnownArg(WellKnownArg::AsyncResumedDef);
-    assert(arg != nullptr);
+    CallArg* asyncSuspensionIndicatorArg = call->gtArgs.FindWellKnownArg(WellKnownArg::AsyncSuspendedIndicator);
+    assert(asyncSuspensionIndicatorArg != nullptr);
+    GenTree* node = asyncSuspensionIndicatorArg->GetNode();
 
-    GenTree* node = arg->GetNode();
     assert(node->OperIs(GT_LCL_ADDR) && lvaGetDesc(node->AsLclVarCommon())->IsDefinedViaAddress());
+
     return node->AsLclVarCommon();
 }
 
@@ -22323,33 +19576,18 @@ void GenTreeArrAddr::ParseArrayAddress(Compiler* comp, GenTree** pArr, ValueNum*
         return;
     }
 
-    ValueSize      elemValueSize    = (GetElemType() == TYP_STRUCT)
-                                          ? ValueSize(comp->typGetObjLayout(GetElemClassHandle())->GetSize())
-                                          : ValueSize::FromJitType(GetElemType());
+    unsigned elemSizeUn = (GetElemType() == TYP_STRUCT) ? comp->typGetObjLayout(GetElemClassHandle())->GetSize()
+                                                        : genTypeSize(GetElemType());
+
+    assert(FitsIn<target_ssize_t>(elemSizeUn));
+    target_ssize_t elemSize         = static_cast<target_ssize_t>(elemSizeUn);
     target_ssize_t constIndexOffset = offset - firstElemOffset;
-
-    ValueNumStore* vnStore = comp->GetValueNumStore();
-
-    if (!elemValueSize.IsExact())
-    {
-        assert(constIndexOffset == 0);
-        if (inxVN == ValueNumStore::NoVN)
-        {
-            *pInxVN = vnStore->VNForPtrSizeIntCon(0);
-        }
-        else
-        {
-            *pInxVN = inxVN;
-        }
-        return;
-    }
-
-    assert(FitsIn<target_ssize_t>(elemValueSize.GetExact()));
-    target_ssize_t elemSize = static_cast<target_ssize_t>(elemValueSize.GetExact());
 
     // This should be divisible by the element size...
     assert((constIndexOffset % elemSize) == 0);
     target_ssize_t constIndex = constIndexOffset / elemSize;
+
+    ValueNumStore* vnStore = comp->GetValueNumStore();
 
     if (inxVN == ValueNumStore::NoVN)
     {
@@ -22376,21 +19614,21 @@ void GenTreeArrAddr::ParseArrayAddress(Compiler* comp, GenTree** pArr, ValueNum*
 
             // If the index VN is a MUL by elemSize, see if we can eliminate it instead of adding
             // the division by elemSize.
-            ValueNum mulOp0, mulOp1;
-            if (vnStore->IsVNBinFunc(inxVN, VNF_MUL, &mulOp0, &mulOp1))
+            VNFuncApp funcApp;
+            if (vnStore->GetVNFunc(inxVN, &funcApp) && funcApp.m_func == (VNFunc)GT_MUL)
             {
                 ValueNum vnForElemSize = vnStore->VNForLongCon(elemSize);
 
                 // One of the multiply operand is elemSize, so the resulting
                 // index VN should simply be the other operand.
-                if (mulOp1 == vnForElemSize)
+                if (funcApp.m_args[1] == vnForElemSize)
                 {
-                    *pInxVN    = mulOp0;
+                    *pInxVN    = funcApp.m_args[0];
                     canFoldDiv = true;
                 }
-                else if (mulOp0 == vnForElemSize)
+                else if (funcApp.m_args[0] == vnForElemSize)
                 {
-                    *pInxVN    = mulOp1;
+                    *pInxVN    = funcApp.m_args[1];
                     canFoldDiv = true;
                 }
             }
@@ -22399,7 +19637,7 @@ void GenTreeArrAddr::ParseArrayAddress(Compiler* comp, GenTree** pArr, ValueNum*
             if (!canFoldDiv)
             {
                 ValueNum vnForElemSize  = vnStore->VNForPtrSizeIntCon(elemSize);
-                ValueNum vnForScaledInx = vnStore->VNForFunc(TYP_I_IMPL, VNF_DIV, inxVN, vnForElemSize);
+                ValueNum vnForScaledInx = vnStore->VNForFunc(TYP_I_IMPL, VNFunc(GT_DIV), inxVN, vnForElemSize);
                 *pInxVN                 = vnForScaledInx;
             }
 
@@ -22407,7 +19645,7 @@ void GenTreeArrAddr::ParseArrayAddress(Compiler* comp, GenTree** pArr, ValueNum*
             {
                 ValueNum vnForConstIndex = vnStore->VNForPtrSizeIntCon(constIndex);
 
-                *pInxVN = comp->GetValueNumStore()->VNForFunc(TYP_I_IMPL, VNF_ADD, *pInxVN, vnForConstIndex);
+                *pInxVN = comp->GetValueNumStore()->VNForFunc(TYP_I_IMPL, VNFunc(GT_ADD), *pInxVN, vnForConstIndex);
             }
         }
     }
@@ -22458,7 +19696,7 @@ void GenTreeArrAddr::ParseArrayAddress(Compiler* comp, GenTree** pArr, ValueNum*
                 assert(!tree->AsIntCon()->ImmedValNeedsReloc(comp));
                 // TODO-CrossBitness: we wouldn't need the cast below if GenTreeIntCon::gtIconVal had target_ssize_t
                 // type.
-                *pOffset += (inputMul * (target_ssize_t)(tree->AsIntCon()->IconValue()));
+                *pOffset += (inputMul * (target_ssize_t)(tree->AsIntCon()->gtIconVal));
                 return;
 
             case GT_ADD:
@@ -22481,7 +19719,7 @@ void GenTreeArrAddr::ParseArrayAddress(Compiler* comp, GenTree** pArr, ValueNum*
                     // If the other arg is an int constant, and is a "not-a-field", choose
                     // that as the multiplier, thus preserving constant index offsets...
                     if (tree->AsOp()->gtOp2->OperIs(GT_CNS_INT) &&
-                        tree->AsOp()->gtOp2->AsIntCon()->GetFieldSeq() == nullptr)
+                        tree->AsOp()->gtOp2->AsIntCon()->gtFieldSeq == nullptr)
                     {
                         assert(!tree->AsOp()->gtOp2->AsIntCon()->ImmedValNeedsReloc(comp));
                         // TODO-CrossBitness: we wouldn't need the cast below if GenTreeIntConCommon::gtIconVal had
@@ -22550,7 +19788,7 @@ void GenTreeArrAddr::ParseArrayAddress(Compiler* comp, GenTree** pArr, ValueNum*
         if (inputMul != 1)
         {
             ValueNum mulVN = comp->GetValueNumStore()->VNForLongCon(inputMul);
-            vn             = comp->GetValueNumStore()->VNForFunc(tree->TypeGet(), VNF_MUL, mulVN, vn);
+            vn             = comp->GetValueNumStore()->VNForFunc(tree->TypeGet(), VNFunc(GT_MUL), mulVN, vn);
         }
         if (*pInxVN == ValueNumStore::NoVN)
         {
@@ -22558,7 +19796,7 @@ void GenTreeArrAddr::ParseArrayAddress(Compiler* comp, GenTree** pArr, ValueNum*
         }
         else
         {
-            *pInxVN = comp->GetValueNumStore()->VNForFunc(tree->TypeGet(), VNF_ADD, *pInxVN, vn);
+            *pInxVN = comp->GetValueNumStore()->VNForFunc(tree->TypeGet(), VNFunc(GT_ADD), *pInxVN, vn);
         }
     }
 }
@@ -22611,23 +19849,12 @@ bool GenTree::IsArrayAddr(GenTreeArrAddr** pArrAddr)
 //
 bool GenTree::SupportsSettingZeroFlag()
 {
-    if (SupportsSettingFlagsAsCompareToZero())
-    {
-        return true;
-    }
-
 #if defined(TARGET_XARCH)
-    if (OperIs(GT_LSH, GT_RSH, GT_RSZ))
+    if (OperIs(GT_LSH, GT_RSH, GT_RSZ, GT_ROL, GT_ROR))
     {
-        // Shift instructions do not update the flags in case of count being zero.
+        // Shift/Rotate instructions do not update the flags in case of count being zero.
         return gtGetOp2()->IsNeverZero();
     }
-    // Note: GT_ROL / GT_ROR are intentionally NOT in this list. On xarch,
-    // ROL/ROR leave SF/ZF/AF/PF unchanged regardless of the rotate count, so
-    // they cannot be used to skip a TEST/CMP before a branch on the rotate
-    // result. (Per the Intel SDM, CF -- and OF in the 1-bit form -- are only
-    // updated when the count is non-zero, but those aren't useful for a
-    // zero-flag check either.)
 
     if (OperIs(GT_AND, GT_OR, GT_XOR, GT_ADD, GT_SUB, GT_NEG))
     {
@@ -22635,13 +19862,17 @@ bool GenTree::SupportsSettingZeroFlag()
     }
 
 #ifdef FEATURE_HW_INTRINSICS
-    if (OperIs(GT_HWINTRINSIC) &&
-        emitter::DoesWriteZeroFlagForResult(HWIntrinsicInfo::lookupIns(AsHWIntrinsic(), nullptr)))
+    if (OperIs(GT_HWINTRINSIC) && emitter::DoesWriteZeroFlag(HWIntrinsicInfo::lookupIns(AsHWIntrinsic(), nullptr)))
     {
         return true;
     }
 #endif
 #elif defined(TARGET_ARM64)
+    if (OperIs(GT_AND, GT_AND_NOT))
+    {
+        return true;
+    }
+
     // We do not support setting zero flag for madd/msub.
     if (OperIs(GT_NEG) && (!gtGetOp1()->OperIs(GT_MUL) || !gtGetOp1()->isContained()))
     {
@@ -22655,20 +19886,6 @@ bool GenTree::SupportsSettingZeroFlag()
 #endif
 
     return false;
-}
-
-//------------------------------------------------------------------------
-// SupportsSettingFlagsAsCompareToZero:
-//   Returns true if this operation supports setting the flags as if the result
-//   was a compare to zero.
-//
-bool GenTree::SupportsSettingFlagsAsCompareToZero()
-{
-#if defined(TARGET_ARM64)
-    return OperIs(GT_AND, GT_AND_NOT);
-#else
-    return false;
-#endif
 }
 
 //------------------------------------------------------------------------
@@ -22760,6 +19977,21 @@ FieldSeq::FieldSeq(CORINFO_FIELD_HANDLE fieldHnd, ssize_t offset, FieldKind fiel
 }
 
 #ifdef FEATURE_SIMD
+//-------------------------------------------------------------------
+// SetOpLclRelatedToSIMDIntrinsic: Determine if the tree has a local var that needs to be set
+// as used by a SIMD intrinsic, and if so, set that local var appropriately.
+//
+// Arguments:
+//     op - The tree, to be an operand of a new SIMD-related node, to check.
+//
+void Compiler::SetOpLclRelatedToSIMDIntrinsic(GenTree* op)
+{
+    if ((op != nullptr) && op->OperIsScalarLocal())
+    {
+        setLclRelatedToSIMDIntrinsic(op);
+    }
+}
+
 void GenTreeMultiOp::ResetOperandArray(size_t    newOperandCount,
                                        Compiler* compiler,
                                        GenTree** inlineOperands,
@@ -22853,7 +20085,7 @@ void GenTreeJitIntrinsic::SetMethodHandle(Compiler*                          com
                                           CORINFO_METHOD_HANDLE methodHandle R2RARG(CORINFO_CONST_LOOKUP entryPoint))
 {
     assert(OperIsHWIntrinsic() && !IsUserCall());
-    gtFlags |= (GTF_HW_USER_CALL | GTF_EXCEPT | GTF_CALL | GTF_GLOB_REF);
+    gtFlags |= (GTF_HW_USER_CALL | GTF_EXCEPT | GTF_CALL);
 
     size_t operandCount = GetOperandCount();
 
@@ -22878,23 +20110,26 @@ void GenTreeJitIntrinsic::SetMethodHandle(Compiler*                          com
 #endif // FEATURE_READYTORUN
 }
 
-var_types GenTreeJitIntrinsic::GetSimdBaseType() const
+var_types GenTreeJitIntrinsic::GetAuxiliaryType() const
 {
-    return (var_types)gtSimdBaseType;
+    CorInfoType auxiliaryJitType = GetAuxiliaryJitType();
+
+    if (auxiliaryJitType == CORINFO_TYPE_UNDEF)
+    {
+        return TYP_UNKNOWN;
+    }
+    return JitType2PreciseVarType(auxiliaryJitType);
 }
 
-var_types GenTreeJitIntrinsic::GetSimdBaseTypeAsVarType() const
+var_types GenTreeJitIntrinsic::GetSimdBaseType() const
 {
-    var_types simdBaseType = GetSimdBaseType();
-    switch (simdBaseType)
+    CorInfoType simdBaseJitType = GetSimdBaseJitType();
+
+    if (simdBaseJitType == CORINFO_TYPE_UNDEF)
     {
-        case TYP_UINT:
-            return TYP_INT;
-        case TYP_ULONG:
-            return TYP_LONG;
-        default:
-            return simdBaseType;
+        return TYP_UNKNOWN;
     }
+    return JitType2PreciseVarType(simdBaseJitType);
 }
 #endif // FEATURE_SIMD
 
@@ -22922,13 +20157,6 @@ bool GenTree::isCommutativeHWIntrinsic() const
         switch (id)
         {
 #ifdef TARGET_XARCH
-            case NI_X86Base_MultiplyAddAdjacent:
-            case NI_AVX2_MultiplyAddAdjacent:
-            case NI_AVX512_MultiplyAddAdjacent:
-            {
-                return !varTypeIsShort(node->GetSimdBaseType());
-            }
-
             case NI_X86Base_Max:
             case NI_X86Base_Min:
             {
@@ -22995,13 +20223,17 @@ bool GenTree::isContainableHWIntrinsic() const
             FALLTHROUGH;
         }
 
-        case NI_Vector_ToScalar:
+        case NI_Vector128_GetElement:
+        case NI_Vector128_ToScalar:
+        case NI_Vector256_ToScalar:
+        case NI_Vector512_ToScalar:
         case NI_X86Base_ConvertToInt32:
         case NI_X86Base_ConvertToUInt32:
-        case NI_X86Base_Extract:
         case NI_X86Base_X64_ConvertToInt64:
         case NI_X86Base_X64_ConvertToUInt64:
-        case NI_X86Base_X64_Extract:
+        case NI_X86Base_Extract:
+        case NI_SSE42_Extract:
+        case NI_SSE42_X64_Extract:
         case NI_AVX_ExtractVector128:
         case NI_AVX2_ConvertToInt32:
         case NI_AVX2_ConvertToUInt32:
@@ -23033,14 +20265,19 @@ bool GenTree::isContainableHWIntrinsic() const
             return true;
         }
 
-        case NI_Vector_GetElement:
+        case NI_Vector128_CreateScalar:
+        case NI_Vector256_CreateScalar:
+        case NI_Vector512_CreateScalar:
+        case NI_Vector128_CreateScalarUnsafe:
+        case NI_Vector256_CreateScalarUnsafe:
+        case NI_Vector512_CreateScalarUnsafe:
         {
-            // These HWIntrinsic operations are contained as part of a store
-            return node->GetSimdSize() == 16;
+            // These HWIntrinsic operations are contained as part of scalar ops
+            return true;
         }
 
-        case NI_X86Base_LoadAndDuplicateToVector128:
-        case NI_X86Base_MoveAndDuplicate:
+        case NI_SSE42_LoadAndDuplicateToVector128:
+        case NI_SSE42_MoveAndDuplicate:
         case NI_AVX_BroadcastScalarToVector128:
         case NI_AVX_BroadcastScalarToVector256:
         case NI_AVX2_BroadcastScalarToVector128:
@@ -23182,7 +20419,7 @@ bool GenTree::isRMWHWIntrinsic(Compiler* comp) const
                 return true;
             }
 
-            uint8_t                 control  = static_cast<uint8_t>(op4->AsIntCon()->IconValue());
+            uint8_t                 control  = static_cast<uint8_t>(op4->AsIntCon()->gtIconVal);
             const TernaryLogicInfo& info     = TernaryLogicInfo::lookup(control);
             TernaryLogicUseFlags    useFlags = info.GetAllUseFlags();
 
@@ -23321,19 +20558,11 @@ bool GenTree::isEmbeddedMaskingCompatible() const
 //   comp               - The compiler
 //   tgtMaskSize        - The mask size to check compatibility against
 //   tgtSimdBaseJitType - The target simd base jit type to use if supported
-//   broadcastOpIndex   - A pointer to receive the position of the operand supporting broadcast
 //
 // Return Value:
-//   true if the node supports embedding the target mask without suppressing modeled exceptions
+//   true if the node lowering instruction has a EVEX embedded masking support
 //
-// Notes:
-//   Contained operands are checked in their current state. Callers must recheck compatibility
-//   after containment analysis before embedding the mask.
-//
-bool GenTree::isEmbeddedMaskingCompatible(Compiler*  comp,
-                                          unsigned   tgtMaskSize,
-                                          var_types& tgtSimdBaseType,
-                                          size_t*    broadcastOpIndex /* = nullptr */)
+bool GenTree::isEmbeddedMaskingCompatible(Compiler* comp, unsigned tgtMaskSize, CorInfoType& tgtSimdBaseJitType) const
 {
     if (!isEmbeddedMaskingCompatible())
     {
@@ -23350,29 +20579,23 @@ bool GenTree::isEmbeddedMaskingCompatible(Compiler*  comp,
         return false;
     }
 
-    if (NodeOrContainedOperandsMayThrow(comp))
-    {
-        // An embedded mask can suppress faults from contained loads, including
-        // those nested in broadcasts. Keep such operations unconditional.
-        return false;
-    }
-
     if (isRMWHWIntrinsic(comp))
     {
         // TODO-AVX512-CQ: Ensure we can support embedded operations on RMW intrinsics
         return false;
     }
 
-    const GenTreeHWIntrinsic* node         = AsHWIntrinsic();
-    NamedIntrinsic            intrinsic    = node->GetHWIntrinsicId();
-    var_types                 simdBaseType = node->GetSimdBaseType();
-    var_types                 simdType     = node->TypeGet();
+    const GenTreeHWIntrinsic* node            = AsHWIntrinsic();
+    NamedIntrinsic            intrinsic       = node->GetHWIntrinsicId();
+    CorInfoType               simdBaseJitType = node->GetSimdBaseJitType();
+    var_types                 simdBaseType    = node->GetSimdBaseType();
+    var_types                 simdType        = node->TypeGet();
 
     instruction ins             = HWIntrinsicInfo::lookupIns(intrinsic, simdBaseType, comp);
     unsigned    maskBaseSize    = CodeGenInterface::instKMaskBaseSize(ins);
     unsigned    tgtMaskBaseSize = tgtMaskSize / (genTypeSize(simdType) / 16);
 
-    tgtSimdBaseType = TYP_UNDEF;
+    tgtSimdBaseJitType = CORINFO_TYPE_UNDEF;
 
     if (maskBaseSize != tgtMaskBaseSize)
     {
@@ -23409,16 +20632,8 @@ bool GenTree::isEmbeddedMaskingCompatible(Compiler*  comp,
 
                 if (!comp->codeGen->IsEmbeddedBroadcastEnabled(ins, node->Op(2)))
                 {
-                    // If we haven't contained a broadcast, we can change the base type freely
+                    // We cannot change the base type if we've already contained a broadcast
                     supportsMaskBaseSize2Or4 = true;
-                }
-                else if (maskBaseSize == 4)
-                {
-                    assert(broadcastOpIndex != nullptr);
-
-                    // A 4-byte broadcast may be widened if its scalar is constant (checked below).
-                    supportsMaskBaseSize2Or4 = true;
-                    *broadcastOpIndex        = 2;
                 }
                 break;
             }
@@ -23431,16 +20646,8 @@ bool GenTree::isEmbeddedMaskingCompatible(Compiler*  comp,
 
                 if (!comp->codeGen->IsEmbeddedBroadcastEnabled(ins, node->Op(3)))
                 {
-                    // If we haven't contained a broadcast, we can change the base type freely
+                    // We cannot change the base type if we've already contained a broadcast
                     supportsMaskBaseSize2Or4 = true;
-                }
-                else if (maskBaseSize == 4)
-                {
-                    assert(broadcastOpIndex != nullptr);
-
-                    // A 4-byte broadcast may be widened if its scalar is constant (checked below).
-                    supportsMaskBaseSize2Or4 = true;
-                    *broadcastOpIndex        = 3;
                 }
                 break;
             }
@@ -23484,53 +20691,43 @@ bool GenTree::isEmbeddedMaskingCompatible(Compiler*  comp,
 
         if (supportsMaskBaseSize2Or4)
         {
-            if ((broadcastOpIndex != nullptr) && (*broadcastOpIndex != 0))
-            {
-                const GenTreeHWIntrinsic* broadcastNode = node->Op(*broadcastOpIndex)->AsHWIntrinsic();
-
-                // Only a constant can be duplicated into a wider broadcast without changing
-                // the original memory access or the bits broadcast into each element.
-                if (broadcastNode->OperIsMemoryLoad() || !broadcastNode->Op(1)->OperIsConst())
-                {
-                    return false;
-                }
-            }
-
             if (tgtMaskBaseSize == 2)
             {
                 if (varTypeIsFloating(simdBaseType))
                 {
-                    tgtSimdBaseType = TYP_DOUBLE;
+                    tgtSimdBaseJitType = CORINFO_TYPE_DOUBLE;
                 }
                 else if (varTypeIsSigned(simdBaseType))
                 {
-                    tgtSimdBaseType = TYP_LONG;
+                    tgtSimdBaseJitType = CORINFO_TYPE_LONG;
                 }
                 else
                 {
-                    tgtSimdBaseType = TYP_ULONG;
+                    tgtSimdBaseJitType = CORINFO_TYPE_ULONG;
                 }
             }
             else if (tgtMaskBaseSize == 4)
             {
                 if (varTypeIsFloating(simdBaseType))
                 {
-                    tgtSimdBaseType = TYP_FLOAT;
+                    tgtSimdBaseJitType = CORINFO_TYPE_FLOAT;
                 }
                 else if (varTypeIsSigned(simdBaseType))
                 {
-                    tgtSimdBaseType = TYP_INT;
+                    tgtSimdBaseJitType = CORINFO_TYPE_INT;
                 }
                 else
                 {
-                    tgtSimdBaseType = TYP_UINT;
+                    tgtSimdBaseJitType = CORINFO_TYPE_UINT;
                 }
             }
         }
     }
 
-    if (tgtSimdBaseType != TYP_UNDEF)
+    if (tgtSimdBaseJitType != CORINFO_TYPE_UNDEF)
     {
+        var_types tgtSimdBaseType = JitType2PreciseVarType(tgtSimdBaseJitType);
+
         instruction tgtIns = HWIntrinsicInfo::lookupIns(intrinsic, tgtSimdBaseType, comp);
         assert(ins != tgtIns);
 
@@ -23547,25 +20744,34 @@ bool GenTree::isEmbeddedMaskingCompatible(Compiler*  comp,
 
 GenTreeHWIntrinsic* Compiler::gtNewSimdHWIntrinsicNode(var_types      type,
                                                        NamedIntrinsic hwIntrinsicID,
-                                                       var_types      simdBaseType,
+                                                       CorInfoType    simdBaseJitType,
                                                        unsigned       simdSize)
 {
     return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, simdBaseType, simdSize);
+        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, simdBaseJitType, simdSize);
 }
 
 GenTreeHWIntrinsic* Compiler::gtNewSimdHWIntrinsicNode(
-    var_types type, GenTree* op1, NamedIntrinsic hwIntrinsicID, var_types simdBaseType, unsigned simdSize)
+    var_types type, GenTree* op1, NamedIntrinsic hwIntrinsicID, CorInfoType simdBaseJitType, unsigned simdSize)
 {
+    SetOpLclRelatedToSIMDIntrinsic(op1);
+
     return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, simdBaseType, simdSize, op1);
+        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, simdBaseJitType, simdSize, op1);
 }
 
-GenTreeHWIntrinsic* Compiler::gtNewSimdHWIntrinsicNode(
-    var_types type, GenTree* op1, GenTree* op2, NamedIntrinsic hwIntrinsicID, var_types simdBaseType, unsigned simdSize)
+GenTreeHWIntrinsic* Compiler::gtNewSimdHWIntrinsicNode(var_types      type,
+                                                       GenTree*       op1,
+                                                       GenTree*       op2,
+                                                       NamedIntrinsic hwIntrinsicID,
+                                                       CorInfoType    simdBaseJitType,
+                                                       unsigned       simdSize)
 {
+    SetOpLclRelatedToSIMDIntrinsic(op1);
+    SetOpLclRelatedToSIMDIntrinsic(op2);
+
     return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, simdBaseType, simdSize, op1, op2);
+        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, simdBaseJitType, simdSize, op1, op2);
 }
 
 GenTreeHWIntrinsic* Compiler::gtNewSimdHWIntrinsicNode(var_types      type,
@@ -23573,11 +20779,15 @@ GenTreeHWIntrinsic* Compiler::gtNewSimdHWIntrinsicNode(var_types      type,
                                                        GenTree*       op2,
                                                        GenTree*       op3,
                                                        NamedIntrinsic hwIntrinsicID,
-                                                       var_types      simdBaseType,
+                                                       CorInfoType    simdBaseJitType,
                                                        unsigned       simdSize)
 {
+    SetOpLclRelatedToSIMDIntrinsic(op1);
+    SetOpLclRelatedToSIMDIntrinsic(op2);
+    SetOpLclRelatedToSIMDIntrinsic(op3);
+
     return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, simdBaseType, simdSize, op1, op2, op3);
+        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, simdBaseJitType, simdSize, op1, op2, op3);
 }
 
 GenTreeHWIntrinsic* Compiler::gtNewSimdHWIntrinsicNode(var_types      type,
@@ -23586,41 +20796,52 @@ GenTreeHWIntrinsic* Compiler::gtNewSimdHWIntrinsicNode(var_types      type,
                                                        GenTree*       op3,
                                                        GenTree*       op4,
                                                        NamedIntrinsic hwIntrinsicID,
-                                                       var_types      simdBaseType,
+                                                       CorInfoType    simdBaseJitType,
                                                        unsigned       simdSize)
 {
-    return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, simdBaseType, simdSize, op1, op2, op3, op4);
+    SetOpLclRelatedToSIMDIntrinsic(op1);
+    SetOpLclRelatedToSIMDIntrinsic(op2);
+    SetOpLclRelatedToSIMDIntrinsic(op3);
+    SetOpLclRelatedToSIMDIntrinsic(op4);
+
+    return new (this, GT_HWINTRINSIC) GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID,
+                                                         simdBaseJitType, simdSize, op1, op2, op3, op4);
 }
 
 GenTreeHWIntrinsic* Compiler::gtNewSimdHWIntrinsicNode(var_types      type,
                                                        GenTree**      operands,
                                                        size_t         operandCount,
                                                        NamedIntrinsic hwIntrinsicID,
-                                                       var_types      simdBaseType,
+                                                       CorInfoType    simdBaseJitType,
                                                        unsigned       simdSize)
 {
     IntrinsicNodeBuilder nodeBuilder(getAllocator(CMK_ASTNode), operandCount);
     for (size_t i = 0; i < operandCount; i++)
     {
         nodeBuilder.AddOperand(i, operands[i]);
+        SetOpLclRelatedToSIMDIntrinsic(operands[i]);
     }
 
     return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, std::move(nodeBuilder), hwIntrinsicID, simdBaseType, simdSize);
+        GenTreeHWIntrinsic(type, std::move(nodeBuilder), hwIntrinsicID, simdBaseJitType, simdSize);
 }
 
 GenTreeHWIntrinsic* Compiler::gtNewSimdHWIntrinsicNode(var_types              type,
                                                        IntrinsicNodeBuilder&& nodeBuilder,
                                                        NamedIntrinsic         hwIntrinsicID,
-                                                       var_types              simdBaseType,
+                                                       CorInfoType            simdBaseJitType,
                                                        unsigned               simdSize)
 {
+    for (size_t i = 0; i < nodeBuilder.GetOperandCount(); i++)
+    {
+        SetOpLclRelatedToSIMDIntrinsic(nodeBuilder.GetOperand(i));
+    }
+
     return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, std::move(nodeBuilder), hwIntrinsicID, simdBaseType, simdSize);
+        GenTreeHWIntrinsic(type, std::move(nodeBuilder), hwIntrinsicID, simdBaseJitType, simdSize);
 }
 
-GenTree* Compiler::gtNewSimdAbsNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdAbsNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -23628,6 +20849,7 @@ GenTree* Compiler::gtNewSimdAbsNode(var_types type, GenTree* op1, var_types simd
     assert(op1 != nullptr);
     assert(op1->TypeGet() == type);
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     if (varTypeIsUnsigned(simdBaseType))
@@ -23639,28 +20861,34 @@ GenTree* Compiler::gtNewSimdAbsNode(var_types type, GenTree* op1, var_types simd
     if (varTypeIsFloating(simdBaseType))
     {
         // Abs(v) = v & ~new vector<T>(-0.0);
+        assert((simdSize != 32) || compIsaSupportedDebugOnly(InstructionSet_AVX));
+
         GenTree* bitMask;
 
         if (simdBaseType == TYP_FLOAT)
         {
             bitMask = gtNewIconNode(0x7FFFFFFF);
-            bitMask = gtNewSimdCreateBroadcastNode(type, bitMask, TYP_INT, simdSize);
+            bitMask = gtNewSimdCreateBroadcastNode(type, bitMask, CORINFO_TYPE_INT, simdSize);
         }
         else
         {
             bitMask = gtNewLconNode(0x7FFFFFFFFFFFFFFF);
-            bitMask = gtNewSimdCreateBroadcastNode(type, bitMask, TYP_LONG, simdSize);
+            bitMask = gtNewSimdCreateBroadcastNode(type, bitMask, CORINFO_TYPE_LONG, simdSize);
         }
-        return gtNewSimdBinOpNode(GT_AND, type, op1, bitMask, simdBaseType, simdSize);
+        return gtNewSimdBinOpNode(GT_AND, type, op1, bitMask, simdBaseJitType, simdSize);
     }
 
     NamedIntrinsic intrinsic = NI_Illegal;
 
-    if ((simdSize == 64) || (simdBaseType == TYP_LONG))
+    if (simdBaseType == TYP_LONG)
     {
         if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
         {
             intrinsic = NI_AVX512_Abs;
+        }
+        else
+        {
+            assert(simdSize != 64);
         }
     }
     else if (simdSize == 32)
@@ -23668,14 +20896,19 @@ GenTree* Compiler::gtNewSimdAbsNode(var_types type, GenTree* op1, var_types simd
         assert(compIsaSupportedDebugOnly(InstructionSet_AVX2));
         intrinsic = NI_AVX2_Abs;
     }
-    else
+    else if (simdSize == 64)
     {
-        intrinsic = NI_X86Base_Abs;
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+        intrinsic = NI_AVX512_Abs;
+    }
+    else if (compOpportunisticallyDependsOn(InstructionSet_SSE42))
+    {
+        intrinsic = NI_SSE42_Abs;
     }
 
     if (intrinsic != NI_Illegal)
     {
-        return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
     }
     else
     {
@@ -23684,24 +20917,18 @@ GenTree* Compiler::gtNewSimdAbsNode(var_types type, GenTree* op1, var_types simd
         GenTree* op1Dup2 = gtCloneExpr(op1Dup1);
 
         // op1 = IsNegative(op1)
-        op1 = gtNewSimdIsNegativeNode(type, op1, simdBaseType, simdSize);
+        op1 = gtNewSimdIsNegativeNode(type, op1, simdBaseJitType, simdSize);
 
         // tmp = -op1Dup1
-        tmp = gtNewSimdUnOpNode(GT_NEG, type, op1Dup1, simdBaseType, simdSize);
+        tmp = gtNewSimdUnOpNode(GT_NEG, type, op1Dup1, simdBaseJitType, simdSize);
 
         // result = ConditionalSelect(op1, tmp, op1Dup2)
-        return gtNewSimdCndSelNode(type, op1, tmp, op1Dup2, simdBaseType, simdSize);
+        return gtNewSimdCndSelNode(type, op1, tmp, op1Dup2, simdBaseJitType, simdSize);
     }
 #elif defined(TARGET_ARM64)
     NamedIntrinsic intrinsic = NI_AdvSimd_Abs;
 
-    if (type == TYP_SIMD)
-    {
-        assert(varTypeIsSigned(simdBaseType) || varTypeIsFloating(simdBaseType));
-        assert(simdSize == SIZE_UNKNOWN);
-        intrinsic = NI_Sve_Abs;
-    }
-    else if (simdBaseType == TYP_DOUBLE)
+    if (simdBaseType == TYP_DOUBLE)
     {
         intrinsic = (simdSize == 8) ? NI_AdvSimd_AbsScalar : NI_AdvSimd_Arm64_Abs;
     }
@@ -23711,43 +20938,32 @@ GenTree* Compiler::gtNewSimdAbsNode(var_types type, GenTree* op1, var_types simd
     }
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
-#elif defined(TARGET_WASM)
-    return gtNewSimdHWIntrinsicNode(type, op1, NI_PackedSimd_Abs, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
 #else
 #error Unsupported platform
 #endif
 }
 
 GenTree* Compiler::gtNewSimdBinOpNode(
-    genTreeOps op, var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
+    genTreeOps op, var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     assert(op1 != nullptr);
+    assert(op1->TypeIs(type, simdBaseType, genActualType(simdBaseType)) ||
+           (op1->TypeIs(TYP_SIMD12) && type == TYP_SIMD16));
+
     assert(op2 != nullptr);
-
-    // The operand-shape asserts below validate that the HIR builder is producing the exact vector
-    // shape we expect. Once in LIR, lowering is free to feed a size-changing reinterpret operand
-    // directly -- e.g. an elided GetLower or ToVectorXXXUnsafe -- since the binop operates on the low
-    // simdSize bytes and containment validates the memory-operand size (operandSize >= expectedSize)
-    // before allowing a load. Only enforce the shape in HIR.
-    bool isLIR = (fgNodeThreading == NodeThreading::LIR);
-
-    if (!isLIR)
-    {
-        assert(op1->TypeIs(type, simdBaseType, genActualType(simdBaseType)) ||
-               (op1->TypeIs(TYP_SIMD12) && type == TYP_SIMD16));
-    }
 
     if ((op == GT_LSH) || (op == GT_RSH) || (op == GT_RSZ))
     {
         assert(genActualType(op2) == TYP_INT);
     }
-    else if (!isLIR)
+    else
     {
         assert((genActualType(op2) == genActualType(type)) || (genActualType(op2) == genActualType(simdBaseType)) ||
                (op2->TypeIs(TYP_SIMD12) && (type == TYP_SIMD16)));
@@ -23762,7 +20978,7 @@ GenTree* Compiler::gtNewSimdBinOpNode(
         {
             if (varTypeIsArithmetic(op2))
             {
-                op2 = gtNewSimdCreateBroadcastNode(type, op2, simdBaseType, simdSize);
+                op2 = gtNewSimdCreateBroadcastNode(type, op2, simdBaseJitType, simdSize);
             }
             break;
         }
@@ -23776,11 +20992,13 @@ GenTree* Compiler::gtNewSimdBinOpNode(
 
             if (simdBaseType == TYP_FLOAT)
             {
-                simdBaseType = TYP_INT;
+                simdBaseJitType = CORINFO_TYPE_INT;
+                simdBaseType    = TYP_INT;
             }
             else if (simdBaseType == TYP_DOUBLE)
             {
-                simdBaseType = TYP_LONG;
+                simdBaseJitType = CORINFO_TYPE_LONG;
+                simdBaseType    = TYP_LONG;
             }
 
             // "over shifting" is platform specific behavior. We will match the C# behavior
@@ -23793,17 +21011,13 @@ GenTree* Compiler::gtNewSimdBinOpNode(
 
             if (op2->IsCnsIntOrI())
             {
-                op2->AsIntCon()->SetIconValue(op2->AsIntCon()->IconValue() & shiftCountMask);
+                op2->AsIntCon()->gtIconVal &= shiftCountMask;
 #ifdef TARGET_ARM64
-                if (simdSize == SIZE_UNKNOWN)
-                {
-                    op2 = gtNewSimdCreateBroadcastNode(type, op2, simdBaseType, simdSize);
-                }
                 // On ARM64, ShiftRight* intrinsics cannot encode a shift value of zero,
                 // so use the generic Shift* fallback intrinsic.
                 // GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp will see that the immediate node is not const,
                 // and return the correct fallback intrinsic.
-                else if ((op != GT_LSH) && (op2->AsIntCon()->IconValue() == 0))
+                if ((op != GT_LSH) && (op2->AsIntCon()->IconValue() == 0))
                 {
                     op2 = gtNewZeroConNode(type);
                 }
@@ -23815,16 +21029,14 @@ GenTree* Compiler::gtNewSimdBinOpNode(
 
 #if defined(TARGET_XARCH)
                 op2ForLookup = op2;
-                op2          = gtNewSimdCreateScalarNode(TYP_SIMD16, op2, TYP_INT, 16);
+                op2          = gtNewSimdCreateScalarNode(TYP_SIMD16, op2, CORINFO_TYPE_INT, 16);
 #elif defined(TARGET_ARM64)
-                // AdvSimd uses a negative shift count for right shifts. SVE has distinct right-shift
-                // instructions, so its shift count remains positive.
-                if ((simdSize != SIZE_UNKNOWN) && (op != GT_LSH))
+                if (op != GT_LSH)
                 {
                     op2 = gtNewOperNode(GT_NEG, TYP_INT, op2);
                 }
 
-                op2 = gtNewSimdCreateBroadcastNode(type, op2, simdBaseType, simdSize);
+                op2 = gtNewSimdCreateBroadcastNode(type, op2, simdBaseJitType, simdSize);
 #endif // !TARGET_XARCH && !TARGET_ARM64
             }
             break;
@@ -23854,12 +21066,7 @@ GenTree* Compiler::gtNewSimdBinOpNode(
             if (broadcastOp != nullptr)
             {
 #if defined(TARGET_ARM64)
-                if (simdSize == SIZE_UNKNOWN)
-                {
-                    *broadcastOp = gtNewSimdCreateBroadcastNode(type, *broadcastOp, simdBaseType, simdSize);
-                    break;
-                }
-                else if (varTypeIsLong(simdBaseType))
+                if (varTypeIsLong(simdBaseType))
                 {
                     // This is handled via emulation and the scalar is consumed directly
                     break;
@@ -23867,51 +21074,41 @@ GenTree* Compiler::gtNewSimdBinOpNode(
                 else if (!varTypeIsByte(simdBaseType))
                 {
                     op2ForLookup = *broadcastOp;
-                    *broadcastOp = gtNewSimdCreateScalarUnsafeNode(TYP_SIMD8, *broadcastOp, simdBaseType, 8);
+                    *broadcastOp = gtNewSimdCreateScalarUnsafeNode(TYP_SIMD8, *broadcastOp, simdBaseJitType, 8);
                     break;
                 }
 #endif // TARGET_ARM64
 
-                *broadcastOp = gtNewSimdCreateBroadcastNode(type, *broadcastOp, simdBaseType, simdSize);
+                *broadcastOp = gtNewSimdCreateBroadcastNode(type, *broadcastOp, simdBaseJitType, simdSize);
             }
             break;
         }
 
+#if defined(TARGET_XARCH)
         case GT_AND:
         case GT_AND_NOT:
         case GT_OR:
         case GT_XOR:
         {
-#if defined(TARGET_XARCH)
             if (simdSize == 32)
             {
                 if (varTypeIsIntegral(simdBaseType) && !compOpportunisticallyDependsOn(InstructionSet_AVX2))
                 {
                     if (varTypeIsLong(simdBaseType))
                     {
-                        simdBaseType = TYP_DOUBLE;
+                        simdBaseJitType = CORINFO_TYPE_DOUBLE;
+                        simdBaseType    = TYP_DOUBLE;
                     }
                     else
                     {
-                        simdBaseType = TYP_FLOAT;
+                        simdBaseJitType = CORINFO_TYPE_FLOAT;
+                        simdBaseType    = TYP_FLOAT;
                     }
                 }
             }
-#elif defined(TARGET_ARM64)
-            switch (simdBaseType)
-            {
-                case TYP_FLOAT:
-                    simdBaseType = TYP_UINT;
-                    break;
-                case TYP_DOUBLE:
-                    simdBaseType = TYP_ULONG;
-                    break;
-                default:
-                    break;
-            }
-#endif // TARGET_XARCH
             break;
         }
+#endif // TARGET_XARCH
 
         default:
         {
@@ -23921,7 +21118,7 @@ GenTree* Compiler::gtNewSimdBinOpNode(
 
     if (needsReverseOps)
     {
-        gtPrepareOperandsForReordering(&op1, &op2);
+        // We expect op1 to have already been spilled if needed
         std::swap(op1, op2);
     }
 
@@ -23951,18 +21148,7 @@ GenTree* Compiler::gtNewSimdBinOpNode(
             std::swap(op1, op2);
 #endif // TARGET_XARCH
         }
-        GenTreeHWIntrinsic* result = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
-
-#if defined(TARGET_ARM64)
-        if ((simdSize == SIZE_UNKNOWN) && GenTree::OperIsShift(op))
-        {
-            // Lowering::LowerHWIntrinsic wraps SVE shifts for embedded masking, whose codegen uses
-            // the auxiliary type to determine the shift-count element size.
-            result->SetAuxiliaryType(simdBaseType);
-        }
-#endif // TARGET_ARM64
-
-        return result;
+        return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseJitType, simdSize);
     }
 
     switch (op)
@@ -23974,8 +21160,8 @@ GenTree* Compiler::gtNewSimdBinOpNode(
             // and produce overall better codegen.
             assert(fgNodeThreading != NodeThreading::LIR);
 
-            op2 = gtNewSimdUnOpNode(GT_NOT, type, op2, simdBaseType, simdSize);
-            return gtNewSimdBinOpNode(GT_AND, type, op1, op2, simdBaseType, simdSize);
+            op2 = gtNewSimdUnOpNode(GT_NOT, type, op2, simdBaseJitType, simdSize);
+            return gtNewSimdBinOpNode(GT_AND, type, op1, op2, simdBaseJitType, simdSize);
         }
 
 #if defined(TARGET_XARCH)
@@ -23998,7 +21184,7 @@ GenTree* Compiler::gtNewSimdBinOpNode(
 
             if (op2->IsCnsIntOrI())
             {
-                ssize_t shiftCount = op2->AsIntCon()->IconValue();
+                ssize_t shiftCount = op2->AsIntCon()->gtIconVal;
                 if (varTypeIsByte(simdBaseType))
                 {
                     ssize_t mask = op == GT_LSH ? ((0xFF << shiftCount) & 0xFF) : (0xFF >> shiftCount);
@@ -24012,8 +21198,7 @@ GenTree* Compiler::gtNewSimdBinOpNode(
             }
             else
             {
-                assert(op2->OperIsHWIntrinsic(NI_Vector_CreateScalar));
-                assert(op2->AsHWIntrinsic()->GetSimdSize() == 16);
+                assert(op2->OperIsHWIntrinsic(NI_Vector128_CreateScalar));
 
                 GenTree* shiftCountDup = fgMakeMultiUse(&op2->AsHWIntrinsic()->Op(1));
                 if (op == GT_RSH)
@@ -24024,8 +21209,6 @@ GenTree* Compiler::gtNewSimdBinOpNode(
                     std::swap(shiftCountDup, op2->AsHWIntrinsic()->Op(1));
                 }
 
-                gtUpdateNodeSideEffects(op2);
-
                 maskAmountOp = gtNewOperNode(instrOp, genActualType(simdBaseType), gtNewAllBitsSetConNode(simdBaseType),
                                              shiftCountDup);
             }
@@ -24033,129 +21216,40 @@ GenTree* Compiler::gtNewSimdBinOpNode(
             if (op == GT_RSH)
             {
                 GenTree* op1Dup = fgMakeMultiUse(&op1);
-
-                if (!op2->IsCnsIntOrI() && op1->OperIs(GT_COMMA))
-                {
-                    // Evaluate the vector's materialization before the nonconstant count in the mask.
-                    maskAmountOp = gtWrapWithSideEffects(maskAmountOp, op1, GTF_OBS_EFFECT);
-                    op1          = gtCloneExpr(op1Dup);
-                }
-
                 GenTree* signOp =
-                    gtNewSimdCmpOpNode(GT_GT, type, gtNewZeroConNode(type), op1Dup, simdBaseType, simdSize);
+                    gtNewSimdCmpOpNode(GT_GT, type, gtNewZeroConNode(type), op1Dup, simdBaseJitType, simdSize);
 
-                var_types shiftType = varTypeIsSmall(simdBaseType) ? TYP_INT : simdBaseType;
-                GenTree*  shiftOp   = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, shiftType, simdSize);
-                GenTree*  maskOp    = gtNewSimdCreateBroadcastNode(type, maskAmountOp, simdBaseType, simdSize);
+                CorInfoType shiftType = varTypeIsSmall(simdBaseType) ? CORINFO_TYPE_INT : simdBaseJitType;
+                GenTree*    shiftOp   = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, shiftType, simdSize);
+                GenTree*    maskOp    = gtNewSimdCreateBroadcastNode(type, maskAmountOp, simdBaseJitType, simdSize);
 
-                return gtNewSimdCndSelNode(type, maskOp, shiftOp, signOp, simdBaseType, simdSize);
+                return gtNewSimdCndSelNode(type, maskOp, shiftOp, signOp, simdBaseJitType, simdSize);
             }
             else
             {
-                GenTree* shiftOp = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, TYP_INT, simdSize);
-                GenTree* maskOp  = gtNewSimdCreateBroadcastNode(type, maskAmountOp, simdBaseType, simdSize);
+                GenTree* shiftOp = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, CORINFO_TYPE_INT, simdSize);
+                GenTree* maskOp  = gtNewSimdCreateBroadcastNode(type, maskAmountOp, simdBaseJitType, simdSize);
 
-                return gtNewSimdBinOpNode(GT_AND, type, shiftOp, maskOp, simdBaseType, simdSize);
+                return gtNewSimdBinOpNode(GT_AND, type, shiftOp, maskOp, simdBaseJitType, simdSize);
             }
         }
 #endif // TARGET_XARCH
 #if defined(TARGET_XARCH) && defined(FEATURE_HW_INTRINSICS)
         case GT_DIV:
         {
-            if (varTypeIsIntegral(simdBaseType))
+            if (simdBaseType == TYP_INT)
             {
-                assert(!varTypeIsLong(simdBaseType));
-                if ((varTypeIsSmall(simdBaseType) && simdSize > 16) ||
-                    (varTypeIsInt(simdBaseType) && simdSize == 32 &&
-                     !compOpportunisticallyDependsOn(InstructionSet_AVX512)) ||
-                    simdSize == 64)
-                {
-                    var_types divType  = simdSize == 64 ? TYP_SIMD32 : TYP_SIMD16;
-                    GenTree*  op1Dup   = fgMakeMultiUse(&op1);
-                    GenTree*  op2Dup   = fgMakeMultiUse(&op2);
-                    GenTree*  op1Lower = gtNewSimdGetLowerNode(divType, op1, simdBaseType, simdSize);
-                    GenTree*  op2Lower = gtNewSimdGetLowerNode(divType, op2, simdBaseType, simdSize);
-                    GenTree*  divLower =
-                        gtNewSimdBinOpNode(GT_DIV, divType, op1Lower, op2Lower, simdBaseType, simdSize / 2);
-                    GenTree* op1Upper = gtNewSimdGetUpperNode(divType, op1Dup, simdBaseType, simdSize);
-                    GenTree* op2Upper = gtNewSimdGetUpperNode(divType, op2Dup, simdBaseType, simdSize);
-                    GenTree* divUpper =
-                        gtNewSimdBinOpNode(GT_DIV, divType, op1Upper, op2Upper, simdBaseType, simdSize / 2);
-                    GenTree* divResult = gtNewSimdWithUpperNode(type, divLower, divUpper, simdBaseType, simdSize);
-                    return divResult;
-                }
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX) ||
+                       compIsaSupportedDebugOnly(InstructionSet_AVX512));
 
-                if (varTypeIsSmall(simdBaseType))
-                {
-                    assert(simdSize == 16);
-                    if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
-                    {
-                        var_types      cvtBaseType = varTypeIsUnsigned(simdBaseType) ? TYP_UINT : TYP_INT;
-                        NamedIntrinsic widenCvtIntrinsic =
-                            varTypeIsByte(simdBaseType)
-                                ? (varTypeIsSigned(simdBaseType) ? NI_AVX512_ConvertToVector512Int32
-                                                                 : NI_AVX512_ConvertToVector512UInt32)
-                                : NI_AVX2_ConvertToVector256Int32;
-                        NamedIntrinsic narrowCvtIntrinsic =
-                            varTypeIsByte(simdBaseType)
-                                ? (varTypeIsSigned(simdBaseType) ? NI_AVX512_ConvertToVector128SByte
-                                                                 : NI_AVX512_ConvertToVector128Byte)
-                                : (varTypeIsSigned(simdBaseType) ? NI_AVX512_ConvertToVector128Int16
-                                                                 : NI_AVX512_ConvertToVector128UInt16);
-                        var_types cvtType = varTypeIsByte(simdBaseType) ? TYP_SIMD64 : TYP_SIMD32;
-                        int       cvtSize = varTypeIsByte(simdBaseType) ? 64 : 32;
+                assert(simdSize == 16 || simdSize == 32);
 
-                        op1          = gtNewSimdHWIntrinsicNode(cvtType, op1, widenCvtIntrinsic, simdBaseType, cvtSize);
-                        op2          = gtNewSimdHWIntrinsicNode(cvtType, op2, widenCvtIntrinsic, simdBaseType, cvtSize);
-                        GenTree* div = gtNewSimdBinOpNode(GT_DIV, cvtType, op1, op2, cvtBaseType, cvtSize);
-                        return gtNewSimdHWIntrinsicNode(type, div, narrowCvtIntrinsic, cvtBaseType, cvtSize);
-                    }
-                    var_types signedType    = varTypeIsShort(simdBaseType) ? TYP_INT : TYP_SHORT;
-                    var_types unsignedType  = varTypeIsShort(simdBaseType) ? TYP_UINT : TYP_USHORT;
-                    var_types cvtType       = varTypeIsSigned(simdBaseType) ? signedType : unsignedType;
-                    GenTree*  op1Dup        = fgMakeMultiUse(&op1);
-                    GenTree*  op2Dup        = fgMakeMultiUse(&op2);
-                    GenTree*  op1LowerWiden = gtNewSimdWidenLowerNode(type, op1, simdBaseType, simdSize);
-                    GenTree*  op2LowerWiden = gtNewSimdWidenLowerNode(type, op2, simdBaseType, simdSize);
-                    GenTree*  divLower =
-                        gtNewSimdBinOpNode(GT_DIV, type, op1LowerWiden, op2LowerWiden, cvtType, simdSize);
-                    GenTree* op1UpperWiden = gtNewSimdWidenUpperNode(type, op1Dup, simdBaseType, simdSize);
-                    GenTree* op2UpperWiden = gtNewSimdWidenUpperNode(type, op2Dup, simdBaseType, simdSize);
-                    GenTree* divUpper =
-                        gtNewSimdBinOpNode(GT_DIV, type, op1UpperWiden, op2UpperWiden, cvtType, simdSize);
-                    return gtNewSimdNarrowNode(type, divLower, divUpper, simdBaseType, simdSize);
-                }
+                NamedIntrinsic divIntrinsic     = simdSize == 16 ? NI_Vector128_op_Division : NI_Vector256_op_Division;
+                unsigned int   divideOpSimdSize = simdSize * 2;
 
-                assert(varTypeIsInt(simdBaseType));
-
-                if (compOpportunisticallyDependsOn(InstructionSet_AVX512) && simdSize == 32)
-                {
-                    return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_Vector_op_Division, simdBaseType, simdSize);
-                }
-
-                assert(simdSize == 16);
-
-                if (compOpportunisticallyDependsOn(InstructionSet_AVX))
-                {
-                    return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_Vector_op_Division, simdBaseType, simdSize);
-                }
-
-                GenTree* op1Dup  = fgMakeMultiUse(&op1);
-                GenTree* op2Dup  = fgMakeMultiUse(&op2);
-                GenTree* op1Dup2 = fgMakeMultiUse(&op1Dup);
-                GenTree* op2Dup2 = fgMakeMultiUse(&op2Dup);
-                GenTree* op1Hi =
-                    gtNewSimdHWIntrinsicNode(type, op1, op1Dup, NI_X86Base_MoveHighToLow, TYP_FLOAT, simdSize);
-                GenTree* op2Hi =
-                    gtNewSimdHWIntrinsicNode(type, op2, op2Dup, NI_X86Base_MoveHighToLow, TYP_FLOAT, simdSize);
-                GenTree* divLo =
-                    gtNewSimdHWIntrinsicNode(type, op1Dup2, op2Dup2, NI_Vector_op_Division, simdBaseType, simdSize);
-                GenTree* divHi =
-                    gtNewSimdHWIntrinsicNode(type, op1Hi, op2Hi, NI_Vector_op_Division, simdBaseType, simdSize);
-                GenTree* div =
-                    gtNewSimdHWIntrinsicNode(type, divHi, divLo, NI_X86Base_MoveLowToHigh, TYP_FLOAT, simdSize);
-                return gtNewSimdHWIntrinsicNode(type, div, gtNewIconNode(0x4E), NI_X86Base_Shuffle, simdBaseType,
-                                                simdSize);
+                GenTree* divOp =
+                    gtNewSimdHWIntrinsicNode(op1->TypeGet(), op1, op2, divIntrinsic, simdBaseJitType, divideOpSimdSize);
+                return divOp;
             }
             unreached();
         }
@@ -24163,106 +21257,226 @@ GenTree* Compiler::gtNewSimdBinOpNode(
 
         case GT_MUL:
         {
-#if defined(TARGET_XARCH) || defined(TARGET_WASM)
+#if defined(TARGET_XARCH)
             if (varTypeIsByte(simdBaseType))
             {
-                // If we can widen to the next vector size up, we can get by
-                // with a single multiply, then narrow back down.
+                assert((simdSize != 64) || compIsaSupportedDebugOnly(InstructionSet_AVX512));
 
-#if defined(TARGET_XARCH)
-                if (((simdSize == 16) && compOpportunisticallyDependsOn(InstructionSet_AVX2)) ||
-                    ((simdSize == 32) && compOpportunisticallyDependsOn(InstructionSet_AVX512)))
+                CorInfoType    widenedSimdBaseJitType;
+                NamedIntrinsic widenIntrinsic;
+                NamedIntrinsic narrowIntrinsic;
+                var_types      widenedType;
+                unsigned       widenedSimdSize;
+
+                if (simdSize == 32 && compOpportunisticallyDependsOn(InstructionSet_AVX512))
                 {
-                    unsigned       widenedSimdSize = simdSize * 2;
-                    var_types      widenedType     = getSIMDTypeForSize(widenedSimdSize);
-                    NamedIntrinsic widenIntrinsic =
-                        (simdSize == 16) ? NI_AVX2_ConvertToVector256Int16 : NI_AVX512_ConvertToVector512Int16;
+                    // Input is SIMD32 [U]Byte and AVX512 is supported:
+                    // - Widen inputs as SIMD64 [U]Short
+                    // - Multiply widened inputs (SIMD64 [U]Short) as widened product (SIMD64 [U]Short)
+                    // - Narrow widened product (SIMD64 [U]Short) as SIMD32 [U]Byte
+                    if (simdBaseType == TYP_BYTE)
+                    {
+                        widenedSimdBaseJitType = CORINFO_TYPE_SHORT;
+                        widenIntrinsic         = NI_AVX512_ConvertToVector512Int16;
+                        narrowIntrinsic        = NI_AVX512_ConvertToVector256SByte;
+                    }
+                    else
+                    {
+                        widenedSimdBaseJitType = CORINFO_TYPE_USHORT;
+                        widenIntrinsic         = NI_AVX512_ConvertToVector512UInt16;
+                        narrowIntrinsic        = NI_AVX512_ConvertToVector256Byte;
+                    }
 
-                    // Vector256<short> widenedOp1 = Avx2.ConvertToVector256Int16(op1);
+                    widenedType     = TYP_SIMD64;
+                    widenedSimdSize = 64;
+
+                    // Vector512<ushort> widenedOp1 = Avx512BW.ConvertToVector512UInt16(op1)
                     GenTree* widenedOp1 =
-                        gtNewSimdHWIntrinsicNode(widenedType, op1, widenIntrinsic, simdBaseType, widenedSimdSize);
+                        gtNewSimdHWIntrinsicNode(widenedType, op1, widenIntrinsic, simdBaseJitType, widenedSimdSize);
 
-                    // Vector256<short> widenedOp2 = Avx2.ConvertToVector256Int16(op2);
+                    // Vector512<ushort> widenedOp2 = Avx512BW.ConvertToVector512UInt16(op2)
                     GenTree* widenedOp2 =
-                        gtNewSimdHWIntrinsicNode(widenedType, op2, widenIntrinsic, simdBaseType, widenedSimdSize);
+                        gtNewSimdHWIntrinsicNode(widenedType, op2, widenIntrinsic, simdBaseJitType, widenedSimdSize);
 
-                    // Vector256<short> widenedProduct = widenedOp1 * widenedOp2;
-                    GenTree* widenedProduct =
-                        gtNewSimdBinOpNode(GT_MUL, widenedType, widenedOp1, widenedOp2, TYP_SHORT, widenedSimdSize);
+                    // Vector512<ushort> widenedProduct = widenedOp1 * widenedOp2;
+                    GenTree* widenedProduct = gtNewSimdBinOpNode(GT_MUL, widenedType, widenedOp1, widenedOp2,
+                                                                 widenedSimdBaseJitType, widenedSimdSize);
 
+                    // Vector256<byte> product = Avx512BW.ConvertToVector256Byte(widenedProduct)
+                    return gtNewSimdHWIntrinsicNode(type, widenedProduct, narrowIntrinsic, widenedSimdBaseJitType,
+                                                    widenedSimdSize);
+                }
+                else if (simdSize == 16 && compOpportunisticallyDependsOn(InstructionSet_AVX2))
+                {
                     if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
                     {
-                        NamedIntrinsic narrowIntrinsic =
-                            (simdSize == 16) ? NI_AVX512_ConvertToVector128Byte : NI_AVX512_ConvertToVector256Byte;
+                        // Input is SIMD16 [U]Byte and AVX512 is supported:
+                        // - Widen inputs as SIMD32 [U]Short
+                        // - Multiply widened inputs (SIMD32 [U]Short) as widened product (SIMD32 [U]Short)
+                        // - Narrow widened product (SIMD32 [U]Short) as SIMD16 [U]Byte
+                        widenIntrinsic = NI_AVX2_ConvertToVector256Int16;
 
-                        // return Avx512BW.ConvertToVector128Byte(widenedProduct);
-                        return gtNewSimdHWIntrinsicNode(type, widenedProduct, narrowIntrinsic, TYP_USHORT,
+                        if (simdBaseType == TYP_BYTE)
+                        {
+                            widenedSimdBaseJitType = CORINFO_TYPE_SHORT;
+                            narrowIntrinsic        = NI_AVX512_ConvertToVector128SByte;
+                        }
+                        else
+                        {
+                            widenedSimdBaseJitType = CORINFO_TYPE_USHORT;
+                            narrowIntrinsic        = NI_AVX512_ConvertToVector128Byte;
+                        }
+
+                        widenedType     = TYP_SIMD32;
+                        widenedSimdSize = 32;
+
+                        // Vector256<ushort> widenedOp1 = Avx2.ConvertToVector256Int16(op1).AsUInt16()
+                        GenTree* widenedOp1 = gtNewSimdHWIntrinsicNode(widenedType, op1, widenIntrinsic,
+                                                                       simdBaseJitType, widenedSimdSize);
+
+                        // Vector256<ushort> widenedOp2 = Avx2.ConvertToVector256Int16(op2).AsUInt16()
+                        GenTree* widenedOp2 = gtNewSimdHWIntrinsicNode(widenedType, op2, widenIntrinsic,
+                                                                       simdBaseJitType, widenedSimdSize);
+
+                        // Vector256<ushort> widenedProduct = widenedOp1 * widenedOp2
+                        GenTree* widenedProduct = gtNewSimdBinOpNode(GT_MUL, widenedType, widenedOp1, widenedOp2,
+                                                                     widenedSimdBaseJitType, widenedSimdSize);
+
+                        // Vector128<byte> product = Avx512BW.VL.ConvertToVector128Byte(widenedProduct)
+                        return gtNewSimdHWIntrinsicNode(type, widenedProduct, narrowIntrinsic, widenedSimdBaseJitType,
                                                         widenedSimdSize);
                     }
                     else
                     {
-                        // Vector256<short> loByteMask = Vector256.Create<short>(byte.MaxValue);
-                        GenTreeVecCon* loByteMask = gtNewVconNode(widenedType);
-                        loByteMask->EvaluateBroadcastInPlace<int16_t>(UINT8_MAX);
+                        // Input is SIMD16 [U]Byte and AVX512 is NOT supported (only AVX2 will be used):
+                        // - Widen inputs as SIMD32 [U]Short
+                        // - Multiply widened inputs (SIMD32 [U]Short) as widened product (SIMD32 [U]Short)
+                        // - Mask widened product (SIMD32 [U]Short) to select relevant bits
+                        // - Pack masked product so that relevant bits are packed together in upper and lower halves
+                        // - Shuffle packed product so that relevant bits are placed together in the lower half
+                        // - Select lower (SIMD16 [U]Byte) from shuffled product (SIMD32 [U]Short)
+                        widenedSimdBaseJitType = simdBaseType == TYP_BYTE ? CORINFO_TYPE_SHORT : CORINFO_TYPE_USHORT;
+                        widenIntrinsic         = NI_AVX2_ConvertToVector256Int16;
+                        widenedType            = TYP_SIMD32;
+                        widenedSimdSize        = 32;
 
-                        // Vector256<short> maskedProduct = widenedProduct & loByteMask;
-                        GenTree* maskedProduct    = gtNewSimdBinOpNode(GT_AND, widenedType, widenedProduct, loByteMask,
-                                                                       TYP_SHORT, widenedSimdSize);
+                        // Vector256<ushort> widenedOp1 = Avx2.ConvertToVector256Int16(op1).AsUInt16()
+                        GenTree* widenedOp1 =
+                            gtNewSimdHWIntrinsicNode(widenedType, op1, widenIntrinsic, simdBaseJitType, simdSize);
+
+                        // Vector256<ushort> widenedOp2 = Avx2.ConvertToVector256Int16(op2).AsUInt16()
+                        GenTree* widenedOp2 =
+                            gtNewSimdHWIntrinsicNode(widenedType, op2, widenIntrinsic, simdBaseJitType, simdSize);
+
+                        // Vector256<ushort> widenedProduct = widenedOp1 * widenedOp2
+                        GenTree* widenedProduct = gtNewSimdBinOpNode(GT_MUL, widenedType, widenedOp1, widenedOp2,
+                                                                     widenedSimdBaseJitType, widenedSimdSize);
+
+                        // Vector256<ushort> vecCon1 = Vector256.Create(0x00FF00FF00FF00FF).AsUInt16()
+                        GenTreeVecCon* vecCon1 = gtNewVconNode(widenedType);
+
+                        for (unsigned i = 0; i < (widenedSimdSize / 8); i++)
+                        {
+                            vecCon1->gtSimdVal.u64[i] = 0x00FF00FF00FF00FF;
+                        }
+
+                        // Vector256<short> maskedProduct = Avx2.And(widenedProduct, vecCon1).AsInt16()
+                        GenTree* maskedProduct    = gtNewSimdBinOpNode(GT_AND, widenedType, widenedProduct, vecCon1,
+                                                                       widenedSimdBaseJitType, widenedSimdSize);
                         GenTree* maskedProductDup = fgMakeMultiUse(&maskedProduct);
 
-                        // Vector256<byte> packedProduct = Avx2.PackUnsignedSaturate(maskedProduct, maskedProduct);
+                        // Vector256<ulong> packedProduct = Avx2.PackUnsignedSaturate(maskedProduct,
+                        //                                                            maskedProduct).AsUInt64()
                         GenTree* packedProduct =
                             gtNewSimdHWIntrinsicNode(widenedType, maskedProduct, maskedProductDup,
-                                                     NI_AVX2_PackUnsignedSaturate, TYP_UBYTE, widenedSimdSize);
+                                                     NI_AVX2_PackUnsignedSaturate, CORINFO_TYPE_UBYTE, widenedSimdSize);
 
-                        // Vector256<long> shuffledProduct = Avx2.Permute4x64(packedProduct.AsUInt64(), 0b_11_01_10_00);
+                        CorInfoType permuteBaseJitType =
+                            (simdBaseType == TYP_BYTE) ? CORINFO_TYPE_LONG : CORINFO_TYPE_ULONG;
+
+                        // Vector256<byte> shuffledProduct = Avx2.Permute4x64(w1, 0xD8).AsByte()
                         GenTree* shuffledProduct =
                             gtNewSimdHWIntrinsicNode(widenedType, packedProduct, gtNewIconNode(SHUFFLE_WYZX),
-                                                     NI_AVX2_Permute4x64, TYP_LONG, widenedSimdSize);
+                                                     NI_AVX2_Permute4x64, permuteBaseJitType, widenedSimdSize);
 
-                        // return shuffledProduct.GetLower().AsByte();
-                        return gtNewSimdGetLowerNode(type, shuffledProduct, simdBaseType, widenedSimdSize);
+                        // Vector128<byte> product = shuffledProduct.getLower()
+                        return gtNewSimdGetLowerNode(type, shuffledProduct, simdBaseJitType, widenedSimdSize);
                     }
                 }
-#endif
 
-                // Otherwise, we multiply twice and blend the values back together.
-                // This logic depends on the following facts:
-                //   1) the low byte of the pmullw(x, y) result is the same regardless of the sources' high bytes.
-                //   2) pmullw(x, y << 8) shifts the low byte of the result to the high byte.
-                //   3) pmullw(x >> 8, y & 0xFF00) is the equivalent of 2) for the odd input bytes,
-                //      leaving the result in the high (odd) byte, with a zero low byte.
+                // No special handling could be performed, apply fallback logic:
+                // - Widen both inputs lower and upper halves as [U]Short (using helper method)
+                // - Multiply corrsponding widened input halves together as widened product halves
+                // - Narrow widened product halves as [U]Byte (using helper method)
+                widenedSimdBaseJitType = simdBaseType == TYP_BYTE ? CORINFO_TYPE_SHORT : CORINFO_TYPE_USHORT;
 
+                // op1Dup = op1
                 GenTree* op1Dup = fgMakeMultiUse(&op1);
+
+                // op2Dup = op2
                 GenTree* op2Dup = fgMakeMultiUse(&op2);
 
-                // Vector128<short> hiByteMask = Vector128.Create(unchecked((short)0xFF00));
-                GenTreeVecCon* hiByteMask = gtNewVconNode(type);
-                hiByteMask->EvaluateBroadcastInPlace<int16_t>(static_cast<int16_t>(0xFF00));
+                // Vector256<ushort> lowerOp1 = Avx2.ConvertToVector256Int16(op1.GetLower()).AsUInt16()
+                GenTree* lowerOp1 = gtNewSimdWidenLowerNode(type, op1, simdBaseJitType, simdSize);
 
-                // Vector128<short> evenProduct = op1.AsInt16() * op2.AsInt16()
-                GenTree* evenProduct = gtNewSimdBinOpNode(GT_MUL, type, op1, op2, TYP_SHORT, simdSize);
+                // Vector256<ushort> lowerOp2 = Avx2.ConvertToVector256Int16(op2.GetLower()).AsUInt16()
+                GenTree* lowerOp2 = gtNewSimdWidenLowerNode(type, op2, simdBaseJitType, simdSize);
 
-                // Vector128<short> oddOp1 = op1.AsInt16() >>> 8;
-                GenTree* oddOp1 = gtNewSimdBinOpNode(GT_RSZ, type, op1Dup, gtNewIconNode(8), TYP_SHORT, simdSize);
+                // Vector256<ushort> lowerProduct = lowerOp1 * lowerOp2
+                GenTree* lowerProduct =
+                    gtNewSimdBinOpNode(GT_MUL, type, lowerOp1, lowerOp2, widenedSimdBaseJitType, simdSize);
 
-                // Vector128<short> oddOp2 = op2.AsInt16() & hiByteMask;
-                GenTree* oddOp2 = gtNewSimdBinOpNode(GT_AND, type, op2Dup, hiByteMask, TYP_SHORT, simdSize);
+                // Vector256<ushort> upperOp1 = Avx2.ConvertToVector256Int16(op1.GetUpper()).AsUInt16()
+                GenTree* upperOp1 = gtNewSimdWidenUpperNode(type, op1Dup, simdBaseJitType, simdSize);
 
-                // Vector128<short> oddProduct = oddOp1 * oddOp2
-                GenTree* oddProduct = gtNewSimdBinOpNode(GT_MUL, type, oddOp1, oddOp2, TYP_SHORT, simdSize);
+                // Vector256<ushort> upperOp2 = Avx2.ConvertToVector256Int16(op2.GetUpper()).AsUInt16()
+                GenTree* upperOp2 = gtNewSimdWidenUpperNode(type, op2Dup, simdBaseJitType, simdSize);
 
-                // Vector128<short> evenMasked = evenProduct & ~hiByteMask;
-                GenTree* evenMasked =
-                    gtNewSimdBinOpNode(GT_AND_NOT, type, evenProduct, gtCloneExpr(hiByteMask), TYP_SHORT, simdSize);
+                // Vector256<ushort> upperProduct = upperOp1 * upperOp2
+                GenTree* upperProduct =
+                    gtNewSimdBinOpNode(GT_MUL, type, upperOp1, upperOp2, widenedSimdBaseJitType, simdSize);
 
-                // return (evenMasked | oddProduct).AsByte();
-                return gtNewSimdBinOpNode(GT_OR, type, evenMasked, oddProduct, simdBaseType, simdSize);
+                // Narrow and merge halves using helper method
+                return gtNewSimdNarrowNode(type, lowerProduct, upperProduct, simdBaseJitType, simdSize);
             }
-#endif
+            else if (varTypeIsInt(simdBaseType))
+            {
+                // op1Dup = op1
+                GenTree* op1Dup = fgMakeMultiUse(&op1);
 
-#if defined(TARGET_XARCH)
-            if (varTypeIsLong(simdBaseType))
+                // op2Dup = op2
+                GenTree* op2Dup = fgMakeMultiUse(&op2);
+
+                // op1Dup = Sse2.ShiftRightLogical128BitLane(op1Dup, 4)
+                op1Dup = gtNewSimdHWIntrinsicNode(type, op1Dup, gtNewIconNode(4, TYP_INT),
+                                                  NI_X86Base_ShiftRightLogical128BitLane, simdBaseJitType, simdSize);
+
+                // op2Dup = Sse2.ShiftRightLogical128BitLane(op2Dup, 4)
+                op2Dup = gtNewSimdHWIntrinsicNode(type, op2Dup, gtNewIconNode(4, TYP_INT),
+                                                  NI_X86Base_ShiftRightLogical128BitLane, simdBaseJitType, simdSize);
+
+                // op2Dup = Sse2.Multiply(op1Dup.AsUInt32(), op2Dup.AsUInt32()).AsInt32()
+                op2Dup =
+                    gtNewSimdHWIntrinsicNode(type, op1Dup, op2Dup, NI_X86Base_Multiply, CORINFO_TYPE_ULONG, simdSize);
+
+                // op2Dup = Sse2.Shuffle(op2Dup, (0, 0, 2, 0))
+                op2Dup = gtNewSimdHWIntrinsicNode(type, op2Dup, gtNewIconNode(SHUFFLE_XXZX, TYP_INT),
+                                                  NI_X86Base_Shuffle, simdBaseJitType, simdSize);
+
+                // op1 = Sse2.Multiply(op1.AsUInt32(), op2.AsUInt32()).AsInt32()
+                op1 = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_X86Base_Multiply, CORINFO_TYPE_ULONG, simdSize);
+
+                // op1 = Sse2.Shuffle(op1, (0, 0, 2, 0))
+                op1 = gtNewSimdHWIntrinsicNode(type, op1, gtNewIconNode(SHUFFLE_XXZX, TYP_INT), NI_X86Base_Shuffle,
+                                               simdBaseJitType, simdSize);
+
+                // op2 = op2Dup;
+                op2 = op2Dup;
+
+                // result = Sse2.UnpackLow(op1, op2)
+                return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_X86Base_UnpackLow, simdBaseJitType, simdSize);
+            }
+            else if (varTypeIsLong(simdBaseType))
             {
                 // This fallback path will be used only if the vpmullq instruction is not available.
                 // The implementation is a simple decomposition using pmuludq, which multiplies
@@ -24281,58 +21495,52 @@ GenTree* Compiler::gtNewSimdBinOpNode(
                 GenTree* op2Dup2 = gtCloneExpr(op2Dup1);
 
                 // Vector128<ulong> low = Sse2.Multiply(a.AsUInt32(), b.AsUInt32());
-                GenTree* low = gtNewSimdHWIntrinsicNode(type, op1, op2, muludq, TYP_ULONG, simdSize);
+                GenTree* low = gtNewSimdHWIntrinsicNode(type, op1, op2, muludq, CORINFO_TYPE_ULONG, simdSize);
 
                 // Vector128<ulong> mid = (b >>> 32).AsUInt64();
-                GenTree* mid = gtNewSimdBinOpNode(GT_RSZ, type, op2Dup1, gtNewIconNode(32), simdBaseType, simdSize);
+                GenTree* mid = gtNewSimdBinOpNode(GT_RSZ, type, op2Dup1, gtNewIconNode(32), simdBaseJitType, simdSize);
 
                 // mid = Sse2.Multiply(mid.AsUInt32(), a.AsUInt32());
-                mid = gtNewSimdHWIntrinsicNode(type, mid, op1Dup1, muludq, TYP_ULONG, simdSize);
+                mid = gtNewSimdHWIntrinsicNode(type, mid, op1Dup1, muludq, CORINFO_TYPE_ULONG, simdSize);
 
                 // Vector128<ulong> tmp = (a >>> 32).AsUInt64();
-                GenTree* tmp = gtNewSimdBinOpNode(GT_RSZ, type, op1Dup2, gtNewIconNode(32), simdBaseType, simdSize);
+                GenTree* tmp = gtNewSimdBinOpNode(GT_RSZ, type, op1Dup2, gtNewIconNode(32), simdBaseJitType, simdSize);
 
                 // tmp = Sse2.Multiply(tmp.AsUInt32(), b.AsUInt32());
-                tmp = gtNewSimdHWIntrinsicNode(type, tmp, op2Dup2, muludq, TYP_ULONG, simdSize);
+                tmp = gtNewSimdHWIntrinsicNode(type, tmp, op2Dup2, muludq, CORINFO_TYPE_ULONG, simdSize);
 
                 // mid += tmp;
-                mid = gtNewSimdBinOpNode(GT_ADD, type, mid, tmp, simdBaseType, simdSize);
+                mid = gtNewSimdBinOpNode(GT_ADD, type, mid, tmp, simdBaseJitType, simdSize);
 
                 // mid <<= 32;
-                mid = gtNewSimdBinOpNode(GT_LSH, type, mid, gtNewIconNode(32), simdBaseType, simdSize);
+                mid = gtNewSimdBinOpNode(GT_LSH, type, mid, gtNewIconNode(32), simdBaseJitType, simdSize);
 
                 // return low + mid;
-                return gtNewSimdBinOpNode(GT_ADD, type, low, mid, simdBaseType, simdSize);
+                return gtNewSimdBinOpNode(GT_ADD, type, low, mid, simdBaseJitType, simdSize);
             }
 #elif defined(TARGET_ARM64)
             if (varTypeIsLong(simdBaseType))
             {
                 GenTree** op2ToDup = nullptr;
-                GenTree*  op2ToScalar;
 
                 assert(varTypeIsSIMD(op1));
-                op1                = gtNewSimdToScalarNode(TYP_LONG, op1, simdBaseType, simdSize);
+                op1                = gtNewSimdToScalarNode(TYP_LONG, op1, simdBaseJitType, simdSize);
                 GenTree** op1ToDup = &op1->AsHWIntrinsic()->Op(1);
 
                 if (varTypeIsSIMD(op2))
                 {
-                    op2ToScalar = gtNewSimdToScalarNode(TYP_LONG, op2, simdBaseType, simdSize);
-                    op2         = op2ToScalar;
-                    op2ToDup    = &op2ToScalar->AsHWIntrinsic()->Op(1);
-                }
-                else
-                {
-                    op2ToScalar = nullptr;
+                    op2      = gtNewSimdToScalarNode(TYP_LONG, op2, simdBaseJitType, simdSize);
+                    op2ToDup = &op2->AsHWIntrinsic()->Op(1);
                 }
 
                 // lower = op1.GetElement(0) * op2.GetElement(0)
-                GenTree* lowerMul = gtNewOperNode(GT_MUL, TYP_LONG, op1, op2);
+                GenTree* lower = gtNewOperNode(GT_MUL, TYP_LONG, op1, op2);
 
                 if (op2ToDup == nullptr)
                 {
-                    op2ToDup = &lowerMul->AsOp()->gtOp2;
+                    op2ToDup = &lower->AsOp()->gtOp2;
                 }
-                GenTree* lower = gtNewSimdCreateScalarUnsafeNode(type, lowerMul, simdBaseType, simdSize);
+                lower = gtNewSimdCreateScalarUnsafeNode(type, lower, simdBaseJitType, simdSize);
 
                 if (simdSize == 8)
                 {
@@ -24344,27 +21552,19 @@ GenTree* Compiler::gtNewSimdBinOpNode(
                 GenTree* op1Dup = fgMakeMultiUse(op1ToDup);
                 GenTree* op2Dup = fgMakeMultiUse(op2ToDup);
 
-                gtUpdateNodeSideEffects(op1);
-                if (op2ToScalar != nullptr)
-                {
-                    gtUpdateNodeSideEffects(op2ToScalar);
-                }
-                gtUpdateNodeSideEffects(lowerMul);
-                gtUpdateNodeSideEffects(lower);
-
                 assert(!varTypeIsArithmetic(op1Dup));
-                op1Dup = gtNewSimdGetElementNode(TYP_LONG, op1Dup, gtNewIconNode(1), simdBaseType, simdSize);
+                op1Dup = gtNewSimdGetElementNode(TYP_LONG, op1Dup, gtNewIconNode(1), simdBaseJitType, simdSize);
 
                 if (!varTypeIsArithmetic(op2Dup))
                 {
-                    op2Dup = gtNewSimdGetElementNode(TYP_LONG, op2Dup, gtNewIconNode(1), simdBaseType, simdSize);
+                    op2Dup = gtNewSimdGetElementNode(TYP_LONG, op2Dup, gtNewIconNode(1), simdBaseJitType, simdSize);
                 }
 
                 // upper = op1.GetElement(1) * op2.GetElement(1)
                 GenTree* upper = gtNewOperNode(GT_MUL, TYP_LONG, op1Dup, op2Dup);
 
                 // return Vector128.Create(lower, upper)
-                return gtNewSimdWithElementNode(type, lower, gtNewIconNode(1), upper, simdBaseType, simdSize);
+                return gtNewSimdWithElementNode(type, lower, gtNewIconNode(1), upper, simdBaseJitType, simdSize);
             }
 #endif // !TARGET_XARCH && !TARGET_ARM64
             unreached();
@@ -24377,7 +21577,7 @@ GenTree* Compiler::gtNewSimdBinOpNode(
     }
 }
 
-GenTree* Compiler::gtNewSimdCeilNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdCeilNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -24385,6 +21585,7 @@ GenTree* Compiler::gtNewSimdCeilNode(var_types type, GenTree* op1, var_types sim
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsFloating(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
@@ -24392,23 +21593,22 @@ GenTree* Compiler::gtNewSimdCeilNode(var_types type, GenTree* op1, var_types sim
 #if defined(TARGET_XARCH)
     if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
         intrinsic = NI_AVX_Ceiling;
     }
     else if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         GenTree* op2 = gtNewIconNode(static_cast<int32_t>(FloatRoundingMode::ToPositiveInfinity));
-        return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_RoundScale, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_RoundScale, simdBaseJitType, simdSize);
     }
     else
     {
-        intrinsic = NI_X86Base_Ceiling;
+        assert(compIsaSupportedDebugOnly(InstructionSet_SSE42));
+        intrinsic = NI_SSE42_Ceiling;
     }
 #elif defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        intrinsic = NI_Sve_RoundToPositiveInfinity;
-    }
-    else if (simdBaseType == TYP_DOUBLE)
+    if (simdBaseType == TYP_DOUBLE)
     {
         intrinsic = (simdSize == 8) ? NI_AdvSimd_CeilingScalar : NI_AdvSimd_Arm64_Ceiling;
     }
@@ -24416,14 +21616,12 @@ GenTree* Compiler::gtNewSimdCeilNode(var_types type, GenTree* op1, var_types sim
     {
         intrinsic = NI_AdvSimd_Ceiling;
     }
-#elif defined(TARGET_WASM)
-    intrinsic = NI_PackedSimd_Ceiling;
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
 }
 
 #if defined(FEATURE_MASKED_HW_INTRINSICS)
@@ -24433,41 +21631,51 @@ GenTree* Compiler::gtNewSimdCeilNode(var_types type, GenTree* op1, var_types sim
 // Arguments:
 //    type            -- The type of the node to convert to
 //    op1             -- The node to convert
-//    simdBaseType    -- The base type of the converted node
+//    simdBaseJitType -- the base jit type of the converted node
 //    simdSize        -- the simd size of the converted node
 //
 // Return Value:
 //    The node converted to the given type
 //
-GenTree* Compiler::gtNewSimdCvtMaskToVectorNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdCvtMaskToVectorNode(var_types   type,
+                                                GenTree*    op1,
+                                                CorInfoType simdBaseJitType,
+                                                unsigned    simdSize)
 {
     assert(varTypeIsMask(op1));
     assert(varTypeIsSIMD(type));
     compMaskConvertUsed = true;
 
 #if defined(TARGET_XARCH)
-    return gtNewSimdHWIntrinsicNode(type, op1, NI_AVX512_ConvertMaskToVector, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, NI_AVX512_ConvertMaskToVector, simdBaseJitType, simdSize);
 #elif defined(TARGET_ARM64)
-    return gtNewSimdHWIntrinsicNode(type, op1, NI_Sve_ConvertMaskToVector, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, NI_Sve_ConvertMaskToVector, simdBaseJitType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 }
 #endif // FEATURE_MASKED_HW_INTRINSICS
 
-GenTree* Compiler::gtNewSimdCvtNode(
-    var_types type, GenTree* op1, var_types simdTargetBaseType, var_types simdSourceBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdCvtNode(var_types   type,
+                                    GenTree*    op1,
+                                    CorInfoType simdTargetBaseJitType,
+                                    CorInfoType simdSourceBaseJitType,
+                                    unsigned    simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdSourceBaseType = JitType2PreciseVarType(simdSourceBaseJitType);
+    var_types simdTargetBaseType = JitType2PreciseVarType(simdTargetBaseJitType);
     assert(varTypeIsFloating(simdSourceBaseType));
     assert(varTypeIsIntegral(simdTargetBaseType));
 
 #if defined(TARGET_XARCH)
-    assert(compIsaSupportedDebugOnly(InstructionSet_AVX512) || (simdTargetBaseType == TYP_INT));
+    assert(compIsaSupportedDebugOnly(InstructionSet_AVX512) ||
+           ((simdTargetBaseType == TYP_INT) && ((simdSize == 16 && compIsaSupportedDebugOnly(InstructionSet_SSE42)) ||
+                                                (simdSize == 32 && compIsaSupportedDebugOnly(InstructionSet_AVX)))));
 
     GenTree* fixupVal;
 
@@ -24477,19 +21685,19 @@ GenTree* Compiler::gtNewSimdCvtNode(
         switch (simdTargetBaseType)
         {
             case TYP_INT:
-                cvtIntrinsic = NI_AVX10v2_ConvertToVectorInt32WithTruncatedSaturation;
+                cvtIntrinsic = NI_AVX10v2_ConvertToVectorInt32WithTruncationSaturation;
                 break;
 
             case TYP_UINT:
-                cvtIntrinsic = NI_AVX10v2_ConvertToVectorUInt32WithTruncatedSaturation;
+                cvtIntrinsic = NI_AVX10v2_ConvertToVectorUInt32WithTruncationSaturation;
                 break;
 
             case TYP_LONG:
-                cvtIntrinsic = NI_AVX10v2_ConvertToVectorInt64WithTruncatedSaturation;
+                cvtIntrinsic = NI_AVX10v2_ConvertToVectorInt64WithTruncationSaturation;
                 break;
 
             case TYP_ULONG:
-                cvtIntrinsic = NI_AVX10v2_ConvertToVectorUInt64WithTruncatedSaturation;
+                cvtIntrinsic = NI_AVX10v2_ConvertToVectorUInt64WithTruncationSaturation;
                 break;
 
             default:
@@ -24497,7 +21705,7 @@ GenTree* Compiler::gtNewSimdCvtNode(
                 unreached();
             }
         }
-        return gtNewSimdHWIntrinsicNode(type, op1, cvtIntrinsic, simdSourceBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, op1, cvtIntrinsic, simdSourceBaseJitType, simdSize);
     }
     else if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
     {
@@ -24522,14 +21730,14 @@ GenTree* Compiler::gtNewSimdCvtNode(
                     // +VAL: 0b0000
         */
         int32_t  iconVal = varTypeIsUnsigned(simdTargetBaseType) ? 0x08080088 : 0x00000088;
-        GenTree* tblCon  = gtNewSimdCreateBroadcastNode(type, gtNewIconNode(iconVal), simdTargetBaseType, simdSize);
+        GenTree* tblCon  = gtNewSimdCreateBroadcastNode(type, gtNewIconNode(iconVal), simdTargetBaseJitType, simdSize);
 
         // We need op1Clone to run fixup
         GenTree*       op1Clone           = fgMakeMultiUse(&op1);
         NamedIntrinsic fixupHwIntrinsicID = NI_AVX512_Fixup;
         // run vfixupimmsd base on table and no flags reporting
         fixupVal = gtNewSimdHWIntrinsicNode(type, op1, op1Clone, tblCon, gtNewIconNode(0), fixupHwIntrinsicID,
-                                            simdSourceBaseType, simdSize);
+                                            simdSourceBaseJitType, simdSize);
     }
     else
     {
@@ -24537,8 +21745,8 @@ GenTree* Compiler::gtNewSimdCvtNode(
         // mask1 contains the output either 0xFFFFFFFF or 0.
         // FixupVal zeros out any NaN values in the input by ANDing input with mask1.
         GenTree* op1Clone1 = fgMakeMultiUse(&op1);
-        GenTree* mask1     = gtNewSimdIsNaNNode(type, op1Clone1, simdSourceBaseType, simdSize);
-        fixupVal           = gtNewSimdBinOpNode(GT_AND_NOT, type, op1, mask1, simdSourceBaseType, simdSize);
+        GenTree* mask1     = gtNewSimdIsNaNNode(type, op1, simdSourceBaseJitType, simdSize);
+        fixupVal           = gtNewSimdBinOpNode(GT_AND_NOT, type, op1Clone1, mask1, simdSourceBaseJitType, simdSize);
     }
 
     if (varTypeIsSigned(simdTargetBaseType))
@@ -24549,48 +21757,56 @@ GenTree* Compiler::gtNewSimdCvtNode(
         {
             int64_t actualMaxVal = INT64_MAX;
             maxVal               = gtNewDconNode(static_cast<double>(actualMaxVal), simdSourceBaseType);
-            maxVal               = gtNewSimdCreateBroadcastNode(type, maxVal, simdSourceBaseType, simdSize);
-            maxValDup = gtNewSimdCreateBroadcastNode(type, gtNewLconNode(actualMaxVal), simdTargetBaseType, simdSize);
+            maxVal               = gtNewSimdCreateBroadcastNode(type, maxVal, simdSourceBaseJitType, simdSize);
+            maxValDup =
+                gtNewSimdCreateBroadcastNode(type, gtNewLconNode(actualMaxVal), simdTargetBaseJitType, simdSize);
         }
         else
         {
             ssize_t actualMaxVal = INT32_MAX;
             maxVal               = gtNewDconNode(static_cast<double>(actualMaxVal), simdSourceBaseType);
-            maxVal               = gtNewSimdCreateBroadcastNode(type, maxVal, simdSourceBaseType, simdSize);
-            maxValDup = gtNewSimdCreateBroadcastNode(type, gtNewIconNode(actualMaxVal), simdTargetBaseType, simdSize);
+            maxVal               = gtNewSimdCreateBroadcastNode(type, maxVal, simdSourceBaseJitType, simdSize);
+            maxValDup =
+                gtNewSimdCreateBroadcastNode(type, gtNewIconNode(actualMaxVal), simdTargetBaseJitType, simdSize);
         }
 
         // we will be using the input value twice
         GenTree* fixupValDup = fgMakeMultiUse(&fixupVal);
 
         // compare with max value of integer/long
-        fixupVal = gtNewSimdCmpOpNode(GT_GE, type, fixupVal, maxVal, simdSourceBaseType, simdSize);
+        fixupVal = gtNewSimdCmpOpNode(GT_GE, type, fixupVal, maxVal, simdSourceBaseJitType, simdSize);
 
         // cast it
-        GenTree* castNode = gtNewSimdCvtNativeNode(type, fixupValDup, simdTargetBaseType, simdSourceBaseType, simdSize);
+        GenTree* castNode =
+            gtNewSimdCvtNativeNode(type, fixupValDup, simdTargetBaseJitType, simdSourceBaseJitType, simdSize);
 
         // use the fixupVal mask with input value and max value to blend
-        return gtNewSimdCndSelNode(type, fixupVal, maxValDup, castNode, simdTargetBaseType, simdSize);
+        return gtNewSimdCndSelNode(type, fixupVal, maxValDup, castNode, simdTargetBaseJitType, simdSize);
     }
     else
     {
-        return gtNewSimdCvtNativeNode(type, fixupVal, simdTargetBaseType, simdSourceBaseType, simdSize);
+        return gtNewSimdCvtNativeNode(type, fixupVal, simdTargetBaseJitType, simdSourceBaseJitType, simdSize);
     }
-#elif defined(TARGET_ARM64) || defined(TARGET_WASM)
-    return gtNewSimdCvtNativeNode(type, op1, simdTargetBaseType, simdSourceBaseType, simdSize);
+#elif defined(TARGET_ARM64)
+    return gtNewSimdCvtNativeNode(type, op1, simdTargetBaseJitType, simdSourceBaseJitType, simdSize);
 #else
 #error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
 }
 
-GenTree* Compiler::gtNewSimdCvtNativeNode(
-    var_types type, GenTree* op1, var_types simdTargetBaseType, var_types simdSourceBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdCvtNativeNode(var_types   type,
+                                          GenTree*    op1,
+                                          CorInfoType simdTargetBaseJitType,
+                                          CorInfoType simdSourceBaseJitType,
+                                          unsigned    simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdSourceBaseType = JitType2PreciseVarType(simdSourceBaseJitType);
+    var_types simdTargetBaseType = JitType2PreciseVarType(simdTargetBaseJitType);
     assert(varTypeIsFloating(simdSourceBaseType));
     assert(varTypeIsIntegral(simdTargetBaseType));
 
@@ -24598,15 +21814,17 @@ GenTree* Compiler::gtNewSimdCvtNativeNode(
     NamedIntrinsic hwIntrinsicID = NI_Illegal;
 
 #if defined(TARGET_XARCH)
-    assert(compIsaSupportedDebugOnly(InstructionSet_AVX512) || (simdTargetBaseType == TYP_INT));
+    assert(compIsaSupportedDebugOnly(InstructionSet_AVX512) ||
+           ((simdTargetBaseType == TYP_INT) &&
+            ((simdSize == 16) || (simdSize == 32 && compIsaSupportedDebugOnly(InstructionSet_AVX)))));
 
-    switch (simdSourceBaseType)
+    switch (simdSourceBaseJitType)
     {
-        case TYP_FLOAT:
+        case CORINFO_TYPE_FLOAT:
         {
-            switch (simdTargetBaseType)
+            switch (simdTargetBaseJitType)
             {
-                case TYP_INT:
+                case CORINFO_TYPE_INT:
                 {
                     switch (simdSize)
                     {
@@ -24634,7 +21852,7 @@ GenTree* Compiler::gtNewSimdCvtNativeNode(
                     break;
                 }
 
-                case TYP_UINT:
+                case CORINFO_TYPE_UINT:
                 {
                     switch (simdSize)
                     {
@@ -24668,11 +21886,11 @@ GenTree* Compiler::gtNewSimdCvtNativeNode(
             break;
         }
 
-        case TYP_DOUBLE:
+        case CORINFO_TYPE_DOUBLE:
         {
-            switch (simdTargetBaseType)
+            switch (simdTargetBaseJitType)
             {
-                case TYP_LONG:
+                case CORINFO_TYPE_LONG:
                 {
                     switch (simdSize)
                     {
@@ -24700,7 +21918,7 @@ GenTree* Compiler::gtNewSimdCvtNativeNode(
                     break;
                 }
 
-                case TYP_ULONG:
+                case CORINFO_TYPE_ULONG:
                 {
                     switch (simdSize)
                     {
@@ -24738,25 +21956,23 @@ GenTree* Compiler::gtNewSimdCvtNativeNode(
             unreached();
     }
 #elif defined(TARGET_ARM64)
-    assert((simdSize == 8) || (simdSize == 16) || (simdSize == SIZE_UNKNOWN));
+    assert((simdSize == 8) || (simdSize == 16));
 
-    switch (simdSourceBaseType)
+    switch (simdSourceBaseJitType)
     {
-        case TYP_FLOAT:
+        case CORINFO_TYPE_FLOAT:
         {
-            switch (simdTargetBaseType)
+            switch (simdTargetBaseJitType)
             {
-                case TYP_INT:
+                case CORINFO_TYPE_INT:
                 {
-                    hwIntrinsicID =
-                        (simdSize == SIZE_UNKNOWN) ? NI_Sve_ConvertToInt32 : NI_AdvSimd_ConvertToInt32RoundToZero;
+                    hwIntrinsicID = NI_AdvSimd_ConvertToInt32RoundToZero;
                     break;
                 }
 
-                case TYP_UINT:
+                case CORINFO_TYPE_UINT:
                 {
-                    hwIntrinsicID =
-                        (simdSize == SIZE_UNKNOWN) ? NI_Sve_ConvertToUInt32 : NI_AdvSimd_ConvertToUInt32RoundToZero;
+                    hwIntrinsicID = NI_AdvSimd_ConvertToUInt32RoundToZero;
                     break;
                 }
 
@@ -24766,45 +21982,21 @@ GenTree* Compiler::gtNewSimdCvtNativeNode(
             break;
         }
 
-        case TYP_DOUBLE:
+        case CORINFO_TYPE_DOUBLE:
         {
-            switch (simdTargetBaseType)
+            switch (simdTargetBaseJitType)
             {
-                case TYP_LONG:
+                case CORINFO_TYPE_LONG:
                 {
-                    switch (simdSize)
-                    {
-                        case 8:
-                            hwIntrinsicID = NI_AdvSimd_Arm64_ConvertToInt64RoundToZeroScalar;
-                            break;
-                        case 16:
-                            hwIntrinsicID = NI_AdvSimd_Arm64_ConvertToInt64RoundToZero;
-                            break;
-                        case SIZE_UNKNOWN:
-                            hwIntrinsicID = NI_Sve_ConvertToInt64;
-                            break;
-                        default:
-                            unreached();
-                    }
+                    hwIntrinsicID = (simdSize == 8) ? NI_AdvSimd_Arm64_ConvertToInt64RoundToZeroScalar
+                                                    : NI_AdvSimd_Arm64_ConvertToInt64RoundToZero;
                     break;
                 }
 
-                case TYP_ULONG:
+                case CORINFO_TYPE_ULONG:
                 {
-                    switch (simdSize)
-                    {
-                        case 8:
-                            hwIntrinsicID = NI_AdvSimd_Arm64_ConvertToUInt64RoundToZeroScalar;
-                            break;
-                        case 16:
-                            hwIntrinsicID = NI_AdvSimd_Arm64_ConvertToUInt64RoundToZero;
-                            break;
-                        case SIZE_UNKNOWN:
-                            hwIntrinsicID = NI_Sve_ConvertToUInt64;
-                            break;
-                        default:
-                            unreached();
-                    }
+                    hwIntrinsicID = (simdSize == 8) ? NI_AdvSimd_Arm64_ConvertToUInt64RoundToZeroScalar
+                                                    : NI_AdvSimd_Arm64_ConvertToUInt64RoundToZero;
                     break;
                 }
 
@@ -24817,40 +22009,12 @@ GenTree* Compiler::gtNewSimdCvtNativeNode(
         default:
             unreached();
     }
-#elif defined(TARGET_WASM)
-    NamedIntrinsic intrinsic = NI_Illegal;
-
-    switch (simdTargetBaseType)
-    {
-        case TYP_INT:
-        {
-            assert(simdSourceBaseType == TYP_FLOAT);
-            intrinsic = NI_PackedSimd_ConvertToInt32Saturate;
-            break;
-        }
-
-        case TYP_UINT:
-        {
-            assert(simdSourceBaseType == TYP_FLOAT);
-            intrinsic = NI_PackedSimd_ConvertToUInt32Saturate;
-            break;
-        }
-        default:
-        {
-            // Note: float/double -> TYP_LONG and TYP_ULONG
-            // conversions are not natively supported on Wasm, so the unreached() here is appropriate.
-            unreached();
-        }
-    }
-
-    assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdSourceBaseType, simdSize);
 #else
 #error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
 
     assert(hwIntrinsicID != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, hwIntrinsicID, simdSourceBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, hwIntrinsicID, simdSourceBaseJitType, simdSize);
 }
 
 #if defined(FEATURE_MASKED_HW_INTRINSICS)
@@ -24860,23 +22024,27 @@ GenTree* Compiler::gtNewSimdCvtNativeNode(
 // Arguments:
 //    type            -- The type of the mask to produce.
 //    op1             -- The node to convert
+//    simdBaseJitType -- the base jit type of the converted node
 //    simdSize        -- the simd size of the converted node
 //
 // Return Value:
 //    The node converted to the a mask type
 //
-GenTree* Compiler::gtNewSimdCvtVectorToMaskNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdCvtVectorToMaskNode(var_types   type,
+                                                GenTree*    op1,
+                                                CorInfoType simdBaseJitType,
+                                                unsigned    simdSize)
 {
     assert(varTypeIsMask(type));
     assert(varTypeIsSIMD(op1));
     compMaskConvertUsed = true;
 
 #if defined(TARGET_XARCH)
-    return gtNewSimdHWIntrinsicNode(TYP_MASK, op1, NI_AVX512_ConvertVectorToMask, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(TYP_MASK, op1, NI_AVX512_ConvertVectorToMask, simdBaseJitType, simdSize);
 #elif defined(TARGET_ARM64)
     // ConvertVectorToMask uses cmpne which requires an embedded mask.
-    GenTree* trueMask = gtNewSimdHWIntrinsicNode(TYP_MASK, NI_Sve_ConversionTrueMask, simdBaseType, simdSize);
-    return gtNewSimdHWIntrinsicNode(TYP_MASK, trueMask, op1, NI_Sve_ConvertVectorToMask, simdBaseType, simdSize);
+    GenTree* trueMask = gtNewSimdHWIntrinsicNode(TYP_MASK, NI_Sve_ConversionTrueMask, simdBaseJitType, simdSize);
+    return gtNewSimdHWIntrinsicNode(TYP_MASK, trueMask, op1, NI_Sve_ConvertVectorToMask, simdBaseJitType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
@@ -24884,7 +22052,7 @@ GenTree* Compiler::gtNewSimdCvtVectorToMaskNode(var_types type, GenTree* op1, va
 #endif // FEATURE_MASKED_HW_INTRINSICS
 
 GenTree* Compiler::gtNewSimdCmpOpNode(
-    genTreeOps op, var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
+    genTreeOps op, var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -24895,6 +22063,7 @@ GenTree* Compiler::gtNewSimdCmpOpNode(
     assert(op2 != nullptr);
     assert(op2->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     var_types lookupType = GenTreeHWIntrinsic::GetLookupTypeForCmpOp(this, op, type, simdBaseType, simdSize);
@@ -24908,44 +22077,73 @@ GenTree* Compiler::gtNewSimdCmpOpNode(
         if (lookupType != type)
         {
             assert(varTypeIsMask(lookupType));
-            GenTree* retNode = gtNewSimdHWIntrinsicNode(lookupType, op1, op2, intrinsic, simdBaseType, simdSize);
-            return gtNewSimdCvtMaskToVectorNode(type, retNode, simdBaseType, simdSize);
+            GenTree* retNode = gtNewSimdHWIntrinsicNode(lookupType, op1, op2, intrinsic, simdBaseJitType, simdSize);
+            return gtNewSimdCvtMaskToVectorNode(type, retNode, simdBaseJitType, simdSize);
         }
 #else
         assert(lookupType == type);
 #endif // !FEATURE_MASKED_HW_INTRINSICS
-        return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseJitType, simdSize);
     }
 
     assert(lookupType == type);
 
-#if defined(TARGET_XARCH)
-    assert(varTypeIsIntegral(simdBaseType));
-    assert(!canUseEvexEncodingDebugOnly());
-    assert((simdSize == 16) || ((simdSize == 32) && compOpportunisticallyDependsOn(InstructionSet_AVX2)));
-#elif defined(TARGET_WASM)
-    assert(simdBaseType == TYP_ULONG);
-#endif
-
     switch (op)
     {
 #if defined(TARGET_XARCH)
+        case GT_EQ:
+        {
+            assert(varTypeIsLong(simdBaseType));
+            assert(simdSize == 16);
+
+            // There is no direct SSE2 support for comparing TYP_LONG vectors.
+            // These have to be implemented in terms of TYP_INT vector comparison operations.
+            //
+            // tmp = (op1 == op2) i.e. compare for equality as if op1 and op2 are vector of int
+            // op1 = tmp
+            // op2 = Shuffle(op1, (2, 3, 0, 1))
+            // result = BitwiseAnd(tmp, op2)
+            //
+            // Shuffle is meant to swap the comparison results of low-32-bits and high 32-bits of
+            // respective long elements.
+
+            GenTree* tmp = gtNewSimdCmpOpNode(op, type, op1, op2, CORINFO_TYPE_INT, simdSize);
+
+            op1 = fgMakeMultiUse(&tmp);
+            op2 = gtNewSimdHWIntrinsicNode(type, op1, gtNewIconNode(SHUFFLE_ZWXY), NI_X86Base_Shuffle, CORINFO_TYPE_INT,
+                                           simdSize);
+
+            return gtNewSimdBinOpNode(GT_AND, type, tmp, op2, simdBaseJitType, simdSize);
+        }
+
         case GT_GE:
         case GT_LE:
         {
+            assert(varTypeIsIntegral(simdBaseType));
+            assert(!canUseEvexEncodingDebugOnly());
+
             // If we don't have an intrinsic set for this, try "Max(op1, op2) == op1" for GE
             // and "Min(op1, op2) == op1" for LE
+            //
+            // NOTE: technically, we can special case byte type to only require SSE2, but it
+            // complicates the test matrix for little gains.
 
-            if (!varTypeIsLong(simdBaseType))
+            if (((simdSize == 32) && compOpportunisticallyDependsOn(InstructionSet_AVX2)) ||
+                ((simdSize == 16) && compOpportunisticallyDependsOn(InstructionSet_SSE42)))
             {
-                GenTree* op1Dup = fgMakeMultiUse(&op1);
+                // TODO-AVX512: We can use this trick for longs only with AVX-512
+                if (!varTypeIsLong(simdBaseType))
+                {
+                    assert(!varTypeIsFloating(simdBaseType));
+                    GenTree* op1Dup = fgMakeMultiUse(&op1);
 
-                bool isMax = (op == GT_GE);
+                    bool isMax = (op == GT_GE);
 
-                // EQ(MinMax(op1, op2), op1)
-                op1 = gtNewSimdMinMaxNativeNode(type, op1, op2, simdBaseType, simdSize, isMax);
+                    // EQ(MinMax(op1, op2), op1)
+                    op1 = gtNewSimdMinMaxNativeNode(type, op1, op2, simdBaseJitType, simdSize, isMax);
 
-                return gtNewSimdCmpOpNode(GT_EQ, type, op1, op1Dup, simdBaseType, simdSize);
+                    return gtNewSimdCmpOpNode(GT_EQ, type, op1, op1Dup, simdBaseJitType, simdSize);
+                }
             }
 
             // There is no direct support for doing a combined comparison and equality for integral types.
@@ -24976,92 +22174,164 @@ GenTree* Compiler::gtNewSimdCmpOpNode(
                 op = GT_LT;
             }
 
-            op1 = gtNewSimdCmpOpNode(op, type, op1, op2, simdBaseType, simdSize);
-            op2 = gtNewSimdCmpOpNode(GT_EQ, type, op1Dup, op2Dup, simdBaseType, simdSize);
+            op1 = gtNewSimdCmpOpNode(op, type, op1, op2, simdBaseJitType, simdSize);
+            op2 = gtNewSimdCmpOpNode(GT_EQ, type, op1Dup, op2Dup, simdBaseJitType, simdSize);
 
-            return gtNewSimdBinOpNode(GT_OR, type, op1, op2, simdBaseType, simdSize);
+            return gtNewSimdBinOpNode(GT_OR, type, op1, op2, simdBaseJitType, simdSize);
         }
-#endif // TARGET_XARCH
 
-#if defined(TARGET_XARCH) || defined(TARGET_WASM)
-#if defined(TARGET_WASM)
-        case GT_GE:
-        case GT_LE:
-#endif
         case GT_GT:
         case GT_LT:
         {
-            assert(varTypeIsUnsigned(simdBaseType));
-
-            // Vector of byte, ushort, uint and ulong:
-            // Hardware supports > and < for signed comparison. Therefore, to use it for
-            // comparing unsigned numbers, we subtract a constant from both the
-            // operands such that the result fits within the corresponding signed
-            // type. The resulting signed numbers are compared using signed comparison.
-            //
-            // Vector of byte: constant to be subtracted is 2^7
-            // Vector of ushort: constant to be subtracted is 2^15
-            // Vector of uint: constant to be subtracted is 2^31
-            // Vector of ulong: constant to be subtracted is 2^63
-            //
-            // We need to treat op1 and op2 as signed for comparison purpose after
-            // the transformation.
-
-            var_types opType  = simdBaseType;
-            GenTree*  vecCon1 = nullptr;
-
-            switch (simdBaseType)
+            if (varTypeIsUnsigned(simdBaseType))
             {
-                case TYP_UBYTE:
+                // Vector of byte, ushort, uint and ulong:
+                // Hardware supports > and < for signed comparison. Therefore, to use it for
+                // comparing unsigned numbers, we subtract a constant from both the
+                // operands such that the result fits within the corresponding signed
+                // type. The resulting signed numbers are compared using signed comparison.
+                //
+                // Vector of byte: constant to be subtracted is 2^7
+                // Vector of ushort: constant to be subtracted is 2^15
+                // Vector of uint: constant to be subtracted is 2^31
+                // Vector of ulong: constant to be subtracted is 2^63
+                //
+                // We need to treat op1 and op2 as signed for comparison purpose after
+                // the transformation.
+
+                uint64_t    constVal  = 0;
+                CorInfoType opJitType = simdBaseJitType;
+                var_types   opType    = simdBaseType;
+
+                switch (simdBaseType)
                 {
-                    simdBaseType = TYP_BYTE;
-                    vecCon1      = gtNewSimdCreateBroadcastNode(type, gtNewIconNode(INT8_MIN), opType, simdSize);
-                    break;
+                    case TYP_UBYTE:
+                    {
+                        constVal        = 0x8080808080808080;
+                        simdBaseJitType = CORINFO_TYPE_BYTE;
+                        simdBaseType    = TYP_BYTE;
+                        break;
+                    }
+
+                    case TYP_USHORT:
+                    {
+                        constVal        = 0x8000800080008000;
+                        simdBaseJitType = CORINFO_TYPE_SHORT;
+                        simdBaseType    = TYP_SHORT;
+                        break;
+                    }
+
+                    case TYP_UINT:
+                    {
+                        constVal        = 0x8000000080000000;
+                        simdBaseJitType = CORINFO_TYPE_INT;
+                        simdBaseType    = TYP_INT;
+                        break;
+                    }
+
+                    case TYP_ULONG:
+                    {
+                        constVal        = 0x8000000000000000;
+                        simdBaseJitType = CORINFO_TYPE_LONG;
+                        simdBaseType    = TYP_LONG;
+                        break;
+                    }
+
+                    default:
+                    {
+                        unreached();
+                    }
                 }
 
-                case TYP_USHORT:
+                GenTreeVecCon* vecCon1 = gtNewVconNode(type);
+
+                for (unsigned i = 0; i < (simdSize / 8); i++)
                 {
-                    simdBaseType = TYP_SHORT;
-                    vecCon1      = gtNewSimdCreateBroadcastNode(type, gtNewIconNode(INT16_MIN), opType, simdSize);
-                    break;
+                    vecCon1->gtSimdVal.u64[i] = constVal;
                 }
 
-                case TYP_UINT:
-                {
-                    simdBaseType = TYP_INT;
-                    vecCon1      = gtNewSimdCreateBroadcastNode(type, gtNewIconNode(INT32_MIN), opType, simdSize);
-                    break;
-                }
+                GenTree* vecCon2 = gtCloneExpr(vecCon1);
 
-                case TYP_ULONG:
-                {
-                    simdBaseType = TYP_LONG;
-                    vecCon1      = gtNewSimdCreateBroadcastNode(type, gtNewLconNode(INT64_MIN), opType, simdSize);
-                    break;
-                }
+                // op1 = op1 - constVector
+                op1 = gtNewSimdBinOpNode(GT_SUB, type, op1, vecCon1, opJitType, simdSize);
 
-                default:
-                {
-                    unreached();
-                }
+                // op2 = op2 - constVector
+                op2 = gtNewSimdBinOpNode(GT_SUB, type, op2, vecCon2, opJitType, simdSize);
+
+                return gtNewSimdCmpOpNode(op, type, op1, op2, simdBaseJitType, simdSize);
             }
+            else
+            {
+                assert(varTypeIsLong(simdBaseType));
+                assert(simdSize == 16);
 
-            GenTree* vecCon2 = gtCloneExpr(vecCon1);
+                // There is no direct SSE2 support for comparing TYP_LONG vectors.
+                // These have to be implemented in terms of TYP_INT vector comparison operations.
+                //
+                // Let us consider the case of single long element comparison.
+                // Say op1 = (x1, y1) and op2 = (x2, y2) where x1, y1, x2, and y2 are 32-bit integers that comprise
+                // the
+                // longs op1 and op2.
+                //
+                // GreaterThan(op1, op2) can be expressed in terms of > relationship between 32-bit integers that
+                // comprise op1 and op2 as
+                //                    =  (x1, y1) > (x2, y2)
+                //                    =  (x1 > x2) || [(x1 == x2) && (y1 > y2)]   - eq (1)
+                //
+                // LessThan(op1, op2) can be expressed in terms of < relationship between 32-bit integers that
+                // comprise op1 and op2 as
+                //                    =  (x1, y1) < (x2, y2)
+                //                    =  (x1 < x2) || [(x1 == x2) && (y1 < y2)]   - eq (1)
+                //
+                // op1Dup1 = op1
+                // op1Dup2 = op1Dup1
+                // op2Dup1 = op2
+                // op2Dup2 = op2Dup1
+                //
+                // t = (op1 cmp op2)                - 32-bit signed comparison
+                // u = (op1Dup1 == op2Dup1)       - 32-bit equality comparison
+                // v = (op1Dup2 cmp op2Dup2)        - 32-bit unsigned comparison
+                //
+                // op1 = Shuffle(t, (3, 3, 1, 1)) - This corresponds to (x1 > x2) in eq(1) above
+                // u = Shuffle(u, (3, 3, 1, 1))   - This corresponds to (x1 == x2) in eq(1) above
+                // v = Shuffle(v, (2, 2, 0, 0))   - This corresponds to (y1 > y2) in eq(1) above
+                // op2 = BitwiseAnd(u, v)         - This corresponds to [(x1 == x2) && (y1 > y2)] in eq(1) above
+                //
+                // result = BitwiseOr(op1, op2)
 
-            // op1 = op1 - constVector
-            op1 = gtNewSimdBinOpNode(GT_SUB, type, op1, vecCon1, opType, simdSize);
+                GenTree* op1Dup1 = fgMakeMultiUse(&op1);
+                GenTree* op1Dup2 = gtCloneExpr(op1Dup1);
 
-            // op2 = op2 - constVector
-            op2 = gtNewSimdBinOpNode(GT_SUB, type, op2, vecCon2, opType, simdSize);
+                GenTree* op2Dup1 = fgMakeMultiUse(&op2);
+                GenTree* op2Dup2 = gtCloneExpr(op2Dup1);
 
-            return gtNewSimdCmpOpNode(op, type, op1, op2, simdBaseType, simdSize);
+                GenTree* t = gtNewSimdCmpOpNode(op, type, op1, op2, CORINFO_TYPE_INT, simdSize);
+                GenTree* u = gtNewSimdCmpOpNode(GT_EQ, type, op1Dup1, op2Dup1, CORINFO_TYPE_INT, simdSize);
+                GenTree* v = gtNewSimdCmpOpNode(op, type, op1Dup2, op2Dup2, CORINFO_TYPE_UINT, simdSize);
+
+                op1 = gtNewSimdHWIntrinsicNode(type, t, gtNewIconNode(SHUFFLE_WWYY, TYP_INT), NI_X86Base_Shuffle,
+                                               CORINFO_TYPE_INT, simdSize);
+                u   = gtNewSimdHWIntrinsicNode(type, u, gtNewIconNode(SHUFFLE_WWYY, TYP_INT), NI_X86Base_Shuffle,
+                                               CORINFO_TYPE_INT, simdSize);
+                v   = gtNewSimdHWIntrinsicNode(type, v, gtNewIconNode(SHUFFLE_ZZXX, TYP_INT), NI_X86Base_Shuffle,
+                                               CORINFO_TYPE_INT, simdSize);
+
+                op2 = gtNewSimdBinOpNode(GT_AND, type, u, v, simdBaseJitType, simdSize);
+                return gtNewSimdBinOpNode(GT_OR, type, op1, op2, simdBaseJitType, simdSize);
+            }
+            break;
         }
-#endif // TARGET_XARCH || TARGET_WASM
+#endif // TARGET_XARCH
 
         case GT_NE:
         {
-            GenTree* result = gtNewSimdCmpOpNode(GT_EQ, type, op1, op2, simdBaseType, simdSize);
-            return gtNewSimdUnOpNode(GT_NOT, type, result, simdBaseType, simdSize);
+#if defined(TARGET_XARCH)
+            assert(varTypeIsIntegral(simdBaseType));
+            assert(!canUseEvexEncodingDebugOnly());
+#endif // TARGET_XARCH
+
+            GenTree* result = gtNewSimdCmpOpNode(GT_EQ, type, op1, op2, simdBaseJitType, simdSize);
+            return gtNewSimdUnOpNode(GT_NOT, type, result, simdBaseJitType, simdSize);
         }
 
         default:
@@ -25072,7 +22342,7 @@ GenTree* Compiler::gtNewSimdCmpOpNode(
 }
 
 GenTree* Compiler::gtNewSimdCmpOpAllNode(
-    genTreeOps op, var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
+    genTreeOps op, var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(type == TYP_INT);
 
@@ -25085,20 +22355,32 @@ GenTree* Compiler::gtNewSimdCmpOpAllNode(
     assert(op2 != nullptr);
     assert(op2->TypeIs(simdType));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
 
     switch (op)
     {
+#if defined(TARGET_XARCH)
         case GT_EQ:
         {
-#if defined(TARGET_XARCH)
-            assert((simdSize != 32) || varTypeIsFloating(simdBaseType) ||
-                   compIsaSupportedDebugOnly(InstructionSet_AVX2));
-#endif
+            if (simdSize == 32)
+            {
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
+                assert(varTypeIsFloating(simdBaseType) || compIsaSupportedDebugOnly(InstructionSet_AVX2));
 
-            intrinsic = NI_Vector_op_Equality;
+                intrinsic = NI_Vector256_op_Equality;
+            }
+            else if (simdSize == 64)
+            {
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+                intrinsic = NI_Vector512_op_Equality;
+            }
+            else
+            {
+                intrinsic = NI_Vector128_op_Equality;
+            }
             break;
         }
 
@@ -25107,32 +22389,85 @@ GenTree* Compiler::gtNewSimdCmpOpAllNode(
         case GT_LE:
         case GT_LT:
         {
-#if defined(TARGET_XARCH)
-            // TODO-XArch-CQ: It's a non-trivial amount of work to support these
-            // for floating-point while only utilizing AVX. It would require, among
-            // other things, inverting the comparison and potentially support for a
-            // new Avx.TestNotZ intrinsic to ensure the codegen remains efficient.
-            assert((simdSize != 32) || compIsaSupportedDebugOnly(InstructionSet_AVX2));
-#endif
-
             // We want to generate a comparison along the lines of
-            // GT_XX(op1, op2).As<T, TInteger>() == Vector<TInteger>.AllBitsSet
+            // GT_XX(op1, op2).As<T, TInteger>() == Vector128<TInteger>.AllBitsSet
 
-            intrinsic = NI_Vector_op_Equality;
+            if (simdSize == 32)
+            {
+                // TODO-XArch-CQ: It's a non-trivial amount of work to support these
+                // for floating-point while only utilizing AVX. It would require, among
+                // other things, inverting the comparison and potentially support for a
+                // new Avx.TestNotZ intrinsic to ensure the codegen remains efficient.
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX2));
+                intrinsic = NI_Vector256_op_Equality;
+            }
+            else if (simdSize == 64)
+            {
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+                intrinsic = NI_Vector512_op_Equality;
+            }
+            else
+            {
+                intrinsic = NI_Vector128_op_Equality;
+            }
 
-            op1 = gtNewSimdCmpOpNode(op, simdType, op1, op2, simdBaseType, simdSize);
+            op1 = gtNewSimdCmpOpNode(op, simdType, op1, op2, simdBaseJitType, simdSize);
             op2 = gtNewAllBitsSetConNode(simdType);
 
             if (simdBaseType == TYP_FLOAT)
             {
-                simdBaseType = TYP_INT;
+                simdBaseType    = TYP_INT;
+                simdBaseJitType = CORINFO_TYPE_INT;
             }
             else if (simdBaseType == TYP_DOUBLE)
             {
-                simdBaseType = TYP_LONG;
+                simdBaseType    = TYP_LONG;
+                simdBaseJitType = CORINFO_TYPE_LONG;
             }
             break;
         }
+#elif defined(TARGET_ARM64)
+        case GT_EQ:
+        {
+            intrinsic = (simdSize == 8) ? NI_Vector64_op_Equality : NI_Vector128_op_Equality;
+            break;
+        }
+
+        case GT_GE:
+        case GT_GT:
+        case GT_LE:
+        case GT_LT:
+        {
+            // We want to generate a comparison along the lines of
+            // GT_XX(op1, op2).As<T, TInteger>() == Vector128<TInteger>.AllBitsSet
+
+            if (simdSize == 8)
+            {
+                intrinsic = NI_Vector64_op_Equality;
+            }
+            else
+            {
+                intrinsic = NI_Vector128_op_Equality;
+            }
+
+            op1 = gtNewSimdCmpOpNode(op, simdType, op1, op2, simdBaseJitType, simdSize);
+            op2 = gtNewAllBitsSetConNode(simdType);
+
+            if (simdBaseType == TYP_FLOAT)
+            {
+                simdBaseType    = TYP_INT;
+                simdBaseJitType = CORINFO_TYPE_INT;
+            }
+            else if (simdBaseType == TYP_DOUBLE)
+            {
+                simdBaseType    = TYP_LONG;
+                simdBaseJitType = CORINFO_TYPE_LONG;
+            }
+            break;
+        }
+#else
+#error Unsupported platform
+#endif // !TARGET_XARCH && !TARGET_ARM64
 
         default:
         {
@@ -25141,11 +22476,11 @@ GenTree* Compiler::gtNewSimdCmpOpAllNode(
     }
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseJitType, simdSize);
 }
 
 GenTree* Compiler::gtNewSimdCmpOpAnyNode(
-    genTreeOps op, var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
+    genTreeOps op, var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(type == TYP_INT);
 
@@ -25158,55 +22493,115 @@ GenTree* Compiler::gtNewSimdCmpOpAnyNode(
     assert(op2 != nullptr);
     assert(op2->TypeIs(simdType));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
 
     switch (op)
     {
+#if defined(TARGET_XARCH)
         case GT_EQ:
         case GT_GE:
         case GT_GT:
         case GT_LE:
         case GT_LT:
         {
-#if defined(TARGET_XARCH)
-            // TODO-XArch-CQ: It's a non-trivial amount of work to support these
-            // for floating-point while only utilizing AVX. It would require, among
-            // other things, inverting the comparison and potentially support for a
-            // new Avx.TestNotZ intrinsic to ensure the codegen remains efficient.
-            assert((simdSize != 32) || compIsaSupportedDebugOnly(InstructionSet_AVX2));
-#endif
-
             // We want to generate a comparison along the lines of
             // GT_XX(op1, op2).As<T, TInteger>() != Vector128<TInteger>.Zero
 
-            intrinsic = NI_Vector_op_Inequality;
+            if (simdSize == 32)
+            {
+                // TODO-XArch-CQ: It's a non-trivial amount of work to support these
+                // for floating-point while only utilizing AVX. It would require, among
+                // other things, inverting the comparison and potentially support for a
+                // new Avx.TestNotZ intrinsic to ensure the codegen remains efficient.
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX2));
 
-            op1 = gtNewSimdCmpOpNode(op, simdType, op1, op2, simdBaseType, simdSize);
+                intrinsic = NI_Vector256_op_Inequality;
+            }
+            else if (simdSize == 64)
+            {
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+                intrinsic = NI_Vector512_op_Inequality;
+            }
+            else
+            {
+                intrinsic = NI_Vector128_op_Inequality;
+            }
+
+            op1 = gtNewSimdCmpOpNode(op, simdType, op1, op2, simdBaseJitType, simdSize);
             op2 = gtNewZeroConNode(simdType);
 
             if (simdBaseType == TYP_FLOAT)
             {
-                simdBaseType = TYP_INT;
+                simdBaseType    = TYP_INT;
+                simdBaseJitType = CORINFO_TYPE_INT;
             }
             else if (simdBaseType == TYP_DOUBLE)
             {
-                simdBaseType = TYP_LONG;
+                simdBaseType    = TYP_LONG;
+                simdBaseJitType = CORINFO_TYPE_LONG;
             }
             break;
         }
 
         case GT_NE:
         {
-#if defined(TARGET_XARCH)
-            assert((simdSize != 32) || varTypeIsFloating(simdBaseType) ||
-                   compIsaSupportedDebugOnly(InstructionSet_AVX2));
-#endif
+            if (simdSize == 64)
+            {
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+                intrinsic = NI_Vector512_op_Inequality;
+            }
+            else if (simdSize == 32)
+            {
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
+                assert(varTypeIsFloating(simdBaseType) || compIsaSupportedDebugOnly(InstructionSet_AVX2));
 
-            intrinsic = NI_Vector_op_Inequality;
+                intrinsic = NI_Vector256_op_Inequality;
+            }
+            else
+            {
+                intrinsic = NI_Vector128_op_Inequality;
+            }
             break;
         }
+#elif defined(TARGET_ARM64)
+        case GT_EQ:
+        case GT_GE:
+        case GT_GT:
+        case GT_LE:
+        case GT_LT:
+        {
+            // We want to generate a comparison along the lines of
+            // GT_XX(op1, op2).As<T, TInteger>() != Vector128<TInteger>.Zero
+
+            intrinsic = (simdSize == 8) ? NI_Vector64_op_Inequality : NI_Vector128_op_Inequality;
+
+            op1 = gtNewSimdCmpOpNode(op, simdType, op1, op2, simdBaseJitType, simdSize);
+            op2 = gtNewZeroConNode(simdType);
+
+            if (simdBaseType == TYP_FLOAT)
+            {
+                simdBaseType    = TYP_INT;
+                simdBaseJitType = CORINFO_TYPE_INT;
+            }
+            else if (simdBaseType == TYP_DOUBLE)
+            {
+                simdBaseType    = TYP_LONG;
+                simdBaseJitType = CORINFO_TYPE_LONG;
+            }
+            break;
+        }
+
+        case GT_NE:
+        {
+            intrinsic = (simdSize == 8) ? NI_Vector64_op_Inequality : NI_Vector128_op_Inequality;
+            break;
+        }
+#else
+#error Unsupported platform
+#endif // !TARGET_XARCH && !TARGET_ARM64
 
         default:
         {
@@ -25215,11 +22610,11 @@ GenTree* Compiler::gtNewSimdCmpOpAnyNode(
     }
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseJitType, simdSize);
 }
 
 GenTree* Compiler::gtNewSimdCndSelNode(
-    var_types type, GenTree* op1, GenTree* op2, GenTree* op3, var_types simdBaseType, unsigned simdSize)
+    var_types type, GenTree* op1, GenTree* op2, GenTree* op3, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -25233,55 +22628,29 @@ GenTree* Compiler::gtNewSimdCndSelNode(
     assert(op3 != nullptr);
     assert(op3->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
 
-#if defined(TARGET_XARCH) || defined(TARGET_WASM)
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, NI_Vector_ConditionalSelect, simdBaseType, simdSize);
-#elif defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
+#if defined(TARGET_XARCH)
+    if (simdSize == 64)
     {
-        assert(type == TYP_SIMD);
-
-        if (compOpportunisticallyDependsOn(InstructionSet_Sve2))
-        {
-            var_types bitwiseBaseType = simdBaseType;
-
-            if (bitwiseBaseType == TYP_FLOAT)
-            {
-                bitwiseBaseType = TYP_INT;
-            }
-            else if (bitwiseBaseType == TYP_DOUBLE)
-            {
-                bitwiseBaseType = TYP_LONG;
-            }
-
-            return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, NI_Sve2_BitwiseSelect, bitwiseBaseType, simdSize);
-        }
-
-        if (op1->OperIsConvertMaskToVector())
-        {
-            intrinsic = NI_Sve_ConditionalSelect;
-            op1       = gtNewSimdCvtVectorToMaskNode(TYP_MASK, op1, simdBaseType, simdSize);
-        }
-        else
-        {
-            GenTree* op1Clone = fgMakeMultiUse(&op1);
-            return gtNewSimdBinOpNode(GT_OR, type, gtNewSimdBinOpNode(GT_AND, type, op1, op2, simdBaseType, simdSize),
-                                      gtNewSimdBinOpNode(GT_AND, type,
-                                                         gtNewSimdUnOpNode(GT_NOT, type, op1Clone, simdBaseType,
-                                                                           simdSize),
-                                                         op3, simdBaseType, simdSize),
-                                      simdBaseType, simdSize);
-        }
+        assert(canUseEvexEncodingDebugOnly());
+        intrinsic = NI_Vector512_ConditionalSelect;
+    }
+    else if (simdSize == 32)
+    {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
+        intrinsic = NI_Vector256_ConditionalSelect;
     }
     else
     {
-        intrinsic = NI_AdvSimd_BitwiseSelect;
+        intrinsic = NI_Vector128_ConditionalSelect;
     }
-
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, intrinsic, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, intrinsic, simdBaseJitType, simdSize);
+#elif defined(TARGET_ARM64)
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, NI_AdvSimd_BitwiseSelect, simdBaseJitType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
@@ -25293,133 +22662,124 @@ GenTree* Compiler::gtNewSimdCndSelNode(
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The value of broadcast to every element of the simd value
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created CreateBroadcast node
 //
-GenTree* Compiler::gtNewSimdCreateBroadcastNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdCreateBroadcastNode(var_types   type,
+                                                GenTree*    op1,
+                                                CorInfoType simdBaseJitType,
+                                                unsigned    simdSize)
 {
-    NamedIntrinsic hwIntrinsicID = NI_Vector_Create;
+    NamedIntrinsic hwIntrinsicID = NI_Vector128_Create;
+    var_types      simdBaseType  = JitType2PreciseVarType(simdBaseJitType);
 
     if (op1->IsIntegralConst() || op1->IsCnsFltOrDbl())
     {
-#if defined(TARGET_ARM64)
-        if (type == TYP_SIMD)
-        {
-            GenTreeVecCon* scalableVecCon = gtNewSimdVconNode(type, simdBaseType, SimdScalableRepeated, 0);
+        GenTreeVecCon* vecCon = gtNewVconNode(type);
 
-            if (varTypeIsIntegral(simdBaseType))
+        switch (simdBaseType)
+        {
+            case TYP_BYTE:
+            case TYP_UBYTE:
             {
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableIndex =
-                    static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue()) &
-                    SimdAllBitsSetForElementType(simdBaseType);
+                uint8_t cnsVal = static_cast<uint8_t>(op1->AsIntConCommon()->IntegralValue());
+
+                for (unsigned i = 0; i < simdSize; i++)
+                {
+                    vecCon->gtSimdVal.u8[i] = cnsVal;
+                }
+                break;
             }
-            else if (simdBaseType == TYP_FLOAT)
+
+            case TYP_SHORT:
+            case TYP_USHORT:
             {
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableIndexF32[0] =
-                    static_cast<float>(op1->AsDblCon()->DconValue());
+                uint16_t cnsVal = static_cast<uint16_t>(op1->AsIntConCommon()->IntegralValue());
+
+                for (unsigned i = 0; i < (simdSize / 2); i++)
+                {
+                    vecCon->gtSimdVal.u16[i] = cnsVal;
+                }
+                break;
             }
-            else if (simdBaseType == TYP_DOUBLE)
+
+            case TYP_INT:
+            case TYP_UINT:
             {
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableIndexF64[0] =
-                    static_cast<double>(op1->AsDblCon()->DconValue());
+                uint32_t cnsVal = static_cast<uint32_t>(op1->AsIntConCommon()->IntegralValue());
+
+                for (unsigned i = 0; i < (simdSize / 4); i++)
+                {
+                    vecCon->gtSimdVal.u32[i] = cnsVal;
+                }
+                break;
             }
-            else
+
+            case TYP_LONG:
+            case TYP_ULONG:
+            {
+                uint64_t cnsVal = static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue());
+
+                for (unsigned i = 0; i < (simdSize / 8); i++)
+                {
+                    vecCon->gtSimdVal.u64[i] = cnsVal;
+                }
+                break;
+            }
+
+            case TYP_FLOAT:
+            {
+                float cnsVal = static_cast<float>(op1->AsDblCon()->DconValue());
+
+                for (unsigned i = 0; i < (simdSize / 4); i++)
+                {
+                    vecCon->gtSimdVal.f32[i] = cnsVal;
+                }
+                break;
+            }
+
+            case TYP_DOUBLE:
+            {
+                double cnsVal = static_cast<double>(op1->AsDblCon()->DconValue());
+
+                for (unsigned i = 0; i < (simdSize / 8); i++)
+                {
+                    vecCon->gtSimdVal.f64[i] = cnsVal;
+                }
+                break;
+            }
+
+            default:
             {
                 unreached();
             }
-            return scalableVecCon;
         }
-        else
-#endif // TARGET_ARM64
-        {
-            GenTreeVecCon* vecCon = gtNewVconNode(type);
 
-            switch (simdBaseType)
-            {
-                case TYP_BYTE:
-                case TYP_UBYTE:
-                {
-                    uint8_t cnsVal = static_cast<uint8_t>(op1->AsIntConCommon()->IntegralValue());
-
-                    for (unsigned i = 0; i < simdSize; i++)
-                    {
-                        vecCon->gtSimdVal.u8[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                case TYP_SHORT:
-                case TYP_USHORT:
-                {
-                    uint16_t cnsVal = static_cast<uint16_t>(op1->AsIntConCommon()->IntegralValue());
-
-                    for (unsigned i = 0; i < (simdSize / 2); i++)
-                    {
-                        vecCon->gtSimdVal.u16[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                case TYP_INT:
-                case TYP_UINT:
-                {
-                    uint32_t cnsVal = static_cast<uint32_t>(op1->AsIntConCommon()->IntegralValue());
-
-                    for (unsigned i = 0; i < (simdSize / 4); i++)
-                    {
-                        vecCon->gtSimdVal.u32[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                case TYP_LONG:
-                case TYP_ULONG:
-                {
-                    uint64_t cnsVal = static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue());
-
-                    for (unsigned i = 0; i < (simdSize / 8); i++)
-                    {
-                        vecCon->gtSimdVal.u64[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                case TYP_FLOAT:
-                {
-                    float cnsVal = static_cast<float>(op1->AsDblCon()->DconValue());
-
-                    for (unsigned i = 0; i < (simdSize / 4); i++)
-                    {
-                        vecCon->gtSimdVal.f32[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                case TYP_DOUBLE:
-                {
-                    double cnsVal = static_cast<double>(op1->AsDblCon()->DconValue());
-
-                    for (unsigned i = 0; i < (simdSize / 8); i++)
-                    {
-                        vecCon->gtSimdVal.f64[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                default:
-                {
-                    unreached();
-                }
-            }
-
-            return vecCon;
-        }
+        return vecCon;
     }
 
-    return gtNewSimdHWIntrinsicNode(type, op1, hwIntrinsicID, simdBaseType, simdSize);
+#if defined(TARGET_XARCH)
+    if (simdSize == 64)
+    {
+        hwIntrinsicID = NI_Vector512_Create;
+    }
+    else if (simdSize == 32)
+    {
+        hwIntrinsicID = NI_Vector256_Create;
+    }
+#elif defined(TARGET_ARM64)
+    if (simdSize == 8)
+    {
+        hwIntrinsicID = NI_Vector64_Create;
+    }
+#else
+#error Unsupported platform
+#endif // !TARGET_XARCH && !TARGET_ARM64
+
+    return gtNewSimdHWIntrinsicNode(type, op1, hwIntrinsicID, simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -25428,117 +22788,101 @@ GenTree* Compiler::gtNewSimdCreateBroadcastNode(var_types type, GenTree* op1, va
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The value of element 0 of the simd value
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created CreateScalar node
 //
-GenTree* Compiler::gtNewSimdCreateScalarNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdCreateScalarNode(var_types   type,
+                                             GenTree*    op1,
+                                             CorInfoType simdBaseJitType,
+                                             unsigned    simdSize)
 {
-    NamedIntrinsic hwIntrinsicID = NI_Vector_CreateScalar;
+    NamedIntrinsic hwIntrinsicID = NI_Vector128_CreateScalar;
+    var_types      simdBaseType  = JitType2PreciseVarType(simdBaseJitType);
 
     if (op1->IsIntegralConst() || op1->IsCnsFltOrDbl())
     {
-#if defined(TARGET_ARM64)
-        if (type == TYP_SIMD)
-        {
-            GenTreeVecCon* scalableVecCon = gtNewSimdVconNode(type, simdBaseType, SimdScalableScalar, 0);
+        GenTreeVecCon* vecCon = gtNewVconNode(type);
+        vecCon->gtSimdVal     = {};
 
-            if (varTypeIsIntegral(simdBaseType))
+        switch (simdBaseType)
+        {
+            case TYP_BYTE:
+            case TYP_UBYTE:
             {
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableIndex =
-                    static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue()) &
-                    SimdAllBitsSetForElementType(simdBaseType);
+                uint8_t cnsVal          = static_cast<uint8_t>(op1->AsIntConCommon()->IntegralValue());
+                vecCon->gtSimdVal.u8[0] = cnsVal;
+                break;
             }
-            else if (simdBaseType == TYP_FLOAT)
+
+            case TYP_SHORT:
+            case TYP_USHORT:
             {
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableIndexF32[0] =
-                    static_cast<float>(op1->AsDblCon()->DconValue());
+                uint16_t cnsVal          = static_cast<uint16_t>(op1->AsIntConCommon()->IntegralValue());
+                vecCon->gtSimdVal.u16[0] = cnsVal;
+                break;
             }
-            else if (simdBaseType == TYP_DOUBLE)
+
+            case TYP_INT:
+            case TYP_UINT:
             {
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableIndexF64[0] =
-                    static_cast<double>(op1->AsDblCon()->DconValue());
+                uint32_t cnsVal          = static_cast<uint32_t>(op1->AsIntConCommon()->IntegralValue());
+                vecCon->gtSimdVal.u32[0] = cnsVal;
+                break;
             }
-            else
+
+            case TYP_LONG:
+            case TYP_ULONG:
+            {
+                uint64_t cnsVal          = static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue());
+                vecCon->gtSimdVal.u64[0] = cnsVal;
+                break;
+            }
+
+            case TYP_FLOAT:
+            {
+                float cnsVal             = static_cast<float>(op1->AsDblCon()->DconValue());
+                vecCon->gtSimdVal.f32[0] = cnsVal;
+                break;
+            }
+
+            case TYP_DOUBLE:
+            {
+                double cnsVal            = static_cast<double>(op1->AsDblCon()->DconValue());
+                vecCon->gtSimdVal.f64[0] = cnsVal;
+                break;
+            }
+
+            default:
             {
                 unreached();
             }
-            return scalableVecCon;
         }
-        else
-#endif // TARGET_ARM64
-        {
-            GenTreeVecCon* vecCon = gtNewVconNode(type);
-            vecCon->gtSimdVal     = {};
 
-            switch (simdBaseType)
-            {
-                case TYP_BYTE:
-                case TYP_UBYTE:
-                {
-                    uint8_t cnsVal          = static_cast<uint8_t>(op1->AsIntConCommon()->IntegralValue());
-                    vecCon->gtSimdVal.u8[0] = cnsVal;
-                    break;
-                }
-
-                case TYP_SHORT:
-                case TYP_USHORT:
-                {
-                    uint16_t cnsVal          = static_cast<uint16_t>(op1->AsIntConCommon()->IntegralValue());
-                    vecCon->gtSimdVal.u16[0] = cnsVal;
-                    break;
-                }
-
-                case TYP_INT:
-                case TYP_UINT:
-                {
-                    uint32_t cnsVal          = static_cast<uint32_t>(op1->AsIntConCommon()->IntegralValue());
-                    vecCon->gtSimdVal.u32[0] = cnsVal;
-                    break;
-                }
-
-                case TYP_LONG:
-                case TYP_ULONG:
-                {
-                    uint64_t cnsVal          = static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue());
-                    vecCon->gtSimdVal.u64[0] = cnsVal;
-                    break;
-                }
-
-                case TYP_FLOAT:
-                {
-                    float cnsVal             = static_cast<float>(op1->AsDblCon()->DconValue());
-                    vecCon->gtSimdVal.f32[0] = cnsVal;
-                    break;
-                }
-
-                case TYP_DOUBLE:
-                {
-                    double cnsVal            = static_cast<double>(op1->AsDblCon()->DconValue());
-                    vecCon->gtSimdVal.f64[0] = cnsVal;
-                    break;
-                }
-
-                default:
-                {
-                    unreached();
-                }
-            }
-
-            return vecCon;
-        }
+        return vecCon;
     }
 
-#if defined(TARGET_ARM64)
-    if ((simdSize == 8) && (genTypeSize(simdBaseType) == 8))
+#if defined(TARGET_XARCH)
+    if (simdSize == 32)
     {
-        hwIntrinsicID = NI_Vector_Create;
+        hwIntrinsicID = NI_Vector256_CreateScalar;
     }
-#endif // TARGET_ARM64
+    else if (simdSize == 64)
+    {
+        hwIntrinsicID = NI_Vector512_CreateScalar;
+    }
+#elif defined(TARGET_ARM64)
+    if (simdSize == 8)
+    {
+        hwIntrinsicID = (genTypeSize(simdBaseType) == 8) ? NI_Vector64_Create : NI_Vector64_CreateScalar;
+    }
+#else
+#error Unsupported platform
+#endif // !TARGET_XARCH && !TARGET_ARM64
 
-    return gtNewSimdHWIntrinsicNode(type, op1, hwIntrinsicID, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, hwIntrinsicID, simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -25547,7 +22891,7 @@ GenTree* Compiler::gtNewSimdCreateScalarNode(var_types type, GenTree* op1, var_t
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The value of element 0 of the simd value
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
@@ -25556,143 +22900,124 @@ GenTree* Compiler::gtNewSimdCreateScalarNode(var_types type, GenTree* op1, var_t
 // Remarks:
 //    This API is unsafe as it leaves the upper-bits of the vector undefined
 //
-GenTree* Compiler::gtNewSimdCreateScalarUnsafeNode(var_types type,
-                                                   GenTree*  op1,
-                                                   var_types simdBaseType,
-                                                   unsigned  simdSize)
+GenTree* Compiler::gtNewSimdCreateScalarUnsafeNode(var_types   type,
+                                                   GenTree*    op1,
+                                                   CorInfoType simdBaseJitType,
+                                                   unsigned    simdSize)
 {
-    NamedIntrinsic hwIntrinsicID = NI_Vector_CreateScalarUnsafe;
+    NamedIntrinsic hwIntrinsicID = NI_Vector128_CreateScalarUnsafe;
+    var_types      simdBaseType  = JitType2PreciseVarType(simdBaseJitType);
 
     if (op1->IsIntegralConst() || op1->IsCnsFltOrDbl())
     {
+        GenTreeVecCon* vecCon = gtNewVconNode(type);
+
         // Since the upper bits are considered non-deterministic and we can therefore
         // set them to anything, we broadcast the value.
         //
         // We do this as it simplifies the logic and allows certain code paths to
         // have better codegen, such as for 0, AllBitsSet, or certain small constants
 
-#if defined(TARGET_ARM64)
-        if (type == TYP_SIMD)
+        switch (simdBaseType)
         {
-            GenTreeVecCon* scalableVecCon = gtNewSimdVconNode(type, simdBaseType, SimdScalableRepeated, 0);
+            case TYP_BYTE:
+            case TYP_UBYTE:
+            {
+                uint8_t cnsVal = static_cast<uint8_t>(op1->AsIntConCommon()->IntegralValue());
 
-            if (varTypeIsIntegral(simdBaseType))
-            {
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableIndex =
-                    static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue()) &
-                    SimdAllBitsSetForElementType(simdBaseType);
+                for (unsigned i = 0; i < simdSize; i++)
+                {
+                    vecCon->gtSimdVal.u8[i] = cnsVal;
+                }
+                break;
             }
-            else if (simdBaseType == TYP_FLOAT)
+
+            case TYP_SHORT:
+            case TYP_USHORT:
             {
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableIndexF32[0] =
-                    static_cast<float>(op1->AsDblCon()->DconValue());
+                uint16_t cnsVal = static_cast<uint16_t>(op1->AsIntConCommon()->IntegralValue());
+
+                for (unsigned i = 0; i < (simdSize / 2); i++)
+                {
+                    vecCon->gtSimdVal.u16[i] = cnsVal;
+                }
+                break;
             }
-            else if (simdBaseType == TYP_DOUBLE)
+
+            case TYP_INT:
+            case TYP_UINT:
             {
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableIndexF64[0] =
-                    static_cast<double>(op1->AsDblCon()->DconValue());
+                uint32_t cnsVal = static_cast<uint32_t>(op1->AsIntConCommon()->IntegralValue());
+
+                for (unsigned i = 0; i < (simdSize / 4); i++)
+                {
+                    vecCon->gtSimdVal.u32[i] = cnsVal;
+                }
+                break;
             }
-            else
+
+            case TYP_LONG:
+            case TYP_ULONG:
+            {
+                uint64_t cnsVal = static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue());
+
+                for (unsigned i = 0; i < (simdSize / 8); i++)
+                {
+                    vecCon->gtSimdVal.u64[i] = cnsVal;
+                }
+                break;
+            }
+
+            case TYP_FLOAT:
+            {
+                float cnsVal = static_cast<float>(op1->AsDblCon()->DconValue());
+
+                for (unsigned i = 0; i < (simdSize / 4); i++)
+                {
+                    vecCon->gtSimdVal.f32[i] = cnsVal;
+                }
+                break;
+            }
+
+            case TYP_DOUBLE:
+            {
+                double cnsVal = static_cast<double>(op1->AsDblCon()->DconValue());
+
+                for (unsigned i = 0; i < (simdSize / 8); i++)
+                {
+                    vecCon->gtSimdVal.f64[i] = cnsVal;
+                }
+                break;
+            }
+
+            default:
             {
                 unreached();
             }
-            return scalableVecCon;
         }
-        else
-#endif // TARGET_ARM64
-        {
-            GenTreeVecCon* vecCon = gtNewVconNode(type);
 
-            switch (simdBaseType)
-            {
-                case TYP_BYTE:
-                case TYP_UBYTE:
-                {
-                    uint8_t cnsVal = static_cast<uint8_t>(op1->AsIntConCommon()->IntegralValue());
-
-                    for (unsigned i = 0; i < simdSize; i++)
-                    {
-                        vecCon->gtSimdVal.u8[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                case TYP_SHORT:
-                case TYP_USHORT:
-                {
-                    uint16_t cnsVal = static_cast<uint16_t>(op1->AsIntConCommon()->IntegralValue());
-
-                    for (unsigned i = 0; i < (simdSize / 2); i++)
-                    {
-                        vecCon->gtSimdVal.u16[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                case TYP_INT:
-                case TYP_UINT:
-                {
-                    uint32_t cnsVal = static_cast<uint32_t>(op1->AsIntConCommon()->IntegralValue());
-
-                    for (unsigned i = 0; i < (simdSize / 4); i++)
-                    {
-                        vecCon->gtSimdVal.u32[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                case TYP_LONG:
-                case TYP_ULONG:
-                {
-                    uint64_t cnsVal = static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue());
-
-                    for (unsigned i = 0; i < (simdSize / 8); i++)
-                    {
-                        vecCon->gtSimdVal.u64[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                case TYP_FLOAT:
-                {
-                    float cnsVal = static_cast<float>(op1->AsDblCon()->DconValue());
-
-                    for (unsigned i = 0; i < (simdSize / 4); i++)
-                    {
-                        vecCon->gtSimdVal.f32[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                case TYP_DOUBLE:
-                {
-                    double cnsVal = static_cast<double>(op1->AsDblCon()->DconValue());
-
-                    for (unsigned i = 0; i < (simdSize / 8); i++)
-                    {
-                        vecCon->gtSimdVal.f64[i] = cnsVal;
-                    }
-                    break;
-                }
-
-                default:
-                {
-                    unreached();
-                }
-            }
-
-            return vecCon;
-        }
+        return vecCon;
     }
 
-#if defined(TARGET_ARM64)
-    if ((simdSize == 8) && (genTypeSize(simdBaseType) == 8))
+#if defined(TARGET_XARCH)
+    if (simdSize == 32)
     {
-        hwIntrinsicID = NI_Vector_Create;
+        hwIntrinsicID = NI_Vector256_CreateScalarUnsafe;
     }
-#endif // TARGET_ARM64
+    else if (simdSize == 64)
+    {
+        hwIntrinsicID = NI_Vector512_CreateScalarUnsafe;
+    }
+#elif defined(TARGET_ARM64)
+    if (simdSize == 8)
+    {
+        hwIntrinsicID = (genTypeSize(simdBaseType) == 8) ? NI_Vector64_Create : NI_Vector64_CreateScalarUnsafe;
+    }
+#else
+#error Unsupported platform
+#endif // !TARGET_XARCH && !TARGET_ARM64
 
-    return gtNewSimdHWIntrinsicNode(type, op1, hwIntrinsicID, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, hwIntrinsicID, simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -25702,64 +23027,30 @@ GenTree* Compiler::gtNewSimdCreateScalarUnsafeNode(var_types type,
 //    type                - The return type of SIMD node being created
 //    op1                 - The starting value
 //    op2                 - The step value
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created CreateSequence node
 //
 GenTree* Compiler::gtNewSimdCreateSequenceNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
+    var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
-    assert(varTypeIsSIMD(type));
-    assert(getSIMDTypeForSize(simdSize) == type);
-
-    assert(varTypeIsArithmetic(simdBaseType));
-
-    GenTree* result    = nullptr;
-    bool     isPartial = true;
-
-#if defined(TARGET_ARM64)
-    if (type == TYP_SIMD)
-    {
-        // SVE can do this in a single instruction
-        if (varTypeIsIntegral(simdBaseType))
-        {
-            // Optimize when both op1 and op2 are constant
-            if (op1->OperIsConst() && op2->OperIsConst())
-            {
-                GenTreeVecCon* scalableVecCon = gtNewSimdVconNode(type, simdBaseType, SimdScalableSequence, 0);
-
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableIndex =
-                    static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue()) &
-                    SimdAllBitsSetForElementType(simdBaseType);
-                scalableVecCon->gtSimdScalableVal.gtSimdScalableStep =
-                    static_cast<uint64_t>(op2->AsIntConCommon()->IntegralValue()) &
-                    SimdAllBitsSetForElementType(simdBaseType);
-                return scalableVecCon;
-            }
-            else
-            {
-                return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_Vector_CreateSequence, simdBaseType, simdSize);
-            }
-        }
-        else
-        {
-            gtPrepareOperandsForReordering(&op1, &op2);
-            GenTree* indices = gtNewSimdGetIndicesNode(type, simdBaseType, simdSize);
-            result           = gtNewSimdBinOpNode(GT_MUL, type, indices, op2, simdBaseType, simdSize);
-            GenTree* start   = gtNewSimdCreateBroadcastNode(type, op1, simdBaseType, simdSize);
-            result           = gtNewSimdBinOpNode(GT_ADD, type, result, start, simdBaseType, simdSize);
-            return result;
-        }
-    }
-#endif // TARGET_ARM64
-
     // This effectively does: (Indices * op2) + Create(op1)
     //
     // When both op2 and op1 are constant we can fully fold this to a constant. Additionally,
     // if only op2 is a constant we can simplify the computation by a lot. However, if only op1
     // is constant than there isn't any real optimization we can do and we need the full computation.
+
+    assert(varTypeIsSIMD(type));
+    assert(getSIMDTypeForSize(simdSize) == type);
+
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
+    assert(varTypeIsArithmetic(simdBaseType));
+
+    GenTree* result    = nullptr;
+    bool     isPartial = true;
+
     if (op2->OperIsConst())
     {
         GenTreeVecCon* vcon       = gtNewVconNode(type);
@@ -25907,22 +23198,21 @@ GenTree* Compiler::gtNewSimdCreateSequenceNode(
     }
     else
     {
-        gtPrepareOperandsForReordering(&op1, &op2);
-        GenTree* indices = gtNewSimdGetIndicesNode(type, simdBaseType, simdSize);
-        result           = gtNewSimdBinOpNode(GT_MUL, type, indices, op2, simdBaseType, simdSize);
+        GenTree* indices = gtNewSimdGetIndicesNode(type, simdBaseJitType, simdSize);
+        result           = gtNewSimdBinOpNode(GT_MUL, type, indices, op2, simdBaseJitType, simdSize);
     }
 
     if (isPartial)
     {
-        GenTree* start = gtNewSimdCreateBroadcastNode(type, op1, simdBaseType, simdSize);
-        result         = gtNewSimdBinOpNode(GT_ADD, type, result, start, simdBaseType, simdSize);
+        GenTree* start = gtNewSimdCreateBroadcastNode(type, op1, simdBaseJitType, simdSize);
+        result         = gtNewSimdBinOpNode(GT_ADD, type, result, start, simdBaseJitType, simdSize);
     }
 
     return result;
 }
 
 GenTree* Compiler::gtNewSimdDotProdNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
+    var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     var_types simdType = getSIMDTypeForSize(simdSize);
     assert(varTypeIsSIMD(simdType));
@@ -25933,6 +23223,7 @@ GenTree* Compiler::gtNewSimdDotProdNode(
     assert(op2 != nullptr);
     assert(op2->TypeIs(simdType));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsSIMD(type));
 
     NamedIntrinsic intrinsic = NI_Illegal;
@@ -25940,15 +23231,30 @@ GenTree* Compiler::gtNewSimdDotProdNode(
 #if defined(TARGET_XARCH)
     assert(!varTypeIsByte(simdBaseType) && !varTypeIsLong(simdBaseType));
     assert(simdSize != 64);
-    assert((simdSize != 32) || varTypeIsFloating(simdBaseType) || compIsaSupportedDebugOnly(InstructionSet_AVX2));
+
+    if (simdSize == 32)
+    {
+        assert(varTypeIsFloating(simdBaseType) || compIsaSupportedDebugOnly(InstructionSet_AVX2));
+        intrinsic = NI_Vector256_Dot;
+    }
+    else
+    {
+        assert(((simdBaseType != TYP_INT) && (simdBaseType != TYP_UINT)) ||
+               compIsaSupportedDebugOnly(InstructionSet_SSE42));
+        intrinsic = NI_Vector128_Dot;
+    }
 #elif defined(TARGET_ARM64)
     assert(!varTypeIsLong(simdBaseType));
-#endif
+    intrinsic = (simdSize == 8) ? NI_Vector64_Dot : NI_Vector128_Dot;
+#else
+#error Unsupported platform
+#endif // !TARGET_XARCH && !TARGET_ARM64
 
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_Vector_Dot, simdBaseType, simdSize);
+    assert(intrinsic != NI_Illegal);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseJitType, simdSize);
 }
 
-GenTree* Compiler::gtNewSimdFloorNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdFloorNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -25956,6 +23262,7 @@ GenTree* Compiler::gtNewSimdFloorNode(var_types type, GenTree* op1, var_types si
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsFloating(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
@@ -25967,19 +23274,17 @@ GenTree* Compiler::gtNewSimdFloorNode(var_types type, GenTree* op1, var_types si
     }
     else if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         GenTree* op2 = gtNewIconNode(static_cast<int32_t>(FloatRoundingMode::ToNegativeInfinity));
-        return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_RoundScale, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_RoundScale, simdBaseJitType, simdSize);
     }
     else
     {
-        intrinsic = NI_X86Base_Floor;
+        assert(compIsaSupportedDebugOnly(InstructionSet_SSE42));
+        intrinsic = NI_SSE42_Floor;
     }
 #elif defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        intrinsic = NI_Sve_RoundToNegativeInfinity;
-    }
-    else if (simdBaseType == TYP_DOUBLE)
+    if (simdBaseType == TYP_DOUBLE)
     {
         intrinsic = (simdSize == 8) ? NI_AdvSimd_FloorScalar : NI_AdvSimd_Arm64_Floor;
     }
@@ -25987,18 +23292,16 @@ GenTree* Compiler::gtNewSimdFloorNode(var_types type, GenTree* op1, var_types si
     {
         intrinsic = NI_AdvSimd_Floor;
     }
-#elif defined(TARGET_WASM)
-    intrinsic = NI_PackedSimd_Floor;
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
 }
 
 GenTree* Compiler::gtNewSimdFmaNode(
-    var_types type, GenTree* op1, GenTree* op2, GenTree* op3, var_types simdBaseType, unsigned simdSize)
+    var_types type, GenTree* op1, GenTree* op2, GenTree* op3, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26012,6 +23315,7 @@ GenTree* Compiler::gtNewSimdFmaNode(
     assert(op3 != nullptr);
     assert(op3->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsFloating(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
@@ -26019,6 +23323,7 @@ GenTree* Compiler::gtNewSimdFmaNode(
 #if defined(TARGET_XARCH)
     if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         intrinsic = NI_AVX512_FusedMultiplyAdd;
     }
     else
@@ -26027,11 +23332,7 @@ GenTree* Compiler::gtNewSimdFmaNode(
         intrinsic = NI_AVX2_MultiplyAdd;
     }
 #elif defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        intrinsic = NI_Sve_FusedMultiplyAdd;
-    }
-    else if (simdBaseType == TYP_DOUBLE)
+    if (simdBaseType == TYP_DOUBLE)
     {
         intrinsic = (simdSize == 8) ? NI_AdvSimd_FusedMultiplyAddScalar : NI_AdvSimd_Arm64_FusedMultiplyAdd;
     }
@@ -26040,117 +23341,82 @@ GenTree* Compiler::gtNewSimdFmaNode(
         intrinsic = NI_AdvSimd_FusedMultiplyAdd;
     }
 
-    // {AdvSimd,Sve}.FusedMultiplyAdd expect (addend, left, right), while the APIs take (left, right, addend)
+    // AdvSimd.FusedMultiplyAdd expects (addend, left, right), while the APIs take (left, right, addend)
     // We expect op1 and op2 to have already been spilled
 
     std::swap(op1, op3);
-#elif defined(TARGET_WASM)
-    // Wasm has no single rounding FMA, and this should be guarded against already in import.
-    unreached();
 #else
 #error Unsupported platform
-#endif // !TARGET_XARCH && !TARGET_ARM64 && !TARGET_WASM
+#endif // !TARGET_XARCH && !TARGET_ARM64
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, intrinsic, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, intrinsic, simdBaseJitType, simdSize);
 }
 
 GenTree* Compiler::gtNewSimdGetElementNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
+    var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
-    NamedIntrinsic intrinsicId = NI_Vector_GetElement;
+    NamedIntrinsic intrinsicId  = NI_Vector128_GetElement;
+    var_types      simdBaseType = JitType2PreciseVarType(simdBaseJitType);
 
     assert(varTypeIsArithmetic(simdBaseType));
 
+#if defined(TARGET_XARCH)
     if (op2->IsIntegralConst(0))
     {
-        return gtNewSimdToScalarNode(type, op1, simdBaseType, simdSize);
+        return gtNewSimdToScalarNode(type, op1, simdBaseJitType, simdSize);
     }
 
-#if defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
+    switch (simdBaseType)
     {
-        CORINFO_CLASS_HANDLE vectorTHandle = info.compCompHnd->getBuiltinClass(CLASSID_NUMERICS_VECTORT);
-        GenTree*             vectorLength  = evalVectorCount(vectorTHandle, simdBaseType);
-
-        GenTree* result = nullptr;
-        GenTree* vector = fgInsertCommaFormTemp(&op1);
-
-        int immLowerBound;
-        int immUpperBound;
-        HWIntrinsicInfo::lookupImmBounds(NI_Sve_DuplicateSelectedScalarToVector, simdSize, simdBaseType, 1,
-                                         &immLowerBound, &immUpperBound);
-        if (op2->IsIntegralConst() && (op2->AsIntCon()->IconValue() >= immLowerBound) &&
-            (op2->AsIntCon()->IconValue() <= immUpperBound))
+        case TYP_BYTE:
+        case TYP_UBYTE:
+        case TYP_INT:
+        case TYP_UINT:
+        case TYP_LONG:
+        case TYP_ULONG:
         {
-            GenTree* boundsCheck =
-                new (this, GT_BOUNDS_CHECK) GenTreeBoundsChk(gtCloneExpr(op2), vectorLength, SCK_ARG_RNG_EXCPN);
-            result = gtNewSimdHWIntrinsicNode(getSIMDTypeForSize(simdSize), vector, op2,
-                                              NI_Sve_DuplicateSelectedScalarToVector, simdBaseType, simdSize);
-            result = gtNewSimdToScalarNode(type, result, simdBaseType, simdSize);
-            result = gtNewOperNode(GT_COMMA, type, boundsCheck, result);
-        }
-        else
-        {
-            assert(varTypeIsSigned(op2));
-            NamedIntrinsic maskGenerator = NI_Illegal;
-            switch (simdBaseType)
-            {
-                case TYP_BYTE:
-                    maskGenerator = NI_Sve_CreateWhileLessThanOrEqualMaskSByte;
-                    break;
-                case TYP_UBYTE:
-                    maskGenerator = NI_Sve_CreateWhileLessThanOrEqualMaskByte;
-                    break;
-                case TYP_SHORT:
-                    maskGenerator = NI_Sve_CreateWhileLessThanOrEqualMaskInt16;
-                    break;
-                case TYP_USHORT:
-                    maskGenerator = NI_Sve_CreateWhileLessThanOrEqualMaskUInt16;
-                    break;
-                case TYP_INT:
-                    maskGenerator = NI_Sve_CreateWhileLessThanOrEqualMaskInt32;
-                    break;
-                case TYP_UINT:
-                    maskGenerator = NI_Sve_CreateWhileLessThanOrEqualMaskUInt32;
-                    break;
-                case TYP_LONG:
-                    maskGenerator = NI_Sve_CreateWhileLessThanOrEqualMaskInt64;
-                    break;
-                case TYP_ULONG:
-                    maskGenerator = NI_Sve_CreateWhileLessThanOrEqualMaskUInt64;
-                    break;
-                case TYP_FLOAT:
-                    maskGenerator = NI_Sve_CreateWhileLessThanOrEqualMaskSingle;
-                    break;
-                case TYP_DOUBLE:
-                    maskGenerator = NI_Sve_CreateWhileLessThanOrEqualMaskDouble;
-                    break;
-                default:
-                    unreached();
-            }
-
-            GenTree* index = fgMakeMultiUse(&op2);
-
-            GenTree* boundsCheck =
-                new (this, GT_BOUNDS_CHECK) GenTreeBoundsChk(gtCloneExpr(index), vectorLength, SCK_ARG_RNG_EXCPN);
-
-            GenTree* indexMask = gtNewSimdHWIntrinsicNode(TYP_MASK, gtNewIconNode(0, index->TypeGet()), index,
-                                                          maskGenerator, simdBaseType, simdSize);
-            indexMask->AsHWIntrinsic()->SetAuxiliaryType(index->TypeGet());
-
-            result = gtNewSimdHWIntrinsicNode(type, indexMask, vector, NI_Sve_ExtractLastActiveElementScalar,
-                                              simdBaseType, simdSize);
-            result = gtNewOperNode(GT_COMMA, type, boundsCheck, result);
-
-            // Ensure the index is evaluated before the bounds check.
-            result = gtWrapWithSideEffects(result, op2, GTF_ALL_EFFECT);
+            // Using software fallback if simdBaseType is not supported by hardware
+            assert(compIsaSupportedDebugOnly(InstructionSet_SSE42));
+            break;
         }
 
-        // Ensure the vector is evaluated before the index and bounds check.
-        return gtWrapWithSideEffects(result, op1, GTF_ALL_EFFECT);
+        case TYP_DOUBLE:
+        case TYP_FLOAT:
+        case TYP_SHORT:
+        case TYP_USHORT:
+        {
+            // Supported by baseline ISA requirement
+            break;
+        }
+
+        default:
+        {
+            unreached();
+        }
     }
-#endif
+
+    if (simdSize == 64)
+    {
+        intrinsicId = NI_Vector512_GetElement;
+    }
+    else if (simdSize == 32)
+    {
+        intrinsicId = NI_Vector256_GetElement;
+    }
+#elif defined(TARGET_ARM64)
+    if (op2->IsIntegralConst(0))
+    {
+        return gtNewSimdToScalarNode(type, op1, simdBaseJitType, simdSize);
+    }
+
+    if (simdSize == 8)
+    {
+        intrinsicId = NI_Vector64_GetElement;
+    }
+#else
+#error Unsupported platform
+#endif // !TARGET_XARCH && !TARGET_ARM64
 
     int  immUpperBound    = getSIMDVectorLength(simdSize, simdBaseType) - 1;
     bool rangeCheckNeeded = !op2->OperIsConst();
@@ -26163,19 +23429,10 @@ GenTree* Compiler::gtNewSimdGetElementNode(
 
     if (rangeCheckNeeded)
     {
-        // Keep index evaluation in the returned tree rather than spilling it ahead of op1.
-        GenTree* index = fgMakeMultiUse(&op2);
-        index          = addRangeCheckForHWIntrinsic(index, 0, immUpperBound);
-        op2            = gtWrapWithSideEffects(index, op2, GTF_OBS_EFFECT);
-
-        // The bounds check may later be removed; keep the access ordered after
-        // whatever proved the index is in range.
-        GenTree* getElement = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsicId, simdBaseType, simdSize);
-        getElement->SetHasOrderingSideEffect();
-        return getElement;
+        op2 = addRangeCheckForHWIntrinsic(op2, 0, immUpperBound);
     }
 
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsicId, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsicId, simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26183,36 +23440,19 @@ GenTree* Compiler::gtNewSimdGetElementNode(
 //
 //  Arguments:
 //    type                - The return type of SIMD node being created
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created get_Indices node
 //
-GenTree* Compiler::gtNewSimdGetIndicesNode(var_types type, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdGetIndicesNode(var_types type, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
-
-#if defined(TARGET_ARM64)
-    if (type == TYP_SIMD)
-    {
-        if (simdBaseType == TYP_FLOAT)
-        {
-            GenTreeVecCon* indices = gtNewSimdVconNode(type, TYP_INT, SimdScalableSequence, 0, 1);
-            return gtNewSimdHWIntrinsicNode(type, indices, NI_Sve_ConvertToSingle, TYP_INT, simdSize);
-        }
-        else if (simdBaseType == TYP_DOUBLE)
-        {
-            GenTreeVecCon* indices = gtNewSimdVconNode(type, TYP_LONG, SimdScalableSequence, 0, 1);
-            return gtNewSimdHWIntrinsicNode(type, indices, NI_Sve_ConvertToDouble, TYP_LONG, simdSize);
-        }
-
-        return gtNewSimdVconNode(type, simdBaseType, SimdScalableSequence, 0, 1);
-    }
-#endif // TARGET_ARM64
 
     GenTreeVecCon* indices    = gtNewVconNode(type);
     uint32_t       simdLength = getSIMDVectorLength(simdSize, simdBaseType);
@@ -26286,61 +23526,63 @@ GenTree* Compiler::gtNewSimdGetIndicesNode(var_types type, var_types simdBaseTyp
     return indices;
 }
 
-#if defined(TARGET_XARCH) || defined(TARGET_ARM64)
-GenTree* Compiler::gtNewSimdGetLowerNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdGetLowerNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
+
+    NamedIntrinsic intrinsicId = NI_Illegal;
 
 #if defined(TARGET_XARCH)
     if (simdSize == 32)
     {
         assert(type == TYP_SIMD16);
+        intrinsicId = NI_Vector256_GetLower;
     }
     else
     {
         assert((type == TYP_SIMD32) && (simdSize == 64));
-    }
-#elif defined(TARGET_ARM64)
-    switch (simdSize)
-    {
-        case 16:
-            assert(type == TYP_SIMD8);
-            break;
-        case SIZE_UNKNOWN:
-            assert(type == TYP_SIMD16);
-            break;
-        default:
-            unreached();
-    }
-#else
-    unreached();
-#endif // !TARGET_XARCH && !TARGET_ARM64
-
-    return gtNewSimdHWIntrinsicNode(type, op1, NI_Vector_GetLower, simdBaseType, simdSize);
-}
-
-GenTree* Compiler::gtNewSimdGetUpperNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
-{
-    assert(varTypeIsArithmetic(simdBaseType));
-
-#if defined(TARGET_XARCH)
-    if (simdSize == 32)
-    {
-        assert(type == TYP_SIMD16);
-    }
-    else
-    {
-        assert((type == TYP_SIMD32) && (simdSize == 64));
+        intrinsicId = NI_Vector512_GetLower;
     }
 #elif defined(TARGET_ARM64)
     assert((type == TYP_SIMD8) && (simdSize == 16));
+    intrinsicId = NI_Vector128_GetLower;
 #else
-    unreached();
+#error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 
-    return gtNewSimdHWIntrinsicNode(type, op1, NI_Vector_GetUpper, simdBaseType, simdSize);
+    assert(intrinsicId != NI_Illegal);
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsicId, simdBaseJitType, simdSize);
 }
+
+GenTree* Compiler::gtNewSimdGetUpperNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
+{
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
+    assert(varTypeIsArithmetic(simdBaseType));
+
+    NamedIntrinsic intrinsicId = NI_Illegal;
+
+#if defined(TARGET_XARCH)
+    if (simdSize == 32)
+    {
+        assert(type == TYP_SIMD16);
+        intrinsicId = NI_Vector256_GetUpper;
+    }
+    else
+    {
+        assert((type == TYP_SIMD32) && (simdSize == 64));
+        intrinsicId = NI_Vector512_GetUpper;
+    }
+#elif defined(TARGET_ARM64)
+    assert((type == TYP_SIMD8) && (simdSize == 16));
+    intrinsicId = NI_Vector128_GetUpper;
+#else
+#error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
+
+    assert(intrinsicId != NI_Illegal);
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsicId, simdBaseJitType, simdSize);
+}
 
 //----------------------------------------------------------------------------------------------
 // Compiler::gtNewSimdIsEvenIntegerNode: Creates a new simd IsEvenInteger node
@@ -26348,13 +23590,16 @@ GenTree* Compiler::gtNewSimdGetUpperNode(var_types type, GenTree* op1, var_types
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for even integers
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsEvenInteger node
 //
-GenTree* Compiler::gtNewSimdIsEvenIntegerNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsEvenIntegerNode(var_types   type,
+                                              GenTree*    op1,
+                                              CorInfoType simdBaseJitType,
+                                              unsigned    simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26362,10 +23607,11 @@ GenTree* Compiler::gtNewSimdIsEvenIntegerNode(var_types type, GenTree* op1, var_
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsIntegral(simdBaseType));
 
-    op1 = gtNewSimdBinOpNode(GT_AND, type, op1, gtNewOneConNode(type, simdBaseType), simdBaseType, simdSize);
-    return gtNewSimdIsZeroNode(type, op1, simdBaseType, simdSize);
+    op1 = gtNewSimdBinOpNode(GT_AND, type, op1, gtNewOneConNode(type, simdBaseType), simdBaseJitType, simdSize);
+    return gtNewSimdIsZeroNode(type, op1, simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26374,13 +23620,13 @@ GenTree* Compiler::gtNewSimdIsEvenIntegerNode(var_types type, GenTree* op1, var_
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for finite values
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsFinite node
 //
-GenTree* Compiler::gtNewSimdIsFiniteNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsFiniteNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26388,6 +23634,7 @@ GenTree* Compiler::gtNewSimdIsFiniteNode(var_types type, GenTree* op1, var_types
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     if (varTypeIsFloating(simdBaseType))
@@ -26396,24 +23643,26 @@ GenTree* Compiler::gtNewSimdIsFiniteNode(var_types type, GenTree* op1, var_types
 
         if (simdBaseType == TYP_FLOAT)
         {
-            simdBaseType = TYP_INT;
-            cnsNode      = gtNewIconNode(0x7F800000);
+            simdBaseType    = TYP_INT;
+            simdBaseJitType = CORINFO_TYPE_UINT;
+            cnsNode         = gtNewIconNode(0x7F800000);
         }
         else
         {
             assert(simdBaseType == TYP_DOUBLE);
 
-            simdBaseType = TYP_LONG;
-            cnsNode      = gtNewLconNode(0x7FF0000000000000);
+            simdBaseType    = TYP_LONG;
+            simdBaseJitType = CORINFO_TYPE_ULONG;
+            cnsNode         = gtNewLconNode(0x7FF0000000000000);
         }
-        cnsNode = gtNewSimdCreateBroadcastNode(type, cnsNode, simdBaseType, simdSize);
+        cnsNode = gtNewSimdCreateBroadcastNode(type, cnsNode, simdBaseJitType, simdSize);
 
-        op1 = gtNewSimdBinOpNode(GT_AND_NOT, type, cnsNode, op1, simdBaseType, simdSize);
-        return gtNewSimdCmpOpNode(GT_NE, type, op1, gtNewZeroConNode(type), simdBaseType, simdSize);
+        op1 = gtNewSimdBinOpNode(GT_AND_NOT, type, cnsNode, op1, simdBaseJitType, simdSize);
+        return gtNewSimdCmpOpNode(GT_NE, type, op1, gtNewZeroConNode(type), simdBaseJitType, simdSize);
     }
 
     assert(varTypeIsIntegral(simdBaseType));
-    return gtWrapWithSideEffects(gtNewAllBitsSetConNode(type), op1, GTF_OBS_EFFECT);
+    return gtNewAllBitsSetConNode(type);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26422,13 +23671,13 @@ GenTree* Compiler::gtNewSimdIsFiniteNode(var_types type, GenTree* op1, var_types
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for infinities
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsInfinity node
 //
-GenTree* Compiler::gtNewSimdIsInfinityNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsInfinityNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26436,14 +23685,15 @@ GenTree* Compiler::gtNewSimdIsInfinityNode(var_types type, GenTree* op1, var_typ
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     if (varTypeIsFloating(simdBaseType))
     {
-        op1 = gtNewSimdAbsNode(type, op1, simdBaseType, simdSize);
-        return gtNewSimdIsPositiveInfinityNode(type, op1, simdBaseType, simdSize);
+        op1 = gtNewSimdAbsNode(type, op1, simdBaseJitType, simdSize);
+        return gtNewSimdIsPositiveInfinityNode(type, op1, simdBaseJitType, simdSize);
     }
-    return gtWrapWithSideEffects(gtNewZeroConNode(type), op1, GTF_OBS_EFFECT);
+    return gtNewZeroConNode(type);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26452,13 +23702,13 @@ GenTree* Compiler::gtNewSimdIsInfinityNode(var_types type, GenTree* op1, var_typ
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for integers
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsInteger node
 //
-GenTree* Compiler::gtNewSimdIsIntegerNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsIntegerNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26466,20 +23716,24 @@ GenTree* Compiler::gtNewSimdIsIntegerNode(var_types type, GenTree* op1, var_type
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     if (varTypeIsFloating(simdBaseType))
     {
-        GenTree* op1Dup = fgMakeMultiUse(&op1);
-        GenTree* op2    = gtNewSimdTruncNode(type, op1Dup, simdBaseType, simdSize);
+        GenTree* op1Dup1 = fgMakeMultiUse(&op1);
+        GenTree* op1Dup2 = gtCloneExpr(op1Dup1);
 
-        // Nonfinite values produce a NaN residual and compare unequal to zero.
-        op1 = gtNewSimdBinOpNode(GT_SUB, type, op1, op2, simdBaseType, simdSize);
-        return gtNewSimdIsZeroNode(type, op1, simdBaseType, simdSize);
+        op1 = gtNewSimdIsFiniteNode(type, op1, simdBaseJitType, simdSize);
+
+        op1Dup1      = gtNewSimdTruncNode(type, op1Dup1, simdBaseJitType, simdSize);
+        GenTree* op2 = gtNewSimdCmpOpNode(GT_EQ, type, op1Dup1, op1Dup2, simdBaseJitType, simdSize);
+
+        return gtNewSimdBinOpNode(GT_AND, type, op1, op2, simdBaseJitType, simdSize);
     }
 
     assert(varTypeIsIntegral(simdBaseType));
-    return gtWrapWithSideEffects(gtNewAllBitsSetConNode(type), op1, GTF_OBS_EFFECT);
+    return gtNewAllBitsSetConNode(type);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26488,13 +23742,13 @@ GenTree* Compiler::gtNewSimdIsIntegerNode(var_types type, GenTree* op1, var_type
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for NaNs
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsNaN node
 //
-GenTree* Compiler::gtNewSimdIsNaNNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsNaNNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26502,14 +23756,15 @@ GenTree* Compiler::gtNewSimdIsNaNNode(var_types type, GenTree* op1, var_types si
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     if (varTypeIsFloating(simdBaseType))
     {
         GenTree* op1Dup = fgMakeMultiUse(&op1);
-        return gtNewSimdCmpOpNode(GT_NE, type, op1, op1Dup, simdBaseType, simdSize);
+        return gtNewSimdCmpOpNode(GT_NE, type, op1, op1Dup, simdBaseJitType, simdSize);
     }
-    return gtWrapWithSideEffects(gtNewZeroConNode(type), op1, GTF_OBS_EFFECT);
+    return gtNewZeroConNode(type);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26518,13 +23773,13 @@ GenTree* Compiler::gtNewSimdIsNaNNode(var_types type, GenTree* op1, var_types si
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for negatives
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsNegative node
 //
-GenTree* Compiler::gtNewSimdIsNegativeNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsNegativeNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26532,22 +23787,23 @@ GenTree* Compiler::gtNewSimdIsNegativeNode(var_types type, GenTree* op1, var_typ
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
-    if (simdBaseType == TYP_FLOAT)
+    if (simdBaseJitType == CORINFO_TYPE_FLOAT)
     {
-        simdBaseType = TYP_INT;
+        simdBaseJitType = CORINFO_TYPE_INT;
     }
-    else if (simdBaseType == TYP_DOUBLE)
+    else if (simdBaseJitType == CORINFO_TYPE_DOUBLE)
     {
-        simdBaseType = TYP_LONG;
+        simdBaseJitType = CORINFO_TYPE_LONG;
     }
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsIntegral(simdBaseType));
 
     if (varTypeIsUnsigned(simdBaseType))
     {
-        return gtWrapWithSideEffects(gtNewZeroConNode(type), op1, GTF_OBS_EFFECT);
+        return gtNewZeroConNode(type);
     }
-    return gtNewSimdCmpOpNode(GT_LT, type, op1, gtNewZeroConNode(type), simdBaseType, simdSize);
+    return gtNewSimdCmpOpNode(GT_LT, type, op1, gtNewZeroConNode(type), simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26556,16 +23812,16 @@ GenTree* Compiler::gtNewSimdIsNegativeNode(var_types type, GenTree* op1, var_typ
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for negative infinities
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsNegativeInfinity node
 //
-GenTree* Compiler::gtNewSimdIsNegativeInfinityNode(var_types type,
-                                                   GenTree*  op1,
-                                                   var_types simdBaseType,
-                                                   unsigned  simdSize)
+GenTree* Compiler::gtNewSimdIsNegativeInfinityNode(var_types   type,
+                                                   GenTree*    op1,
+                                                   CorInfoType simdBaseJitType,
+                                                   unsigned    simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26573,6 +23829,7 @@ GenTree* Compiler::gtNewSimdIsNegativeInfinityNode(var_types type,
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     if (varTypeIsFloating(simdBaseType))
@@ -26581,21 +23838,23 @@ GenTree* Compiler::gtNewSimdIsNegativeInfinityNode(var_types type,
 
         if (simdBaseType == TYP_FLOAT)
         {
-            simdBaseType = TYP_UINT;
-            cnsNode      = gtNewIconNode(0xFF800000);
+            simdBaseType    = TYP_INT;
+            simdBaseJitType = CORINFO_TYPE_UINT;
+            cnsNode         = gtNewIconNode(0xFF800000);
         }
         else
         {
             assert(simdBaseType == TYP_DOUBLE);
 
-            simdBaseType = TYP_ULONG;
-            cnsNode      = gtNewLconNode(0xFFF0000000000000);
+            simdBaseType    = TYP_LONG;
+            simdBaseJitType = CORINFO_TYPE_ULONG;
+            cnsNode         = gtNewLconNode(0xFFF0000000000000);
         }
-        cnsNode = gtNewSimdCreateBroadcastNode(type, cnsNode, simdBaseType, simdSize);
+        cnsNode = gtNewSimdCreateBroadcastNode(type, cnsNode, simdBaseJitType, simdSize);
 
-        return gtNewSimdCmpOpNode(GT_EQ, type, op1, cnsNode, simdBaseType, simdSize);
+        return gtNewSimdCmpOpNode(GT_EQ, type, op1, cnsNode, simdBaseJitType, simdSize);
     }
-    return gtWrapWithSideEffects(gtNewZeroConNode(type), op1, GTF_OBS_EFFECT);
+    return gtNewZeroConNode(type);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26604,13 +23863,13 @@ GenTree* Compiler::gtNewSimdIsNegativeInfinityNode(var_types type,
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for normal values
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsNormal node
 //
-GenTree* Compiler::gtNewSimdIsNormalNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsNormalNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26618,18 +23877,20 @@ GenTree* Compiler::gtNewSimdIsNormalNode(var_types type, GenTree* op1, var_types
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     if (varTypeIsFloating(simdBaseType))
     {
-        op1 = gtNewSimdAbsNode(type, op1, simdBaseType, simdSize);
+        op1 = gtNewSimdAbsNode(type, op1, simdBaseJitType, simdSize);
 
         GenTree* cnsNode1;
         GenTree* cnsNode2;
 
         if (simdBaseType == TYP_FLOAT)
         {
-            simdBaseType = TYP_UINT;
+            simdBaseType    = TYP_INT;
+            simdBaseJitType = CORINFO_TYPE_UINT;
 
             cnsNode1 = gtNewIconNode(0x00800000);
             cnsNode2 = gtNewIconNode(0x7F800000 - 0x00800000);
@@ -26638,21 +23899,22 @@ GenTree* Compiler::gtNewSimdIsNormalNode(var_types type, GenTree* op1, var_types
         {
             assert(simdBaseType == TYP_DOUBLE);
 
-            simdBaseType = TYP_ULONG;
+            simdBaseType    = TYP_LONG;
+            simdBaseJitType = CORINFO_TYPE_ULONG;
 
             cnsNode1 = gtNewLconNode(0x0010000000000000);
             cnsNode2 = gtNewLconNode(0x7FF0000000000000 - 0x0010000000000000);
         }
 
-        cnsNode1 = gtNewSimdCreateBroadcastNode(type, cnsNode1, simdBaseType, simdSize);
-        cnsNode2 = gtNewSimdCreateBroadcastNode(type, cnsNode2, simdBaseType, simdSize);
+        cnsNode1 = gtNewSimdCreateBroadcastNode(type, cnsNode1, simdBaseJitType, simdSize);
+        cnsNode2 = gtNewSimdCreateBroadcastNode(type, cnsNode2, simdBaseJitType, simdSize);
 
-        op1 = gtNewSimdBinOpNode(GT_SUB, type, op1, cnsNode1, simdBaseType, simdSize);
-        return gtNewSimdCmpOpNode(GT_LT, type, op1, cnsNode2, simdBaseType, simdSize);
+        op1 = gtNewSimdBinOpNode(GT_SUB, type, op1, cnsNode1, simdBaseJitType, simdSize);
+        return gtNewSimdCmpOpNode(GT_LT, type, op1, cnsNode2, simdBaseJitType, simdSize);
     }
 
     assert(varTypeIsIntegral(simdBaseType));
-    return gtNewSimdCmpOpNode(GT_NE, type, op1, gtNewZeroConNode(type), simdBaseType, simdSize);
+    return gtNewSimdCmpOpNode(GT_NE, type, op1, gtNewZeroConNode(type), simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26661,13 +23923,16 @@ GenTree* Compiler::gtNewSimdIsNormalNode(var_types type, GenTree* op1, var_types
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for odd integers
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsOddInteger node
 //
-GenTree* Compiler::gtNewSimdIsOddIntegerNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsOddIntegerNode(var_types   type,
+                                             GenTree*    op1,
+                                             CorInfoType simdBaseJitType,
+                                             unsigned    simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26675,10 +23940,11 @@ GenTree* Compiler::gtNewSimdIsOddIntegerNode(var_types type, GenTree* op1, var_t
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsIntegral(simdBaseType));
 
-    op1 = gtNewSimdBinOpNode(GT_AND, type, op1, gtNewOneConNode(type, simdBaseType), simdBaseType, simdSize);
-    return gtNewSimdCmpOpNode(GT_NE, type, op1, gtNewZeroConNode(type), simdBaseType, simdSize);
+    op1 = gtNewSimdBinOpNode(GT_AND, type, op1, gtNewOneConNode(type, simdBaseType), simdBaseJitType, simdSize);
+    return gtNewSimdCmpOpNode(GT_NE, type, op1, gtNewZeroConNode(type), simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26687,13 +23953,13 @@ GenTree* Compiler::gtNewSimdIsOddIntegerNode(var_types type, GenTree* op1, var_t
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for positives
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsPositive node
 //
-GenTree* Compiler::gtNewSimdIsPositiveNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsPositiveNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26701,22 +23967,23 @@ GenTree* Compiler::gtNewSimdIsPositiveNode(var_types type, GenTree* op1, var_typ
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
-    if (simdBaseType == TYP_FLOAT)
+    if (simdBaseJitType == CORINFO_TYPE_FLOAT)
     {
-        simdBaseType = TYP_INT;
+        simdBaseJitType = CORINFO_TYPE_INT;
     }
-    else if (simdBaseType == TYP_DOUBLE)
+    else if (simdBaseJitType == CORINFO_TYPE_DOUBLE)
     {
-        simdBaseType = TYP_LONG;
+        simdBaseJitType = CORINFO_TYPE_LONG;
     }
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsIntegral(simdBaseType));
 
     if (varTypeIsUnsigned(simdBaseType))
     {
-        return gtWrapWithSideEffects(gtNewAllBitsSetConNode(type), op1, GTF_OBS_EFFECT);
+        return gtNewAllBitsSetConNode(type);
     }
-    return gtNewSimdCmpOpNode(GT_GE, type, op1, gtNewZeroConNode(type), simdBaseType, simdSize);
+    return gtNewSimdCmpOpNode(GT_GE, type, op1, gtNewZeroConNode(type), simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26725,16 +23992,16 @@ GenTree* Compiler::gtNewSimdIsPositiveNode(var_types type, GenTree* op1, var_typ
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for positive infinities
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsPositiveInfinity node
 //
-GenTree* Compiler::gtNewSimdIsPositiveInfinityNode(var_types type,
-                                                   GenTree*  op1,
-                                                   var_types simdBaseType,
-                                                   unsigned  simdSize)
+GenTree* Compiler::gtNewSimdIsPositiveInfinityNode(var_types   type,
+                                                   GenTree*    op1,
+                                                   CorInfoType simdBaseJitType,
+                                                   unsigned    simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26742,6 +24009,7 @@ GenTree* Compiler::gtNewSimdIsPositiveInfinityNode(var_types type,
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     if (varTypeIsFloating(simdBaseType))
@@ -26750,21 +24018,23 @@ GenTree* Compiler::gtNewSimdIsPositiveInfinityNode(var_types type,
 
         if (simdBaseType == TYP_FLOAT)
         {
-            simdBaseType = TYP_UINT;
-            cnsNode      = gtNewIconNode(0x7F800000);
+            simdBaseType    = TYP_INT;
+            simdBaseJitType = CORINFO_TYPE_UINT;
+            cnsNode         = gtNewIconNode(0x7F800000);
         }
         else
         {
             assert(simdBaseType == TYP_DOUBLE);
 
-            simdBaseType = TYP_ULONG;
-            cnsNode      = gtNewLconNode(0x7FF0000000000000);
+            simdBaseType    = TYP_LONG;
+            simdBaseJitType = CORINFO_TYPE_ULONG;
+            cnsNode         = gtNewLconNode(0x7FF0000000000000);
         }
-        cnsNode = gtNewSimdCreateBroadcastNode(type, cnsNode, simdBaseType, simdSize);
+        cnsNode = gtNewSimdCreateBroadcastNode(type, cnsNode, simdBaseJitType, simdSize);
 
-        return gtNewSimdCmpOpNode(GT_EQ, type, op1, cnsNode, simdBaseType, simdSize);
+        return gtNewSimdCmpOpNode(GT_EQ, type, op1, cnsNode, simdBaseJitType, simdSize);
     }
-    return gtWrapWithSideEffects(gtNewZeroConNode(type), op1, GTF_OBS_EFFECT);
+    return gtNewZeroConNode(type);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26773,13 +24043,16 @@ GenTree* Compiler::gtNewSimdIsPositiveInfinityNode(var_types type,
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for subnormal values
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsSubnormal node
 //
-GenTree* Compiler::gtNewSimdIsSubnormalNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsSubnormalNode(var_types   type,
+                                            GenTree*    op1,
+                                            CorInfoType simdBaseJitType,
+                                            unsigned    simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26787,18 +24060,20 @@ GenTree* Compiler::gtNewSimdIsSubnormalNode(var_types type, GenTree* op1, var_ty
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     if (varTypeIsFloating(simdBaseType))
     {
-        op1 = gtNewSimdAbsNode(type, op1, simdBaseType, simdSize);
+        op1 = gtNewSimdAbsNode(type, op1, simdBaseJitType, simdSize);
 
         GenTree* cnsNode1;
         GenTree* cnsNode2;
 
         if (simdBaseType == TYP_FLOAT)
         {
-            simdBaseType = TYP_UINT;
+            simdBaseType    = TYP_INT;
+            simdBaseJitType = CORINFO_TYPE_UINT;
 
             cnsNode2 = gtNewIconNode(0x007FFFFF);
         }
@@ -26806,19 +24081,20 @@ GenTree* Compiler::gtNewSimdIsSubnormalNode(var_types type, GenTree* op1, var_ty
         {
             assert(simdBaseType == TYP_DOUBLE);
 
-            simdBaseType = TYP_ULONG;
+            simdBaseType    = TYP_LONG;
+            simdBaseJitType = CORINFO_TYPE_ULONG;
 
             cnsNode2 = gtNewLconNode(0x000FFFFFFFFFFFFF);
         }
 
         cnsNode1 = gtNewOneConNode(type, simdBaseType);
-        cnsNode2 = gtNewSimdCreateBroadcastNode(type, cnsNode2, simdBaseType, simdSize);
+        cnsNode2 = gtNewSimdCreateBroadcastNode(type, cnsNode2, simdBaseJitType, simdSize);
 
-        op1 = gtNewSimdBinOpNode(GT_SUB, type, op1, cnsNode1, simdBaseType, simdSize);
+        op1 = gtNewSimdBinOpNode(GT_SUB, type, op1, cnsNode1, simdBaseJitType, simdSize);
 
-        return gtNewSimdCmpOpNode(GT_LT, type, op1, cnsNode2, simdBaseType, simdSize);
+        return gtNewSimdCmpOpNode(GT_LT, type, op1, cnsNode2, simdBaseJitType, simdSize);
     }
-    return gtWrapWithSideEffects(gtNewZeroConNode(type), op1, GTF_OBS_EFFECT);
+    return gtNewZeroConNode(type);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26827,13 +24103,13 @@ GenTree* Compiler::gtNewSimdIsSubnormalNode(var_types type, GenTree* op1, var_ty
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The vector to check for Zeroes
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created IsZero node
 //
-GenTree* Compiler::gtNewSimdIsZeroNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdIsZeroNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -26841,9 +24117,10 @@ GenTree* Compiler::gtNewSimdIsZeroNode(var_types type, GenTree* op1, var_types s
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
-    return gtNewSimdCmpOpNode(GT_EQ, type, op1, gtNewZeroConNode(type), simdBaseType, simdSize);
+    return gtNewSimdCmpOpNode(GT_EQ, type, op1, gtNewZeroConNode(type), simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26852,21 +24129,23 @@ GenTree* Compiler::gtNewSimdIsZeroNode(var_types type, GenTree* op1, var_types s
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The address of the value to be loaded
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created Load node
 //
-GenTree* Compiler::gtNewSimdLoadNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdLoadNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
 
     assert(op1 != nullptr);
+
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
-    return gtNewLoadValueNode(type, op1);
+    return gtNewIndir(type, op1);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -26875,13 +24154,16 @@ GenTree* Compiler::gtNewSimdLoadNode(var_types type, GenTree* op1, var_types sim
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The address of the value to be loaded
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created LoadAligned node
 //
-GenTree* Compiler::gtNewSimdLoadAlignedNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdLoadAlignedNode(var_types   type,
+                                            GenTree*    op1,
+                                            CorInfoType simdBaseJitType,
+                                            unsigned    simdSize)
 {
 #if defined(TARGET_XARCH)
     assert(varTypeIsSIMD(type));
@@ -26889,16 +24171,19 @@ GenTree* Compiler::gtNewSimdLoadAlignedNode(var_types type, GenTree* op1, var_ty
 
     assert(op1 != nullptr);
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
 
     if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         intrinsic = NI_AVX512_LoadAlignedVector512;
     }
     else if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
         intrinsic = NI_AVX_LoadAlignedVector256;
     }
     else
@@ -26907,14 +24192,14 @@ GenTree* Compiler::gtNewSimdLoadAlignedNode(var_types type, GenTree* op1, var_ty
     }
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
-#elif defined(TARGET_ARM64) || defined(TARGET_WASM)
-    // ARM64/WASM doesn't have aligned loads, but aligned loads are only validated to be
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
+#elif defined(TARGET_ARM64)
+    // ARM64 doesn't have aligned loads, but aligned loads are only validated to be
     // aligned when optimizations are disable, so only skip the intrinsic handling
     // if optimizations are enabled
 
     assert(opts.OptimizationEnabled());
-    return gtNewSimdLoadNode(type, op1, simdBaseType, simdSize);
+    return gtNewSimdLoadNode(type, op1, simdBaseJitType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
@@ -26926,13 +24211,16 @@ GenTree* Compiler::gtNewSimdLoadAlignedNode(var_types type, GenTree* op1, var_ty
 //  Arguments:
 //    type                - The return type of SIMD node being created
 //    op1                 - The address of the value to be loaded
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created LoadNonTemporal node
 //
-GenTree* Compiler::gtNewSimdLoadNonTemporalNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdLoadNonTemporalNode(var_types   type,
+                                                GenTree*    op1,
+                                                CorInfoType simdBaseJitType,
+                                                unsigned    simdSize)
 {
 #if defined(TARGET_XARCH)
     assert(varTypeIsSIMD(type));
@@ -26940,6 +24228,7 @@ GenTree* Compiler::gtNewSimdLoadNonTemporalNode(var_types type, GenTree* op1, va
 
     assert(op1 != nullptr);
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     NamedIntrinsic intrinsic     = NI_Illegal;
@@ -26957,18 +24246,24 @@ GenTree* Compiler::gtNewSimdLoadNonTemporalNode(var_types type, GenTree* op1, va
         }
         else
         {
+            assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
             intrinsic = NI_AVX_LoadAlignedVector256;
         }
     }
     else if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         intrinsic     = NI_AVX512_LoadAlignedVector512NonTemporal;
+        isNonTemporal = true;
+    }
+    else if (compOpportunisticallyDependsOn(InstructionSet_SSE42))
+    {
+        intrinsic     = NI_SSE42_LoadAlignedVector128NonTemporal;
         isNonTemporal = true;
     }
     else
     {
-        intrinsic     = NI_X86Base_LoadAlignedVector128NonTemporal;
-        isNonTemporal = true;
+        intrinsic = NI_X86Base_LoadAlignedVector128;
     }
 
     if (isNonTemporal)
@@ -26978,23 +24273,23 @@ GenTree* Compiler::gtNewSimdLoadNonTemporalNode(var_types type, GenTree* op1, va
 
         if (simdBaseType == TYP_FLOAT)
         {
-            simdBaseType = TYP_INT;
+            simdBaseJitType = CORINFO_TYPE_INT;
         }
         else if (simdBaseType == TYP_DOUBLE)
         {
-            simdBaseType = TYP_LONG;
+            simdBaseJitType = CORINFO_TYPE_LONG;
         }
     }
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
-#elif defined(TARGET_ARM64) || defined(TARGET_WASM)
-    // ARM64/WASM doesn't have aligned loads, but aligned loads are only validated to be
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
+#elif defined(TARGET_ARM64)
+    // ARM64 doesn't have aligned loads, but aligned loads are only validated to be
     // aligned when optimizations are disable, so only skip the intrinsic handling
     // if optimizations are enabled
 
     assert(opts.OptimizationEnabled());
-    return gtNewSimdLoadNode(type, op1, simdBaseType, simdSize);
+    return gtNewSimdLoadNode(type, op1, simdBaseJitType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
@@ -27008,7 +24303,7 @@ GenTree* Compiler::gtNewSimdLoadNonTemporalNode(var_types type, GenTree* op1, va
 //    type            -- The type of the node to generate
 //    op1             -- The first operand
 //    op2             -- The second operand
-//    simdBaseType    -- the base type of the node
+//    simdBaseJitType -- the base jit type of the node
 //    simdSize        -- the simd size of the node
 //    isMax           -- true to compute the maximum; otherwise, false for the minimum
 //    isMagnitude     -- true to compare the absolute values of op1/op2; otherwise false to compare op1/op2 directly
@@ -27017,14 +24312,14 @@ GenTree* Compiler::gtNewSimdLoadNonTemporalNode(var_types type, GenTree* op1, va
 // Return Value:
 //    The node representing the minimum or maximum operation
 //
-GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
-                                       GenTree*  op1,
-                                       GenTree*  op2,
-                                       var_types simdBaseType,
-                                       unsigned  simdSize,
-                                       bool      isMax,
-                                       bool      isMagnitude,
-                                       bool      isNumber)
+GenTree* Compiler::gtNewSimdMinMaxNode(var_types   type,
+                                       GenTree*    op1,
+                                       GenTree*    op2,
+                                       CorInfoType simdBaseJitType,
+                                       unsigned    simdSize,
+                                       bool        isMax,
+                                       bool        isMagnitude,
+                                       bool        isNumber)
 {
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
@@ -27032,6 +24327,7 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
     assert(op2 != nullptr);
     assert(op2->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     bool isScalar = false;
@@ -27042,7 +24338,7 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
         assert(varTypeIsFloating(type));
         assert(simdBaseType == type);
     }
-    else if (!varTypeIsLong(simdBaseType))
+    else
     {
         assert(varTypeIsSIMD(type));
         assert(getSIMDTypeForSize(simdSize) == type);
@@ -27110,8 +24406,8 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
         {
             if (isScalar)
             {
-                op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseType, simdSize);
-                op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseType, simdSize);
+                op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseJitType, simdSize);
+                op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseJitType, simdSize);
             }
 
             ctrlByte |= isNumber ? 0x10 : 0x00;
@@ -27119,7 +24415,7 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
             GenTree* op3 = gtNewIconNode(ctrlByte);
             intrinsic    = isScalar ? NI_AVX10v2_MinMaxScalar : NI_AVX10v2_MinMax;
 
-            retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, op3, intrinsic, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, op3, intrinsic, simdBaseJitType, simdSize);
         }
         else if ((cnsNode != nullptr) && !otherNode->OperIsConst())
         {
@@ -27142,7 +24438,7 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
                 }
                 else
                 {
-                    return gtWrapWithSideEffects(cnsNode, otherNode, GTF_OBS_EFFECT);
+                    return cnsNode;
                 }
             }
 
@@ -27271,16 +24567,15 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
                         vecCon->EvaluateBroadcastInPlace(simdBaseType, cnsNode->AsDblCon()->DconValue());
 
                         op1 = vecCon;
-                        op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseType, simdSize);
+                        op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseJitType, simdSize);
                     }
 
-                    retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
+                    retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseJitType, simdSize);
 
                     if (needsFixup)
                     {
                         GenTree* op2Clone               = fgMakeMultiUse(&op2);
                         retNode->AsHWIntrinsic()->Op(2) = op2;
-                        gtUpdateNodeSideEffects(retNode);
 
                         // Fixup(left, right, table, control) computes the input type of right
                         // adjusts it based on the table and then returns
@@ -27346,7 +24641,7 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
                         intrinsic = isScalar ? NI_AVX512_FixupScalar : NI_AVX512_Fixup;
 
                         retNode = gtNewSimdHWIntrinsicNode(type, retNode, op2Clone, tblVecCon, gtNewIconNode(0),
-                                                           intrinsic, simdBaseType, simdSize);
+                                                           intrinsic, simdBaseJitType, simdSize);
                     }
 
                     if (isNumber)
@@ -27365,8 +24660,8 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
         {
             if (isScalar)
             {
-                op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseType, simdSize);
-                op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseType, simdSize);
+                op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseJitType, simdSize);
+                op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseJitType, simdSize);
             }
 
             if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
@@ -27393,11 +24688,11 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
                 if (isNumber)
                 {
                     retNode =
-                        gtNewSimdHWIntrinsicNode(type, op1Clone, op2Clone, op3, intrinsic, simdBaseType, simdSize);
+                        gtNewSimdHWIntrinsicNode(type, op1Clone, op2Clone, op3, intrinsic, simdBaseJitType, simdSize);
                 }
                 else
                 {
-                    retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, op3, intrinsic, simdBaseType, simdSize);
+                    retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, op3, intrinsic, simdBaseJitType, simdSize);
                 }
 
                 // FixupScalar(left, right, table, control) computes the input type of right
@@ -27456,10 +24751,10 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
                     // Otherwise, the result was already correct
 
                     op1 = gtNewSimdHWIntrinsicNode(type, op1, op2, tblVecCon1, gtNewIconNode(0), intrinsic,
-                                                   simdBaseType, simdSize);
+                                                   simdBaseJitType, simdSize);
 
                     retNode = gtNewSimdHWIntrinsicNode(type, op1, retNode, tblVecCon2, gtNewIconNode(0), intrinsic,
-                                                       simdBaseType, simdSize);
+                                                       simdBaseJitType, simdSize);
                 }
                 else
                 {
@@ -27500,22 +24795,17 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
                     // Otherwise, the result was already correct
 
                     op1Clone = gtNewSimdHWIntrinsicNode(type, op1Clone, op2Clone, tblVecCon1, gtNewIconNode(0),
-                                                        intrinsic, simdBaseType, simdSize);
+                                                        intrinsic, simdBaseJitType, simdSize);
 
                     retNode = gtNewSimdHWIntrinsicNode(type, retNode, op1Clone, tblVecCon2, gtNewIconNode(0), intrinsic,
-                                                       simdBaseType, simdSize);
+                                                       simdBaseJitType, simdSize);
                 }
             }
         }
 #elif defined(TARGET_ARM64)
         if (!isMagnitude && !isNumber)
         {
-            return gtNewSimdMinMaxNativeNode(type, op1, op2, simdBaseType, simdSize, isMax);
-        }
-        else if (!isMagnitude && isNumber && (simdSize == SIZE_UNKNOWN) && varTypeIsFloating(simdBaseType))
-        {
-            return gtNewSimdHWIntrinsicNode(type, op1, op2, isMax ? NI_Sve_MaxNumber : NI_Sve_MinNumber, simdBaseType,
-                                            simdSize);
+            return gtNewSimdMinMaxNativeNode(type, op1, op2, simdBaseJitType, simdSize, isMax);
         }
 
         if (isScalar)
@@ -27523,26 +24813,11 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
             simdSize = 8;
             type     = TYP_SIMD8;
 
-            op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseType, simdSize);
-            op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseType, simdSize);
-        }
-#elif defined(TARGET_WASM)
-        if (isScalar)
-        {
-            simdSize = 16;
-            type     = TYP_SIMD16;
-
-            op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseType, simdSize);
-            op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseType, simdSize);
-        }
-
-        if (!isMagnitude && !isNumber)
-        {
-            intrinsic = isMax ? NI_PackedSimd_Max : NI_PackedSimd_Min;
-            retNode   = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
+            op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseJitType, simdSize);
+            op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseJitType, simdSize);
         }
 #else
-#error Unsupported platform
+        assert(!isScalar);
 #endif
 
         if (retNode == nullptr)
@@ -27571,91 +24846,91 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
 
             if (isMagnitude)
             {
-                GenTree* absOp1 = gtNewSimdAbsNode(type, op1, simdBaseType, simdSize);
-                GenTree* absOp2 = gtNewSimdAbsNode(type, op2, simdBaseType, simdSize);
+                GenTree* absOp1 = gtNewSimdAbsNode(type, op1, simdBaseJitType, simdSize);
+                GenTree* absOp2 = gtNewSimdAbsNode(type, op2, simdBaseJitType, simdSize);
 
                 absOp1Dup = fgMakeMultiUse(&absOp1);
                 absOp2Dup = fgMakeMultiUse(&absOp2);
 
-                equalsMask = gtNewSimdCmpOpNode(GT_EQ, type, absOp1, absOp2, simdBaseType, simdSize);
+                equalsMask = gtNewSimdCmpOpNode(GT_EQ, type, absOp1, absOp2, simdBaseJitType, simdSize);
 
                 if (isMax)
                 {
-                    signMask = gtNewSimdIsPositiveNode(type, op1Dup, simdBaseType, simdSize);
-                    cmpMask  = gtNewSimdCmpOpNode(GT_GT, type, absOp1Dup, absOp2Dup, simdBaseType, simdSize);
+                    signMask = gtNewSimdIsPositiveNode(type, op1Dup, simdBaseJitType, simdSize);
+                    cmpMask  = gtNewSimdCmpOpNode(GT_GT, type, absOp1Dup, absOp2Dup, simdBaseJitType, simdSize);
                 }
                 else
                 {
-                    signMask = gtNewSimdIsNegativeNode(type, op1Dup, simdBaseType, simdSize);
-                    cmpMask  = gtNewSimdCmpOpNode(GT_LT, type, absOp1Dup, absOp2Dup, simdBaseType, simdSize);
+                    signMask = gtNewSimdIsNegativeNode(type, op1Dup, simdBaseJitType, simdSize);
+                    cmpMask  = gtNewSimdCmpOpNode(GT_LT, type, absOp1Dup, absOp2Dup, simdBaseJitType, simdSize);
                 }
 
                 if (isNumber)
                 {
-                    nanMask = gtNewSimdIsNaNNode(type, gtCloneExpr(absOp2Dup), simdBaseType, simdSize);
+                    nanMask = gtNewSimdIsNaNNode(type, gtCloneExpr(absOp2Dup), simdBaseJitType, simdSize);
                 }
                 else
                 {
-                    nanMask = gtNewSimdIsNaNNode(type, gtCloneExpr(absOp1Dup), simdBaseType, simdSize);
+                    nanMask = gtNewSimdIsNaNNode(type, gtCloneExpr(absOp1Dup), simdBaseJitType, simdSize);
                 }
             }
             else
             {
-                equalsMask = gtNewSimdCmpOpNode(GT_EQ, type, op1, op2, simdBaseType, simdSize);
+                equalsMask = gtNewSimdCmpOpNode(GT_EQ, type, op1, op2, simdBaseJitType, simdSize);
 
                 if (isMax)
                 {
-                    signMask = gtNewSimdIsNegativeNode(type, op2Dup, simdBaseType, simdSize);
-                    cmpMask  = gtNewSimdCmpOpNode(GT_LT, type, gtCloneExpr(op2Dup), op1Dup, simdBaseType, simdSize);
+                    signMask = gtNewSimdIsNegativeNode(type, op2Dup, simdBaseJitType, simdSize);
+                    cmpMask  = gtNewSimdCmpOpNode(GT_LT, type, gtCloneExpr(op2Dup), op1Dup, simdBaseJitType, simdSize);
                 }
                 else
                 {
-                    signMask = gtNewSimdIsNegativeNode(type, op1Dup, simdBaseType, simdSize);
-                    cmpMask  = gtNewSimdCmpOpNode(GT_LT, type, gtCloneExpr(op1Dup), op2Dup, simdBaseType, simdSize);
+                    signMask = gtNewSimdIsNegativeNode(type, op1Dup, simdBaseJitType, simdSize);
+                    cmpMask  = gtNewSimdCmpOpNode(GT_LT, type, gtCloneExpr(op1Dup), op2Dup, simdBaseJitType, simdSize);
                 }
 
                 if (isNumber)
                 {
-                    nanMask = gtNewSimdIsNaNNode(type, gtCloneExpr(op2Dup), simdBaseType, simdSize);
+                    nanMask = gtNewSimdIsNaNNode(type, gtCloneExpr(op2Dup), simdBaseJitType, simdSize);
                 }
                 else
                 {
-                    nanMask = gtNewSimdIsNaNNode(type, gtCloneExpr(op1Dup), simdBaseType, simdSize);
+                    nanMask = gtNewSimdIsNaNNode(type, gtCloneExpr(op1Dup), simdBaseJitType, simdSize);
                 }
 
                 op2Dup = gtCloneExpr(op2Dup);
             }
 
-            GenTree* mask = gtNewSimdBinOpNode(GT_AND, type, equalsMask, signMask, simdBaseType, simdSize);
-            mask          = gtNewSimdBinOpNode(GT_OR, type, mask, nanMask, simdBaseType, simdSize);
-            mask          = gtNewSimdBinOpNode(GT_OR, type, mask, cmpMask, simdBaseType, simdSize);
+            GenTree* mask = gtNewSimdBinOpNode(GT_AND, type, equalsMask, signMask, simdBaseJitType, simdSize);
+            mask          = gtNewSimdBinOpNode(GT_OR, type, mask, nanMask, simdBaseJitType, simdSize);
+            mask          = gtNewSimdBinOpNode(GT_OR, type, mask, cmpMask, simdBaseJitType, simdSize);
 
-            retNode = gtNewSimdCndSelNode(type, mask, gtCloneExpr(op1Dup), op2Dup, simdBaseType, simdSize);
+            retNode = gtNewSimdCndSelNode(type, mask, gtCloneExpr(op1Dup), op2Dup, simdBaseJitType, simdSize);
         }
         assert(retNode != nullptr);
 
         if (isScalar)
         {
-            retNode = gtNewSimdToScalarNode(simdBaseType, retNode, simdBaseType, simdSize);
+            retNode = gtNewSimdToScalarNode(simdBaseType, retNode, simdBaseJitType, simdSize);
         }
         return retNode;
     }
 
     assert(!isScalar);
 
-    if (isMagnitude && !varTypeIsUnsigned(simdBaseType))
+    if (isMagnitude)
     {
         GenTree* op1Dup = fgMakeMultiUse(&op1);
         GenTree* op2Dup = fgMakeMultiUse(&op2);
 
-        GenTree* absOp1 = gtNewSimdAbsNode(type, op1, simdBaseType, simdSize);
-        GenTree* absOp2 = gtNewSimdAbsNode(type, op2, simdBaseType, simdSize);
+        GenTree* absOp1 = gtNewSimdAbsNode(type, op1, simdBaseJitType, simdSize);
+        GenTree* absOp2 = gtNewSimdAbsNode(type, op2, simdBaseJitType, simdSize);
 
         GenTree* absOp1Dup = fgMakeMultiUse(&absOp1);
         GenTree* absOp2Dup = fgMakeMultiUse(&absOp2);
 
-        GenTree* equalsMask = gtNewSimdCmpOpNode(GT_EQ, type, absOp1, absOp2, simdBaseType, simdSize);
-
+        GenTree* equalsMask = gtNewSimdCmpOpNode(GT_EQ, type, absOp1, absOp2, simdBaseJitType, simdSize);
+        ;
         GenTree* signMask1 = nullptr;
         GenTree* signMask2 = nullptr;
         GenTree* signMask3 = nullptr;
@@ -27663,29 +24938,29 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
 
         if (isMax)
         {
-            signMask1 = gtNewSimdIsNegativeNode(type, op2Dup, simdBaseType, simdSize);
-            signMask2 = gtNewSimdIsPositiveNode(type, absOp2Dup, simdBaseType, simdSize);
-            signMask3 = gtNewSimdIsNegativeNode(type, absOp1Dup, simdBaseType, simdSize);
-            cmpMask =
-                gtNewSimdCmpOpNode(GT_GT, type, gtCloneExpr(absOp1Dup), gtCloneExpr(absOp2Dup), simdBaseType, simdSize);
+            signMask1 = gtNewSimdIsNegativeNode(type, op2Dup, simdBaseJitType, simdSize);
+            signMask2 = gtNewSimdIsPositiveNode(type, absOp2Dup, simdBaseJitType, simdSize);
+            signMask3 = gtNewSimdIsNegativeNode(type, absOp1Dup, simdBaseJitType, simdSize);
+            cmpMask   = gtNewSimdCmpOpNode(GT_GT, type, gtCloneExpr(absOp1Dup), gtCloneExpr(absOp2Dup), simdBaseJitType,
+                                           simdSize);
         }
         else
         {
-            signMask1 = gtNewSimdIsNegativeNode(type, op1Dup, simdBaseType, simdSize);
-            signMask2 = gtNewSimdIsPositiveNode(type, absOp1Dup, simdBaseType, simdSize);
-            signMask3 = gtNewSimdIsNegativeNode(type, absOp2Dup, simdBaseType, simdSize);
-            cmpMask =
-                gtNewSimdCmpOpNode(GT_LT, type, gtCloneExpr(absOp1Dup), gtCloneExpr(absOp2Dup), simdBaseType, simdSize);
+            signMask1 = gtNewSimdIsNegativeNode(type, op1Dup, simdBaseJitType, simdSize);
+            signMask2 = gtNewSimdIsPositiveNode(type, absOp1Dup, simdBaseJitType, simdSize);
+            signMask3 = gtNewSimdIsNegativeNode(type, absOp2Dup, simdBaseJitType, simdSize);
+            cmpMask   = gtNewSimdCmpOpNode(GT_LT, type, gtCloneExpr(absOp1Dup), gtCloneExpr(absOp2Dup), simdBaseJitType,
+                                           simdSize);
         }
 
-        GenTree* mask1 = gtNewSimdBinOpNode(GT_AND, type, equalsMask, signMask1, simdBaseType, simdSize);
-        GenTree* mask2 = gtNewSimdBinOpNode(GT_AND, type, cmpMask, signMask2, simdBaseType, simdSize);
-        GenTree* mask3 = gtNewSimdBinOpNode(GT_OR, type, mask1, mask2, simdBaseType, simdSize);
-        mask3          = gtNewSimdBinOpNode(GT_OR, type, mask3, signMask3, simdBaseType, simdSize);
+        GenTree* mask1 = gtNewSimdBinOpNode(GT_AND, type, equalsMask, signMask1, simdBaseJitType, simdSize);
+        GenTree* mask2 = gtNewSimdBinOpNode(GT_AND, type, cmpMask, signMask2, simdBaseJitType, simdSize);
+        GenTree* mask3 = gtNewSimdBinOpNode(GT_OR, type, mask1, mask2, simdBaseJitType, simdSize);
+        mask3          = gtNewSimdBinOpNode(GT_OR, type, mask3, signMask3, simdBaseJitType, simdSize);
 
-        return gtNewSimdCndSelNode(type, mask3, gtCloneExpr(op1Dup), gtCloneExpr(op2Dup), simdBaseType, simdSize);
+        return gtNewSimdCndSelNode(type, mask3, gtCloneExpr(op1Dup), gtCloneExpr(op2Dup), simdBaseJitType, simdSize);
     }
-    return gtNewSimdMinMaxNativeNode(type, op1, op2, simdBaseType, simdSize, isMax);
+    return gtNewSimdMinMaxNativeNode(type, op1, op2, simdBaseJitType, simdSize, isMax);
 }
 
 //------------------------------------------------------------------------
@@ -27696,7 +24971,7 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
 //    type            -- The type of the node to generate
 //    op1             -- The first operand
 //    op2             -- The second operand
-//    simdBaseType    -- the base type of the node
+//    simdBaseJitType -- the base jit type of the node
 //    simdSize        -- the simd size of the node
 //    isMax           -- true to compute the maximum; otherwise, false for the minimum
 //
@@ -27709,7 +24984,7 @@ GenTree* Compiler::gtNewSimdMinMaxNode(var_types type,
 //    NaN or -0 can differ based on the underlying hardware.
 //
 GenTree* Compiler::gtNewSimdMinMaxNativeNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize, bool isMax)
+    var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize, bool isMax)
 {
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
@@ -27717,6 +24992,7 @@ GenTree* Compiler::gtNewSimdMinMaxNativeNode(
     assert(op2 != nullptr);
     assert(op2->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     bool isScalar = false;
@@ -27738,6 +25014,8 @@ GenTree* Compiler::gtNewSimdMinMaxNativeNode(
 #if defined(TARGET_XARCH)
     if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
+
         if (varTypeIsFloating(simdBaseType))
         {
             intrinsic = isMax ? NI_AVX_Max : NI_AVX_Min;
@@ -27758,28 +25036,135 @@ GenTree* Compiler::gtNewSimdMinMaxNativeNode(
     }
     else if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         intrinsic = isMax ? NI_AVX512_Max : NI_AVX512_Min;
     }
-    else if (!varTypeIsLong(simdBaseType))
+    else
     {
-        if (isScalar)
+        switch (simdBaseType)
         {
-            simdSize = 16;
-            type     = TYP_SIMD16;
+            case TYP_BYTE:
+            case TYP_USHORT:
+            {
+                if (compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                {
+                    intrinsic = isMax ? NI_SSE42_Max : NI_SSE42_Min;
+                    break;
+                }
 
-            op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseType, simdSize);
-            op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseType, simdSize);
+                GenTree*    constVal  = nullptr;
+                CorInfoType opJitType = simdBaseJitType;
+                var_types   opType    = simdBaseType;
+                genTreeOps  fixupOp1  = GT_NONE;
+                genTreeOps  fixupOp2  = GT_NONE;
 
-            intrinsic = isMax ? NI_X86Base_MaxScalar : NI_X86Base_MinScalar;
+                switch (simdBaseType)
+                {
+                    case TYP_BYTE:
+                    {
+                        constVal        = gtNewIconNode(0x80808080);
+                        fixupOp1        = GT_SUB;
+                        fixupOp2        = GT_ADD;
+                        simdBaseJitType = CORINFO_TYPE_UBYTE;
+                        simdBaseType    = TYP_UBYTE;
+                        break;
+                    }
+
+                    case TYP_USHORT:
+                    {
+                        constVal        = gtNewIconNode(0x80008000);
+                        fixupOp1        = GT_ADD;
+                        fixupOp2        = GT_SUB;
+                        simdBaseJitType = CORINFO_TYPE_SHORT;
+                        simdBaseType    = TYP_SHORT;
+                        break;
+                    }
+
+                    default:
+                    {
+                        unreached();
+                    }
+                }
+
+                assert(constVal != nullptr);
+                assert(fixupOp1 != GT_NONE);
+                assert(fixupOp2 != GT_NONE);
+                assert(opJitType != simdBaseJitType);
+                assert(opType != simdBaseType);
+
+                GenTree* constVector = gtNewSimdCreateBroadcastNode(type, constVal, CORINFO_TYPE_INT, simdSize);
+
+                GenTree* constVectorDup1 = fgMakeMultiUse(&constVector);
+                GenTree* constVectorDup2 = gtCloneExpr(constVectorDup1);
+
+                // op1 = op1 - constVector
+                // -or-
+                // op1 = op1 + constVector
+                op1 = gtNewSimdBinOpNode(fixupOp1, type, op1, constVector, opJitType, simdSize);
+
+                // op2 = op2 - constVectorDup1
+                // -or-
+                // op2 = op2 + constVectorDup1
+                op2 = gtNewSimdBinOpNode(fixupOp1, type, op2, constVectorDup1, opJitType, simdSize);
+
+                // op1 = Min(op1, op2)
+                // -or-
+                // op1 = Max(op1, op2)
+                op1 = gtNewSimdMinMaxNativeNode(type, op1, op2, simdBaseJitType, simdSize, isMax);
+
+                // result = op1 + constVectorDup2
+                // -or-
+                // result = op1 - constVectorDup2
+                return gtNewSimdBinOpNode(fixupOp2, type, op1, constVectorDup2, opJitType, simdSize);
+            }
+
+            case TYP_INT:
+            case TYP_UINT:
+            {
+                if (compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                {
+                    intrinsic = isMax ? NI_SSE42_Max : NI_SSE42_Min;
+                }
+                break;
+            }
+
+            case TYP_LONG:
+            case TYP_ULONG:
+            {
+                if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
+                {
+                    intrinsic = isMax ? NI_AVX512_Max : NI_AVX512_Min;
+                }
+                break;
+            }
+
+            case TYP_FLOAT:
+            case TYP_UBYTE:
+            case TYP_SHORT:
+            case TYP_DOUBLE:
+            {
+                if (isScalar)
+                {
+                    simdSize = 16;
+                    type     = TYP_SIMD16;
+
+                    op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseJitType, simdSize);
+                    op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseJitType, simdSize);
+
+                    intrinsic = isMax ? NI_X86Base_MaxScalar : NI_X86Base_MinScalar;
+                }
+                else
+                {
+                    intrinsic = isMax ? NI_X86Base_Max : NI_X86Base_Min;
+                }
+                break;
+            }
+
+            default:
+            {
+                unreached();
+            }
         }
-        else
-        {
-            intrinsic = isMax ? NI_X86Base_Max : NI_X86Base_Min;
-        }
-    }
-    else if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
-    {
-        intrinsic = isMax ? NI_AVX512_Max : NI_AVX512_Min;
     }
 #elif defined(TARGET_ARM64)
     if (!varTypeIsLong(simdBaseType))
@@ -27789,14 +25174,10 @@ GenTree* Compiler::gtNewSimdMinMaxNativeNode(
             simdSize = 8;
             type     = TYP_SIMD8;
 
-            op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseType, simdSize);
-            op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseType, simdSize);
+            op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseJitType, simdSize);
+            op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseJitType, simdSize);
 
             intrinsic = isMax ? NI_AdvSimd_Arm64_MaxScalar : NI_AdvSimd_Arm64_MinScalar;
-        }
-        else if (simdSize == SIZE_UNKNOWN)
-        {
-            intrinsic = isMax ? NI_Sve_Max : NI_Sve_Min;
         }
         else if (simdBaseType == TYP_DOUBLE)
         {
@@ -27814,35 +25195,17 @@ GenTree* Compiler::gtNewSimdMinMaxNativeNode(
             intrinsic = isMax ? NI_AdvSimd_Max : NI_AdvSimd_Min;
         }
     }
-#elif defined(TARGET_WASM)
-    if (isScalar)
-    {
-        simdSize = 16;
-        type     = TYP_SIMD16;
-
-        op1 = gtNewSimdCreateScalarUnsafeNode(type, op1, simdBaseType, simdSize);
-        op2 = gtNewSimdCreateScalarUnsafeNode(type, op2, simdBaseType, simdSize);
-    }
-
-    if (varTypeIsFloating(simdBaseType))
-    {
-        intrinsic = isMax ? NI_PackedSimd_PseudoMax : NI_PackedSimd_PseudoMin;
-    }
-    else if (!varTypeIsLong(simdBaseType))
-    {
-        intrinsic = isMax ? NI_PackedSimd_Max : NI_PackedSimd_Min;
-    }
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 
     if (intrinsic != NI_Illegal)
     {
-        GenTree* retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
+        GenTree* retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseJitType, simdSize);
 
         if (isScalar)
         {
-            retNode = gtNewSimdToScalarNode(simdBaseType, retNode, simdBaseType, simdSize);
+            retNode = gtNewSimdToScalarNode(simdBaseType, retNode, simdBaseJitType, simdSize);
         }
         return retNode;
     }
@@ -27855,14 +25218,14 @@ GenTree* Compiler::gtNewSimdMinMaxNativeNode(
     // op1 = op1 < op2
     // -or-
     // op1 = op1 > op2
-    op1 = gtNewSimdCmpOpNode(isMax ? GT_GT : GT_LT, type, op1, op2, simdBaseType, simdSize);
+    op1 = gtNewSimdCmpOpNode(isMax ? GT_GT : GT_LT, type, op1, op2, simdBaseJitType, simdSize);
 
     // result = ConditionalSelect(op1, op1Dup, op2Dup)
-    return gtNewSimdCndSelNode(type, op1, op1Dup, op2Dup, simdBaseType, simdSize);
+    return gtNewSimdCndSelNode(type, op1, op1Dup, op2Dup, simdBaseJitType, simdSize);
 }
 
 GenTree* Compiler::gtNewSimdNarrowNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
+    var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -27873,15 +25236,15 @@ GenTree* Compiler::gtNewSimdNarrowNode(
     assert(op2 != nullptr);
     assert(op2->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType) && !varTypeIsLong(simdBaseType));
 
-#if !defined(TARGET_WASM)
     GenTree* tmp1;
     GenTree* tmp2;
-#endif
 
 #if defined(TARGET_XARCH)
     GenTree* tmp3;
+    GenTree* tmp4;
     if (compOpportunisticallyDependsOn(InstructionSet_AVX512))
     {
         // This is the same in principle to the other comments below, however due to
@@ -27891,7 +25254,7 @@ GenTree* Compiler::gtNewSimdNarrowNode(
         var_types tmpSimdType = (simdSize == 64) ? TYP_SIMD32 : TYP_SIMD16;
 
         NamedIntrinsic intrinsicId;
-        var_types      opBaseType;
+        CorInfoType    opBaseJitType;
 
         switch (simdBaseType)
         {
@@ -27906,7 +25269,7 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                     intrinsicId = NI_AVX512_ConvertToVector128SByte;
                 }
 
-                opBaseType = TYP_SHORT;
+                opBaseJitType = CORINFO_TYPE_SHORT;
                 break;
             }
 
@@ -27921,7 +25284,7 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                     intrinsicId = NI_AVX512_ConvertToVector128Byte;
                 }
 
-                opBaseType = TYP_USHORT;
+                opBaseJitType = CORINFO_TYPE_USHORT;
                 break;
             }
 
@@ -27936,7 +25299,7 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                     intrinsicId = NI_AVX512_ConvertToVector128Int16;
                 }
 
-                opBaseType = TYP_INT;
+                opBaseJitType = CORINFO_TYPE_INT;
                 break;
             }
 
@@ -27951,7 +25314,7 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                     intrinsicId = NI_AVX512_ConvertToVector128UInt16;
                 }
 
-                opBaseType = TYP_UINT;
+                opBaseJitType = CORINFO_TYPE_UINT;
                 break;
             }
 
@@ -27966,7 +25329,7 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                     intrinsicId = NI_AVX512_ConvertToVector128Int32;
                 }
 
-                opBaseType = TYP_LONG;
+                opBaseJitType = CORINFO_TYPE_LONG;
                 break;
             }
 
@@ -27981,7 +25344,7 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                     intrinsicId = NI_AVX512_ConvertToVector128UInt32;
                 }
 
-                opBaseType = TYP_ULONG;
+                opBaseJitType = CORINFO_TYPE_ULONG;
                 break;
             }
 
@@ -28000,7 +25363,7 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                     intrinsicId = NI_X86Base_ConvertToVector128Single;
                 }
 
-                opBaseType = TYP_DOUBLE;
+                opBaseJitType = CORINFO_TYPE_DOUBLE;
                 break;
             }
 
@@ -28010,21 +25373,23 @@ GenTree* Compiler::gtNewSimdNarrowNode(
             }
         }
 
-        tmp1 = gtNewSimdHWIntrinsicNode(tmpSimdType, op1, intrinsicId, opBaseType, simdSize);
-        tmp2 = gtNewSimdHWIntrinsicNode(tmpSimdType, op2, intrinsicId, opBaseType, simdSize);
+        tmp1 = gtNewSimdHWIntrinsicNode(tmpSimdType, op1, intrinsicId, opBaseJitType, simdSize);
+        tmp2 = gtNewSimdHWIntrinsicNode(tmpSimdType, op2, intrinsicId, opBaseJitType, simdSize);
 
         if (simdSize == 16)
         {
-            return gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_X86Base_MoveLowToHigh, TYP_FLOAT, simdSize);
+            return gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_X86Base_MoveLowToHigh, CORINFO_TYPE_FLOAT, simdSize);
         }
 
-        intrinsicId = (simdSize == 64) ? NI_Vector_ToVector512Unsafe : NI_Vector_ToVector256Unsafe;
+        intrinsicId = (simdSize == 64) ? NI_Vector256_ToVector512Unsafe : NI_Vector128_ToVector256Unsafe;
 
-        tmp1 = gtNewSimdHWIntrinsicNode(type, tmp1, intrinsicId, simdBaseType, simdSize / 2);
-        return gtNewSimdWithUpperNode(type, tmp1, tmp2, simdBaseType, simdSize);
+        tmp1 = gtNewSimdHWIntrinsicNode(type, tmp1, intrinsicId, simdBaseJitType, simdSize / 2);
+        return gtNewSimdWithUpperNode(type, tmp1, tmp2, simdBaseJitType, simdSize);
     }
     else if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
+
         switch (simdBaseType)
         {
             case TYP_BYTE:
@@ -28043,13 +25408,14 @@ GenTree* Compiler::gtNewSimdNarrowNode(
 
                 GenTree* vecCon2 = gtCloneExpr(vecCon1);
 
-                tmp1 = gtNewSimdBinOpNode(GT_AND, type, op1, vecCon1, simdBaseType, simdSize);
-                tmp2 = gtNewSimdBinOpNode(GT_AND, type, op2, vecCon2, simdBaseType, simdSize);
-                tmp3 = gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_AVX2_PackUnsignedSaturate, TYP_UBYTE, simdSize);
+                tmp1 = gtNewSimdBinOpNode(GT_AND, type, op1, vecCon1, simdBaseJitType, simdSize);
+                tmp2 = gtNewSimdBinOpNode(GT_AND, type, op2, vecCon2, simdBaseJitType, simdSize);
+                tmp3 = gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_AVX2_PackUnsignedSaturate, CORINFO_TYPE_UBYTE,
+                                                simdSize);
 
-                var_types permuteBaseType = (simdBaseType == TYP_BYTE) ? TYP_LONG : TYP_ULONG;
+                CorInfoType permuteBaseJitType = (simdBaseType == TYP_BYTE) ? CORINFO_TYPE_LONG : CORINFO_TYPE_ULONG;
                 return gtNewSimdHWIntrinsicNode(type, tmp3, gtNewIconNode(SHUFFLE_WYZX), NI_AVX2_Permute4x64,
-                                                permuteBaseType, simdSize);
+                                                permuteBaseJitType, simdSize);
             }
 
             case TYP_SHORT:
@@ -28080,13 +25446,14 @@ GenTree* Compiler::gtNewSimdNarrowNode(
 
                 GenTree* vecCon2 = gtCloneExpr(vecCon1);
 
-                tmp1 = gtNewSimdBinOpNode(GT_AND, type, op1, vecCon1, simdBaseType, simdSize);
-                tmp2 = gtNewSimdBinOpNode(GT_AND, type, op2, vecCon2, simdBaseType, simdSize);
-                tmp3 = gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_AVX2_PackUnsignedSaturate, TYP_USHORT, simdSize);
+                tmp1 = gtNewSimdBinOpNode(GT_AND, type, op1, vecCon1, simdBaseJitType, simdSize);
+                tmp2 = gtNewSimdBinOpNode(GT_AND, type, op2, vecCon2, simdBaseJitType, simdSize);
+                tmp3 = gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_AVX2_PackUnsignedSaturate, CORINFO_TYPE_USHORT,
+                                                simdSize);
 
-                var_types permuteBaseType = (simdBaseType == TYP_BYTE) ? TYP_LONG : TYP_ULONG;
+                CorInfoType permuteBaseJitType = (simdBaseType == TYP_BYTE) ? CORINFO_TYPE_LONG : CORINFO_TYPE_ULONG;
                 return gtNewSimdHWIntrinsicNode(type, tmp3, gtNewIconNode(SHUFFLE_WYZX), NI_AVX2_Permute4x64,
-                                                permuteBaseType, simdSize);
+                                                permuteBaseJitType, simdSize);
             }
 
             case TYP_INT:
@@ -28107,17 +25474,17 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                 // var tmp3 = Avx2.UnpackLow(tmp1, tmp2);
                 // return Avx2.Permute4x64(tmp3.AsUInt64(), SHUFFLE_WYZX).AsUInt32();
 
-                var_types opBaseType = (simdBaseType == TYP_INT) ? TYP_LONG : TYP_ULONG;
+                CorInfoType opBaseJitType = (simdBaseType == TYP_INT) ? CORINFO_TYPE_LONG : CORINFO_TYPE_ULONG;
 
                 GenTree* op1Dup = fgMakeMultiUse(&op1);
                 GenTree* op2Dup = fgMakeMultiUse(&op2);
 
-                tmp1 = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX2_UnpackLow, simdBaseType, simdSize);
-                tmp2 = gtNewSimdHWIntrinsicNode(type, op1Dup, op2Dup, NI_AVX2_UnpackHigh, simdBaseType, simdSize);
-                tmp3 = gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_AVX2_UnpackLow, simdBaseType, simdSize);
+                tmp1 = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX2_UnpackLow, simdBaseJitType, simdSize);
+                tmp2 = gtNewSimdHWIntrinsicNode(type, op1Dup, op2Dup, NI_AVX2_UnpackHigh, simdBaseJitType, simdSize);
+                tmp3 = gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_AVX2_UnpackLow, simdBaseJitType, simdSize);
 
                 return gtNewSimdHWIntrinsicNode(type, tmp3, gtNewIconNode(SHUFFLE_WYZX), NI_AVX2_Permute4x64,
-                                                opBaseType, simdSize);
+                                                opBaseJitType, simdSize);
             }
 
             case TYP_FLOAT:
@@ -28133,13 +25500,15 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                 // var tmp2 = Avx.ConvertToVector128Single(op2);
                 // return tmp1.WithUpper(tmp2);
 
-                var_types opBaseType = TYP_DOUBLE;
+                CorInfoType opBaseJitType = CORINFO_TYPE_DOUBLE;
 
-                tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_AVX_ConvertToVector128Single, opBaseType, simdSize);
-                tmp2 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op2, NI_AVX_ConvertToVector128Single, opBaseType, simdSize);
+                tmp1 =
+                    gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_AVX_ConvertToVector128Single, opBaseJitType, simdSize);
+                tmp2 =
+                    gtNewSimdHWIntrinsicNode(TYP_SIMD16, op2, NI_AVX_ConvertToVector128Single, opBaseJitType, simdSize);
 
-                tmp1 = gtNewSimdHWIntrinsicNode(type, tmp1, NI_Vector_ToVector256Unsafe, simdBaseType, 16);
-                return gtNewSimdWithUpperNode(type, tmp1, tmp2, simdBaseType, simdSize);
+                tmp1 = gtNewSimdHWIntrinsicNode(type, tmp1, NI_Vector128_ToVector256Unsafe, simdBaseJitType, 16);
+                return gtNewSimdWithUpperNode(type, tmp1, tmp2, simdBaseJitType, simdSize);
             }
 
             default:
@@ -28178,10 +25547,11 @@ GenTree* Compiler::gtNewSimdNarrowNode(
 
                 GenTree* vecCon2 = gtCloneExpr(vecCon1);
 
-                tmp1 = gtNewSimdBinOpNode(GT_AND, type, op1, vecCon1, simdBaseType, simdSize);
-                tmp2 = gtNewSimdBinOpNode(GT_AND, type, op2, vecCon2, simdBaseType, simdSize);
+                tmp1 = gtNewSimdBinOpNode(GT_AND, type, op1, vecCon1, simdBaseJitType, simdSize);
+                tmp2 = gtNewSimdBinOpNode(GT_AND, type, op2, vecCon2, simdBaseJitType, simdSize);
 
-                return gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_X86Base_PackUnsignedSaturate, TYP_UBYTE, simdSize);
+                return gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_X86Base_PackUnsignedSaturate, CORINFO_TYPE_UBYTE,
+                                                simdSize);
             }
 
             case TYP_SHORT:
@@ -28190,29 +25560,67 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                 // op1 = Elements 0, 1, 2, 3;      0L, 0U, 1L, 1U, 2L, 2U, 3L, 3U
                 // op2 = Elements 4, 5, 6, 7;      4L, 4U, 5L, 5U, 6L, 6U, 7L, 7U
                 //
-                // tmp2 = Elements 0L, --, 1L, --, 2L, --, 3L, --
-                // tmp3 = Elements 4L, --, 5L, --, 6L, --, 7L, --
-                // return Elements 0L, 1L, 2L, 3L, 4L, 5L, 6L, 7L
-                //
-                // var vcns = Vector128.Create(0x0000FFFF).AsInt16();
-                // var tmp1 = Sse2.And(op1.AsInt16(), vcns);
-                // var tmp2 = Sse2.And(op2.AsInt16(), vcns);
-                // return Sse2.PackUnsignedSaturate(tmp1, tmp2).As<T>();
-
-                GenTreeVecCon* vecCon1 = gtNewVconNode(type);
-
-                for (unsigned i = 0; i < (simdSize / 8); i++)
+                // ...
+                if (compOpportunisticallyDependsOn(InstructionSet_SSE42))
                 {
-                    vecCon1->gtSimdVal.u64[i] = 0x0000FFFF0000FFFF;
+                    // ...
+                    //
+                    // tmp2 = Elements 0L, --, 1L, --, 2L, --, 3L, --
+                    // tmp3 = Elements 4L, --, 5L, --, 6L, --, 7L, --
+                    // return Elements 0L, 1L, 2L, 3L, 4L, 5L, 6L, 7L
+                    //
+                    // var vcns = Vector128.Create(0x0000FFFF).AsInt16();
+                    // var tmp1 = Sse2.And(op1.AsInt16(), vcns);
+                    // var tmp2 = Sse2.And(op2.AsInt16(), vcns);
+                    // return Sse2.PackUnsignedSaturate(tmp1, tmp2).As<T>();
+
+                    GenTreeVecCon* vecCon1 = gtNewVconNode(type);
+
+                    for (unsigned i = 0; i < (simdSize / 8); i++)
+                    {
+                        vecCon1->gtSimdVal.u64[i] = 0x0000FFFF0000FFFF;
+                    }
+
+                    GenTree* vecCon2 = gtCloneExpr(vecCon1);
+
+                    tmp1 = gtNewSimdBinOpNode(GT_AND, type, op1, vecCon1, simdBaseJitType, simdSize);
+                    tmp2 = gtNewSimdBinOpNode(GT_AND, type, op2, vecCon2, simdBaseJitType, simdSize);
+
+                    return gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_SSE42_PackUnsignedSaturate,
+                                                    CORINFO_TYPE_USHORT, simdSize);
                 }
+                else
+                {
+                    // ...
+                    //
+                    // tmp1 = Elements 0L, 4L, 0U, 4U, 1L, 5L, 1U, 5U
+                    // tmp2 = Elements 2L, 6L, 2U, 6U, 3L, 7L, 3U, 7U
+                    // tmp3 = Elements 0L, 2L, 4L, 6L, 0U, 2U, 4U, 6U
+                    // tmp4 = Elements 1L, 3L, 5L, 7L, 1U, 3U, 5U, 7U
+                    // return Elements 0L, 1L, 2L, 3L, 4L, 5L, 6L, 7L
+                    //
+                    // var tmp1 = Sse2.UnpackLow(op1.AsUInt16(), op2.AsUInt16());
+                    // var tmp2 = Sse2.UnpackHigh(op1.AsUInt16(), op2.AsUInt16());
+                    // var tmp3 = Sse2.UnpackLow(tmp1, tmp2);
+                    // var tmp4 = Sse2.UnpackHigh(tmp1, tmp2);
+                    // return Sse2.UnpackLow(tmp3, tmp4).As<T>();
 
-                GenTree* vecCon2 = gtCloneExpr(vecCon1);
+                    GenTree* op1Dup = fgMakeMultiUse(&op1);
+                    GenTree* op2Dup = fgMakeMultiUse(&op2);
 
-                tmp1 = gtNewSimdBinOpNode(GT_AND, type, op1, vecCon1, simdBaseType, simdSize);
-                tmp2 = gtNewSimdBinOpNode(GT_AND, type, op2, vecCon2, simdBaseType, simdSize);
+                    tmp1 = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_X86Base_UnpackLow, simdBaseJitType, simdSize);
+                    tmp2 = gtNewSimdHWIntrinsicNode(type, op1Dup, op2Dup, NI_X86Base_UnpackHigh, simdBaseJitType,
+                                                    simdSize);
 
-                return gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_X86Base_PackUnsignedSaturate, TYP_USHORT,
-                                                simdSize);
+                    GenTree* tmp1Dup = fgMakeMultiUse(&tmp1);
+                    GenTree* tmp2Dup = fgMakeMultiUse(&tmp2);
+
+                    tmp3 = gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_X86Base_UnpackLow, simdBaseJitType, simdSize);
+                    tmp4 = gtNewSimdHWIntrinsicNode(type, tmp1Dup, tmp2Dup, NI_X86Base_UnpackHigh, simdBaseJitType,
+                                                    simdSize);
+
+                    return gtNewSimdHWIntrinsicNode(type, tmp3, tmp4, NI_X86Base_UnpackLow, simdBaseJitType, simdSize);
+                }
             }
 
             case TYP_INT:
@@ -28232,10 +25640,10 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                 GenTree* op1Dup = fgMakeMultiUse(&op1);
                 GenTree* op2Dup = fgMakeMultiUse(&op2);
 
-                tmp1 = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_X86Base_UnpackLow, simdBaseType, simdSize);
-                tmp2 = gtNewSimdHWIntrinsicNode(type, op1Dup, op2Dup, NI_X86Base_UnpackHigh, simdBaseType, simdSize);
+                tmp1 = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_X86Base_UnpackLow, simdBaseJitType, simdSize);
+                tmp2 = gtNewSimdHWIntrinsicNode(type, op1Dup, op2Dup, NI_X86Base_UnpackHigh, simdBaseJitType, simdSize);
 
-                return gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_X86Base_UnpackLow, simdBaseType, simdSize);
+                return gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_X86Base_UnpackLow, simdBaseJitType, simdSize);
             }
 
             case TYP_FLOAT:
@@ -28251,12 +25659,14 @@ GenTree* Compiler::gtNewSimdNarrowNode(
                 // var tmp2 = Sse2.ConvertToVector128Single(op2);
                 // return Sse.MoveLowToHigh(tmp1, tmp2);
 
-                var_types opBaseType = TYP_DOUBLE;
+                CorInfoType opBaseJitType = CORINFO_TYPE_DOUBLE;
 
-                tmp1 = gtNewSimdHWIntrinsicNode(type, op1, NI_X86Base_ConvertToVector128Single, opBaseType, simdSize);
-                tmp2 = gtNewSimdHWIntrinsicNode(type, op2, NI_X86Base_ConvertToVector128Single, opBaseType, simdSize);
+                tmp1 =
+                    gtNewSimdHWIntrinsicNode(type, op1, NI_X86Base_ConvertToVector128Single, opBaseJitType, simdSize);
+                tmp2 =
+                    gtNewSimdHWIntrinsicNode(type, op2, NI_X86Base_ConvertToVector128Single, opBaseJitType, simdSize);
 
-                return gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_X86Base_MoveLowToHigh, simdBaseType, simdSize);
+                return gtNewSimdHWIntrinsicNode(type, tmp1, tmp2, NI_X86Base_MoveLowToHigh, simdBaseJitType, simdSize);
             }
 
             default:
@@ -28266,38 +25676,15 @@ GenTree* Compiler::gtNewSimdNarrowNode(
         }
     }
 #elif defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        NamedIntrinsic convertIntrinsicId = NI_Illegal;
-        var_types      fromType           = TYP_UNDEF;
-
-        if (simdBaseType == TYP_FLOAT)
-        {
-            GenTreeHWIntrinsic* low = gtNewSimdHWIntrinsicNode(type, op1, NI_Sve_ConvertToSingle, TYP_DOUBLE, simdSize);
-            GenTreeHWIntrinsic* high =
-                gtNewSimdHWIntrinsicNode(type, op2, NI_Sve_ConvertToSingle, TYP_DOUBLE, simdSize);
-            // ConvertToSingle leaves the 32-bit float elements in the even numbered lanes and zeroes in the odd lanes.
-            // UnzipEven takes even elements from low followed by even elements from high and concatenates the
-            // latter to the former.
-            return gtNewSimdHWIntrinsicNode(type, low, high, NI_Sve_UnzipEven, simdBaseType, simdSize);
-        }
-        else
-        {
-            assert(varTypeIsIntegral(simdBaseType));
-            // UnzipEven performs a blunt truncation here by taking the bottom halves of each integer in low and high
-            // and concatenates the latter to the former.
-            return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_Sve_UnzipEven, simdBaseType, simdSize);
-        }
-    }
-    else if (simdSize == 16)
+    if (simdSize == 16)
     {
         if (varTypeIsFloating(simdBaseType))
         {
             // var tmp1 = AdvSimd.Arm64.ConvertToSingleLower(op1);
             // return AdvSimd.Arm64.ConvertToSingleUpper(tmp1, op2);
 
-            tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_Arm64_ConvertToSingleLower, simdBaseType, 8);
-            return gtNewSimdHWIntrinsicNode(type, tmp1, op2, NI_AdvSimd_Arm64_ConvertToSingleUpper, simdBaseType,
+            tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_Arm64_ConvertToSingleLower, simdBaseJitType, 8);
+            return gtNewSimdHWIntrinsicNode(type, tmp1, op2, NI_AdvSimd_Arm64_ConvertToSingleUpper, simdBaseJitType,
                                             simdSize);
         }
         else
@@ -28305,8 +25692,9 @@ GenTree* Compiler::gtNewSimdNarrowNode(
             // var tmp1 = AdvSimd.ExtractNarrowingLower(op1);
             // return AdvSimd.ExtractNarrowingUpper(tmp1, op2);
 
-            tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_ExtractNarrowingLower, simdBaseType, 8);
-            return gtNewSimdHWIntrinsicNode(type, tmp1, op2, NI_AdvSimd_ExtractNarrowingUpper, simdBaseType, simdSize);
+            tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_ExtractNarrowingLower, simdBaseJitType, 8);
+            return gtNewSimdHWIntrinsicNode(type, tmp1, op2, NI_AdvSimd_ExtractNarrowingUpper, simdBaseJitType,
+                                            simdSize);
         }
     }
     else if (varTypeIsFloating(simdBaseType))
@@ -28315,12 +25703,12 @@ GenTree* Compiler::gtNewSimdNarrowNode(
         // var tmp2 = AdvSimd.InsertScalar(tmp1, op2);
         // return AdvSimd.Arm64.ConvertToSingleLower(tmp2);
 
-        var_types tmp2BaseType = TYP_DOUBLE;
+        CorInfoType tmp2BaseJitType = CORINFO_TYPE_DOUBLE;
 
-        tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector_ToVector128Unsafe, simdBaseType, simdSize);
-        tmp2 = gtNewSimdWithUpperNode(TYP_SIMD16, tmp1, op2, tmp2BaseType, 16);
+        tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector64_ToVector128Unsafe, simdBaseJitType, simdSize);
+        tmp2 = gtNewSimdWithUpperNode(TYP_SIMD16, tmp1, op2, tmp2BaseJitType, 16);
 
-        return gtNewSimdHWIntrinsicNode(type, tmp2, NI_AdvSimd_Arm64_ConvertToSingleLower, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, tmp2, NI_AdvSimd_Arm64_ConvertToSingleLower, simdBaseJitType, simdSize);
     }
     else
     {
@@ -28328,938 +25716,14 @@ GenTree* Compiler::gtNewSimdNarrowNode(
         // var tmp2 = tmp1.WithUpper(op2);
         // return AdvSimd.ExtractNarrowingLower(tmp2);
 
-        tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector_ToVector128Unsafe, simdBaseType, simdSize);
-        tmp2 = gtNewSimdWithUpperNode(TYP_SIMD16, tmp1, op2, simdBaseType, 16);
+        tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector64_ToVector128Unsafe, simdBaseJitType, simdSize);
+        tmp2 = gtNewSimdWithUpperNode(TYP_SIMD16, tmp1, op2, simdBaseJitType, 16);
 
-        return gtNewSimdHWIntrinsicNode(type, tmp2, NI_AdvSimd_ExtractNarrowingLower, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, tmp2, NI_AdvSimd_ExtractNarrowingLower, simdBaseJitType, simdSize);
     }
-#elif defined(TARGET_WASM)
-    if (varTypeIsFloating(simdBaseType))
-    {
-        assert(simdBaseType == TYP_FLOAT);
-
-        // WASM's f32x4.demote_f64x2_zero narrows each double vector to [f, f, 0, 0], so demote both
-        // operands and interleave their low pairs into a single result.
-        GenTree* lower = gtNewSimdHWIntrinsicNode(type, op1, NI_PackedSimd_ConvertToSingle, TYP_DOUBLE, simdSize);
-        GenTree* upper = gtNewSimdHWIntrinsicNode(type, op2, NI_PackedSimd_ConvertToSingle, TYP_DOUBLE, simdSize);
-
-        uint32_t selectors[4] = {0, 1, 4, 5};
-        return gtNewSimdWasmTwoSourceShuffleNode(type, lower, upper, selectors, TYP_FLOAT, simdSize);
-    }
-
-    // Integer narrowing truncates each wide element to its low bytes. Gather those low bytes from
-    // both operands with a byte-granularity two-source shuffle.
-    uint32_t narrowSize = genTypeSize(simdBaseType);
-    uint32_t wideSize   = narrowSize * 2;
-    uint32_t wideCount  = simdSize / wideSize;
-
-    uint32_t selectors[16];
-
-    for (uint32_t index = 0; index < simdSize; index++)
-    {
-        uint32_t narrowElem = index / narrowSize;
-        uint32_t byteInElem = index % narrowSize;
-        uint32_t srcElem    = (narrowElem < wideCount) ? narrowElem : (narrowElem - wideCount);
-        uint32_t srcBase    = (narrowElem < wideCount) ? 0 : simdSize;
-
-        selectors[index] = srcBase + (srcElem * wideSize) + byteInElem;
-    }
-
-    return gtNewSimdWasmTwoSourceShuffleNode(type, op1, op2, selectors, TYP_UBYTE, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
-}
-
-//----------------------------------------------------------------------------------------------
-// Compiler::gtNewSimdNarrowWithSaturationNode: Creates a new simd NarrowWithSaturation node
-//
-//  Arguments:
-//    type                - The return type of SIMD node being created
-//    op1                 - The first operand (narrowed into the lower half of the result)
-//    op2                 - The second operand (narrowed into the upper half of the result)
-//    simdBaseType        - The base type of the source (wider) elements
-//    simdSize            - The size of the SIMD type of the intrinsic
-//
-// Returns:
-//    The created NarrowWithSaturation node
-//
-// Remarks:
-//    This is the portable fallback that clamps each source element to the representable range of the
-//    narrow type and then performs a non-saturating narrow. It is shared by architectures that lack a
-//    dedicated saturating-narrow instruction for the requested case.
-//
-GenTree* Compiler::gtNewSimdNarrowWithSaturationNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
-{
-    assert(varTypeIsSIMD(type));
-    assert(getSIMDTypeForSize(simdSize) == type);
-
-    assert(op1 != nullptr);
-    assert(op1->TypeIs(type));
-
-    assert(op2 != nullptr);
-    assert(op2->TypeIs(type));
-
-    assert(varTypeIsArithmetic(simdBaseType));
-
-    if (varTypeIsFloating(simdBaseType))
-    {
-        // Narrowing double to float already saturates out-of-range magnitudes to +/-infinity, which
-        // matches the managed semantics, so it can reuse the plain narrow.
-        return gtNewSimdNarrowNode(type, op1, op2, TYP_FLOAT, simdSize);
-    }
-
-    // gtNewSimdNarrowNode uses the base type of the return for the simdBaseType
-    var_types narrowSimdBaseType;
-
-    GenTreeVecCon* minCns = varTypeIsSigned(simdBaseType) ? gtNewVconNode(type) : nullptr;
-    GenTreeVecCon* maxCns = gtNewVconNode(type);
-
-    switch (simdBaseType)
-    {
-        case TYP_SHORT:
-        {
-            minCns->EvaluateBroadcastInPlace<int16_t>(INT8_MIN);
-            maxCns->EvaluateBroadcastInPlace<int16_t>(INT8_MAX);
-
-            narrowSimdBaseType = TYP_BYTE;
-            break;
-        }
-
-        case TYP_USHORT:
-        {
-            maxCns->EvaluateBroadcastInPlace<uint16_t>(UINT8_MAX);
-            narrowSimdBaseType = TYP_UBYTE;
-            break;
-        }
-
-        case TYP_INT:
-        {
-            minCns->EvaluateBroadcastInPlace<int32_t>(INT16_MIN);
-            maxCns->EvaluateBroadcastInPlace<int32_t>(INT16_MAX);
-
-            narrowSimdBaseType = TYP_SHORT;
-            break;
-        }
-
-        case TYP_UINT:
-        {
-            maxCns->EvaluateBroadcastInPlace<uint32_t>(UINT16_MAX);
-            narrowSimdBaseType = TYP_USHORT;
-            break;
-        }
-
-        case TYP_LONG:
-        {
-            minCns->EvaluateBroadcastInPlace<int64_t>(INT32_MIN);
-            maxCns->EvaluateBroadcastInPlace<int64_t>(INT32_MAX);
-
-            narrowSimdBaseType = TYP_INT;
-            break;
-        }
-
-        case TYP_ULONG:
-        {
-            maxCns->EvaluateBroadcastInPlace<uint64_t>(UINT32_MAX);
-            narrowSimdBaseType = TYP_UINT;
-            break;
-        }
-
-        default:
-        {
-            unreached();
-        }
-    }
-
-    // This does a clamp which is defined as: Min(Max(value, min), max)
-    // which means that we do a max computation if a minimum constant is specified
-    // There will be none specified for unsigned to unsigned narrowing since
-    // they share a lower bound (0) and will already be correct.
-
-    if (minCns != nullptr)
-    {
-        op1 = gtNewSimdMinMaxNode(type, op1, minCns, simdBaseType, simdSize, /* isMax */ true,
-                                  /* isMagnitude */ false, /* isNumber */ false);
-        op2 = gtNewSimdMinMaxNode(type, op2, gtCloneExpr(minCns), simdBaseType, simdSize, /* isMax */ true,
-                                  /* isMagnitude */ false, /* isNumber */ false);
-    }
-
-    op1 = gtNewSimdMinMaxNode(type, op1, maxCns, simdBaseType, simdSize, /* isMax */ false,
-                              /* isMagnitude */ false, /* isNumber */ false);
-    op2 = gtNewSimdMinMaxNode(type, op2, gtCloneExpr(maxCns), simdBaseType, simdSize, /* isMax */ false,
-                              /* isMagnitude */ false, /* isNumber */ false);
-
-    return gtNewSimdNarrowNode(type, op1, op2, narrowSimdBaseType, simdSize);
-}
-
-//----------------------------------------------------------------------------------------------
-// Compiler::gtNewSimdCreateGeometricSequenceNode: Creates a new simd CreateGeometricSequence node
-//
-//  Arguments:
-//    type                - The return type of SIMD node being created
-//    op1                 - The initial value
-//    op2                 - The multiplier value
-//    simdBaseType        - The base type of SIMD type of the intrinsic
-//    simdSize            - The size of the SIMD type of the intrinsic
-//
-// Returns:
-//    The created CreateGeometricSequence node
-//
-GenTree* Compiler::gtNewSimdCreateGeometricSequenceNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
-{
-    assert(varTypeIsSIMD(type));
-    assert(getSIMDTypeForSize(simdSize) == type);
-    assert(varTypeIsArithmetic(simdBaseType));
-    assert(op2->OperIsConst());
-
-    // op2 is expected to be constant. When op1 is also constant the whole sequence can be folded
-    // to a constant; otherwise build the constant multiplier vector and leave one broadcast+multiply.
-
-    GenTreeVecCon* vecCon    = gtNewVconNode(type);
-    uint32_t       simdCount = getSIMDVectorLength(simdSize, simdBaseType);
-    bool           isPartial = !op1->OperIsConst();
-
-    if (varTypeIsIntegral(simdBaseType))
-    {
-        uint64_t initial    = isPartial ? 1 : static_cast<uint64_t>(op1->AsIntConCommon()->IntegralValue());
-        uint64_t multiplier = static_cast<uint64_t>(op2->AsIntConCommon()->IntegralValue());
-
-        for (uint32_t index = 0; index < simdCount; index++)
-        {
-            vecCon->SetElementIntegral(simdBaseType, index, static_cast<int64_t>(initial));
-            initial *= multiplier;
-        }
-    }
-    else
-    {
-        assert(varTypeIsFloating(simdBaseType));
-
-        if (simdBaseType == TYP_FLOAT)
-        {
-            float initial    = isPartial ? 1.0f : static_cast<float>(op1->AsDblCon()->DconValue());
-            float multiplier = static_cast<float>(op2->AsDblCon()->DconValue());
-
-            for (uint32_t index = 0; index < simdCount; index++)
-            {
-                vecCon->SetElementFloating(simdBaseType, index, initial * powf(multiplier, static_cast<float>(index)));
-            }
-        }
-        else
-        {
-            assert(simdBaseType == TYP_DOUBLE);
-
-            double initial    = isPartial ? 1.0 : op1->AsDblCon()->DconValue();
-            double multiplier = op2->AsDblCon()->DconValue();
-
-            for (uint32_t index = 0; index < simdCount; index++)
-            {
-                vecCon->SetElementFloating(simdBaseType, index, initial * pow(multiplier, static_cast<double>(index)));
-            }
-        }
-    }
-
-    GenTree* result = vecCon;
-
-    if (isPartial)
-    {
-        GenTree* initial = gtNewSimdCreateBroadcastNode(type, op1, simdBaseType, simdSize);
-        result           = gtNewSimdBinOpNode(GT_MUL, type, result, initial, simdBaseType, simdSize);
-    }
-
-    return result;
-}
-
-//----------------------------------------------------------------------------------------------
-// Compiler::gtNewSimdCreateAlternatingSequenceNode: Creates a new simd CreateAlternatingSequence node
-//
-//  Arguments:
-//    type                - The return type of SIMD node being created
-//    op1                 - The even-indexed value
-//    op2                 - The odd-indexed value
-//    simdBaseType        - The base type of SIMD type of the intrinsic
-//    simdSize            - The size of the SIMD type of the intrinsic
-//
-// Returns:
-//    The created CreateAlternatingSequence node
-//
-GenTree* Compiler::gtNewSimdCreateAlternatingSequenceNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
-{
-    assert(varTypeIsSIMD(type));
-    assert(getSIMDTypeForSize(simdSize) == type);
-    assert(varTypeIsArithmetic(simdBaseType));
-
-    // Fold constant pairs directly. Otherwise build two broadcasts and zip them, except where
-    // the target has a better way to broadcast the two-lane pattern directly.
-
-    uint32_t simdCount = getSIMDVectorLength(simdSize, simdBaseType);
-
-    if (simdCount == 1)
-    {
-        // Only the even-indexed value contributes to the result, but op2 still needs to be evaluated for side effects.
-        GenTree* result = gtNewSimdCreateBroadcastNode(type, op1, simdBaseType, simdSize);
-
-        if (!gtTreeHasSideEffects(op2, GTF_OBS_EFFECT))
-        {
-            return result;
-        }
-
-        if (result->IsInvariant())
-        {
-            return gtWrapWithSideEffects(result, op2, GTF_OBS_EFFECT);
-        }
-
-        GenTree* resultLcl = fgInsertCommaFormTemp(&result);
-        return gtNewOperNode(GT_COMMA, type, result, gtWrapWithSideEffects(resultLcl, op2, GTF_OBS_EFFECT));
-    }
-
-    if (op1->OperIsConst() && op2->OperIsConst())
-    {
-        assert(simdCount > 1);
-        GenTreeVecCon* vecCon = gtNewVconNode(type);
-
-        if (varTypeIsIntegral(simdBaseType))
-        {
-            int64_t even = op1->AsIntConCommon()->IntegralValue();
-            int64_t odd  = op2->AsIntConCommon()->IntegralValue();
-
-            for (uint32_t index = 1; index < simdCount; index += 2)
-            {
-                vecCon->SetElementIntegral(simdBaseType, index - 1, even);
-                vecCon->SetElementIntegral(simdBaseType, index, odd);
-            }
-        }
-        else
-        {
-            assert(varTypeIsFloating(simdBaseType));
-
-            double even = op1->AsDblCon()->DconValue();
-            double odd  = op2->AsDblCon()->DconValue();
-            for (uint32_t index = 1; index < simdCount; index += 2)
-            {
-                vecCon->SetElementFloating(simdBaseType, index - 1, even);
-                vecCon->SetElementFloating(simdBaseType, index, odd);
-            }
-        }
-
-        return vecCon;
-    }
-
-    GenTree* even = gtNewSimdCreateBroadcastNode(type, op1, simdBaseType, simdSize);
-    GenTree* odd  = gtNewSimdCreateBroadcastNode(type, op2, simdBaseType, simdSize);
-
-    return gtNewSimdZipNode(type, even, odd, simdBaseType, simdSize, false);
-}
-
-#if defined(TARGET_WASM)
-//----------------------------------------------------------------------------------------------
-// Compiler::gtNewSimdWasmTwoSourceShuffleNode: Builds a two-source constant permute for WASM
-//
-//  Arguments:
-//    type                - The return type of SIMD node being created
-//    op1                 - The first source vector (logical lanes 0 .. simdCount - 1)
-//    op2                 - The second source vector (logical lanes simdCount .. 2 * simdCount - 1)
-//    selectors           - simdCount lane selectors, each in [0, 2 * simdCount)
-//    simdBaseType        - The base type of SIMD type of the intrinsic
-//    simdSize            - The size of the SIMD type of the intrinsic
-//
-// Returns:
-//    A node that, for each result lane i, selects logical lane selectors[i] from the concatenation
-//    of op1 and op2
-//
-// Remarks:
-//    The general shuffle IR is single-source; WASM's native two-source constant permute
-//    (i8x16.shuffle) is only reachable via the WASM-specific PackedSimd.Shuffle intrinsic.
-//    To stay in the general, foldable representation, express the permute as two single-source
-//    shuffles -- each scatters the lanes drawn from one operand into place while out-of-range
-//    indices zero-fill the rest -- combined with a bitwise OR.
-//
-GenTree* Compiler::gtNewSimdWasmTwoSourceShuffleNode(
-    var_types type, GenTree* op1, GenTree* op2, const uint32_t* selectors, var_types simdBaseType, unsigned simdSize)
-{
-    assert(varTypeIsSIMD(type));
-    assert(getSIMDTypeForSize(simdSize) == type);
-    assert(varTypeIsArithmetic(simdBaseType));
-
-    uint32_t  simdCount = getSIMDVectorLength(simdSize, simdBaseType);
-    var_types indexType = getUnsignedSimdBaseType(simdBaseType);
-
-    GenTreeVecCon* indices1 = gtNewVconNode(type);
-    GenTreeVecCon* indices2 = gtNewVconNode(type);
-
-    for (uint32_t index = 0; index < simdCount; index++)
-    {
-        uint32_t selector = selectors[index];
-        assert(selector < (2 * simdCount));
-
-        // The operand that does not supply this lane gets an out-of-range index so it zero-fills.
-        if (selector < simdCount)
-        {
-            indices1->SetElementIntegral(indexType, index, selector);
-            indices2->SetElementIntegral(indexType, index, simdCount);
-        }
-        else
-        {
-            indices1->SetElementIntegral(indexType, index, simdCount);
-            indices2->SetElementIntegral(indexType, index, selector - simdCount);
-        }
-    }
-
-    assert(IsValidForShuffle(indices1, simdSize, simdBaseType, nullptr, false));
-    assert(IsValidForShuffle(indices2, simdSize, simdBaseType, nullptr, false));
-
-    GenTree* scatter1 = gtNewSimdShuffleNode(type, op1, indices1, simdBaseType, simdSize, false);
-    GenTree* scatter2 = gtNewSimdShuffleNode(type, op2, indices2, simdBaseType, simdSize, false);
-
-    return gtNewSimdBinOpNode(GT_OR, type, scatter1, scatter2, simdBaseType, simdSize);
-}
-#endif // TARGET_WASM
-
-//----------------------------------------------------------------------------------------------
-// Compiler::gtNewSimdConcatNode: Creates a new simd ConcatLowerLower/... node
-//
-//  Arguments:
-//    type                - The return type of SIMD node being created
-//    op1                 - The vector that supplies the lower half
-//    op2                 - The vector that supplies the upper half
-//    simdBaseType        - The base type of SIMD type of the intrinsic
-//    simdSize            - The size of the SIMD type of the intrinsic
-//    leftUpper           - Whether the lower result half comes from the upper half of op1
-//    rightUpper          - Whether the upper result half comes from the upper half of op2
-//
-// Returns:
-//    The created concat node
-//
-GenTree* Compiler::gtNewSimdConcatNode(var_types type,
-                                       GenTree*  op1,
-                                       GenTree*  op2,
-                                       var_types simdBaseType,
-                                       unsigned  simdSize,
-                                       bool      leftUpper,
-                                       bool      rightUpper)
-{
-    assert(varTypeIsSIMD(type));
-    assert(getSIMDTypeForSize(simdSize) == type);
-    assert(varTypeIsArithmetic(simdBaseType));
-
-    uint32_t elementCount = getSIMDVectorLength(simdSize, simdBaseType);
-
-#if defined(TARGET_ARM64)
-    if (simdSize == 8)
-    {
-        // var result = op1.AsUInt32();
-        // if (leftUpper)
-        // {
-        //     result = result.WithElement(0, result.GetElement(1));
-        // }
-        // return result.WithElement(1, op2.AsUInt32().GetElement(rightUpper ? 1 : 0)).As<T>();
-
-        GenTree* result = op1;
-
-        if (leftUpper)
-        {
-            GenTree* resultDup = fgMakeMultiUse(&result);
-            result             = gtNewSimdHWIntrinsicNode(type, result, gtNewIconNode(0), resultDup, gtNewIconNode(1),
-                                                          NI_AdvSimd_Arm64_InsertSelectedScalar, TYP_UINT, simdSize);
-        }
-
-        return gtNewSimdHWIntrinsicNode(type, result, gtNewIconNode(1), op2, gtNewIconNode(rightUpper ? 1 : 0),
-                                        NI_AdvSimd_Arm64_InsertSelectedScalar, TYP_UINT, simdSize);
-    }
-#endif // TARGET_ARM64
-
-#if defined(TARGET_XARCH)
-    if (simdSize == 16)
-    {
-        if (!leftUpper && !rightUpper)
-        {
-            // return Sse.MoveLowToHigh(op1.AsSingle(), op2.AsSingle()).As<T>();
-
-            return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_X86Base_MoveLowToHigh, TYP_FLOAT, simdSize);
-        }
-
-        if (leftUpper && rightUpper)
-        {
-            // return Sse.MoveHighToLow(op2.AsSingle(), op1.AsSingle()).As<T>();
-
-            gtPrepareOperandsForReordering(&op1, &op2);
-            return gtNewSimdHWIntrinsicNode(type, op2, op1, NI_X86Base_MoveHighToLow, TYP_FLOAT, simdSize);
-        }
-
-        // return Sse.Shuffle(op1.AsSingle(), op2.AsSingle(), immediate).As<T>();
-
-        uint32_t leftStart  = leftUpper ? 2 : 0;
-        uint32_t rightStart = rightUpper ? 2 : 0;
-        unsigned immediate  = leftStart | ((leftStart + 1) << 2) | (rightStart << 4) | ((rightStart + 1) << 6);
-
-        return gtNewSimdHWIntrinsicNode(type, op1, op2, gtNewIconNode(immediate), NI_X86Base_Shuffle, TYP_FLOAT,
-                                        simdSize);
-    }
-#elif defined(TARGET_WASM)
-    // WASM has no native cross-vector concat. The lower result half comes from op1 and the upper
-    // from op2, so build the selectors and let the shared two-source shuffle scatter them.
-
-    uint32_t selectors[16];
-    uint32_t half       = elementCount / 2;
-    uint32_t leftStart  = leftUpper ? half : 0;
-    uint32_t rightStart = rightUpper ? half : 0;
-
-    for (uint32_t index = 0; index < elementCount; index++)
-    {
-        selectors[index] = (index < half) ? (leftStart + index) : (elementCount + rightStart + (index - half));
-    }
-
-    return gtNewSimdWasmTwoSourceShuffleNode(type, op1, op2, selectors, simdBaseType, simdSize);
-#elif !defined(TARGET_ARM64)
-#error Unsupported platform
-#endif // !TARGET_XARCH && !TARGET_ARM64
-
-#if defined(TARGET_XARCH) || defined(TARGET_ARM64)
-    var_types halfType = getSIMDTypeForSize(simdSize / 2);
-    GenTree*  upper;
-
-    if (!leftUpper)
-    {
-        // return op1.WithUpper(rightUpper ? op2.GetUpper() : op2.GetLower());
-
-        upper = rightUpper ? gtNewSimdGetUpperNode(halfType, op2, simdBaseType, simdSize)
-                           : gtNewSimdGetLowerNode(halfType, op2, simdBaseType, simdSize);
-        return gtNewSimdWithUpperNode(type, op1, upper, simdBaseType, simdSize);
-    }
-
-    if (rightUpper)
-    {
-        // return op2.WithLower(op1.GetUpper());
-
-        gtPrepareOperandsForReordering(&op1, &op2);
-        GenTree* lower = gtNewSimdGetUpperNode(halfType, op1, simdBaseType, simdSize);
-        return gtNewSimdWithLowerNode(type, op2, lower, simdBaseType, simdSize);
-    }
-
-    GenTree* lower = gtNewSimdGetUpperNode(halfType, op1, simdBaseType, simdSize);
-    upper          = gtNewSimdGetLowerNode(halfType, op2, simdBaseType, simdSize);
-
-    // return op1.GetUpper().ToVectorUnsafe().WithUpper(op2.GetLower());
-
-#if defined(TARGET_XARCH)
-    GenTree* result =
-        (simdSize == 32)
-            ? gtNewSimdHWIntrinsicNode(type, lower, NI_Vector_ToVector256Unsafe, simdBaseType, simdSize / 2)
-            : gtNewSimdHWIntrinsicNode(type, lower, NI_Vector_ToVector512Unsafe, simdBaseType, simdSize / 2);
-#elif defined(TARGET_ARM64)
-    GenTree* result = gtNewSimdHWIntrinsicNode(type, lower, NI_Vector_ToVector128Unsafe, simdBaseType, simdSize / 2);
-#else
-#error Unsupported platform
-#endif // !TARGET_XARCH && !TARGET_ARM64
-
-    return gtNewSimdWithUpperNode(type, result, upper, simdBaseType, simdSize);
-#endif // !TARGET_XARCH && !TARGET_ARM64
-}
-
-//----------------------------------------------------------------------------------------------
-// Compiler::gtNewSimdZipNode: Creates a new simd ZipLower/ZipUpper node
-//
-//  Arguments:
-//    type                - The return type of SIMD node being created
-//    op1                 - The vector that supplies even-indexed elements
-//    op2                 - The vector that supplies odd-indexed elements
-//    simdBaseType        - The base type of SIMD type of the intrinsic
-//    simdSize            - The size of the SIMD type of the intrinsic
-//    upper               - Whether to zip the upper halves
-//
-// Returns:
-//    The created zip node
-//
-GenTree* Compiler::gtNewSimdZipNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize, bool upper)
-{
-    assert(varTypeIsSIMD(type));
-    assert(getSIMDTypeForSize(simdSize) == type);
-    assert(varTypeIsArithmetic(simdBaseType));
-
-#if defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        NamedIntrinsic intrinsic = upper ? NI_Sve_ZipHigh : NI_Sve_ZipLow;
-        return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
-    }
-#endif // TARGET_ARM64
-
-    uint32_t simdCount = getSIMDVectorLength(simdSize, simdBaseType);
-
-    if (simdCount == 1)
-    {
-        GenTree* result = op1;
-
-        if (!gtTreeHasSideEffects(op2, GTF_OBS_EFFECT))
-        {
-            return result;
-        }
-
-        if (result->IsInvariant())
-        {
-            return gtWrapWithSideEffects(result, op2, GTF_OBS_EFFECT);
-        }
-
-        GenTree* resultLcl = fgInsertCommaFormTemp(&result);
-        return gtNewOperNode(GT_COMMA, type, result, gtWrapWithSideEffects(resultLcl, op2, GTF_OBS_EFFECT));
-    }
-
-#if defined(TARGET_XARCH)
-    unsigned elementSize = genTypeSize(simdBaseType);
-
-    if ((simdSize >= 32) &&
-        compOpportunisticallyDependsOn((elementSize == 1) ? InstructionSet_AVX512v2 : InstructionSet_AVX512))
-    {
-        // return Avx512F.PermuteVarNxMx2(op1, indices, op2);
-
-        assert((simdSize == 32) || (simdSize == 64));
-
-        NamedIntrinsic intrinsic = NI_Illegal;
-
-        switch (elementSize)
-        {
-            case 1:
-                intrinsic = (simdSize == 32) ? NI_AVX512v2_PermuteVar32x8x2 : NI_AVX512v2_PermuteVar64x8x2;
-                break;
-
-            case 2:
-                intrinsic = (simdSize == 32) ? NI_AVX512_PermuteVar16x16x2 : NI_AVX512_PermuteVar32x16x2;
-                break;
-
-            case 4:
-                intrinsic = (simdSize == 32) ? NI_AVX512_PermuteVar8x32x2 : NI_AVX512_PermuteVar16x32x2;
-                break;
-
-            case 8:
-                intrinsic = (simdSize == 32) ? NI_AVX512_PermuteVar4x64x2 : NI_AVX512_PermuteVar8x64x2;
-                break;
-
-            default:
-                unreached();
-        }
-
-        GenTreeVecCon* shuffle       = gtNewVconNode(type);
-        var_types      indexBaseType = getUnsignedSimdBaseType(simdBaseType);
-        uint32_t       start         = upper ? (simdCount / 2) : 0;
-
-        for (uint32_t index = 0; index < simdCount; index++)
-        {
-            uint32_t shuffleIndex = start + (index / 2);
-
-            if ((index & 1) != 0)
-            {
-                shuffleIndex += simdCount;
-            }
-
-            shuffle->SetElementIntegral(indexBaseType, index, shuffleIndex);
-        }
-
-        return gtNewSimdHWIntrinsicNode(type, op1, shuffle, op2, intrinsic, simdBaseType, simdSize);
-    }
-
-    if (simdSize == 16)
-    {
-        NamedIntrinsic intrinsic = upper ? NI_X86Base_UnpackHigh : NI_X86Base_UnpackLow;
-        return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
-    }
-#elif defined(TARGET_ARM64)
-    NamedIntrinsic intrinsic = upper ? NI_AdvSimd_Arm64_ZipHigh : NI_AdvSimd_Arm64_ZipLow;
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
-#elif defined(TARGET_WASM)
-    // WASM lacks a native interleave. Even lanes come from op1 and odd lanes from op2, so build the
-    // selectors and let the shared two-source shuffle scatter them.
-
-    uint32_t selectors[16];
-    uint32_t base = upper ? (simdCount / 2) : 0;
-
-    for (uint32_t index = 0; index < simdCount; index++)
-    {
-        uint32_t element = base + (index / 2);
-        selectors[index] = ((index & 1) == 0) ? element : (simdCount + element);
-    }
-
-    return gtNewSimdWasmTwoSourceShuffleNode(type, op1, op2, selectors, simdBaseType, simdSize);
-#else
-#error Unsupported platform
-#endif // !TARGET_XARCH && !TARGET_ARM64 && !TARGET_WASM
-
-#if defined(TARGET_XARCH)
-    // var lower = Zip(left, right, upper: false);
-    // var upper = Zip(left, right, upper: true);
-    // return lower.ToVectorUnsafe().WithUpper(upper);
-
-    var_types halfType = getSIMDTypeForSize(simdSize / 2);
-    GenTree*  left     = upper ? gtNewSimdGetUpperNode(halfType, op1, simdBaseType, simdSize)
-                               : gtNewSimdGetLowerNode(halfType, op1, simdBaseType, simdSize);
-    GenTree*  right    = upper ? gtNewSimdGetUpperNode(halfType, op2, simdBaseType, simdSize)
-                               : gtNewSimdGetLowerNode(halfType, op2, simdBaseType, simdSize);
-
-    GenTree* leftDup  = fgMakeMultiUse(&left);
-    GenTree* rightDup = fgMakeMultiUse(&right);
-
-    GenTree* lower  = gtNewSimdZipNode(halfType, left, right, simdBaseType, simdSize / 2, false);
-    GenTree* higher = gtNewSimdZipNode(halfType, leftDup, rightDup, simdBaseType, simdSize / 2, true);
-
-    GenTree* result =
-        (simdSize == 32)
-            ? gtNewSimdHWIntrinsicNode(type, lower, NI_Vector_ToVector256Unsafe, simdBaseType, simdSize / 2)
-            : gtNewSimdHWIntrinsicNode(type, lower, NI_Vector_ToVector512Unsafe, simdBaseType, simdSize / 2);
-    return gtNewSimdWithUpperNode(type, result, higher, simdBaseType, simdSize);
-#endif // TARGET_XARCH
-}
-
-//----------------------------------------------------------------------------------------------
-// Compiler::gtNewSimdUnzipNode: Creates a new simd UnzipEven/UnzipOdd node
-//
-//  Arguments:
-//    type                - The return type of SIMD node being created
-//    op1                 - The vector that supplies the lower half
-//    op2                 - The vector that supplies the upper half
-//    simdBaseType        - The base type of SIMD type of the intrinsic
-//    simdSize            - The size of the SIMD type of the intrinsic
-//    odd                 - Whether to unzip odd-indexed elements
-//
-// Returns:
-//    The created unzip node
-//
-GenTree* Compiler::gtNewSimdUnzipNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize, bool odd)
-{
-    assert(varTypeIsSIMD(type));
-    assert(getSIMDTypeForSize(simdSize) == type);
-    assert(varTypeIsArithmetic(simdBaseType));
-
-#if defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        NamedIntrinsic intrinsic = odd ? NI_Sve_UnzipOdd : NI_Sve_UnzipEven;
-        return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
-    }
-#endif // TARGET_ARM64
-
-    uint32_t simdCount = getSIMDVectorLength(simdSize, simdBaseType);
-
-    if (simdCount == 1)
-    {
-        if (odd)
-        {
-            GenTree* result = gtWrapWithSideEffects(gtNewZeroConNode(type), op2, GTF_OBS_EFFECT);
-            return gtWrapWithSideEffects(result, op1, GTF_OBS_EFFECT);
-        }
-
-        GenTree* result = op1;
-
-        if (!gtTreeHasSideEffects(op2, GTF_OBS_EFFECT))
-        {
-            return result;
-        }
-
-        if (result->IsInvariant())
-        {
-            return gtWrapWithSideEffects(result, op2, GTF_OBS_EFFECT);
-        }
-
-        GenTree* resultLcl = fgInsertCommaFormTemp(&result);
-        return gtNewOperNode(GT_COMMA, type, result, gtWrapWithSideEffects(resultLcl, op2, GTF_OBS_EFFECT));
-    }
-
-#if defined(TARGET_ARM64)
-    // return odd ? AdvSimd.Arm64.UnzipOdd(op1, op2) : AdvSimd.Arm64.UnzipEven(op1, op2);
-
-    NamedIntrinsic intrinsic = odd ? NI_AdvSimd_Arm64_UnzipOdd : NI_AdvSimd_Arm64_UnzipEven;
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsic, simdBaseType, simdSize);
-#elif defined(TARGET_XARCH)
-
-    unsigned  elementSize   = genTypeSize(simdBaseType);
-    var_types indexBaseType = getUnsignedSimdBaseType(simdBaseType);
-
-    if (simdSize == 16)
-    {
-        if (elementSize == 4)
-        {
-            // return Sse.Shuffle(op1.AsSingle(), op2.AsSingle(), odd ? 0xDD : 0x88).As<T>();
-
-            return gtNewSimdHWIntrinsicNode(type, op1, op2, gtNewIconNode(odd ? 0xDD : 0x88), NI_X86Base_Shuffle,
-                                            TYP_FLOAT, simdSize);
-        }
-
-        // var tmp = op1.ToVectorUnsafe().WithUpper(op2);
-        // return Shuffle(tmp, indices).GetLower();
-
-        unsigned       wideSimdSize = simdSize * 2;
-        var_types      wideType     = getSIMDTypeForSize(wideSimdSize);
-        GenTreeVecCon* shuffle      = gtNewVconNode(wideType);
-        uint32_t       wideCount    = getSIMDVectorLength(wideSimdSize, simdBaseType);
-        uint32_t       start        = odd ? 1 : 0;
-        uint32_t       lowerCount   = (simdCount - start + 1) / 2;
-
-        for (uint32_t index = 0; index < wideCount; index++)
-        {
-            uint32_t shuffleIndex = 0;
-
-            if (index < simdCount)
-            {
-                shuffleIndex =
-                    (index < lowerCount) ? start + (index * 2) : simdCount + start + ((index - lowerCount) * 2);
-            }
-
-            shuffle->SetElementIntegral(indexBaseType, index, shuffleIndex);
-        }
-
-        assert(IsValidForShuffle(shuffle, wideSimdSize, simdBaseType, nullptr, false));
-
-        GenTree* result = gtNewSimdHWIntrinsicNode(wideType, op1, NI_Vector_ToVector256Unsafe, simdBaseType, simdSize);
-        result          = gtNewSimdWithUpperNode(wideType, result, op2, simdBaseType, wideSimdSize);
-        result          = gtNewSimdShuffleNode(wideType, result, shuffle, simdBaseType, wideSimdSize, false);
-
-        return gtNewSimdGetLowerNode(type, result, simdBaseType, wideSimdSize);
-    }
-
-    if ((simdSize >= 32) &&
-        compOpportunisticallyDependsOn((elementSize == 1) ? InstructionSet_AVX512v2 : InstructionSet_AVX512))
-    {
-        // return Avx512F.PermuteVarNxMx2(op1, indices, op2);
-
-        assert((simdSize == 32) || (simdSize == 64));
-
-        NamedIntrinsic intrinsic = NI_Illegal;
-
-        switch (elementSize)
-        {
-            case 1:
-                intrinsic = (simdSize == 32) ? NI_AVX512v2_PermuteVar32x8x2 : NI_AVX512v2_PermuteVar64x8x2;
-                break;
-
-            case 2:
-                intrinsic = (simdSize == 32) ? NI_AVX512_PermuteVar16x16x2 : NI_AVX512_PermuteVar32x16x2;
-                break;
-
-            case 4:
-                intrinsic = (simdSize == 32) ? NI_AVX512_PermuteVar8x32x2 : NI_AVX512_PermuteVar16x32x2;
-                break;
-
-            case 8:
-                intrinsic = (simdSize == 32) ? NI_AVX512_PermuteVar4x64x2 : NI_AVX512_PermuteVar8x64x2;
-                break;
-
-            default:
-                unreached();
-        }
-
-        GenTreeVecCon* shuffle = gtNewVconNode(type);
-        uint32_t       start   = odd ? 1 : 0;
-
-        for (uint32_t index = 0; index < simdCount; index++)
-        {
-            uint32_t shuffleIndex =
-                (index < (simdCount / 2)) ? start + (2 * index) : simdCount + start + (2 * (index - (simdCount / 2)));
-
-            shuffle->SetElementIntegral(indexBaseType, index, shuffleIndex);
-        }
-
-        return gtNewSimdHWIntrinsicNode(type, op1, shuffle, op2, intrinsic, simdBaseType, simdSize);
-    }
-
-    // var lower = Unzip(op1.GetLower(), op1.GetUpper());
-    // var upper = Unzip(op2.GetLower(), op2.GetUpper());
-    // return lower.ToVectorUnsafe().WithUpper(upper);
-
-    GenTree* op1Dup = fgMakeMultiUse(&op1);
-    GenTree* op2Dup = fgMakeMultiUse(&op2);
-
-    var_types halfType = getSIMDTypeForSize(simdSize / 2);
-    GenTree*  op1Lower = gtNewSimdGetLowerNode(halfType, op1, simdBaseType, simdSize);
-    GenTree*  op1Upper = gtNewSimdGetUpperNode(halfType, op1Dup, simdBaseType, simdSize);
-    GenTree*  op2Lower = gtNewSimdGetLowerNode(halfType, op2, simdBaseType, simdSize);
-    GenTree*  op2Upper = gtNewSimdGetUpperNode(halfType, op2Dup, simdBaseType, simdSize);
-
-    GenTree* lower  = gtNewSimdUnzipNode(halfType, op1Lower, op1Upper, simdBaseType, simdSize / 2, odd);
-    GenTree* higher = gtNewSimdUnzipNode(halfType, op2Lower, op2Upper, simdBaseType, simdSize / 2, odd);
-
-    GenTree* result =
-        (simdSize == 32)
-            ? gtNewSimdHWIntrinsicNode(type, lower, NI_Vector_ToVector256Unsafe, simdBaseType, simdSize / 2)
-            : gtNewSimdHWIntrinsicNode(type, lower, NI_Vector_ToVector512Unsafe, simdBaseType, simdSize / 2);
-    return gtNewSimdWithUpperNode(type, result, higher, simdBaseType, simdSize);
-#elif defined(TARGET_WASM)
-    // WASM lacks a native deinterleave. The lower result half gathers op1's even/odd elements and
-    // the upper half gathers op2's, so build the selectors and let the shared two-source shuffle
-    // scatter them.
-
-    uint32_t selectors[16];
-    uint32_t half  = simdCount / 2;
-    uint32_t start = odd ? 1 : 0;
-
-    for (uint32_t index = 0; index < simdCount; index++)
-    {
-        selectors[index] = (index < half) ? (start + (2 * index)) : (simdCount + start + (2 * (index - half)));
-    }
-
-    return gtNewSimdWasmTwoSourceShuffleNode(type, op1, op2, selectors, simdBaseType, simdSize);
-#else
-#error Unsupported platform
-#endif // !TARGET_XARCH && !TARGET_ARM64 && !TARGET_WASM
-}
-
-//----------------------------------------------------------------------------------------------
-// Compiler::gtNewSimdReverseNode: Creates a new simd Reverse node
-//
-//  Arguments:
-//    type                - The return type of SIMD node being created
-//    op1                 - The vector to reverse
-//    simdBaseType        - The base type of SIMD type of the intrinsic
-//    simdSize            - The size of the SIMD type of the intrinsic
-//
-// Returns:
-//    The created reverse node
-//
-GenTree* Compiler::gtNewSimdReverseNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
-{
-    assert(varTypeIsSIMD(type));
-    assert(getSIMDTypeForSize(simdSize) == type);
-    assert(varTypeIsArithmetic(simdBaseType));
-
-#if defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        return gtNewSimdHWIntrinsicNode(type, op1, NI_Sve_ReverseElement, simdBaseType, simdSize);
-    }
-#endif // TARGET_ARM64
-
-    uint32_t simdCount = getSIMDVectorLength(simdSize, simdBaseType);
-
-    if (simdCount == 1)
-    {
-        return op1;
-    }
-
-#if defined(TARGET_ARM64)
-    if ((simdSize == 8) && ((simdBaseType == TYP_INT) || (simdBaseType == TYP_UINT) || (simdBaseType == TYP_FLOAT)))
-    {
-        // return AdvSimd.ReverseElement32(op1.AsInt64()).As<T>();
-
-        return gtNewSimdHWIntrinsicNode(type, op1, NI_AdvSimd_ReverseElement32, TYP_LONG, simdSize);
-    }
-#endif // TARGET_XARCH || TARGET_ARM64
-
-    // return Shuffle(op1, indices);
-
-    GenTreeVecCon* shuffle       = gtNewVconNode(type);
-    var_types      indexBaseType = getUnsignedSimdBaseType(simdBaseType);
-
-    for (uint32_t index = 0; index < simdCount; index++)
-    {
-        uint32_t shuffleIndex = simdCount - 1 - index;
-
-        shuffle->SetElementIntegral(indexBaseType, index, shuffleIndex);
-    }
-
-    assert(IsValidForShuffle(shuffle, simdSize, simdBaseType, nullptr, false));
-
-    return gtNewSimdShuffleNode(type, op1, shuffle, simdBaseType, simdSize, false);
 }
 
 //------------------------------------------------------------------------
@@ -29268,13 +25732,13 @@ GenTree* Compiler::gtNewSimdReverseNode(var_types type, GenTree* op1, var_types 
 // Arguments:
 //    type            -- The type of the node
 //    op1             -- The node to round
-//    simdBaseType    -- the base type of the node
+//    simdBaseJitType -- the base jit type of the node
 //    simdSize        -- the simd size of the node
 //
 // Return Value:
 //    The round node
 //
-GenTree* Compiler::gtNewSimdRoundNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdRoundNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -29282,6 +25746,7 @@ GenTree* Compiler::gtNewSimdRoundNode(var_types type, GenTree* op1, var_types si
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsFloating(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
@@ -29289,47 +25754,35 @@ GenTree* Compiler::gtNewSimdRoundNode(var_types type, GenTree* op1, var_types si
 #if defined(TARGET_XARCH)
     if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
         intrinsic = NI_AVX_RoundToNearestInteger;
     }
     else if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         GenTree* op2 = gtNewIconNode(static_cast<int32_t>(FloatRoundingMode::ToNearestInteger));
-        return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_RoundScale, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_RoundScale, simdBaseJitType, simdSize);
     }
     else
     {
-        intrinsic = NI_X86Base_RoundToNearestInteger;
+        assert(compIsaSupportedDebugOnly(InstructionSet_SSE42));
+        intrinsic = NI_SSE42_RoundToNearestInteger;
     }
 #elif defined(TARGET_ARM64)
     if (simdBaseType == TYP_DOUBLE)
     {
-        switch (simdSize)
-        {
-            case 8:
-                intrinsic = NI_AdvSimd_RoundToNearestScalar;
-                break;
-            case 16:
-                intrinsic = NI_AdvSimd_Arm64_RoundToNearest;
-                break;
-            case SIZE_UNKNOWN:
-                intrinsic = NI_Sve_RoundToNearest;
-                break;
-            default:
-                unreached();
-        }
+        intrinsic = (simdSize == 8) ? NI_AdvSimd_RoundToNearestScalar : NI_AdvSimd_Arm64_RoundToNearest;
     }
     else
     {
-        intrinsic = (simdSize == SIZE_UNKNOWN) ? NI_Sve_RoundToNearest : NI_AdvSimd_RoundToNearest;
+        intrinsic = NI_AdvSimd_RoundToNearest;
     }
-#elif defined(TARGET_WASM)
-    intrinsic = NI_PackedSimd_RoundToNearest;
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
 }
 
 //------------------------------------------------------------------------
@@ -29341,7 +25794,7 @@ GenTree* Compiler::gtNewSimdRoundNode(var_types type, GenTree* op1, var_types si
 //    type            -- The type of the node
 //    op1             -- The values to shuffle
 //    op2             -- The indices to pick from (variable)
-//    simdBaseType    -- The base type of the node
+//    simdBaseJitType -- The base jit type of the node
 //    simdSize        -- The simd size of the node
 //    isShuffleNative -- Whether we're making a ShuffleNative node vs a Shuffle one
 //
@@ -29349,7 +25802,7 @@ GenTree* Compiler::gtNewSimdRoundNode(var_types type, GenTree* op1, var_types si
 //    The shuffle node
 //
 GenTree* Compiler::gtNewSimdShuffleVariableNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize, bool isShuffleNative)
+    var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize, bool isShuffleNative)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -29357,6 +25810,7 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(op2 != nullptr);
     assert(op2->TypeIs(type));
     assert((!op2->IsCnsVec()) || isShuffleNative);
@@ -29367,39 +25821,12 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
     size_t elementSize  = genTypeSize(simdBaseType);
     size_t elementCount = simdSize / elementSize;
 
-#if defined(TARGET_XARCH)
-    // The AVX2 fallbacks for 256-bit byte and short shuffles use op1 multiple times; preserve its value in a temp
-    // if op2 can modify it.
-    GenTree* op1Store    = nullptr;
-    bool     op1MultiUse = false;
-    if ((simdSize == 32) && !gtCanReorderWithoutTemp(op1, op2))
-    {
-        if (elementSize == 1)
-        {
-            op1MultiUse = !compOpportunisticallyDependsOn(InstructionSet_AVX512v2, isShuffleNative);
-        }
-        else if (elementSize == 2)
-        {
-            op1MultiUse = !compOpportunisticallyDependsOn(InstructionSet_AVX512, isShuffleNative);
-        }
-    }
-
-    if (op1MultiUse)
-    {
-        TempInfo temp = fgMakeTemp(op1);
-        op1           = temp.load;
-        op1Store      = temp.store;
-    }
-#endif
-
     // duplicate operand 2 for non-ShuffleNative implementation later
     // (also, on arm64, byte ShuffleNative is same as Shuffle)
     GenTree* op2DupSafe = nullptr;
 #if defined(TARGET_XARCH)
     if (!isShuffleNative)
 #elif defined(TARGET_ARM64)
-    if ((!isShuffleNative) && (elementSize > 1))
-#elif defined(TARGET_WASM)
     if ((!isShuffleNative) && (elementSize > 1))
 #else
 #error Unsupported platform
@@ -29418,56 +25845,69 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
     // TODO-XARCH-CQ: If we have known set/unset bits for the indices, we could further optimise many cases
     // below.
 
-    auto createReorderedIntrinsic = [&](NamedIntrinsic intrinsic) -> GenTree* {
-        gtPrepareOperandsForReordering(&op1, &op2);
-        return gtNewSimdHWIntrinsicNode(type, op2, op1, intrinsic, simdBaseType, simdSize);
-    };
-
     if (simdSize == 64)
     {
         if (elementSize == 1)
         {
             assert(compIsaSupportedDebugOnly(InstructionSet_AVX512v2));
 
-            retNode = createReorderedIntrinsic(NI_AVX512v2_PermuteVar64x8);
+            // swap the operands to match the encoding requirements
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512v2_PermuteVar64x8, simdBaseJitType, simdSize);
+            retNode->SetReverseOp();
         }
         else if (elementSize == 2)
         {
-            retNode = createReorderedIntrinsic(NI_AVX512_PermuteVar32x16);
+            assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+
+            // swap the operands to match the encoding requirements
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar32x16, simdBaseJitType, simdSize);
+            retNode->SetReverseOp();
         }
         else if (elementSize == 4)
         {
-            retNode = createReorderedIntrinsic(NI_AVX512_PermuteVar16x32);
+            assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+
+            // swap the operands to match the encoding requirements
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar16x32, simdBaseJitType, simdSize);
+            retNode->SetReverseOp();
         }
         else
         {
             assert(elementSize == 8);
+            assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
 
-            retNode = createReorderedIntrinsic(NI_AVX512_PermuteVar8x64);
+            // swap the operands to match the encoding requirements
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar8x64, simdBaseJitType, simdSize);
+            retNode->SetReverseOp();
         }
     }
     else if ((elementSize == 1) && (simdSize == 16))
     {
-        retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_X86Base_Shuffle, simdBaseType, simdSize);
+        assert(compIsaSupportedDebugOnly(InstructionSet_SSE42));
+
+        retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_SSE42_Shuffle, simdBaseJitType, simdSize);
 
         // high bit on index gives 0 already
         canUseSignedComparisonHint = true;
     }
-    else if ((elementSize == 1) && (simdSize == 32) &&
-             compOpportunisticallyDependsOn(InstructionSet_AVX512v2, isShuffleNative))
+    else if ((elementSize == 1) && (simdSize == 32) && compOpportunisticallyDependsOn(InstructionSet_AVX512v2))
     {
         NamedIntrinsic intrinsic = NI_AVX512v2_PermuteVar32x8;
 
-        retNode = createReorderedIntrinsic(intrinsic);
+        // swap the operands to match the encoding requirements
+        retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, intrinsic, simdBaseJitType, simdSize);
+        retNode->SetReverseOp();
     }
-    else if ((elementSize == 2) && compOpportunisticallyDependsOn(InstructionSet_AVX512, isShuffleNative))
+    else if ((elementSize == 2) && compOpportunisticallyDependsOn(InstructionSet_AVX512))
     {
+        assert((simdSize == 16) || (simdSize == 32));
         NamedIntrinsic intrinsic = (simdSize == 16) ? NI_AVX512_PermuteVar8x16 : NI_AVX512_PermuteVar16x16;
 
-        retNode = createReorderedIntrinsic(intrinsic);
+        // swap the operands to match the encoding requirements
+        retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, intrinsic, simdBaseJitType, simdSize);
+        retNode->SetReverseOp();
     }
-    else if ((elementSize == 4) &&
-             ((simdSize == 32) || compOpportunisticallyDependsOn(InstructionSet_AVX, isShuffleNative)))
+    else if ((elementSize == 4) && ((simdSize == 32) || compOpportunisticallyDependsOn(InstructionSet_AVX)))
     {
         assert((simdSize == 16) || (simdSize == 32));
 
@@ -29475,34 +25915,37 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
         {
             assert(compIsaSupportedDebugOnly(InstructionSet_AVX2));
 
-            retNode = createReorderedIntrinsic(NI_AVX2_PermuteVar8x32);
+            // swap the operands to match the encoding requirements
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX2_PermuteVar8x32, simdBaseJitType, simdSize);
+            retNode->SetReverseOp();
         }
         else
         {
             assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
 
-            retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX_PermuteVar, TYP_FLOAT, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX_PermuteVar, CORINFO_TYPE_FLOAT, simdSize);
         }
     }
     else if ((elementSize == 8) && (simdSize == 32) && compOpportunisticallyDependsOn(InstructionSet_AVX512))
     {
         NamedIntrinsic intrinsic = NI_AVX512_PermuteVar4x64;
 
-        retNode = createReorderedIntrinsic(intrinsic);
+        // swap the operands to match the encoding requirements
+        retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, intrinsic, simdBaseJitType, simdSize);
+        retNode->SetReverseOp();
     }
     else if ((elementSize == 8) && (simdSize == 16) && compOpportunisticallyDependsOn(InstructionSet_AVX512))
     {
         GenTree*       op1Copy   = fgMakeMultiUse(&op1); // just use op1 again for the other variable
         NamedIntrinsic intrinsic = NI_AVX512_PermuteVar2x64x2;
-        retNode                  = gtNewSimdHWIntrinsicNode(type, op1, op2, op1Copy, intrinsic, simdBaseType, simdSize);
+        retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, op1Copy, intrinsic, simdBaseJitType, simdSize);
     }
     else
     {
         assert(((elementSize == 1) && (simdSize == 32)) || (elementSize == 2) ||
                ((elementSize == 4) && (simdSize == 16)) || (elementSize == 8));
 
-        if ((elementSize == 8) &&
-            ((simdSize == 32) || compOpportunisticallyDependsOn(InstructionSet_AVX, isShuffleNative)))
+        if ((elementSize == 8) && ((simdSize == 32) || compOpportunisticallyDependsOn(InstructionSet_AVX)))
         {
             assert((simdSize == 16) || (simdSize == 32));
             if (simdSize == 32)
@@ -29515,30 +25958,29 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
             }
 
             // the below is implemented for integral types
-            var_types origSimdBaseType = simdBaseType;
-
-            if (varTypeIsFloating(origSimdBaseType))
+            if (varTypeIsFloating(simdBaseType))
             {
                 assert(elementSize == 8);
-                simdBaseType = TYP_LONG;
+                simdBaseJitType = CORINFO_TYPE_LONG;
             }
 
             // shift all indices to the left by 1 (long to int index, first step of converting long->int indices)
             cnsNode = gtNewIconNode(1, TYP_INT);
             if (simdSize == 32)
             {
-                op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_AVX2_ShiftLeftLogical, simdBaseType, simdSize);
+                op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_AVX2_ShiftLeftLogical, simdBaseJitType, simdSize);
             }
             else
             {
-                op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_X86Base_ShiftLeftLogical, simdBaseType, simdSize);
+                op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_X86Base_ShiftLeftLogical, simdBaseJitType,
+                                               simdSize);
             }
 
             // the below are implemented with float/int/uint
-            simdBaseType = varTypeIsUnsigned(origSimdBaseType) ? TYP_UINT : TYP_INT;
-            if (varTypeIsFloating(origSimdBaseType))
+            simdBaseJitType = varTypeIsUnsigned(simdBaseType) ? CORINFO_TYPE_UINT : CORINFO_TYPE_INT;
+            if (varTypeIsFloating(simdBaseType))
             {
-                simdBaseType = TYP_FLOAT;
+                simdBaseJitType = CORINFO_TYPE_FLOAT;
             }
 
             // shuffle & manipulate the long indices to int indices (e.g., 3 2 1 0 -> 6 7 4 5 2 3 0 1)
@@ -29549,11 +25991,12 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
                 if (varTypeIsFloating(simdBaseType))
                 {
                     GenTree* op2Dup = fgMakeMultiUse(&op2);
-                    op2 = gtNewSimdHWIntrinsicNode(type, op2, op2Dup, cnsNode, NI_AVX_Shuffle, simdBaseType, simdSize);
+                    op2 =
+                        gtNewSimdHWIntrinsicNode(type, op2, op2Dup, cnsNode, NI_AVX_Shuffle, simdBaseJitType, simdSize);
                 }
                 else
                 {
-                    op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_AVX2_Shuffle, simdBaseType, simdSize);
+                    op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_AVX2_Shuffle, simdBaseJitType, simdSize);
                 }
             }
             else
@@ -29561,12 +26004,12 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
                 if (varTypeIsFloating(simdBaseType))
                 {
                     GenTree* op2Dup = fgMakeMultiUse(&op2);
-                    op2 = gtNewSimdHWIntrinsicNode(type, op2, op2Dup, cnsNode, NI_X86Base_Shuffle, simdBaseType,
+                    op2 = gtNewSimdHWIntrinsicNode(type, op2, op2Dup, cnsNode, NI_X86Base_Shuffle, simdBaseJitType,
                                                    simdSize);
                 }
                 else
                 {
-                    op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_X86Base_Shuffle, simdBaseType, simdSize);
+                    op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_X86Base_Shuffle, simdBaseJitType, simdSize);
                 }
             }
 
@@ -29579,16 +26022,18 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
             cnsNode                        = gtNewVconNode(type);
             cnsNode->AsVecCon()->gtSimdVal = orCns;
 
-            op2 = gtNewSimdBinOpNode(GT_OR, type, op2, cnsNode, simdBaseType, simdSize);
+            op2 = gtNewSimdBinOpNode(GT_OR, type, op2, cnsNode, simdBaseJitType, simdSize);
 
             // perform the shuffle with our int indices
             if (simdSize == 32)
             {
-                retNode = createReorderedIntrinsic(NI_AVX2_PermuteVar8x32);
+                // swap the operands to match the encoding requirements
+                retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX2_PermuteVar8x32, simdBaseJitType, simdSize);
+                retNode->SetReverseOp();
             }
             else
             {
-                retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX_PermuteVar, TYP_FLOAT, simdSize);
+                retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX_PermuteVar, CORINFO_TYPE_FLOAT, simdSize);
             }
         }
         else if (simdSize == 32)
@@ -29629,10 +26074,10 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
             {
                 // shift all indices to the left by tzcnt(size) = 1
                 cnsNode = gtNewIconNode(1, TYP_INT);
-                op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_AVX2_ShiftLeftLogical, simdBaseType, simdSize);
+                op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_AVX2_ShiftLeftLogical, simdBaseJitType, simdSize);
 
                 // the below are implemented with byte/sbyte
-                simdBaseType = varTypeIsUnsigned(simdBaseType) ? TYP_UBYTE : TYP_BYTE;
+                simdBaseJitType = varTypeIsUnsigned(simdBaseType) ? CORINFO_TYPE_UBYTE : CORINFO_TYPE_BYTE;
 
                 // shuffle with a pattern like 0 0 2 2 4 4 6 6 ... 0 0 2 2 ... (for shorts)
                 // (note: the 0x10 bit is ignored for Avx2.Shuffle)
@@ -29645,7 +26090,7 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
                 cnsNode                        = gtNewVconNode(type);
                 cnsNode->AsVecCon()->gtSimdVal = shufCns;
 
-                op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_AVX2_Shuffle, simdBaseType, simdSize);
+                op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_AVX2_Shuffle, simdBaseJitType, simdSize);
 
                 // or every second index with 1 (short)
                 simd_t orCns = {};
@@ -29657,7 +26102,7 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
                 cnsNode                        = gtNewVconNode(type);
                 cnsNode->AsVecCon()->gtSimdVal = orCns;
 
-                op2 = gtNewSimdBinOpNode(GT_OR, type, op2, cnsNode, simdBaseType, simdSize);
+                op2 = gtNewSimdBinOpNode(GT_OR, type, op2, cnsNode, simdBaseJitType, simdSize);
 
                 // create required clones of op2
                 op2Dup1 = fgMakeMultiUse(&op2);
@@ -29681,7 +26126,7 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
 
                 uint8_t control = 1;
                 cnsNode         = gtNewIconNode(control, TYP_INT);
-                swap = gtNewSimdHWIntrinsicNode(type, op1Dup1, op1Dup2, cnsNode, NI_AVX2_Permute2x128, simdBaseType,
+                swap = gtNewSimdHWIntrinsicNode(type, op1Dup1, op1Dup2, cnsNode, NI_AVX2_Permute2x128, simdBaseJitType,
                                                 simdSize);
             }
             else
@@ -29698,8 +26143,8 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
             // shuffle with both the normal and swapped values
             // Vector256<byte> shuf1 = Avx2.Shuffle(vector, indices);
             // Vector256<byte> shuf2 = Avx2.Shuffle(swap, indices);
-            GenTree* shuf1 = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX2_Shuffle, simdBaseType, simdSize);
-            GenTree* shuf2 = gtNewSimdHWIntrinsicNode(type, swap, op2Dup1, NI_AVX2_Shuffle, simdBaseType, simdSize);
+            GenTree* shuf1 = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX2_Shuffle, simdBaseJitType, simdSize);
+            GenTree* shuf2 = gtNewSimdHWIntrinsicNode(type, swap, op2Dup1, NI_AVX2_Shuffle, simdBaseJitType, simdSize);
 
             // get the indices, and xor the cross-lane bit on the high 128-bit lane part of indices.
             // V256<byte> indicesXord = indices ^ V256.Create(V128.Create((byte)0), V128.Create((byte)0x10)));
@@ -29711,7 +26156,7 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
             cnsNode                        = gtNewVconNode(type);
             cnsNode->AsVecCon()->gtSimdVal = xorCns;
 
-            GenTree* indicesXord = gtNewSimdBinOpNode(GT_XOR, type, op2Dup2, cnsNode, simdBaseType, simdSize);
+            GenTree* indicesXord = gtNewSimdBinOpNode(GT_XOR, type, op2Dup2, cnsNode, simdBaseJitType, simdSize);
 
             // compare our modified indices to 0x0F (highest value not swapping lane), we get 0xFF when we are swapping
             // lane and 0x00 otherwise. we will also get "swapping lane" also when index is more than 32
@@ -29724,15 +26169,16 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
             comparandCnd.u64[3]            = 0x0F0F0F0F0F0F0F0F;
             cnsNode                        = gtNewVconNode(type);
             cnsNode->AsVecCon()->gtSimdVal = comparandCnd;
-            GenTree* selection             = gtNewSimdCmpOpNode(GT_GT, type, indicesXord, cnsNode, TYP_BYTE, simdSize);
+            GenTree* selection = gtNewSimdCmpOpNode(GT_GT, type, indicesXord, cnsNode, CORINFO_TYPE_BYTE, simdSize);
 
             // blend our two shuffles based on whether each element swaps lanes or not
             // return Avx2.BlendVariable(shuf1, shuf2, selection);
-            retNode =
-                gtNewSimdHWIntrinsicNode(type, shuf1, shuf2, selection, NI_AVX2_BlendVariable, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, shuf1, shuf2, selection, NI_AVX2_BlendVariable, simdBaseJitType,
+                                               simdSize);
         }
         else
         {
+            assert(compIsaSupportedDebugOnly(InstructionSet_SSE42));
             assert(simdSize == 16);
             assert(elementSize > 1);
 
@@ -29744,21 +26190,21 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
             {
                 if (elementSize == 4)
                 {
-                    simdBaseType = TYP_UINT;
+                    simdBaseJitType = CORINFO_TYPE_UINT;
                 }
                 else
                 {
                     assert(elementSize == 8);
-                    simdBaseType = TYP_ULONG;
+                    simdBaseJitType = CORINFO_TYPE_ULONG;
                 }
             }
 
             // shift all indices to the left by tzcnt(size)
             cnsNode = gtNewIconNode(BitOperations::TrailingZeroCount(static_cast<uint64_t>(elementSize)), TYP_INT);
-            op2     = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_X86Base_ShiftLeftLogical, simdBaseType, simdSize);
+            op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_X86Base_ShiftLeftLogical, simdBaseJitType, simdSize);
 
             // the below are implemented with byte/sbyte
-            simdBaseType = varTypeIsUnsigned(simdBaseType) ? TYP_UBYTE : TYP_BYTE;
+            simdBaseJitType = varTypeIsUnsigned(simdBaseType) ? CORINFO_TYPE_UBYTE : CORINFO_TYPE_BYTE;
 
             // we need to convert the indices to byte indices
             // shuffle with a pattern like 0 0 2 2 4 4 6 6 ... (for short, and similar for larger)
@@ -29775,7 +26221,7 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
             cnsNode                        = gtNewVconNode(type);
             cnsNode->AsVecCon()->gtSimdVal = shufCns;
 
-            op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_X86Base_Shuffle, simdBaseType, simdSize);
+            op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_SSE42_Shuffle, simdBaseJitType, simdSize);
 
             // or the relevant bits
 
@@ -29788,11 +26234,11 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
             cnsNode                        = gtNewVconNode(type);
             cnsNode->AsVecCon()->gtSimdVal = orCns;
 
-            op2 = gtNewSimdBinOpNode(GT_OR, type, op2, cnsNode, simdBaseType, simdSize);
+            op2 = gtNewSimdBinOpNode(GT_OR, type, op2, cnsNode, simdBaseJitType, simdSize);
 
             // apply normal byte shuffle now that we've converted it
 
-            retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_X86Base_Shuffle, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_SSE42_Shuffle, simdBaseJitType, simdSize);
         }
     }
 #elif defined(TARGET_ARM64)
@@ -29815,29 +26261,25 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
         {
             if (elementSize == 4)
             {
-                simdBaseType = TYP_INT;
+                simdBaseJitType = CORINFO_TYPE_INT;
             }
             else
             {
                 assert(elementSize == 8);
-                simdBaseType = TYP_LONG;
+                simdBaseJitType = CORINFO_TYPE_LONG;
             }
         }
-        if ((simdSize == 16) && (simdBaseType == TYP_INT))
+        if ((simdSize == 16) && (simdBaseJitType == CORINFO_TYPE_INT))
         {
-            simdBaseType = TYP_UINT;
+            simdBaseJitType = CORINFO_TYPE_UINT;
         }
 
         // shift all indices to the left by tzcnt(size)
-        // a 64-bit element in a Vector64 is a 1D arrangement, which the vector form of the shift
-        // has no encoding for; that case has to use the scalar form instead.
-        NamedIntrinsic shiftIntrinsic =
-            ((simdSize == 8) && (elementSize == 8)) ? NI_AdvSimd_ShiftLeftLogicalScalar : NI_AdvSimd_ShiftLeftLogical;
         cnsNode = gtNewIconNode(BitOperations::TrailingZeroCount(static_cast<uint64_t>(elementSize)), TYP_INT);
-        op2     = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, shiftIntrinsic, simdBaseType, simdSize);
+        op2     = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_AdvSimd_ShiftLeftLogical, simdBaseJitType, simdSize);
 
         // VectorTableLookup is only valid on byte/sbyte
-        simdBaseType = varTypeIsUnsigned(simdBaseType) ? TYP_UBYTE : TYP_BYTE;
+        simdBaseJitType = varTypeIsUnsigned(simdBaseType) ? CORINFO_TYPE_UBYTE : CORINFO_TYPE_BYTE;
 
         simd_t shufCns = {};
         for (size_t index = 0; index < elementCount; index++)
@@ -29851,7 +26293,7 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
         cnsNode                        = gtNewVconNode(type);
         cnsNode->AsVecCon()->gtSimdVal = shufCns;
 
-        op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, lookupIntrinsic, simdBaseType, simdSize);
+        op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, lookupIntrinsic, simdBaseJitType, simdSize);
 
         // or the relevant bits
         simd_t orCns = {};
@@ -29863,70 +26305,10 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
         cnsNode                        = gtNewVconNode(type);
         cnsNode->AsVecCon()->gtSimdVal = orCns;
 
-        op2 = gtNewSimdBinOpNode(GT_OR, type, op2, cnsNode, simdBaseType, simdSize);
+        op2 = gtNewSimdBinOpNode(GT_OR, type, op2, cnsNode, simdBaseJitType, simdSize);
     }
 
-    retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, lookupIntrinsic, simdBaseType, simdSize);
-#elif defined(TARGET_WASM)
-    assert(simdSize == 16);
-
-    // Swizzle (i8x16.swizzle) operates on byte indices, so for non-byte element types we expand each
-    // element index into the equivalent run of byte indices and then perform a single byte-granular
-    // lookup. e.g., 3 2 1 0 (int) -> 12 13 14 15 8 9 10 11 4 5 6 7 0 1 2 3 (byte)
-    if (elementSize > 1)
-    {
-        // ShiftLeft is only valid on integral types
-        if (varTypeIsFloating(simdBaseType))
-        {
-            if (elementSize == 4)
-            {
-                simdBaseType = TYP_INT;
-            }
-            else
-            {
-                assert(elementSize == 8);
-                simdBaseType = TYP_LONG;
-            }
-        }
-
-        // scale each element index into the byte offset of its low byte (index * elementSize)
-        cnsNode = gtNewIconNode(BitOperations::TrailingZeroCount(static_cast<uint64_t>(elementSize)), TYP_INT);
-        op2     = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_PackedSimd_ShiftLeft, simdBaseType, simdSize);
-
-        // Swizzle is only valid on byte/sbyte
-        simdBaseType = varTypeIsUnsigned(simdBaseType) ? TYP_UBYTE : TYP_BYTE;
-
-        // broadcast the low byte of each element to every byte of that element
-        simd_t shufCns = {};
-        for (size_t index = 0; index < elementCount; index++)
-        {
-            for (size_t i = 0; i < elementSize; i++)
-            {
-                shufCns.u8[(index * elementSize) + i] = static_cast<uint8_t>(index * elementSize);
-            }
-        }
-
-        cnsNode                        = gtNewVconNode(type);
-        cnsNode->AsVecCon()->gtSimdVal = shufCns;
-
-        op2 = gtNewSimdHWIntrinsicNode(type, op2, cnsNode, NI_PackedSimd_Swizzle, simdBaseType, simdSize);
-
-        // or in the per-byte offset within each element
-        simd_t orCns = {};
-        for (size_t index = 0; index < simdSize; index++)
-        {
-            orCns.u8[index] = static_cast<uint8_t>(index & (elementSize - 1));
-        }
-
-        cnsNode                        = gtNewVconNode(type);
-        cnsNode->AsVecCon()->gtSimdVal = orCns;
-
-        op2 = gtNewSimdBinOpNode(GT_OR, type, op2, cnsNode, simdBaseType, simdSize);
-    }
-
-    // Swizzle selects zero for any byte index that is out of range (>= 16), which matches Shuffle for
-    // byte element indices. Larger element types are normalized by the shared masking step below.
-    retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_PackedSimd_Swizzle, simdBaseType, simdSize);
+    retNode = gtNewSimdHWIntrinsicNode(type, op1, op2, lookupIntrinsic, simdBaseJitType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
@@ -29936,8 +26318,6 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
     if (!isShuffleNative)
 #elif defined(TARGET_ARM64)
     if ((!isShuffleNative) && (elementSize > 1))
-#elif defined(TARGET_WASM)
-    if ((!isShuffleNative) && (elementSize > 1))
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
@@ -29946,40 +26326,43 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
 
         assert(op2DupSafe != nullptr);
 
-        // get the var_types used for the index comparison
-        var_types baseType = TYP_UBYTE;
+        // get the CorInfoType used for the index comparison
+        CorInfoType corType = CORINFO_TYPE_UBYTE;
         if (elementSize == 2)
         {
-            baseType = TYP_USHORT;
+            corType = CORINFO_TYPE_USHORT;
         }
         else if (elementSize == 4)
         {
-            baseType = TYP_UINT;
+            corType = CORINFO_TYPE_UINT;
         }
         else if (elementSize == 8)
         {
-            baseType = TYP_ULONG;
+            corType = CORINFO_TYPE_ULONG;
         }
 
         // track whether we need to xor the high bit from the comparand
         bool subComparandNode = false;
 
 #if defined(TARGET_XARCH)
+        // check if we have hardware accelerated unsigned comparison
+        bool hardwareAcceleratedUnsignedComparison = compOpportunisticallyDependsOn(InstructionSet_AVX512);
+
         // if the hardware doesn't support direct unsigned comparison, we attempt to use signed comparison
-        if (!compOpportunisticallyDependsOn(InstructionSet_AVX512))
+        if (!hardwareAcceleratedUnsignedComparison)
         {
-            baseType = TYP_BYTE;
+            corType = CORINFO_TYPE_BYTE;
             if (elementSize == 2)
             {
-                baseType = TYP_SHORT;
+                corType = CORINFO_TYPE_SHORT;
             }
             else if (elementSize == 4)
             {
-                baseType = TYP_INT;
+                corType = CORINFO_TYPE_INT;
             }
             else if (elementSize == 8)
             {
-                baseType = TYP_LONG;
+                corType = CORINFO_TYPE_LONG;
             }
 
             // if we can't use signed comparison for free, update the comparand and op2DupSafe appropriately.
@@ -29989,9 +26372,9 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
                 subComparandNode          = true;
                 uint64_t subtractionValue = static_cast<uint64_t>(1) << (elementSize * 8 - 1);
                 GenTree* subtraction =
-                    gtNewSimdCreateBroadcastNode(type, gtNewLconNode(subtractionValue), baseType, simdSize);
+                    gtNewSimdCreateBroadcastNode(type, gtNewLconNode(subtractionValue), corType, simdSize);
 
-                op2DupSafe = gtNewSimdBinOpNode(GT_SUB, type, op2DupSafe, subtraction, baseType, simdSize);
+                op2DupSafe = gtNewSimdBinOpNode(GT_SUB, type, op2DupSafe, subtraction, corType, simdSize);
             }
         }
 #endif
@@ -30003,25 +26386,18 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
             uint64_t subtraction = (uint64_t)1 << (elementSize * 8 - 1);
             comparandValue -= subtraction;
         }
-        GenTree* comparand = gtNewSimdCreateBroadcastNode(type, gtNewLconNode(comparandValue), baseType, simdSize);
+        GenTree* comparand = gtNewSimdCreateBroadcastNode(type, gtNewLconNode(comparandValue), corType, simdSize);
 
-        assert(genTypeSize(baseType) == elementSize);
+        assert(genTypeSize(JitType2PreciseVarType(corType)) == elementSize);
 
         // create the mask node (op2 < comparand), and the result node (mask & nativeResult)
-        GenTree* mask = gtNewSimdCmpOpNode(GT_LT, type, op2DupSafe, comparand, baseType, simdSize);
-        retNode       = gtNewSimdBinOpNode(GT_AND, type, retNode, mask, simdBaseType, simdSize);
+        GenTree* mask = gtNewSimdCmpOpNode(GT_LT, type, op2DupSafe, comparand, corType, simdSize);
+        retNode       = gtNewSimdBinOpNode(GT_AND, type, retNode, mask, simdBaseJitType, simdSize);
     }
     else
     {
         assert(op2DupSafe == nullptr);
     }
-
-#if defined(TARGET_XARCH)
-    if (op1Store != nullptr)
-    {
-        retNode = gtNewOperNode(GT_COMMA, type, op1Store, retNode);
-    }
-#endif
 
     return retNode;
 }
@@ -30033,7 +26409,7 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
 //    type            -- The type of the node
 //    op1             -- The values to shuffle
 //    op2             -- The indices to pick from
-//    simdBaseType    -- The base type of the node
+//    simdBaseJitType -- The base jit type of the node
 //    simdSize        -- The simd size of the node
 //    isShuffleNative -- Whether we're making a ShuffleNative node vs a Shuffle one
 //
@@ -30041,7 +26417,7 @@ GenTree* Compiler::gtNewSimdShuffleVariableNode(
 //    The shuffle node
 //
 GenTree* Compiler::gtNewSimdShuffleNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize, bool isShuffleNative)
+    var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize, bool isShuffleNative)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -30055,9 +26431,10 @@ GenTree* Compiler::gtNewSimdShuffleNode(
     // If op2 is not constant, call into the gtNewSimdShuffleVariableNode routine
     if (!op2->IsCnsVec())
     {
-        return gtNewSimdShuffleVariableNode(type, op1, op2, simdBaseType, simdSize, isShuffleNative);
+        return gtNewSimdShuffleVariableNode(type, op1, op2, simdBaseJitType, simdSize, isShuffleNative);
     }
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     size_t elementSize  = genTypeSize(simdBaseType);
@@ -30090,7 +26467,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
     if (isShuffleNative && gotInvalidIndex)
     {
         // Call variable implementation.
-        return gtNewSimdShuffleVariableNode(type, op1, op2, simdBaseType, simdSize, isShuffleNative);
+        return gtNewSimdShuffleVariableNode(type, op1, op2, simdBaseJitType, simdSize, isShuffleNative);
     }
     if (hasIdentityShuffle)
     {
@@ -30101,7 +26478,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
     {
         // allOutOfRange represents indices that are always "out of range" which means zero should be
         // selected for every element. We can special-case this down to just returning a zero node
-        return gtWrapWithSideEffects(gtNewZeroConNode(type), op1, GTF_OBS_EFFECT);
+        return gtWrapWithSideEffects(gtNewZeroConNode(type), op1, GTF_ALL_EFFECT);
     }
 
     if (op2->IsVectorZero())
@@ -30198,7 +26575,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
             ((!crossLane) && (needsZero || (elementSize < 4) || ((elementSize == 4) && differsByLane))))
         {
             // we want to treat our type like byte here
-            simdBaseType = varTypeIsUnsigned(simdBaseType) ? TYP_UBYTE : TYP_BYTE;
+            simdBaseJitType = varTypeIsUnsigned(simdBaseType) ? CORINFO_TYPE_UBYTE : CORINFO_TYPE_BYTE;
 
             uint8_t leftWants  = 0; // result left lane wants which lanes bitfield (1 - left, 2 - right)
             uint8_t rightWants = 0; // result right lane wants which lanes bitfield (1 - left, 2 - right)
@@ -30265,7 +26642,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
 
                     cnsNode = gtNewIconNode(control);
                     retNode = gtNewSimdHWIntrinsicNode(type, retNode, retNodeDup, cnsNode, NI_AVX2_Permute2x128,
-                                                       simdBaseType, simdSize);
+                                                       simdBaseJitType, simdSize);
                 }
 
                 // if we have a non-default shuffle mask, we need to do Avx2.Shuffle
@@ -30274,7 +26651,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
                     op2                        = gtNewVconNode(type);
                     op2->AsVecCon()->gtSimdVal = vecCns;
 
-                    retNode = gtNewSimdHWIntrinsicNode(type, retNode, op2, NI_AVX2_Shuffle, simdBaseType, simdSize);
+                    retNode = gtNewSimdHWIntrinsicNode(type, retNode, op2, NI_AVX2_Shuffle, simdBaseJitType, simdSize);
                 }
             }
             else
@@ -30286,7 +26663,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
                 uint8_t control = 1; // 0b00000001
                 cnsNode         = gtNewIconNode(control);
                 GenTree* swap   = gtNewSimdHWIntrinsicNode(type, op1Dup1, op1Dup2, cnsNode, NI_AVX2_Permute2x128,
-                                                           simdBaseType, simdSize);
+                                                           simdBaseJitType, simdSize);
 
                 // if we have non-default shuffle mask
                 if (nonDefaultShuffleMask)
@@ -30298,15 +26675,15 @@ GenTree* Compiler::gtNewSimdShuffleNode(
                     GenTree* op2Dup = fgMakeMultiUse(&op2);
 
                     // shuffle both op1 and swap(op1)
-                    op1  = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX2_Shuffle, simdBaseType, simdSize);
-                    swap = gtNewSimdHWIntrinsicNode(type, swap, op2Dup, NI_AVX2_Shuffle, simdBaseType, simdSize);
+                    op1  = gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX2_Shuffle, simdBaseJitType, simdSize);
+                    swap = gtNewSimdHWIntrinsicNode(type, swap, op2Dup, NI_AVX2_Shuffle, simdBaseJitType, simdSize);
                 }
 
                 // select the appropriate values
                 GenTree* selNode               = gtNewVconNode(type);
                 selNode->AsVecCon()->gtSimdVal = selCns;
-                retNode =
-                    gtNewSimdHWIntrinsicNode(type, op1, swap, selNode, NI_AVX2_BlendVariable, simdBaseType, simdSize);
+                retNode = gtNewSimdHWIntrinsicNode(type, op1, swap, selNode, NI_AVX2_BlendVariable, simdBaseJitType,
+                                                   simdSize);
             }
 
             assert(retNode != nullptr);
@@ -30329,12 +26706,12 @@ GenTree* Compiler::gtNewSimdShuffleNode(
                 {
                     op2              = gtNewIconNode(immediate);
                     GenTree* op1Copy = fgMakeMultiUse(&op1);
-                    return gtNewSimdHWIntrinsicNode(type, op1, op1Copy, op2, NI_AVX_Shuffle, simdBaseType, simdSize);
+                    return gtNewSimdHWIntrinsicNode(type, op1, op1Copy, op2, NI_AVX_Shuffle, simdBaseJitType, simdSize);
                 }
                 else
                 {
                     op2 = gtNewIconNode(immediate);
-                    return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX2_Shuffle, simdBaseType, simdSize);
+                    return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX2_Shuffle, simdBaseJitType, simdSize);
                 }
             }
 
@@ -30350,7 +26727,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
                 op2->AsVecCon()->gtSimdVal = vecCns;
 
                 // swap the operands to match the encoding requirements
-                retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX2_PermuteVar8x32, simdBaseType, simdSize);
+                retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX2_PermuteVar8x32, simdBaseJitType, simdSize);
             }
         }
         else if (elementSize == 2)
@@ -30366,7 +26743,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
             op2->AsVecCon()->gtSimdVal = vecCns;
 
             // swap the operands to match the encoding requirements
-            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar16x16, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar16x16, simdBaseJitType, simdSize);
         }
         else if (elementSize == 1)
         {
@@ -30376,7 +26753,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
             op2->AsVecCon()->gtSimdVal = vecCns;
 
             // swap the operands to match the encoding requirements
-            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512v2_PermuteVar32x8, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512v2_PermuteVar32x8, simdBaseJitType, simdSize);
         }
         else
         {
@@ -30394,19 +26771,21 @@ GenTree* Compiler::gtNewSimdShuffleNode(
                 }
                 op2              = gtNewIconNode(immediate);
                 GenTree* op1Copy = fgMakeMultiUse(&op1);
-                return gtNewSimdHWIntrinsicNode(type, op1, op1Copy, op2, NI_AVX_Shuffle, TYP_DOUBLE, simdSize);
+                return gtNewSimdHWIntrinsicNode(type, op1, op1Copy, op2, NI_AVX_Shuffle, CORINFO_TYPE_DOUBLE, simdSize);
             }
 
             // otherwise, use vpermpd.
             else
             {
                 cnsNode = gtNewIconNode(control);
-                retNode = gtNewSimdHWIntrinsicNode(type, op1, cnsNode, NI_AVX2_Permute4x64, simdBaseType, simdSize);
+                retNode = gtNewSimdHWIntrinsicNode(type, op1, cnsNode, NI_AVX2_Permute4x64, simdBaseJitType, simdSize);
             }
         }
     }
     else if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+
         if (!crossLane)
         {
             // if element size is 64-bit, try to use vshufpd instead of vpshufb.
@@ -30420,7 +26799,8 @@ GenTree* Compiler::gtNewSimdShuffleNode(
                 }
                 op2              = gtNewIconNode(immediate);
                 GenTree* op1Copy = fgMakeMultiUse(&op1);
-                return gtNewSimdHWIntrinsicNode(type, op1, op1Copy, op2, NI_AVX512_Shuffle, TYP_DOUBLE, simdSize);
+                return gtNewSimdHWIntrinsicNode(type, op1, op1Copy, op2, NI_AVX512_Shuffle, CORINFO_TYPE_DOUBLE,
+                                                simdSize);
             }
 
             // if the element size is 32-bit, try to use vpshufd/vshufps instead of vpshufb,
@@ -30437,20 +26817,21 @@ GenTree* Compiler::gtNewSimdShuffleNode(
                 {
                     op2              = gtNewIconNode(immediate);
                     GenTree* op1Copy = fgMakeMultiUse(&op1);
-                    return gtNewSimdHWIntrinsicNode(type, op1, op1Copy, op2, NI_AVX512_Shuffle, simdBaseType, simdSize);
+                    return gtNewSimdHWIntrinsicNode(type, op1, op1Copy, op2, NI_AVX512_Shuffle, simdBaseJitType,
+                                                    simdSize);
                 }
                 else
                 {
                     op2 = gtNewIconNode(immediate);
-                    return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_Shuffle, simdBaseType, simdSize);
+                    return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_Shuffle, simdBaseJitType, simdSize);
                 }
             }
 
             op2                        = gtNewVconNode(type);
             op2->AsVecCon()->gtSimdVal = vecCns;
 
-            simdBaseType = varTypeIsUnsigned(simdBaseType) ? TYP_UBYTE : TYP_BYTE;
-            return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_Shuffle, simdBaseType, simdSize);
+            simdBaseJitType = varTypeIsUnsigned(simdBaseType) ? CORINFO_TYPE_UBYTE : CORINFO_TYPE_BYTE;
+            return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_Shuffle, simdBaseJitType, simdSize);
         }
         else if (elementSize == 4)
         {
@@ -30463,7 +26844,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
             op2->AsVecCon()->gtSimdVal = vecCns;
 
             // swap the operands to match the encoding requirements
-            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar16x32, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar16x32, simdBaseJitType, simdSize);
         }
         else if (elementSize == 2)
         {
@@ -30476,7 +26857,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
             op2->AsVecCon()->gtSimdVal = vecCns;
 
             // swap the operands to match the encoding requirements
-            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar32x16, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar32x16, simdBaseJitType, simdSize);
         }
         else if (elementSize == 1)
         {
@@ -30485,7 +26866,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
             op2->AsVecCon()->gtSimdVal = vecCns;
 
             // swap the operands to match the encoding requirements
-            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512v2_PermuteVar64x8, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512v2_PermuteVar64x8, simdBaseJitType, simdSize);
         }
         else
         {
@@ -30500,7 +26881,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
             op2->AsVecCon()->gtSimdVal = vecCns;
 
             // swap the operands to match the encoding requirements
-            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar8x64, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op2, op1, NI_AVX512_PermuteVar8x64, simdBaseJitType, simdSize);
         }
         assert(retNode != nullptr);
 
@@ -30509,22 +26890,23 @@ GenTree* Compiler::gtNewSimdShuffleNode(
         {
             op2                        = gtNewVconNode(type);
             op2->AsVecCon()->gtSimdVal = mskCns;
-            retNode                    = gtNewSimdBinOpNode(GT_AND, type, op2, retNode, simdBaseType, simdSize);
+            retNode                    = gtNewSimdBinOpNode(GT_AND, type, op2, retNode, simdBaseJitType, simdSize);
         }
 
         return retNode;
     }
-    else if (needsZero)
-    {
-        simdBaseType = varTypeIsUnsigned(simdBaseType) ? TYP_UBYTE : TYP_BYTE;
-
-        op2                          = gtNewVconNode(type);
-        op2->AsVecCon()->gtSimd16Val = vecCns.v128[0];
-
-        return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_X86Base_Shuffle, simdBaseType, simdSize);
-    }
     else
     {
+        if (needsZero && compOpportunisticallyDependsOn(InstructionSet_SSE42))
+        {
+            simdBaseJitType = varTypeIsUnsigned(simdBaseType) ? CORINFO_TYPE_UBYTE : CORINFO_TYPE_BYTE;
+
+            op2                          = gtNewVconNode(type);
+            op2->AsVecCon()->gtSimd16Val = vecCns.v128[0];
+
+            return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_SSE42_Shuffle, simdBaseJitType, simdSize);
+        }
+
         if (varTypeIsLong(simdBaseType))
         {
             // TYP_LONG and TYP_ULONG don't have their own shuffle/permute instructions and so we'll
@@ -30532,25 +26914,26 @@ GenTree* Compiler::gtNewSimdShuffleNode(
             // down into a TYP_INT or TYP_UINT based shuffle, but that's additional complexity for no
             // real benefit since shuffle gets its own port rather than using the fp specific ports.
 
-            simdBaseType = TYP_DOUBLE;
+            simdBaseJitType = CORINFO_TYPE_DOUBLE;
+            simdBaseType    = TYP_DOUBLE;
         }
 
         cnsNode = gtNewIconNode(control);
 
         if (varTypeIsIntegral(simdBaseType))
         {
-            retNode = gtNewSimdHWIntrinsicNode(type, op1, cnsNode, NI_X86Base_Shuffle, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op1, cnsNode, NI_X86Base_Shuffle, simdBaseJitType, simdSize);
         }
         else if (compOpportunisticallyDependsOn(InstructionSet_AVX))
         {
-            retNode = gtNewSimdHWIntrinsicNode(type, op1, cnsNode, NI_AVX_Permute, simdBaseType, simdSize);
+            retNode = gtNewSimdHWIntrinsicNode(type, op1, cnsNode, NI_AVX_Permute, simdBaseJitType, simdSize);
         }
         else
         {
             // for double we need SSE2, but we can't use the integral path ^ because we still need op1Dup here
             NamedIntrinsic ni     = NI_X86Base_Shuffle;
             GenTree*       op1Dup = fgMakeMultiUse(&op1);
-            retNode               = gtNewSimdHWIntrinsicNode(type, op1, op1Dup, cnsNode, ni, simdBaseType, simdSize);
+            retNode               = gtNewSimdHWIntrinsicNode(type, op1, op1Dup, cnsNode, ni, simdBaseJitType, simdSize);
         }
     }
 
@@ -30558,17 +26941,15 @@ GenTree* Compiler::gtNewSimdShuffleNode(
 
     if (needsZero)
     {
-        assert(simdSize == 32);
+        assert((simdSize == 32) || (!compIsaSupportedDebugOnly(InstructionSet_SSE42)));
 
         op2                        = gtNewVconNode(type);
         op2->AsVecCon()->gtSimdVal = mskCns;
-        retNode                    = gtNewSimdBinOpNode(GT_AND, type, op2, retNode, simdBaseType, simdSize);
+        retNode                    = gtNewSimdBinOpNode(GT_AND, type, op2, retNode, simdBaseJitType, simdSize);
     }
 
     return retNode;
 #elif defined(TARGET_ARM64)
-    assert(simdSize != SIZE_UNKNOWN);
-
     uint64_t value  = 0;
     simd_t   vecCns = {};
 
@@ -30599,7 +26980,7 @@ GenTree* Compiler::gtNewSimdShuffleNode(
         {
             GenTree* op1Clone = fgMakeMultiUse(&op1);
             return gtNewSimdHWIntrinsicNode(type, op1, op1Clone, gtNewIconNode(1), NI_AdvSimd_ExtractVector128,
-                                            TYP_ULONG, simdSize);
+                                            CORINFO_TYPE_ULONG, simdSize);
         }
     }
 
@@ -30611,54 +26992,18 @@ GenTree* Compiler::gtNewSimdShuffleNode(
     }
 
     // VectorTableLookup is only valid on byte/sbyte
-    simdBaseType = varTypeIsUnsigned(simdBaseType) ? TYP_UBYTE : TYP_BYTE;
+    simdBaseJitType = varTypeIsUnsigned(simdBaseType) ? CORINFO_TYPE_UBYTE : CORINFO_TYPE_BYTE;
 
     op2                        = gtNewVconNode(type);
     op2->AsVecCon()->gtSimdVal = vecCns;
 
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, lookupIntrinsic, simdBaseType, simdSize);
-#elif defined(TARGET_WASM)
-    assert(simdSize == 16);
-
-    uint64_t value  = 0;
-    simd_t   vecCns = {};
-
-    // i8x16.swizzle indexes bytes, so expand each element-granular selector into elementSize
-    // consecutive byte indices. An out-of-range selector becomes 0xFF bytes so swizzle's native
-    // "index >= 16 -> 0" behavior zero-fills that element.
-    for (size_t index = 0; index < elementCount; index++)
-    {
-        value = op2->GetIntegralVectorConstElement(index, simdBaseType);
-
-        if (value < elementCount)
-        {
-            for (uint32_t i = 0; i < elementSize; i++)
-            {
-                vecCns.u8[(index * elementSize) + i] = (uint8_t)((value * elementSize) + i);
-            }
-        }
-        else
-        {
-            for (uint32_t i = 0; i < elementSize; i++)
-            {
-                vecCns.u8[(index * elementSize) + i] = 0xFF;
-            }
-        }
-    }
-
-    // Swizzle operates on bytes, so reinterpret the shuffle as a byte-granular selection.
-    simdBaseType = varTypeIsUnsigned(simdBaseType) ? TYP_UBYTE : TYP_BYTE;
-
-    op2                        = gtNewVconNode(type);
-    op2->AsVecCon()->gtSimdVal = vecCns;
-
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_PackedSimd_Swizzle, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, lookupIntrinsic, simdBaseJitType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 }
 
-GenTree* Compiler::gtNewSimdSqrtNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdSqrtNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -30666,6 +27011,7 @@ GenTree* Compiler::gtNewSimdSqrtNode(var_types type, GenTree* op1, var_types sim
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsFloating(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
@@ -30673,10 +27019,12 @@ GenTree* Compiler::gtNewSimdSqrtNode(var_types type, GenTree* op1, var_types sim
 #if defined(TARGET_XARCH)
     if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
         intrinsic = NI_AVX_Sqrt;
     }
     else if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         intrinsic = NI_AVX512_Sqrt;
     }
     else
@@ -30684,11 +27032,7 @@ GenTree* Compiler::gtNewSimdSqrtNode(var_types type, GenTree* op1, var_types sim
         intrinsic = NI_X86Base_Sqrt;
     }
 #elif defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        intrinsic = NI_Sve_Sqrt;
-    }
-    else if ((simdSize == 8) && (simdBaseType == TYP_DOUBLE))
+    if ((simdSize == 8) && (simdBaseType == TYP_DOUBLE))
     {
         intrinsic = NI_AdvSimd_SqrtScalar;
     }
@@ -30696,14 +27040,12 @@ GenTree* Compiler::gtNewSimdSqrtNode(var_types type, GenTree* op1, var_types sim
     {
         intrinsic = NI_AdvSimd_Arm64_Sqrt;
     }
-#elif defined(TARGET_WASM)
-    intrinsic = NI_PackedSimd_Sqrt;
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -30712,30 +27054,24 @@ GenTree* Compiler::gtNewSimdSqrtNode(var_types type, GenTree* op1, var_types sim
 //  Arguments:
 //    op1                 - The address to which op2 is stored
 //    op2                 - The SIMD value to be stored at op1
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
-//    reverseOps          - Evaluate the value (op2) before the address (op1)
 //
 // Returns:
 //    The created Store node
 //
-GenTree* Compiler::gtNewSimdStoreNode(
-    GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize, bool reverseOps)
+GenTree* Compiler::gtNewSimdStoreNode(GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(op1 != nullptr);
     assert(op2 != nullptr);
 
-    assert(varTypeIsArithmetic(simdBaseType));
-
     assert(varTypeIsSIMD(op2));
     assert(getSIMDTypeForSize(simdSize) == op2->TypeGet());
 
-    if (reverseOps)
-    {
-        gtPrepareOperandsForReordering(&op2, &op1);
-    }
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
+    assert(varTypeIsArithmetic(simdBaseType));
 
-    return gtNewStoreValueNode(op2->TypeGet(), op1, op2);
+    return gtNewStoreIndNode(op2->TypeGet(), op1, op2);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -30744,15 +27080,13 @@ GenTree* Compiler::gtNewSimdStoreNode(
 //  Arguments:
 //    op1                 - The address to which op2 is stored
 //    op2                 - The SIMD value to be stored at op1
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
-//    reverseOps          - Evaluate the value (op2) before the address (op1)
 //
 // Returns:
 //    The created StoreAligned node
 //
-GenTree* Compiler::gtNewSimdStoreAlignedNode(
-    GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize, bool reverseOps)
+GenTree* Compiler::gtNewSimdStoreAlignedNode(GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
 #if defined(TARGET_XARCH)
     assert(op1 != nullptr);
@@ -30761,16 +27095,19 @@ GenTree* Compiler::gtNewSimdStoreAlignedNode(
     assert(varTypeIsSIMD(op2));
     assert(getSIMDTypeForSize(simdSize) == op2->TypeGet());
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
 
     if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
         intrinsic = NI_AVX_StoreAligned;
     }
     else if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         intrinsic = NI_AVX512_StoreAligned;
     }
     else
@@ -30778,19 +27115,14 @@ GenTree* Compiler::gtNewSimdStoreAlignedNode(
         intrinsic = NI_X86Base_StoreAligned;
     }
 
-    if (reverseOps)
-    {
-        gtPrepareOperandsForReordering(&op2, &op1);
-    }
-
-    return gtNewSimdHWIntrinsicNode(TYP_VOID, op1, op2, intrinsic, simdBaseType, simdSize);
-#elif defined(TARGET_ARM64) || defined(TARGET_WASM)
-    // ARM64/WASM doesn't have aligned stores, but aligned stores are only validated to be
+    return gtNewSimdHWIntrinsicNode(TYP_VOID, op1, op2, intrinsic, simdBaseJitType, simdSize);
+#elif defined(TARGET_ARM64)
+    // ARM64 doesn't have aligned stores, but aligned stores are only validated to be
     // aligned when optimizations are disable, so only skip the intrinsic handling
     // if optimizations are enabled
 
     assert(opts.OptimizationEnabled());
-    return gtNewSimdStoreNode(op1, op2, simdBaseType, simdSize, reverseOps);
+    return gtNewSimdStoreNode(op1, op2, simdBaseJitType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
@@ -30802,15 +27134,16 @@ GenTree* Compiler::gtNewSimdStoreAlignedNode(
 //  Arguments:
 //    op1                 - The address to which op2 is stored
 //    op2                 - The SIMD value to be stored at op1
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
-//    reverseOps          - Evaluate the value (op2) before the address (op1)
 //
 // Returns:
 //    The created StoreNonTemporal node
 //
-GenTree* Compiler::gtNewSimdStoreNonTemporalNode(
-    GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize, bool reverseOps)
+GenTree* Compiler::gtNewSimdStoreNonTemporalNode(GenTree*    op1,
+                                                 GenTree*    op2,
+                                                 CorInfoType simdBaseJitType,
+                                                 unsigned    simdSize)
 {
 #if defined(TARGET_XARCH)
     assert(op1 != nullptr);
@@ -30819,16 +27152,19 @@ GenTree* Compiler::gtNewSimdStoreNonTemporalNode(
     assert(varTypeIsSIMD(op2));
     assert(getSIMDTypeForSize(simdSize) == op2->TypeGet());
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
 
     if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         intrinsic = NI_AVX512_StoreAlignedNonTemporal;
     }
     else if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
         intrinsic = NI_AVX_StoreAlignedNonTemporal;
     }
     else
@@ -30836,25 +27172,20 @@ GenTree* Compiler::gtNewSimdStoreNonTemporalNode(
         intrinsic = NI_X86Base_StoreAlignedNonTemporal;
     }
 
-    if (reverseOps)
-    {
-        gtPrepareOperandsForReordering(&op2, &op1);
-    }
-
-    return gtNewSimdHWIntrinsicNode(TYP_VOID, op1, op2, intrinsic, simdBaseType, simdSize);
-#elif defined(TARGET_ARM64) || defined(TARGET_WASM)
-    // ARM64/WASM doesn't have aligned stores, but aligned stores are only validated to be
+    return gtNewSimdHWIntrinsicNode(TYP_VOID, op1, op2, intrinsic, simdBaseJitType, simdSize);
+#elif defined(TARGET_ARM64)
+    // ARM64 doesn't have aligned stores, but aligned stores are only validated to be
     // aligned when optimizations are disable, so only skip the intrinsic handling
     // if optimizations are enabled
 
     assert(opts.OptimizationEnabled());
-    return gtNewSimdStoreNode(op1, op2, simdBaseType, simdSize, reverseOps);
+    return gtNewSimdStoreNode(op1, op2, simdBaseJitType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 }
 
-GenTree* Compiler::gtNewSimdSumNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdSumNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     var_types simdType = getSIMDTypeForSize(simdSize);
     assert(varTypeIsSIMD(simdType));
@@ -30862,6 +27193,7 @@ GenTree* Compiler::gtNewSimdSumNode(var_types type, GenTree* op1, var_types simd
     assert(op1 != nullptr);
     assert(op1->TypeIs(simdType));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
@@ -30869,156 +27201,117 @@ GenTree* Compiler::gtNewSimdSumNode(var_types type, GenTree* op1, var_types simd
 
 #if defined(TARGET_XARCH)
 
-    if (varTypeIsFloating(simdBaseType))
-    {
-        // For floating-point we first run the horizontal permute+add sequence
-        // at the full simd width. vpermilps/vpermilpd permute WITHIN each
-        // 128-bit lane, so this is effectively 2x (V256) or 4x (V512) V128
-        // reductions running in parallel with no duplicated work.
-        //
-        // After that, each 128-bit lane of op1 holds the sum of its elements
-        // broadcast across the lane. We then reduce the lanes by combining
-        // upper/lower halves step-by-step down to a single V128. Floating-
-        // point addition is not associative, so the halve-combine grouping
-        // below deliberately preserves the prior recursive
-        // `Sum(lower) + Sum(upper)` shape.
-
-        if (simdBaseType == TYP_FLOAT)
-        {
-            GenTree*       op1Shuffled   = fgMakeMultiUse(&op1);
-            NamedIntrinsic permIntrinsic = (simdSize == 64) ? NI_AVX512_Permute4x32 : NI_AVX_Permute;
-
-            if ((simdSize > 16) || compOpportunisticallyDependsOn(InstructionSet_AVX))
-            {
-                // Per lane, the permute below gives us  [0, 1, 2, 3] -> [1, 0, 3, 2]
-                op1 = gtNewSimdHWIntrinsicNode(simdType, op1, gtNewIconNode((int)0b10110001, TYP_INT), permIntrinsic,
-                                               simdBaseType, simdSize);
-                // Per lane, the add below now results in [0 + 1, 1 + 0, 2 + 3, 3 + 2]
-                op1         = gtNewSimdBinOpNode(GT_ADD, simdType, op1, op1Shuffled, simdBaseType, simdSize);
-                op1Shuffled = fgMakeMultiUse(&op1);
-                // Per lane, the permute below gives us [0 + 1, 1 + 0, 2 + 3, 3 + 2] -> [2 + 3, 3 + 2, 0 + 1, 1 + 0]
-                op1 = gtNewSimdHWIntrinsicNode(simdType, op1, gtNewIconNode((int)0b01001110, TYP_INT), permIntrinsic,
-                                               simdBaseType, simdSize);
-            }
-            else
-            {
-                assert(simdSize == 16);
-                // The shuffle below gives us  [0, 1, 2, 3] -> [1, 0, 3, 2]
-                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, op1Shuffled, gtNewIconNode((int)0b10110001, TYP_INT),
-                                               NI_X86Base_Shuffle, simdBaseType, simdSize);
-                op1Shuffled = fgMakeMultiUse(&op1Shuffled);
-                // The add below now results in [0 + 1, 1 + 0, 2 + 3, 3 + 2]
-                op1         = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, op1, op1Shuffled, simdBaseType, simdSize);
-                op1Shuffled = fgMakeMultiUse(&op1);
-                // The shuffle below gives us  [0 + 1, 1 + 0, 2 + 3, 3 + 2] -> [2 + 3, 3 + 2, 0 + 1, 1 + 0]
-                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, op1Shuffled, gtNewIconNode((int)0b01001110, TYP_INT),
-                                               NI_X86Base_Shuffle, simdBaseType, simdSize);
-                op1Shuffled = fgMakeMultiUse(&op1Shuffled);
-            }
-            // Per lane, adding the results gets us [(0 + 1) + (2 + 3), (1 + 0) + (3 + 2), (2 + 3) + (0 + 1),
-            // (3 + 2) + (1 + 0)]
-            op1 = gtNewSimdBinOpNode(GT_ADD, simdType, op1, op1Shuffled, simdBaseType, simdSize);
-        }
-        else
-        {
-            GenTree*       op1Shuffled   = fgMakeMultiUse(&op1);
-            NamedIntrinsic permIntrinsic = (simdSize == 64) ? NI_AVX512_Permute2x64 : NI_AVX_Permute;
-
-            if ((simdSize > 16) || compOpportunisticallyDependsOn(InstructionSet_AVX))
-            {
-                // Per lane, the permute below gives us  [0, 1] -> [1, 0]
-                // vpermilpd uses one imm bit per double element (2 for V128, 4 for V256,
-                // 8 for V512); 0b01010101 swaps within each 128-bit lane at all widths.
-                op1 = gtNewSimdHWIntrinsicNode(simdType, op1, gtNewIconNode((int)0b01010101, TYP_INT), permIntrinsic,
-                                               simdBaseType, simdSize);
-            }
-            else
-            {
-                assert(simdSize == 16);
-                // The shuffle below gives us  [0, 1] -> [1, 0]
-                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, op1Shuffled, gtNewIconNode((int)0b0001, TYP_INT),
-                                               NI_X86Base_Shuffle, simdBaseType, simdSize);
-                op1Shuffled = fgMakeMultiUse(&op1Shuffled);
-            }
-            // Per lane, adding the results gets us [0 + 1, 1 + 0]
-            op1 = gtNewSimdBinOpNode(GT_ADD, simdType, op1, op1Shuffled, simdBaseType, simdSize);
-        }
-
-        // At this point every 128-bit lane of op1 contains that lane's reduced
-        // sum broadcast across the lane. Combine the lanes into a single V128
-        // by reducing upper/lower halves step-by-step. Floating-point addition
-        // is not associative, so the grouping used here deliberately matches
-        // the prior recursive shape:
-        //     V512: Sum = Sum(v512.GetLower()) + Sum(v512.GetUpper())
-        //     V256: Sum = (v256.GetLower() + v256.GetUpper()).ToScalar()
-        //     V128: Sum = v128.ToScalar()
-
-        if (simdSize == 64)
-        {
-            // Extract each of the four 128-bit lanes directly from the V512
-            // using GetLower128 (lane 0) and AVX512 ExtractVector128 (lanes
-            // 1-3), then combine as `(s0 + s1) + (s2 + s3)` to preserve the
-            // prior recursive `Sum(lower256) + Sum(upper256)` grouping.
-            GenTree* op1Lane1 = fgMakeMultiUse(&op1);
-            GenTree* op1Lane2 = fgMakeMultiUse(&op1);
-            GenTree* op1Lane3 = fgMakeMultiUse(&op1);
-
-            GenTree* op1Lane0 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector_GetLower128, simdBaseType, 64);
-            op1Lane1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1Lane1, gtNewIconNode(1), NI_AVX512_ExtractVector128,
-                                                simdBaseType, 64);
-            op1Lane2 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1Lane2, gtNewIconNode(2), NI_AVX512_ExtractVector128,
-                                                simdBaseType, 64);
-            op1Lane3 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1Lane3, gtNewIconNode(3), NI_AVX512_ExtractVector128,
-                                                simdBaseType, 64);
-
-            GenTree* lowerSum = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, op1Lane0, op1Lane1, simdBaseType, 16);
-            GenTree* upperSum = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, op1Lane2, op1Lane3, simdBaseType, 16);
-
-            simdSize = 16;
-            op1      = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, lowerSum, upperSum, simdBaseType, 16);
-        }
-        else if (simdSize == 32)
-        {
-            GenTree* op1Dup = fgMakeMultiUse(&op1);
-
-            op1    = gtNewSimdGetLowerNode(TYP_SIMD16, op1, simdBaseType, 32);
-            op1Dup = gtNewSimdGetUpperNode(TYP_SIMD16, op1Dup, simdBaseType, 32);
-
-            simdSize = 16;
-            op1      = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, op1, op1Dup, simdBaseType, 16);
-        }
-
-        assert(simdSize == 16);
-        return gtNewSimdToScalarNode(type, op1, simdBaseType, 16);
-    }
-
-    // Integer: integer addition is associative, so we can safely reduce the
-    // upper/lower halves element-wise down to a single V128 before running
-    // the V128 reduction.
-
     if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         GenTree* op1Dup = fgMakeMultiUse(&op1);
 
-        op1    = gtNewSimdGetLowerNode(TYP_SIMD32, op1, simdBaseType, simdSize);
-        op1Dup = gtNewSimdGetUpperNode(TYP_SIMD32, op1Dup, simdBaseType, simdSize);
+        op1    = gtNewSimdGetLowerNode(TYP_SIMD32, op1, simdBaseJitType, simdSize);
+        op1Dup = gtNewSimdGetUpperNode(TYP_SIMD32, op1Dup, simdBaseJitType, simdSize);
+
+        if (varTypeIsFloating(simdBaseType))
+        {
+            // We need to ensure deterministic results which requires
+            // consistently adding values together. Since many operations
+            // end up operating on 128-bit lanes, we break sum the same way.
+
+            op1    = gtNewSimdSumNode(type, op1, simdBaseJitType, 32);
+            op1Dup = gtNewSimdSumNode(type, op1Dup, simdBaseJitType, 32);
+
+            return gtNewOperNode(GT_ADD, type, op1, op1Dup);
+        }
 
         simdSize = 32;
-        op1      = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD32, op1, op1Dup, simdBaseType, 32);
+        op1      = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD32, op1, op1Dup, simdBaseJitType, 32);
     }
 
     if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
         GenTree* op1Dup = fgMakeMultiUse(&op1);
 
-        op1    = gtNewSimdGetLowerNode(TYP_SIMD16, op1, simdBaseType, simdSize);
-        op1Dup = gtNewSimdGetUpperNode(TYP_SIMD16, op1Dup, simdBaseType, simdSize);
+        op1    = gtNewSimdGetLowerNode(TYP_SIMD16, op1, simdBaseJitType, simdSize);
+        op1Dup = gtNewSimdGetUpperNode(TYP_SIMD16, op1Dup, simdBaseJitType, simdSize);
+
+        if (varTypeIsFloating(simdBaseType))
+        {
+            // We need to ensure deterministic results which requires
+            // consistently adding values together. Since many operations
+            // end up operating on 128-bit lanes, we break sum the same way.
+
+            op1    = gtNewSimdSumNode(type, op1, simdBaseJitType, 16);
+            op1Dup = gtNewSimdSumNode(type, op1Dup, simdBaseJitType, 16);
+
+            return gtNewOperNode(GT_ADD, type, op1, op1Dup);
+        }
 
         simdSize = 16;
-        op1      = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, op1, op1Dup, simdBaseType, 16);
+        op1      = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, op1, op1Dup, simdBaseJitType, 16);
     }
 
     assert(simdSize == 16);
+
+    if (varTypeIsFloating(simdBaseType))
+    {
+        if (simdBaseType == TYP_FLOAT)
+        {
+            GenTree* op1Shuffled = fgMakeMultiUse(&op1);
+
+            if (compOpportunisticallyDependsOn(InstructionSet_AVX))
+            {
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
+                // The permute below gives us  [0, 1, 2, 3] -> [1, 0, 3, 2]
+                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, gtNewIconNode((int)0b10110001, TYP_INT), NI_AVX_Permute,
+                                               simdBaseJitType, simdSize);
+                // The add below now results in [0 + 1, 1 + 0, 2 + 3, 3 + 2]
+                op1         = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, op1, op1Shuffled, simdBaseJitType, simdSize);
+                op1Shuffled = fgMakeMultiUse(&op1);
+                // The permute below gives us  [0 + 1, 1 + 0, 2 + 3, 3 + 2] -> [2 + 3, 3 + 2, 0 + 1, 1 + 0]
+                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, gtNewIconNode((int)0b01001110, TYP_INT), NI_AVX_Permute,
+                                               simdBaseJitType, simdSize);
+            }
+            else
+            {
+                // The shuffle below gives us  [0, 1, 2, 3] -> [1, 0, 3, 2]
+                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, op1Shuffled, gtNewIconNode((int)0b10110001, TYP_INT),
+                                               NI_X86Base_Shuffle, simdBaseJitType, simdSize);
+                op1Shuffled = fgMakeMultiUse(&op1Shuffled);
+                // The add below now results in [0 + 1, 1 + 0, 2 + 3, 3 + 2]
+                op1         = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, op1, op1Shuffled, simdBaseJitType, simdSize);
+                op1Shuffled = fgMakeMultiUse(&op1);
+                // The shuffle below gives us  [0 + 1, 1 + 0, 2 + 3, 3 + 2] -> [2 + 3, 3 + 2, 0 + 1, 1 + 0]
+                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, op1Shuffled, gtNewIconNode((int)0b01001110, TYP_INT),
+                                               NI_X86Base_Shuffle, simdBaseJitType, simdSize);
+                op1Shuffled = fgMakeMultiUse(&op1Shuffled);
+            }
+            // Finally adding the results gets us [(0 + 1) + (2 + 3), (1 + 0) + (3 + 2), (2 + 3) + (0 + 1), (3 + 2) + (1
+            // + 0)]
+            op1 = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, op1, op1Shuffled, simdBaseJitType, simdSize);
+            return gtNewSimdToScalarNode(type, op1, simdBaseJitType, simdSize);
+        }
+        else
+        {
+            GenTree* op1Shuffled = fgMakeMultiUse(&op1);
+
+            if (compOpportunisticallyDependsOn(InstructionSet_AVX))
+            {
+                assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
+                // The permute below gives us  [0, 1] -> [1, 0]
+                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, gtNewIconNode((int)0b0001, TYP_INT), NI_AVX_Permute,
+                                               simdBaseJitType, simdSize);
+            }
+            else
+            {
+                // The shuffle below gives us  [0, 1] -> [1, 0]
+                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, op1Shuffled, gtNewIconNode((int)0b0001, TYP_INT),
+                                               NI_X86Base_Shuffle, simdBaseJitType, simdSize);
+                op1Shuffled = fgMakeMultiUse(&op1Shuffled);
+            }
+            // Finally adding the results gets us [0 + 1, 1 + 0]
+            op1 = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, op1, op1Shuffled, simdBaseJitType, simdSize);
+            return gtNewSimdToScalarNode(type, op1, simdBaseJitType, simdSize);
+        }
+    }
 
     unsigned vectorLength = getSIMDVectorLength(simdSize, simdBaseType);
     int      shiftCount   = genLog2(vectorLength);
@@ -31034,21 +27327,14 @@ GenTree* Compiler::gtNewSimdSumNode(var_types type, GenTree* op1, var_types simd
     {
         tmp       = fgMakeMultiUse(&op1);
         opShifted = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, gtNewIconNode(shiftVal, TYP_INT),
-                                             NI_X86Base_ShiftRightLogical128BitLane, simdBaseType, simdSize);
-        op1       = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, opShifted, tmp, simdBaseType, simdSize);
+                                             NI_X86Base_ShiftRightLogical128BitLane, simdBaseJitType, simdSize);
+        op1       = gtNewSimdBinOpNode(GT_ADD, TYP_SIMD16, opShifted, tmp, simdBaseJitType, simdSize);
         shiftVal  = shiftVal / 2;
     }
 
-    return gtNewSimdToScalarNode(type, op1, simdBaseType, simdSize);
+    return gtNewSimdToScalarNode(type, op1, simdBaseJitType, simdSize);
 
 #elif defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        return gtNewSimdToScalarNode(type,
-                                     gtNewSimdHWIntrinsicNode(TYP_SIMD, op1, NI_Sve_AddAcross, simdBaseType, simdSize),
-                                     simdBaseType, simdSize);
-    }
-
     switch (simdBaseType)
     {
         case TYP_BYTE:
@@ -31056,8 +27342,8 @@ GenTree* Compiler::gtNewSimdSumNode(var_types type, GenTree* op1, var_types simd
         case TYP_SHORT:
         case TYP_USHORT:
         {
-            tmp = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_Arm64_AddAcross, simdBaseType, simdSize);
-            return gtNewSimdToScalarNode(type, tmp, simdBaseType, 8);
+            tmp = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_Arm64_AddAcross, simdBaseJitType, simdSize);
+            return gtNewSimdToScalarNode(type, tmp, simdBaseJitType, 8);
         }
 
         case TYP_INT:
@@ -31066,20 +27352,20 @@ GenTree* Compiler::gtNewSimdSumNode(var_types type, GenTree* op1, var_types simd
             if (simdSize == 8)
             {
                 tmp = fgMakeMultiUse(&op1);
-                tmp = gtNewSimdHWIntrinsicNode(simdType, op1, tmp, NI_AdvSimd_AddPairwise, simdBaseType, simdSize);
+                tmp = gtNewSimdHWIntrinsicNode(simdType, op1, tmp, NI_AdvSimd_AddPairwise, simdBaseJitType, simdSize);
             }
             else
             {
-                tmp = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_Arm64_AddAcross, simdBaseType, 16);
+                tmp = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_Arm64_AddAcross, simdBaseJitType, 16);
             }
-            return gtNewSimdToScalarNode(type, tmp, simdBaseType, 8);
+            return gtNewSimdToScalarNode(type, tmp, simdBaseJitType, 8);
         }
 
         case TYP_FLOAT:
         {
             if (simdSize == 8)
             {
-                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_Arm64_AddPairwiseScalar, simdBaseType,
+                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_Arm64_AddPairwiseScalar, simdBaseJitType,
                                                simdSize);
             }
             else
@@ -31090,11 +27376,11 @@ GenTree* Compiler::gtNewSimdSumNode(var_types type, GenTree* op1, var_types simd
                 for (int i = 0; i < haddCount; i++)
                 {
                     tmp = fgMakeMultiUse(&op1);
-                    op1 = gtNewSimdHWIntrinsicNode(simdType, op1, tmp, NI_AdvSimd_Arm64_AddPairwise, simdBaseType,
+                    op1 = gtNewSimdHWIntrinsicNode(simdType, op1, tmp, NI_AdvSimd_Arm64_AddPairwise, simdBaseJitType,
                                                    simdSize);
                 }
             }
-            return gtNewSimdToScalarNode(type, op1, simdBaseType, simdSize);
+            return gtNewSimdToScalarNode(type, op1, simdBaseJitType, simdSize);
         }
 
         case TYP_DOUBLE:
@@ -31103,46 +27389,16 @@ GenTree* Compiler::gtNewSimdSumNode(var_types type, GenTree* op1, var_types simd
         {
             if (simdSize == 16)
             {
-                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_Arm64_AddPairwiseScalar, simdBaseType,
+                op1 = gtNewSimdHWIntrinsicNode(TYP_SIMD8, op1, NI_AdvSimd_Arm64_AddPairwiseScalar, simdBaseJitType,
                                                simdSize);
             }
-            return gtNewSimdToScalarNode(type, op1, simdBaseType, 8);
+            return gtNewSimdToScalarNode(type, op1, simdBaseJitType, 8);
         }
         default:
         {
             unreached();
         }
     }
-#elif defined(TARGET_WASM)
-    // WASM only has V128 and no native horizontal reduction, so reduce via a shuffle + add
-    // tree, reading lane 0 at the end. Using increasing strides keeps the grouping identical
-    // to the software `Sum(lower) + Sum(upper)` fallback, which matters for floating-point
-    // determinism. Indices that walk off the end shuffle in a zero, which is harmless because
-    // only lane 0 is ever read.
-
-    unsigned  vectorLength = getSIMDVectorLength(simdSize, simdBaseType);
-    var_types indexType    = getUnsignedSimdBaseType(simdBaseType);
-
-    for (unsigned stride = 1; stride < vectorLength; stride *= 2)
-    {
-        GenTree* op1Dup = fgMakeMultiUse(&op1);
-
-        GenTreeVecCon* indices = gtNewVconNode(simdType);
-
-        for (unsigned index = 0; index < vectorLength; index++)
-        {
-            indices->SetElementIntegral(indexType, index, index + stride);
-        }
-
-        assert(IsValidForShuffle(indices, simdSize, simdBaseType, nullptr, false));
-
-        GenTree* shifted = gtNewSimdShuffleNode(simdType, op1, indices, simdBaseType, simdSize, false);
-        // `shifted` carries the multi-use definition of `op1`, so it must be the first operand to
-        // ensure the store is evaluated before `op1Dup` reads it. Element-wise add is commutative.
-        op1 = gtNewSimdBinOpNode(GT_ADD, simdType, shifted, op1Dup, simdBaseType, simdSize);
-    }
-
-    return gtNewSimdToScalarNode(type, op1, simdBaseType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
@@ -31158,14 +27414,19 @@ GenTree* Compiler::gtNewSimdSumNode(var_types type, GenTree* op1, var_types simd
 //    op2                 - The value of the second operand: 'B'
 //    op3                 - The value of the third operand: 'C'
 //    op4                 - The constant control byte used to determine how 'A', 'B', and 'C' are manipulated
-//    simdBaseType        - The base type of SIMD type of the intrinsic
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic
 //    simdSize            - The size of the SIMD type of the intrinsic
 //
 // Returns:
 //    The created TernaryLogic node that performs the specified operation on 'A', 'B', and 'C'.
 //
-GenTree* Compiler::gtNewSimdTernaryLogicNode(
-    var_types type, GenTree* op1, GenTree* op2, GenTree* op3, GenTree* op4, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdTernaryLogicNode(var_types   type,
+                                             GenTree*    op1,
+                                             GenTree*    op2,
+                                             GenTree*    op3,
+                                             GenTree*    op4,
+                                             CorInfoType simdBaseJitType,
+                                             unsigned    simdSize)
 {
     assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
 
@@ -31184,11 +27445,12 @@ GenTree* Compiler::gtNewSimdTernaryLogicNode(
     assert(op4 != nullptr);
     assert(genActualType(op4) == TYP_INT);
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_AVX512_TernaryLogic;
 
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, op4, intrinsic, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, op4, intrinsic, simdBaseJitType, simdSize);
 }
 #endif // TARGET_XARCH
 
@@ -31198,22 +27460,54 @@ GenTree* Compiler::gtNewSimdTernaryLogicNode(
 //  Arguments:
 //    type                - The return type of SIMD node being created.
 //    op1                 - The SIMD operand.
-//    simdBaseType        - The base type of SIMD type of the intrinsic.
+//    simdBaseJitType     - The base JIT type of SIMD type of the intrinsic.
 //    simdSize            - The size of the SIMD type of the intrinsic.
 //
 // Returns:
 //    The created node that has the ToScalar implementation.
 //
-GenTree* Compiler::gtNewSimdToScalarNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdToScalarNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsArithmetic(type));
 
     assert(op1 != nullptr);
     assert(varTypeIsSIMD(op1));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
-    return gtNewSimdHWIntrinsicNode(type, op1, NI_Vector_ToScalar, simdBaseType, simdSize);
+    NamedIntrinsic intrinsic = NI_Illegal;
+
+#ifdef TARGET_XARCH
+    if (simdSize == 64)
+    {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+        intrinsic = NI_Vector512_ToScalar;
+    }
+    else if (simdSize == 32)
+    {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
+        intrinsic = NI_Vector256_ToScalar;
+    }
+    else
+    {
+        intrinsic = NI_Vector128_ToScalar;
+    }
+#elif defined(TARGET_ARM64)
+    if (simdSize == 8)
+    {
+        intrinsic = NI_Vector64_ToScalar;
+    }
+    else
+    {
+        intrinsic = NI_Vector128_ToScalar;
+    }
+#else
+#error Unsupported platform
+#endif // !TARGET_XARCH && !TARGET_ARM64
+
+    assert(intrinsic != NI_Illegal);
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
 }
 
 //------------------------------------------------------------------------
@@ -31222,12 +27516,13 @@ GenTree* Compiler::gtNewSimdToScalarNode(var_types type, GenTree* op1, var_types
 // Arguments:
 //    type            -- The type of the node
 //    op1             -- The node to truncate
+//    simdBaseJitType -- the base jit type of the node
 //    simdSize        -- the simd size of the node
 //
 // Return Value:
 //    The truncate node
 //
-GenTree* Compiler::gtNewSimdTruncNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdTruncNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -31235,6 +27530,7 @@ GenTree* Compiler::gtNewSimdTruncNode(var_types type, GenTree* op1, var_types si
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsFloating(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
@@ -31242,51 +27538,39 @@ GenTree* Compiler::gtNewSimdTruncNode(var_types type, GenTree* op1, var_types si
 #if defined(TARGET_XARCH)
     if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
         intrinsic = NI_AVX_RoundToZero;
     }
     else if (simdSize == 64)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
         GenTree* op2 = gtNewIconNode(static_cast<int32_t>(FloatRoundingMode::ToZero));
-        return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_RoundScale, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_AVX512_RoundScale, simdBaseJitType, simdSize);
     }
     else
     {
-        intrinsic = NI_X86Base_RoundToZero;
+        assert(compIsaSupportedDebugOnly(InstructionSet_SSE42));
+        intrinsic = NI_SSE42_RoundToZero;
     }
 #elif defined(TARGET_ARM64)
     if (simdBaseType == TYP_DOUBLE)
     {
-        switch (simdSize)
-        {
-            case 8:
-                intrinsic = NI_AdvSimd_RoundToZeroScalar;
-                break;
-            case 16:
-                intrinsic = NI_AdvSimd_Arm64_RoundToZero;
-                break;
-            case SIZE_UNKNOWN:
-                intrinsic = NI_Sve_RoundToZero;
-                break;
-            default:
-                unreached();
-        }
+        intrinsic = (simdSize == 8) ? NI_AdvSimd_RoundToZeroScalar : NI_AdvSimd_Arm64_RoundToZero;
     }
     else
     {
-        intrinsic = (simdSize == SIZE_UNKNOWN) ? NI_Sve_RoundToZero : NI_AdvSimd_RoundToZero;
+        intrinsic = NI_AdvSimd_RoundToZero;
     }
-#elif defined(TARGET_WASM)
-    intrinsic = NI_PackedSimd_Truncate;
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 
     assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
 }
 
 GenTree* Compiler::gtNewSimdUnOpNode(
-    genTreeOps op, var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+    genTreeOps op, var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -31294,25 +27578,46 @@ GenTree* Compiler::gtNewSimdUnOpNode(
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
 
 #if defined(TARGET_ARM64)
     if (op == GT_NEG)
     {
-        simdBaseType = varTypeToSigned(simdBaseType);
-    }
-    else if (op == GT_NOT && (simdSize == SIZE_UNKNOWN) && varTypeIsFloating(simdBaseType))
-    {
         switch (simdBaseType)
         {
-            case TYP_FLOAT:
-                simdBaseType = TYP_UINT;
+            case TYP_UBYTE:
+            {
+                simdBaseJitType = CORINFO_TYPE_BYTE;
+                simdBaseType    = TYP_BYTE;
                 break;
-            case TYP_DOUBLE:
-                simdBaseType = TYP_ULONG;
+            }
+
+            case TYP_USHORT:
+            {
+                simdBaseJitType = CORINFO_TYPE_SHORT;
+                simdBaseType    = TYP_SHORT;
                 break;
+            }
+
+            case TYP_UINT:
+            {
+                simdBaseJitType = CORINFO_TYPE_INT;
+                simdBaseType    = TYP_INT;
+                break;
+            }
+
+            case TYP_ULONG:
+            {
+                simdBaseJitType = CORINFO_TYPE_LONG;
+                simdBaseType    = TYP_LONG;
+                break;
+            }
+
             default:
-                unreached();
+            {
+                break;
+            }
         }
     }
 #endif // TARGET_ARM64
@@ -31322,7 +27627,7 @@ GenTree* Compiler::gtNewSimdUnOpNode(
 
     if (intrinsic != NI_Illegal)
     {
-        return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
     }
 
     switch (op)
@@ -31334,14 +27639,14 @@ GenTree* Compiler::gtNewSimdUnOpNode(
             {
                 // op1 ^ -0.0
                 GenTree* negZero = gtNewDconNode(-0.0, simdBaseType);
-                negZero          = gtNewSimdCreateBroadcastNode(type, negZero, simdBaseType, simdSize);
-                return gtNewSimdBinOpNode(GT_XOR, type, op1, negZero, simdBaseType, simdSize);
+                negZero          = gtNewSimdCreateBroadcastNode(type, negZero, simdBaseJitType, simdSize);
+                return gtNewSimdBinOpNode(GT_XOR, type, op1, negZero, simdBaseJitType, simdSize);
             }
             else
             {
                 // Zero - op1
                 GenTree* zero = gtNewZeroConNode(type);
-                return gtNewSimdBinOpNode(GT_SUB, type, zero, op1, simdBaseType, simdSize);
+                return gtNewSimdBinOpNode(GT_SUB, type, zero, op1, simdBaseJitType, simdSize);
             }
         }
 
@@ -31349,7 +27654,7 @@ GenTree* Compiler::gtNewSimdUnOpNode(
         {
             // op1 ^ AllBitsSet
             GenTree* allBitsSet = gtNewAllBitsSetConNode(type);
-            return gtNewSimdBinOpNode(GT_XOR, type, op1, allBitsSet, simdBaseType, simdSize);
+            return gtNewSimdBinOpNode(GT_XOR, type, op1, allBitsSet, simdBaseJitType, simdSize);
         }
 #endif // TARGET_XARCH
 
@@ -31360,7 +27665,7 @@ GenTree* Compiler::gtNewSimdUnOpNode(
     }
 }
 
-GenTree* Compiler::gtNewSimdWidenLowerNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdWidenLowerNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -31368,14 +27673,19 @@ GenTree* Compiler::gtNewSimdWidenLowerNode(var_types type, GenTree* op1, var_typ
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType) && !varTypeIsLong(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
 
+    GenTree* tmp1;
+
 #if defined(TARGET_XARCH)
     if (simdSize == 64)
     {
-        GenTree* tmp1 = gtNewSimdGetLowerNode(TYP_SIMD32, op1, simdBaseType, simdSize);
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+
+        tmp1 = gtNewSimdGetLowerNode(TYP_SIMD32, op1, simdBaseJitType, simdSize);
 
         switch (simdBaseType)
         {
@@ -31428,13 +27738,14 @@ GenTree* Compiler::gtNewSimdWidenLowerNode(var_types type, GenTree* op1, var_typ
         }
 
         assert(intrinsic != NI_Illegal);
-        return gtNewSimdHWIntrinsicNode(type, tmp1, intrinsic, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, tmp1, intrinsic, simdBaseJitType, simdSize);
     }
     else if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
         assert(!varTypeIsIntegral(simdBaseType) || compIsaSupportedDebugOnly(InstructionSet_AVX2));
 
-        GenTree* tmp1 = gtNewSimdGetLowerNode(TYP_SIMD16, op1, simdBaseType, simdSize);
+        tmp1 = gtNewSimdGetLowerNode(TYP_SIMD16, op1, simdBaseJitType, simdSize);
 
         switch (simdBaseType)
         {
@@ -31472,30 +27783,30 @@ GenTree* Compiler::gtNewSimdWidenLowerNode(var_types type, GenTree* op1, var_typ
         }
 
         assert(intrinsic != NI_Illegal);
-        return gtNewSimdHWIntrinsicNode(type, tmp1, intrinsic, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, tmp1, intrinsic, simdBaseJitType, simdSize);
     }
-    else
+    else if ((simdBaseType == TYP_FLOAT) || compOpportunisticallyDependsOn(InstructionSet_SSE42))
     {
         switch (simdBaseType)
         {
             case TYP_BYTE:
             case TYP_UBYTE:
             {
-                intrinsic = NI_X86Base_ConvertToVector128Int16;
+                intrinsic = NI_SSE42_ConvertToVector128Int16;
                 break;
             }
 
             case TYP_SHORT:
             case TYP_USHORT:
             {
-                intrinsic = NI_X86Base_ConvertToVector128Int32;
+                intrinsic = NI_SSE42_ConvertToVector128Int32;
                 break;
             }
 
             case TYP_INT:
             case TYP_UINT:
             {
-                intrinsic = NI_X86Base_ConvertToVector128Int64;
+                intrinsic = NI_SSE42_ConvertToVector128Int64;
                 break;
             }
 
@@ -31512,38 +27823,25 @@ GenTree* Compiler::gtNewSimdWidenLowerNode(var_types type, GenTree* op1, var_typ
         }
 
         assert(intrinsic != NI_Illegal);
-        return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
+    }
+    else
+    {
+        tmp1 = gtNewZeroConNode(type);
+
+        if (varTypeIsSigned(simdBaseType))
+        {
+            GenTree* op1Dup = fgMakeMultiUse(&op1);
+
+            tmp1 = gtNewSimdHWIntrinsicNode(type, op1Dup, tmp1, NI_X86Base_CompareLessThan, simdBaseJitType, simdSize);
+        }
+
+        return gtNewSimdHWIntrinsicNode(type, op1, tmp1, NI_X86Base_UnpackLow, simdBaseJitType, simdSize);
     }
 #elif defined(TARGET_ARM64)
-    GenTree* tmp1;
-
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        if (varTypeIsFloating(simdBaseType))
-        {
-            assert(simdBaseType == TYP_FLOAT);
-            // We need to arrange the first half of float values in the even lanes of the vector, which can be done with
-            // ZipLow with a second argument of all zeroes.
-            // ConvertToDouble then takes the 32-bit float in each even lane and widens it into a 64-bit double covering
-            // this even lane and the next adjacent odd lane.
-            GenTreeHWIntrinsic* zipped =
-                gtNewSimdHWIntrinsicNode(type, op1, gtNewSimdVconNode(TYP_SIMD, simdBaseType, SimdScalableScalar, 0),
-                                         NI_Sve_ZipLow, simdBaseType, simdSize);
-            return gtNewSimdHWIntrinsicNode(type, zipped, NI_Sve_ConvertToDouble, simdBaseType, simdSize);
-        }
-        else
-        {
-            assert(varTypeIsIntegral(simdBaseType));
-            return gtNewSimdHWIntrinsicNode(type, op1,
-                                            varTypeIsSigned(simdBaseType) ? NI_Sve_SignExtendWideningLower
-                                                                          : NI_Sve_ZeroExtendWideningLower,
-                                            simdBaseType, simdSize);
-        }
-    }
-
     if (simdSize == 16)
     {
-        tmp1 = gtNewSimdGetLowerNode(TYP_SIMD8, op1, simdBaseType, simdSize);
+        tmp1 = gtNewSimdGetLowerNode(TYP_SIMD8, op1, simdBaseJitType, simdSize);
     }
     else
     {
@@ -31566,37 +27864,20 @@ GenTree* Compiler::gtNewSimdWidenLowerNode(var_types type, GenTree* op1, var_typ
     }
 
     assert(intrinsic != NI_Illegal);
-    tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, tmp1, intrinsic, simdBaseType, 8);
+    tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, tmp1, intrinsic, simdBaseJitType, 8);
 
     if (simdSize == 8)
     {
-        tmp1 = gtNewSimdGetLowerNode(TYP_SIMD8, tmp1, simdBaseType, 16);
+        tmp1 = gtNewSimdGetLowerNode(TYP_SIMD8, tmp1, simdBaseJitType, 16);
     }
 
     return tmp1;
-#elif defined(TARGET_WASM)
-    if (varTypeIsFloating(simdBaseType))
-    {
-        assert(simdBaseType == TYP_FLOAT);
-        intrinsic = NI_PackedSimd_ConvertToDoubleLower;
-    }
-    else if (varTypeIsSigned(simdBaseType))
-    {
-        intrinsic = NI_PackedSimd_SignExtendWideningLower;
-    }
-    else
-    {
-        intrinsic = NI_PackedSimd_ZeroExtendWideningLower;
-    }
-
-    assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, intrinsic, simdBaseType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 }
 
-GenTree* Compiler::gtNewSimdWidenUpperNode(var_types type, GenTree* op1, var_types simdBaseType, unsigned simdSize)
+GenTree* Compiler::gtNewSimdWidenUpperNode(var_types type, GenTree* op1, CorInfoType simdBaseJitType, unsigned simdSize)
 {
     assert(varTypeIsSIMD(type));
     assert(getSIMDTypeForSize(simdSize) == type);
@@ -31604,14 +27885,19 @@ GenTree* Compiler::gtNewSimdWidenUpperNode(var_types type, GenTree* op1, var_typ
     assert(op1 != nullptr);
     assert(op1->TypeIs(type));
 
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType) && !varTypeIsLong(simdBaseType));
 
     NamedIntrinsic intrinsic = NI_Illegal;
 
+    GenTree* tmp1;
+
 #if defined(TARGET_XARCH)
     if (simdSize == 64)
     {
-        GenTree* tmp1 = gtNewSimdGetUpperNode(TYP_SIMD32, op1, simdBaseType, simdSize);
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX512));
+
+        tmp1 = gtNewSimdGetUpperNode(TYP_SIMD32, op1, simdBaseJitType, simdSize);
 
         switch (simdBaseType)
         {
@@ -31664,13 +27950,14 @@ GenTree* Compiler::gtNewSimdWidenUpperNode(var_types type, GenTree* op1, var_typ
         }
 
         assert(intrinsic != NI_Illegal);
-        return gtNewSimdHWIntrinsicNode(type, tmp1, intrinsic, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, tmp1, intrinsic, simdBaseJitType, simdSize);
     }
     else if (simdSize == 32)
     {
+        assert(compIsaSupportedDebugOnly(InstructionSet_AVX));
         assert(!varTypeIsIntegral(simdBaseType) || compIsaSupportedDebugOnly(InstructionSet_AVX2));
 
-        GenTree* tmp1 = gtNewSimdGetUpperNode(TYP_SIMD16, op1, simdBaseType, simdSize);
+        tmp1 = gtNewSimdGetUpperNode(TYP_SIMD16, op1, simdBaseJitType, simdSize);
 
         switch (simdBaseType)
         {
@@ -31708,7 +27995,7 @@ GenTree* Compiler::gtNewSimdWidenUpperNode(var_types type, GenTree* op1, var_typ
         }
 
         assert(intrinsic != NI_Illegal);
-        return gtNewSimdHWIntrinsicNode(type, tmp1, intrinsic, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, tmp1, intrinsic, simdBaseJitType, simdSize);
     }
     else if (varTypeIsFloating(simdBaseType))
     {
@@ -31716,34 +28003,34 @@ GenTree* Compiler::gtNewSimdWidenUpperNode(var_types type, GenTree* op1, var_typ
 
         GenTree* op1Dup = fgMakeMultiUse(&op1);
 
-        GenTree* tmp1 = gtNewSimdHWIntrinsicNode(type, op1, op1Dup, NI_X86Base_MoveHighToLow, simdBaseType, simdSize);
-        return gtNewSimdHWIntrinsicNode(type, tmp1, NI_X86Base_ConvertToVector128Double, simdBaseType, simdSize);
+        tmp1 = gtNewSimdHWIntrinsicNode(type, op1, op1Dup, NI_X86Base_MoveHighToLow, simdBaseJitType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, tmp1, NI_X86Base_ConvertToVector128Double, simdBaseJitType, simdSize);
     }
-    else
+    else if (compOpportunisticallyDependsOn(InstructionSet_SSE42))
     {
-        GenTree* tmp1 = gtNewSimdHWIntrinsicNode(type, op1, gtNewIconNode(8), NI_X86Base_ShiftRightLogical128BitLane,
-                                                 simdBaseType, simdSize);
+        tmp1 = gtNewSimdHWIntrinsicNode(type, op1, gtNewIconNode(8), NI_X86Base_ShiftRightLogical128BitLane,
+                                        simdBaseJitType, simdSize);
 
         switch (simdBaseType)
         {
             case TYP_BYTE:
             case TYP_UBYTE:
             {
-                intrinsic = NI_X86Base_ConvertToVector128Int16;
+                intrinsic = NI_SSE42_ConvertToVector128Int16;
                 break;
             }
 
             case TYP_SHORT:
             case TYP_USHORT:
             {
-                intrinsic = NI_X86Base_ConvertToVector128Int32;
+                intrinsic = NI_SSE42_ConvertToVector128Int32;
                 break;
             }
 
             case TYP_INT:
             case TYP_UINT:
             {
-                intrinsic = NI_X86Base_ConvertToVector128Int64;
+                intrinsic = NI_SSE42_ConvertToVector128Int64;
                 break;
             }
 
@@ -31754,32 +28041,23 @@ GenTree* Compiler::gtNewSimdWidenUpperNode(var_types type, GenTree* op1, var_typ
         }
 
         assert(intrinsic != NI_Illegal);
-        return gtNewSimdHWIntrinsicNode(type, tmp1, intrinsic, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, tmp1, intrinsic, simdBaseJitType, simdSize);
+    }
+    else
+    {
+        tmp1 = gtNewZeroConNode(type);
+
+        if (varTypeIsSigned(simdBaseType))
+        {
+            GenTree* op1Dup = fgMakeMultiUse(&op1);
+
+            tmp1 = gtNewSimdHWIntrinsicNode(type, op1Dup, tmp1, NI_X86Base_CompareLessThan, simdBaseJitType, simdSize);
+        }
+
+        return gtNewSimdHWIntrinsicNode(type, op1, tmp1, NI_X86Base_UnpackHigh, simdBaseJitType, simdSize);
     }
 #elif defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        if (varTypeIsFloating(simdBaseType))
-        {
-            assert(simdBaseType == TYP_FLOAT);
-            // We need to arrange the second half of float values in the even lanes of the vector, which can be done
-            // with ZipHigh with a second argument of all zeroes. ConvertToDouble then takes the 32-bit float in each
-            // even lane and widens it into a 64-bit double covering this even lane and the next adjacent odd lane.
-            GenTreeHWIntrinsic* zipped =
-                gtNewSimdHWIntrinsicNode(type, op1, gtNewSimdVconNode(TYP_SIMD, simdBaseType, SimdScalableScalar, 0),
-                                         NI_Sve_ZipHigh, simdBaseType, simdSize);
-            return gtNewSimdHWIntrinsicNode(type, zipped, NI_Sve_ConvertToDouble, simdBaseType, simdSize);
-        }
-        else
-        {
-            assert(varTypeIsIntegral(simdBaseType));
-            return gtNewSimdHWIntrinsicNode(type, op1,
-                                            varTypeIsSigned(simdBaseType) ? NI_Sve_SignExtendWideningUpper
-                                                                          : NI_Sve_ZeroExtendWideningUpper,
-                                            simdBaseType, simdSize);
-        }
-    }
-    else if (simdSize == 16)
+    if (simdSize == 16)
     {
         if (varTypeIsFloating(simdBaseType))
         {
@@ -31796,7 +28074,7 @@ GenTree* Compiler::gtNewSimdWidenUpperNode(var_types type, GenTree* op1, var_typ
         }
 
         assert(intrinsic != NI_Illegal);
-        return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseType, simdSize);
+        return gtNewSimdHWIntrinsicNode(type, op1, intrinsic, simdBaseJitType, simdSize);
     }
     else
     {
@@ -31819,56 +28097,58 @@ GenTree* Compiler::gtNewSimdWidenUpperNode(var_types type, GenTree* op1, var_typ
 
         assert(intrinsic != NI_Illegal);
 
-        GenTree* tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, intrinsic, simdBaseType, simdSize);
-        return gtNewSimdGetUpperNode(TYP_SIMD8, tmp1, simdBaseType, 16);
+        tmp1 = gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, intrinsic, simdBaseJitType, simdSize);
+        return gtNewSimdGetUpperNode(TYP_SIMD8, tmp1, simdBaseJitType, 16);
     }
-#elif defined(TARGET_WASM)
-    if (varTypeIsFloating(simdBaseType))
-    {
-        assert(simdBaseType == TYP_FLOAT);
-
-        // WASM only has f64x2.promote_low_f32x4, so move the upper two floats into the low lanes
-        // with a shuffle and then promote them; the resulting upper lanes are unused by the promote.
-        var_types      indexType = getUnsignedSimdBaseType(simdBaseType);
-        uint32_t       simdCount = getSIMDVectorLength(simdSize, simdBaseType);
-        GenTreeVecCon* indices   = gtNewVconNode(type);
-
-        for (uint32_t index = 0; index < simdCount; index++)
-        {
-            indices->SetElementIntegral(indexType, index, (simdCount / 2) + (index % (simdCount / 2)));
-        }
-
-        assert(IsValidForShuffle(indices, simdSize, simdBaseType, nullptr, false));
-
-        op1 = gtNewSimdShuffleNode(type, op1, indices, simdBaseType, simdSize, false);
-        return gtNewSimdHWIntrinsicNode(type, op1, NI_PackedSimd_ConvertToDoubleLower, simdBaseType, simdSize);
-    }
-    else if (varTypeIsSigned(simdBaseType))
-    {
-        intrinsic = NI_PackedSimd_SignExtendWideningUpper;
-    }
-    else
-    {
-        intrinsic = NI_PackedSimd_ZeroExtendWideningUpper;
-    }
-
-    assert(intrinsic != NI_Illegal);
-    return gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, intrinsic, simdBaseType, simdSize);
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 }
 
 GenTree* Compiler::gtNewSimdWithElementNode(
-    var_types type, GenTree* op1, GenTree* op2, GenTree* op3, var_types simdBaseType, unsigned simdSize)
+    var_types type, GenTree* op1, GenTree* op2, GenTree* op3, CorInfoType simdBaseJitType, unsigned simdSize)
 {
-    NamedIntrinsic hwIntrinsicID = NI_Vector_WithElement;
+    NamedIntrinsic hwIntrinsicID = NI_Vector128_WithElement;
+    var_types      simdBaseType  = JitType2PreciseVarType(simdBaseJitType);
 
     assert(varTypeIsArithmetic(simdBaseType));
     assert(varTypeIsArithmetic(op3));
 
 #if defined(TARGET_XARCH)
-    assert(!varTypeIsLong(simdBaseType) || compIsaSupportedDebugOnly(InstructionSet_X86Base_X64));
+    switch (simdBaseType)
+    {
+        // Using software fallback if simdBaseType is not supported by hardware
+        case TYP_BYTE:
+        case TYP_UBYTE:
+        case TYP_INT:
+        case TYP_UINT:
+            assert(compIsaSupportedDebugOnly(InstructionSet_SSE42));
+            break;
+
+        case TYP_LONG:
+        case TYP_ULONG:
+            assert(compIsaSupportedDebugOnly(InstructionSet_SSE42_X64));
+            break;
+
+        case TYP_DOUBLE:
+        case TYP_FLOAT:
+        case TYP_SHORT:
+        case TYP_USHORT:
+            // Supported by baseline ISA requirement
+            break;
+
+        default:
+            unreached();
+    }
+
+    if (simdSize == 64)
+    {
+        hwIntrinsicID = NI_Vector512_WithElement;
+    }
+    else if (simdSize == 32)
+    {
+        hwIntrinsicID = NI_Vector256_WithElement;
+    }
 #elif defined(TARGET_ARM64)
     switch (simdBaseType)
     {
@@ -31877,9 +28157,7 @@ GenTree* Compiler::gtNewSimdWithElementNode(
         case TYP_DOUBLE:
             if (simdSize == 8)
             {
-                assert(op2->IsIntegralConst(0));
-                GenTree* result = gtNewSimdHWIntrinsicNode(type, op3, NI_Vector_Create, simdBaseType, simdSize);
-                return gtWrapWithSideEffects(result, op1, GTF_OBS_EFFECT);
+                return gtNewSimdHWIntrinsicNode(type, op3, NI_Vector64_Create, simdBaseJitType, simdSize);
             }
             break;
 
@@ -31897,10 +28175,6 @@ GenTree* Compiler::gtNewSimdWithElementNode(
     }
 
     hwIntrinsicID = NI_AdvSimd_Insert;
-#elif defined(TARGET_WASM)
-    // Keep the platform-neutral NI_Vector_WithElement so that constant folding
-    // (gtFoldExprHWIntrinsic) and value numbering apply; it is rewritten to
-    // NI_PackedSimd_ReplaceScalar during lowering.
 #else
 #error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
@@ -31916,22 +28190,10 @@ GenTree* Compiler::gtNewSimdWithElementNode(
 
     if (rangeCheckNeeded)
     {
-        // Evaluate op3's side effects before validating the index.
-        GenTree* index =
-            (op3->gtFlags & GTF_PERSISTENT_SIDE_EFFECTS) != 0 ? fgInsertCommaFormTemp(&op2) : fgMakeMultiUse(&op2);
-        GenTree* value = gtTreeHasSideEffects(op3, GTF_OBS_EFFECT) ? fgMakeMultiUse(&op3) : op3;
-        index          = addRangeCheckForHWIntrinsic(index, 0, immUpperBound);
-        value          = gtWrapWithSideEffects(value, index, GTF_OBS_EFFECT);
-        op3            = gtWrapWithSideEffects(value, op3, GTF_OBS_EFFECT);
-
-        // The bounds check may later be removed; keep the access ordered after
-        // whatever proved the index is in range.
-        GenTree* withElement = gtNewSimdHWIntrinsicNode(type, op1, op2, op3, hwIntrinsicID, simdBaseType, simdSize);
-        withElement->SetHasOrderingSideEffect();
-        return withElement;
+        op2 = addRangeCheckForHWIntrinsic(op2, 0, immUpperBound);
     }
 
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, hwIntrinsicID, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, op3, hwIntrinsicID, simdBaseJitType, simdSize);
 }
 
 #ifdef TARGET_ARM64
@@ -31991,7 +28253,7 @@ GenTreeFieldList* Compiler::gtConvertParamOpToFieldList(GenTree* op, unsigned fi
     {
         CORINFO_FIELD_HANDLE fieldHandle = info.compCompHnd->getFieldInClass(clsHnd, fieldId);
         JitType2PreciseVarType(info.compCompHnd->getFieldType(fieldHandle, &structType));
-        getBaseTypeAndSizeOfSIMDType(structType, &sizeBytes);
+        getBaseJitTypeAndSizeOfSIMDType(structType, &sizeBytes);
         var_types simdType = getSIMDTypeForSize(sizeBytes);
 
         GenTreeLclFld* fldNode = gtNewLclFldNode(lclNum, simdType, offset);
@@ -32003,64 +28265,76 @@ GenTreeFieldList* Compiler::gtConvertParamOpToFieldList(GenTree* op, unsigned fi
 }
 #endif // TARGET_ARM64
 
-#if defined(TARGET_XARCH) || defined(TARGET_ARM64)
 GenTree* Compiler::gtNewSimdWithLowerNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
+    var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
+
+    NamedIntrinsic intrinsicId = NI_Illegal;
 
 #if defined(TARGET_XARCH)
     if (simdSize == 32)
     {
         assert(type == TYP_SIMD32);
+        intrinsicId = NI_Vector256_WithLower;
     }
     else
     {
         assert((type == TYP_SIMD64) && (simdSize == 64));
+        intrinsicId = NI_Vector512_WithLower;
     }
 #elif defined(TARGET_ARM64)
     assert((type == TYP_SIMD16) && (simdSize == 16));
+    intrinsicId = NI_Vector128_WithLower;
 #else
-    unreached();
+#error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_Vector_WithLower, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsicId, simdBaseJitType, simdSize);
 }
 
 GenTree* Compiler::gtNewSimdWithUpperNode(
-    var_types type, GenTree* op1, GenTree* op2, var_types simdBaseType, unsigned simdSize)
+    var_types type, GenTree* op1, GenTree* op2, CorInfoType simdBaseJitType, unsigned simdSize)
 {
+    var_types simdBaseType = JitType2PreciseVarType(simdBaseJitType);
     assert(varTypeIsArithmetic(simdBaseType));
+
+    NamedIntrinsic intrinsicId = NI_Illegal;
 
 #if defined(TARGET_XARCH)
     if (simdSize == 32)
     {
         assert(type == TYP_SIMD32);
+        intrinsicId = NI_Vector256_WithUpper;
     }
     else
     {
         assert((type == TYP_SIMD64) && (simdSize == 64));
+        intrinsicId = NI_Vector512_WithUpper;
     }
 #elif defined(TARGET_ARM64)
     assert((type == TYP_SIMD16) && (simdSize == 16));
+    intrinsicId = NI_Vector128_WithUpper;
 #else
-    unreached();
+#error Unsupported platform
 #endif // !TARGET_XARCH && !TARGET_ARM64
 
-    return gtNewSimdHWIntrinsicNode(type, op1, op2, NI_Vector_WithUpper, simdBaseType, simdSize);
+    return gtNewSimdHWIntrinsicNode(type, op1, op2, intrinsicId, simdBaseJitType, simdSize);
 }
-#endif // !TARGET_XARCH && !TARGET_ARM64
 
 GenTreeHWIntrinsic* Compiler::gtNewScalarHWIntrinsicNode(var_types type, NamedIntrinsic hwIntrinsicID)
 {
     return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, TYP_UNKNOWN, 0);
+        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, CORINFO_TYPE_UNDEF, 0);
 }
 
 GenTreeHWIntrinsic* Compiler::gtNewScalarHWIntrinsicNode(var_types type, GenTree* op1, NamedIntrinsic hwIntrinsicID)
 {
+    SetOpLclRelatedToSIMDIntrinsic(op1);
+
     return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, TYP_UNKNOWN, 0, op1);
+        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, CORINFO_TYPE_UNDEF, 0, op1);
 }
 
 GenTreeHWIntrinsic* Compiler::gtNewScalarHWIntrinsicNode(var_types      type,
@@ -32068,15 +28342,22 @@ GenTreeHWIntrinsic* Compiler::gtNewScalarHWIntrinsicNode(var_types      type,
                                                          GenTree*       op2,
                                                          NamedIntrinsic hwIntrinsicID)
 {
+    SetOpLclRelatedToSIMDIntrinsic(op1);
+    SetOpLclRelatedToSIMDIntrinsic(op2);
+
     return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, TYP_UNKNOWN, 0, op1, op2);
+        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, CORINFO_TYPE_UNDEF, 0, op1, op2);
 }
 
 GenTreeHWIntrinsic* Compiler::gtNewScalarHWIntrinsicNode(
     var_types type, GenTree* op1, GenTree* op2, GenTree* op3, NamedIntrinsic hwIntrinsicID)
 {
+    SetOpLclRelatedToSIMDIntrinsic(op1);
+    SetOpLclRelatedToSIMDIntrinsic(op2);
+    SetOpLclRelatedToSIMDIntrinsic(op3);
+
     return new (this, GT_HWINTRINSIC)
-        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, TYP_UNKNOWN, 0, op1, op2, op3);
+        GenTreeHWIntrinsic(type, getAllocator(CMK_ASTNode), hwIntrinsicID, CORINFO_TYPE_UNDEF, 0, op1, op2, op3);
 }
 
 //------------------------------------------------------------------------
@@ -32160,7 +28441,7 @@ bool GenTreeHWIntrinsic::OperIsMemoryLoad(GenTree** pAddr) const
 {
     GenTree* addr = nullptr;
 
-#if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_WASM)
+#if defined(TARGET_XARCH) || defined(TARGET_ARM64)
     NamedIntrinsic      intrinsicId = GetHWIntrinsicId();
     HWIntrinsicCategory category    = HWIntrinsicInfo::lookupCategory(intrinsicId);
 
@@ -32208,8 +28489,8 @@ bool GenTreeHWIntrinsic::OperIsMemoryLoad(GenTree** pAddr) const
             case NI_Sve_GatherVectorUInt32WithByteOffsetsZeroExtendFirstFaulting:
             case NI_Sve_GatherVectorUInt32ZeroExtend:
             case NI_Sve_GatherVectorUInt32ZeroExtendFirstFaulting:
-            case NI_Sve_GatherVectorWithByteOffsets:
             case NI_Sve_GatherVectorWithByteOffsetFirstFaulting:
+            case NI_Sve_GatherVectorWithByteOffsets:
             case NI_Sve_LoadVector:
             case NI_Sve_LoadVectorNonTemporal:
             case NI_Sve_LoadVector128AndReplicateToVector:
@@ -32272,18 +28553,6 @@ bool GenTreeHWIntrinsic::OperIsMemoryLoad(GenTree** pAddr) const
             case NI_Sve_LoadVectorUInt16NonFaultingZeroExtendToUInt64:
             case NI_Sve_LoadVectorUInt32NonFaultingZeroExtendToInt64:
             case NI_Sve_LoadVectorUInt32NonFaultingZeroExtendToUInt64:
-            case NI_Sve2_GatherVectorByteZeroExtendNonTemporal:
-            case NI_Sve2_GatherVectorInt16SignExtendNonTemporal:
-            case NI_Sve2_GatherVectorInt16WithByteOffsetsSignExtendNonTemporal:
-            case NI_Sve2_GatherVectorInt32SignExtendNonTemporal:
-            case NI_Sve2_GatherVectorInt32WithByteOffsetsSignExtendNonTemporal:
-            case NI_Sve2_GatherVectorNonTemporal:
-            case NI_Sve2_GatherVectorSByteSignExtendNonTemporal:
-            case NI_Sve2_GatherVectorUInt16WithByteOffsetsZeroExtendNonTemporal:
-            case NI_Sve2_GatherVectorUInt16ZeroExtendNonTemporal:
-            case NI_Sve2_GatherVectorUInt32WithByteOffsetsZeroExtendNonTemporal:
-            case NI_Sve2_GatherVectorUInt32ZeroExtendNonTemporal:
-            case NI_Sve2_GatherVectorWithByteOffsetsNonTemporal:
                 addr = Op(2);
                 break;
 
@@ -32308,21 +28577,21 @@ bool GenTreeHWIntrinsic::OperIsMemoryLoad(GenTree** pAddr) const
 
             switch (intrinsicId)
             {
-                case NI_X86Base_ConvertToVector128Int16:
-                case NI_X86Base_ConvertToVector128Int32:
-                case NI_X86Base_ConvertToVector128Int64:
+                case NI_SSE42_ConvertToVector128Int16:
+                case NI_SSE42_ConvertToVector128Int32:
+                case NI_SSE42_ConvertToVector128Int64:
                 case NI_AVX2_BroadcastScalarToVector128:
                 case NI_AVX2_BroadcastScalarToVector256:
                 case NI_AVX2_ConvertToVector256Int16:
                 case NI_AVX2_ConvertToVector256Int32:
                 case NI_AVX2_ConvertToVector256Int64:
-                    if (GetAuxiliaryType() == TYP_U_IMPL)
+                    if (GetAuxiliaryJitType() == CORINFO_TYPE_PTR)
                     {
                         addr = Op(1);
                     }
                     else
                     {
-                        assert(GetAuxiliaryType() == TYP_UNKNOWN);
+                        assert(GetAuxiliaryJitType() == CORINFO_TYPE_UNDEF);
                     }
                     break;
 
@@ -32350,7 +28619,7 @@ bool GenTreeHWIntrinsic::OperIsMemoryLoad(GenTree** pAddr) const
         }
     }
 #endif // TARGET_XARCH
-#endif // TARGET_XARCH || TARGET_ARM64 || TARGET_WASM
+#endif // TARGET_XARCH || TARGET_ARM64
 
     if (pAddr != nullptr)
     {
@@ -32360,7 +28629,7 @@ bool GenTreeHWIntrinsic::OperIsMemoryLoad(GenTree** pAddr) const
     if (addr != nullptr)
     {
 #ifdef TARGET_ARM64
-        static_assert(
+        static_assert_no_msg(
             AreContiguous(NI_Sve_GatherVector, NI_Sve_GatherVectorByteZeroExtend,
                           NI_Sve_GatherVectorByteZeroExtendFirstFaulting, NI_Sve_GatherVectorFirstFaulting,
                           NI_Sve_GatherVectorInt16SignExtend, NI_Sve_GatherVectorInt16SignExtendFirstFaulting,
@@ -32376,24 +28645,9 @@ bool GenTreeHWIntrinsic::OperIsMemoryLoad(GenTree** pAddr) const
                           NI_Sve_GatherVectorUInt32WithByteOffsetsZeroExtend,
                           NI_Sve_GatherVectorUInt32WithByteOffsetsZeroExtendFirstFaulting,
                           NI_Sve_GatherVectorUInt32ZeroExtend, NI_Sve_GatherVectorUInt32ZeroExtendFirstFaulting));
-
-        static_assert(AreContiguous(NI_Sve2_GatherVectorByteZeroExtendNonTemporal,
-                                    NI_Sve2_GatherVectorInt16SignExtendNonTemporal,
-                                    NI_Sve2_GatherVectorInt16WithByteOffsetsSignExtendNonTemporal,
-                                    NI_Sve2_GatherVectorInt32SignExtendNonTemporal,
-                                    NI_Sve2_GatherVectorInt32WithByteOffsetsSignExtendNonTemporal,
-                                    NI_Sve2_GatherVectorNonTemporal, NI_Sve2_GatherVectorSByteSignExtendNonTemporal,
-                                    NI_Sve2_GatherVectorUInt16WithByteOffsetsZeroExtendNonTemporal,
-                                    NI_Sve2_GatherVectorUInt16ZeroExtendNonTemporal,
-                                    NI_Sve2_GatherVectorUInt32WithByteOffsetsZeroExtendNonTemporal,
-                                    NI_Sve2_GatherVectorUInt32ZeroExtendNonTemporal,
-                                    NI_Sve2_GatherVectorWithByteOffsetsNonTemporal));
-
-        bool isSveGatherLoad =
-            (intrinsicId >= NI_Sve_GatherVector) && (intrinsicId <= NI_Sve_GatherVectorUInt32ZeroExtendFirstFaulting);
-        bool isSve2GatherLoad = (intrinsicId >= NI_Sve2_GatherVectorByteZeroExtendNonTemporal) &&
-                                (intrinsicId <= NI_Sve2_GatherVectorWithByteOffsetsNonTemporal);
-        assert(varTypeIsI(addr) || (varTypeIsSIMD(addr) && (isSveGatherLoad || isSve2GatherLoad)));
+        assert(varTypeIsI(addr) ||
+               (varTypeIsSIMD(addr) && ((intrinsicId >= NI_Sve_GatherVector) &&
+                                        (intrinsicId <= NI_Sve_GatherVectorUInt32ZeroExtendFirstFaulting))));
 #else
         assert(varTypeIsI(addr));
 #endif
@@ -32417,7 +28671,7 @@ bool GenTreeHWIntrinsic::OperIsMemoryStore(GenTree** pAddr) const
 {
     GenTree* addr = nullptr;
 
-#if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_WASM)
+#if defined(TARGET_XARCH) || defined(TARGET_ARM64)
     NamedIntrinsic      intrinsicId = GetHWIntrinsicId();
     HWIntrinsicCategory category    = HWIntrinsicInfo::lookupCategory(intrinsicId);
 
@@ -32448,14 +28702,6 @@ bool GenTreeHWIntrinsic::OperIsMemoryStore(GenTree** pAddr) const
             case NI_Sve_Scatter8BitNarrowing:
             case NI_Sve_Scatter8BitWithByteOffsetsNarrowing:
             case NI_Sve_ScatterWithByteOffsets:
-            case NI_Sve2_Scatter16BitNarrowingNonTemporal:
-            case NI_Sve2_Scatter16BitWithByteOffsetsNarrowingNonTemporal:
-            case NI_Sve2_Scatter32BitNarrowingNonTemporal:
-            case NI_Sve2_Scatter32BitWithByteOffsetsNarrowingNonTemporal:
-            case NI_Sve2_Scatter8BitNarrowingNonTemporal:
-            case NI_Sve2_Scatter8BitWithByteOffsetsNarrowingNonTemporal:
-            case NI_Sve2_ScatterNonTemporal:
-            case NI_Sve2_ScatterWithByteOffsetsNonTemporal:
                 addr = Op(2);
                 break;
 #endif // TARGET_ARM64
@@ -32490,7 +28736,7 @@ bool GenTreeHWIntrinsic::OperIsMemoryStore(GenTree** pAddr) const
         }
     }
 #endif // TARGET_XARCH
-#endif // TARGET_XARCH || TARGET_ARM64 || TARGET_WASM
+#endif // TARGET_XARCH || TARGET_ARM64
 
     if (pAddr != nullptr)
     {
@@ -32559,12 +28805,12 @@ bool GenTreeHWIntrinsic::OperIsBroadcastScalar() const
     NamedIntrinsic intrinsicId = GetHWIntrinsicId();
     switch (intrinsicId)
     {
-        case NI_X86Base_LoadAndDuplicateToVector128:
-        case NI_X86Base_MoveAndDuplicate:
-        case NI_AVX_BroadcastScalarToVector128:
-        case NI_AVX_BroadcastScalarToVector256:
         case NI_AVX2_BroadcastScalarToVector128:
         case NI_AVX2_BroadcastScalarToVector256:
+        case NI_AVX_BroadcastScalarToVector128:
+        case NI_AVX_BroadcastScalarToVector256:
+        case NI_SSE42_LoadAndDuplicateToVector128:
+        case NI_SSE42_MoveAndDuplicate:
         case NI_AVX512_BroadcastScalarToVector512:
             return true;
         default:
@@ -32642,7 +28888,6 @@ bool GenTreeHWIntrinsic::OperIsEmbRoundingEnabled() const
         case NI_AVX512_FusedMultiplySubtractNegated:
         case NI_AVX512_FusedMultiplySubtractNegatedScalar:
         case NI_AVX512_FusedMultiplySubtractScalar:
-        case NI_AVX10v1_FusedMultiplyAddScalar:
         {
             return numArgs == 4;
         }
@@ -32660,13 +28905,6 @@ bool GenTreeHWIntrinsic::OperIsEmbRoundingEnabled() const
         case NI_AVX512_X64_ConvertScalarToVector128Double:
         case NI_AVX512_X64_ConvertScalarToVector128Single:
 #endif // TARGET_AMD64
-        case NI_AVX10v1_AddScalar:
-        case NI_AVX10v1_DivideScalar:
-        case NI_AVX10v1_MultiplyScalar:
-        case NI_AVX10v1_SubtractScalar:
-        case NI_AVX10v1_ConvertScalarToVector128Half:
-        case NI_AVX10v1_ConvertScalarToVector128Single:
-        case NI_AVX10v1_ConvertScalarToVector128Double:
         {
             return numArgs == 3;
         }
@@ -32742,12 +28980,10 @@ bool GenTreeHWIntrinsic::OperRequiresCallFlag() const
             case NI_Sve_GatherPrefetch64Bit:
             case NI_Sve_GatherPrefetch8Bit:
             case NI_Sve_GetFfrByte:
-            case NI_Sve_GetFfrDouble:
             case NI_Sve_GetFfrInt16:
             case NI_Sve_GetFfrInt32:
             case NI_Sve_GetFfrInt64:
             case NI_Sve_GetFfrSByte:
-            case NI_Sve_GetFfrSingle:
             case NI_Sve_GetFfrUInt16:
             case NI_Sve_GetFfrUInt32:
             case NI_Sve_GetFfrUInt64:
@@ -32803,7 +29039,6 @@ ClassLayout* GenTreeHWIntrinsic::GetLayout(Compiler* compiler) const
 #ifdef TARGET_XARCH
         case NI_X86Base_DivRem:
             return compiler->typGetBlkLayout(genTypeSize(GetSimdBaseType()) * 2);
-        case NI_X86Base_X64_BigMul:
         case NI_X86Base_X64_DivRem:
             return compiler->typGetBlkLayout(16);
 #endif // TARGET_XARCH
@@ -32849,11 +29084,11 @@ ClassLayout* GenTreeHWIntrinsic::GetLayout(Compiler* compiler) const
             return compiler->typGetBlkLayout(64);
 
         case NI_Sve_Load2xVectorAndUnzip:
-            return compiler->typGetBlkLayout(compiler->getRuntimeVectorTByteLength() * 2);
+            return compiler->typGetBlkLayout(compiler->getVectorTByteLength() * 2);
         case NI_Sve_Load3xVectorAndUnzip:
-            return compiler->typGetBlkLayout(compiler->getRuntimeVectorTByteLength() * 3);
+            return compiler->typGetBlkLayout(compiler->getVectorTByteLength() * 3);
         case NI_Sve_Load4xVectorAndUnzip:
-            return compiler->typGetBlkLayout(compiler->getRuntimeVectorTByteLength() * 4);
+            return compiler->typGetBlkLayout(compiler->getVectorTByteLength() * 4);
 
 #endif // TARGET_ARM64
 
@@ -32884,10 +29119,7 @@ void GenTreeHWIntrinsic::SetHWIntrinsicId(NamedIntrinsic intrinsicId)
     assert((oldOperandCount == static_cast<size_t>(newOperandCount)) || newCountUnknown);
 
     // All ids being set must be valid
-#ifndef TARGET_WASM
-    // TODO-WASM: Re-enable once we have more intrinsics implemented.
     assert(!HWIntrinsicInfo::IsInvalidNodeId(intrinsicId));
-#endif
 #endif // DEBUG
 
     gtHWIntrinsicId = intrinsicId;
@@ -32897,7 +29129,7 @@ void GenTreeHWIntrinsic::SetHWIntrinsicId(NamedIntrinsic intrinsicId)
 
     if (HWIntrinsicInfo::NeedsNormalizeSmallTypeToInt(intrinsicId) && varTypeIsSmall(simdBaseType))
     {
-        SetSimdBaseType(varTypeIsUnsigned(simdBaseType) ? TYP_UINT : TYP_INT);
+        SetSimdBaseJitType(varTypeIsUnsigned(simdBaseType) ? CORINFO_TYPE_UINT : CORINFO_TYPE_INT);
     }
 #endif // TARGET_XARCH
 }
@@ -32947,15 +29179,8 @@ void GenTreeHWIntrinsic::Initialize(NamedIntrinsic intrinsicId)
                 break;
             }
 
-            case NI_Vector_op_Division:
-            {
-                assert((GetSimdSize() == 16) || (GetSimdSize() == 32));
-                gtFlags |= GTF_EXCEPT;
-                break;
-            }
-
-            case NI_X86Base_DivRem:
-            case NI_X86Base_X64_DivRem:
+            case NI_Vector128_op_Division:
+            case NI_Vector256_op_Division:
             {
                 gtFlags |= GTF_EXCEPT;
                 break;
@@ -32973,12 +29198,10 @@ void GenTreeHWIntrinsic::Initialize(NamedIntrinsic intrinsicId)
             case NI_Sve_Prefetch64Bit:
             case NI_Sve_Prefetch8Bit:
             case NI_Sve_GetFfrByte:
-            case NI_Sve_GetFfrDouble:
             case NI_Sve_GetFfrInt16:
             case NI_Sve_GetFfrInt32:
             case NI_Sve_GetFfrInt64:
             case NI_Sve_GetFfrSByte:
-            case NI_Sve_GetFfrSingle:
             case NI_Sve_GetFfrUInt16:
             case NI_Sve_GetFfrUInt32:
             case NI_Sve_GetFfrUInt64:
@@ -33026,7 +29249,7 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(bool* isScalar, bool getE
                 {
                     oper = GT_NEG;
                 }
-                else if (*isScalar && op1->IsCnsVec() && op1->AsVecCon()->IsScalarZero(simdBaseType))
+                else if (isScalar && op1->IsCnsVec() && op1->AsVecCon()->IsScalarZero(simdBaseType))
                 {
                     oper = GT_NEG;
                 }
@@ -33064,7 +29287,7 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(bool* isScalar, bool getE
 genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_types simdBaseType, bool* isScalar)
 {
     *isScalar = false;
-#ifndef TARGET_WASM
+
     switch (id)
     {
 #if defined(TARGET_XARCH)
@@ -33075,7 +29298,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
         case NI_AVX512_AndMask:
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_And:
-        case NI_Sve_And:
 #endif
         {
             return GT_AND;
@@ -33085,7 +29307,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
         case NI_AVX512_NotMask:
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_Not:
-        case NI_Sve_Not:
 #endif
         {
             return GT_NOT;
@@ -33099,7 +29320,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
         case NI_AVX512_XorMask:
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_Xor:
-        case NI_Sve_Xor:
 #endif
         {
             return GT_XOR;
@@ -33113,7 +29333,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
         case NI_AVX512_OrMask:
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_Or:
-        case NI_Sve_Or:
 #endif
         {
             return GT_OR;
@@ -33127,7 +29346,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
         case NI_AVX512_AndNotMask:
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_BitwiseClear:
-        case NI_Sve_BitwiseClear:
 #endif
         {
             return GT_AND_NOT;
@@ -33141,7 +29359,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_Add:
         case NI_AdvSimd_Arm64_Add:
-        case NI_Sve_Add:
 #endif
         {
             return GT_ADD;
@@ -33173,7 +29390,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
         case NI_AVX512_Divide:
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_Arm64_Divide:
-        case NI_Sve_Divide:
 #endif
         {
             return GT_DIV;
@@ -33201,13 +29417,13 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
 
 #if defined(TARGET_XARCH)
         case NI_X86Base_MultiplyLow:
+        case NI_SSE42_MultiplyLow:
         case NI_AVX_Multiply:
         case NI_AVX2_MultiplyLow:
         case NI_AVX512_MultiplyLow:
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_Multiply:
         case NI_AdvSimd_Arm64_Multiply:
-        case NI_Sve_Multiply:
 #endif
         {
             return GT_MUL;
@@ -33248,7 +29464,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
 #if defined(TARGET_ARM64)
         case NI_AdvSimd_Negate:
         case NI_AdvSimd_Arm64_Negate:
-        case NI_Sve_Negate:
         {
             return GT_NEG;
         }
@@ -33286,7 +29501,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
         case NI_AVX512_ShiftLeftLogicalVariable:
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_ShiftLeftLogical:
-        case NI_Sve_ShiftLeftLogical:
 #endif
         {
             return GT_LSH;
@@ -33311,7 +29525,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
         case NI_AVX512_ShiftRightArithmeticVariable:
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_ShiftRightArithmetic:
-        case NI_Sve_ShiftRightArithmetic:
 #endif
         {
             return GT_RSH;
@@ -33336,7 +29549,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
         case NI_AVX512_ShiftRightLogicalVariable:
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_ShiftRightLogical:
-        case NI_Sve_ShiftRightLogical:
 #endif
         {
             return GT_RSZ;
@@ -33361,7 +29573,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
 #elif defined(TARGET_ARM64)
         case NI_AdvSimd_Subtract:
         case NI_AdvSimd_Arm64_Subtract:
-        case NI_Sve_Subtract:
 #endif
         {
             return GT_SUB;
@@ -33389,6 +29600,7 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
 
 #if defined(TARGET_XARCH)
         case NI_X86Base_CompareEqual:
+        case NI_SSE42_CompareEqual:
         case NI_AVX_CompareEqual:
         case NI_AVX2_CompareEqual:
         case NI_AVX512_CompareEqualMask:
@@ -33421,6 +29633,7 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
 
 #if defined(TARGET_XARCH)
         case NI_X86Base_CompareGreaterThan:
+        case NI_SSE42_CompareGreaterThan:
         case NI_AVX_CompareGreaterThan:
         case NI_AVX2_CompareGreaterThan:
         case NI_AVX512_CompareGreaterThanMask:
@@ -33484,6 +29697,7 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
 
 #if defined(TARGET_XARCH)
         case NI_X86Base_CompareLessThan:
+        case NI_SSE42_CompareLessThan:
         case NI_AVX_CompareLessThan:
         case NI_AVX2_CompareLessThan:
         case NI_AVX512_CompareLessThanMask:
@@ -33565,8 +29779,6 @@ genTreeOps GenTreeHWIntrinsic::GetOperForHWIntrinsicId(NamedIntrinsic id, var_ty
             return GT_NONE;
         }
     }
-#endif // !defined(TARGET_WASM)
-    return GT_NONE;
 }
 
 //------------------------------------------------------------------------------
@@ -33592,16 +29804,21 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForUnOp(
     assert(varTypeIsSIMD(simdType));
 
 #if defined(TARGET_XARCH)
-    if ((simdSize == 64) || (simdSize == 32))
+    if (simdSize == 64)
     {
         assert(!isScalar);
+        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX512));
+    }
+    else if (simdSize == 32)
+    {
+        assert(!isScalar);
+        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
     }
     else
 #endif // TARGET_XARCH
     {
 #if defined(TARGET_ARM64)
         assert(!isScalar || (simdSize == 8));
-        assert((simdSize == 8) || (simdSize == 16) || (simdSize == SIZE_UNKNOWN));
 #endif // TARGET_ARM64
 
         assert(!isScalar || varTypeIsFloating(simdBaseType));
@@ -33619,11 +29836,7 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForUnOp(
 #if defined(TARGET_ARM64)
             assert(varTypeIsSigned(simdBaseType) || varTypeIsFloating(simdBaseType));
 
-            if (simdSize == SIZE_UNKNOWN)
-            {
-                id = NI_Sve_Negate;
-            }
-            else if (varTypeIsLong(simdBaseType))
+            if (varTypeIsLong(simdBaseType))
             {
                 id = (simdSize == 8) ? NI_AdvSimd_Arm64_NegateScalar : NI_AdvSimd_Arm64_Negate;
             }
@@ -33635,19 +29848,11 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForUnOp(
             {
                 id = NI_AdvSimd_Arm64_Negate;
             }
-            else if (simdSize == SIZE_UNKNOWN)
-            {
-                id = NI_Sve_Negate;
-            }
             else
             {
                 id = NI_AdvSimd_Negate;
             }
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_Negate;
-#elif !defined(TARGET_XARCH)
-#error Unsupported platform
-#endif
+#endif // TARGET_ARM64
             break;
         }
 
@@ -33656,12 +29861,8 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForUnOp(
             assert(!isScalar);
 
 #if defined(TARGET_ARM64)
-            id = (simdSize == SIZE_UNKNOWN) ? NI_Sve_Not : NI_AdvSimd_Not;
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_Not;
-#elif !defined(TARGET_XARCH)
-#error Unsupported platform
-#endif
+            id = NI_AdvSimd_Not;
+#endif // TARGET_ARM64
             break;
         }
 
@@ -33702,33 +29903,26 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
     assert(varTypeIsArithmetic(simdBaseType));
     assert(varTypeIsSIMD(simdType));
 
-    // A floating-point CreateScalarUnsafe is removed during lowering, which can leave a scalar
-    // operand occupying the low element of a SIMD register. Such an operand is consumed here at
-    // full register width, so it is valid in addition to a full SIMD operand.
-    //
-    // Likewise, once in LIR, lowering may feed a size-changing SIMD reinterpret operand directly --
-    // e.g. an elided GetLower or ToVectorXXXUnsafe. It still occupies a full SIMD register and is
-    // consumed at the node's width, so treat any SIMD-typed operand as a full-vector operand rather
-    // than requiring an exact size match. In HIR the operand size must still be exact.
-    auto isFullVectorOp = [=](GenTree* op) -> bool {
-        return op->TypeIs(simdType) || ((comp->fgNodeThreading == NodeThreading::LIR) && varTypeIsSIMD(op));
-    };
-
     assert(op1 != nullptr);
-    assert(isFullVectorOp(op1) || varTypeIsFloating(op1));
+    assert(op1->TypeIs(simdType));
     assert(op2 != nullptr);
 
 #if defined(TARGET_XARCH)
-    if ((simdSize == 64) || (simdSize == 32))
+    if (simdSize == 64)
     {
         assert(!isScalar);
+        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX512));
+    }
+    else if (simdSize == 32)
+    {
+        assert(!isScalar);
+        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
     }
     else
 #endif // TARGET_XARCH
     {
 #if defined(TARGET_ARM64)
         assert(!isScalar || (simdSize == 8));
-        assert((simdSize == 8) || (simdSize == 16) || (simdSize == SIZE_UNKNOWN));
 #endif // TARGET_ARM64
 
         assert(!isScalar || varTypeIsFloating(simdBaseType));
@@ -33736,23 +29930,23 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
 
     NamedIntrinsic id = NI_Illegal;
 
-#ifdef TARGET_ARM64
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        return GetSveIntrinsicIdForBinOp(oper, op1, op2, simdBaseType);
-    }
-#endif
-
     switch (oper)
     {
         case GT_ADD:
         {
-            assert(isFullVectorOp(op2) || varTypeIsFloating(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (simdSize == 64)
             {
-                id = NI_AVX512_Add;
+                if (varTypeIsSmall(simdBaseType))
+                {
+                    id = NI_AVX512_Add;
+                }
+                else
+                {
+                    id = NI_AVX512_Add;
+                }
             }
             else if (simdSize == 32)
             {
@@ -33783,23 +29977,26 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
             {
                 id = NI_AdvSimd_Add;
             }
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_Add;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_AND:
         {
             assert(!isScalar);
-            assert(isFullVectorOp(op2) || varTypeIsFloating(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (simdSize == 64)
             {
-                id = NI_AVX512_And;
+                if (varTypeIsFloating(simdBaseType))
+                {
+                    id = NI_AVX512_And;
+                }
+                else
+                {
+                    id = NI_AVX512_And;
+                }
             }
             else if (simdSize == 32)
             {
@@ -33819,18 +30016,14 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
             }
 #elif defined(TARGET_ARM64)
             id = NI_AdvSimd_And;
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_And;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_AND_NOT:
         {
             assert(!isScalar);
-            assert(isFullVectorOp(op2) || varTypeIsFloating(op2));
+            assert(op2->TypeIs(simdType));
 
             if (comp->fgNodeThreading != NodeThreading::LIR)
             {
@@ -33843,7 +30036,14 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
 #if defined(TARGET_XARCH)
             if (simdSize == 64)
             {
-                id = NI_AVX512_AndNot;
+                if (varTypeIsFloating(simdBaseType))
+                {
+                    id = NI_AVX512_AndNot;
+                }
+                else
+                {
+                    id = NI_AVX512_AndNot;
+                }
             }
             else if (simdSize == 32)
             {
@@ -33862,26 +30062,20 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
                 id = NI_X86Base_AndNot;
             }
 #elif defined(TARGET_ARM64)
-            // TODO-SVE: Add scalable length support
-            assert(simdSize == 16 || simdSize == 8);
 
             id = NI_AdvSimd_BitwiseClear;
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_AndNot;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_DIV:
         {
 #if defined(TARGET_XARCH)
-            assert(varTypeIsFloating(simdBaseType) || !varTypeIsLong(simdBaseType));
+            assert(varTypeIsFloating(simdBaseType) || varTypeIsInt(simdBaseType));
 #else
             assert(varTypeIsFloating(simdBaseType));
 #endif
-            assert(isFullVectorOp(op2) || varTypeIsFloating(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (varTypeIsFloating(simdBaseType))
@@ -33908,52 +30102,62 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
             {
                 id = NI_AdvSimd_Arm64_Divide;
             }
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_Divide;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_LSH:
         {
             assert(!isScalar);
-            assert(isFullVectorOp(op2) || varTypeIsInt(op2));
+            assert(op2->TypeIs(simdType) || varTypeIsInt(op2));
             assert(varTypeIsIntegral(simdBaseType));
 
 #if defined(TARGET_XARCH)
-            if (varTypeIsByte(simdBaseType))
+            if (simdSize == 64)
             {
-                break;
-            }
-
-            if (varTypeIsInt(op2))
-            {
-                if (simdSize == 64)
+                if (varTypeIsShort(simdBaseType))
                 {
-                    id = NI_AVX512_ShiftLeftLogical;
+                    id = varTypeIsInt(op2) ? NI_AVX512_ShiftLeftLogical : NI_AVX512_ShiftLeftLogicalVariable;
                 }
-                else if (simdSize == 32)
+                else if (!varTypeIsByte(simdBaseType))
                 {
-                    assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
-                    id = NI_AVX2_ShiftLeftLogical;
-                }
-                else
-                {
-                    id = NI_X86Base_ShiftLeftLogical;
+                    id = varTypeIsInt(op2) ? NI_AVX512_ShiftLeftLogical : NI_AVX512_ShiftLeftLogicalVariable;
                 }
             }
-            else if ((simdSize == 64) || varTypeIsShort(simdBaseType))
+            else if (varTypeIsShort(simdBaseType))
             {
-                if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
+                if (varTypeIsInt(op2))
+                {
+                    if (simdSize == 32)
+                    {
+                        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
+                        id = NI_AVX2_ShiftLeftLogical;
+                    }
+                    else
+                    {
+                        id = NI_X86Base_ShiftLeftLogical;
+                    }
+                }
+                else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
                 {
                     id = NI_AVX512_ShiftLeftLogicalVariable;
                 }
             }
-            else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+            else if (!varTypeIsByte(simdBaseType))
             {
-                id = NI_AVX2_ShiftLeftLogicalVariable;
+                if (simdSize == 32)
+                {
+                    assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
+                    id = varTypeIsInt(op2) ? NI_AVX2_ShiftLeftLogical : NI_AVX2_ShiftLeftLogicalVariable;
+                }
+                else if (varTypeIsInt(op2))
+                {
+                    id = NI_X86Base_ShiftLeftLogical;
+                }
+                else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+                {
+                    id = NI_AVX2_ShiftLeftLogicalVariable;
+                }
             }
 #elif defined(TARGET_ARM64)
             if ((simdSize == 8) && (genTypeSize(simdBaseType) == 8))
@@ -33964,18 +30168,14 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
             {
                 id = op2->IsCnsIntOrI() ? NI_AdvSimd_ShiftLeftLogical : NI_AdvSimd_ShiftLogical;
             }
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_ShiftLeft;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_MUL:
         {
 #if defined(TARGET_XARCH)
-            assert(isFullVectorOp(op2) || varTypeIsFloating(op2));
+            assert(op2->TypeIs(simdType));
 
             if (simdSize == 64)
             {
@@ -33983,7 +30183,15 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
                 {
                     id = NI_AVX512_Multiply;
                 }
-                else if (!varTypeIsByte(simdBaseType))
+                else if (varTypeIsLong(simdBaseType))
+                {
+                    id = NI_AVX512_MultiplyLow;
+                }
+                else if (varTypeIsInt(simdBaseType))
+                {
+                    id = NI_AVX512_MultiplyLow;
+                }
+                else if (varTypeIsShort(simdBaseType))
                 {
                     id = NI_AVX512_MultiplyLow;
                 }
@@ -34011,7 +30219,14 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
             {
                 id = isScalar ? NI_X86Base_MultiplyScalar : NI_X86Base_Multiply;
             }
-            else if (!varTypeIsByte(simdBaseType))
+            else if (varTypeIsInt(simdBaseType))
+            {
+                if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                {
+                    id = NI_SSE42_MultiplyLow;
+                }
+            }
+            else if (varTypeIsShort(simdBaseType))
             {
                 id = NI_X86Base_MultiplyLow;
             }
@@ -34022,32 +30237,32 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
             }
             else if (simdBaseType == TYP_DOUBLE)
             {
-                id = isFullVectorOp(op2) ? NI_AdvSimd_Arm64_Multiply : NI_AdvSimd_Arm64_MultiplyByScalar;
+                id = op2->TypeIs(simdType) ? NI_AdvSimd_Arm64_Multiply : NI_AdvSimd_Arm64_MultiplyByScalar;
             }
             else if (!varTypeIsLong(simdBaseType))
             {
-                id = isFullVectorOp(op2) ? NI_AdvSimd_Multiply : NI_AdvSimd_MultiplyByScalar;
+                id = op2->TypeIs(simdType) ? NI_AdvSimd_Multiply : NI_AdvSimd_MultiplyByScalar;
             }
-#elif defined(TARGET_WASM)
-            if (!varTypeIsByte(simdBaseType))
-            {
-                id = NI_PackedSimd_Multiply;
-            }
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_OR:
         {
             assert(!isScalar);
-            assert(isFullVectorOp(op2) || varTypeIsFloating(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (simdSize == 64)
             {
-                id = NI_AVX512_Or;
+                if (varTypeIsFloating(simdBaseType))
+                {
+                    id = NI_AVX512_Or;
+                }
+                else
+                {
+                    id = NI_AVX512_Or;
+                }
             }
             else if (simdSize == 32)
             {
@@ -34066,25 +30281,32 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
                 id = NI_X86Base_Or;
             }
 #elif defined(TARGET_ARM64)
+
             id = NI_AdvSimd_Or;
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_Or;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_ROL:
         {
             assert(!isScalar);
-            assert(isFullVectorOp(op2) || varTypeIsInt(op2));
+            assert(op2->TypeIs(simdType) || varTypeIsInt(op2));
             assert(varTypeIsIntegral(simdBaseType));
 
 #if defined(TARGET_XARCH)
-            if (!varTypeIsSmall(simdBaseType) && comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
+            if (simdSize == 64)
             {
-                id = varTypeIsInt(op2) ? NI_AVX512_RotateLeft : NI_AVX512_RotateLeftVariable;
+                if (!varTypeIsSmall(simdBaseType))
+                {
+                    id = varTypeIsInt(op2) ? NI_AVX512_RotateLeft : NI_AVX512_RotateLeftVariable;
+                }
+            }
+            else if (!varTypeIsSmall(simdBaseType))
+            {
+                if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
+                {
+                    id = varTypeIsInt(op2) ? NI_AVX512_RotateLeft : NI_AVX512_RotateLeftVariable;
+                }
             }
 #endif // TARGET_XARCH
             break;
@@ -34093,13 +30315,23 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
         case GT_ROR:
         {
             assert(!isScalar);
-            assert(isFullVectorOp(op2) || varTypeIsInt(op2));
+            assert(op2->TypeIs(simdType) || varTypeIsInt(op2));
             assert(varTypeIsIntegral(simdBaseType));
 
 #if defined(TARGET_XARCH)
-            if (!varTypeIsSmall(simdBaseType) && comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
+            if (simdSize == 64)
             {
-                id = varTypeIsInt(op2) ? NI_AVX512_RotateRight : NI_AVX512_RotateRightVariable;
+                if (!varTypeIsSmall(simdBaseType))
+                {
+                    id = varTypeIsInt(op2) ? NI_AVX512_RotateRight : NI_AVX512_RotateRightVariable;
+                }
+            }
+            else if (!varTypeIsSmall(simdBaseType))
+            {
+                if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
+                {
+                    id = varTypeIsInt(op2) ? NI_AVX512_RotateRight : NI_AVX512_RotateRightVariable;
+                }
             }
 #endif // TARGET_XARCH
             break;
@@ -34108,44 +30340,62 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
         case GT_RSH:
         {
             assert(!isScalar);
-            assert(isFullVectorOp(op2) || varTypeIsInt(op2));
+            assert(op2->TypeIs(simdType) || varTypeIsInt(op2));
             assert(varTypeIsIntegral(simdBaseType));
 
 #if defined(TARGET_XARCH)
-            if (varTypeIsByte(simdBaseType))
+            if (simdSize == 64)
             {
-                break;
-            }
-
-            if (varTypeIsInt(op2))
-            {
-                if ((simdSize == 64) || (genTypeSize(simdBaseType) == 8))
+                if (varTypeIsShort(simdBaseType))
                 {
-                    if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
-                    {
-                        id = NI_AVX512_ShiftRightArithmetic;
-                    }
+                    id = varTypeIsInt(op2) ? NI_AVX512_ShiftRightArithmetic : NI_AVX512_ShiftRightArithmeticVariable;
                 }
-                else if (simdSize == 32)
+                else if (!varTypeIsByte(simdBaseType))
                 {
-                    assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
-                    id = NI_AVX2_ShiftRightArithmetic;
-                }
-                else
-                {
-                    id = NI_X86Base_ShiftRightArithmetic;
+                    id = varTypeIsInt(op2) ? NI_AVX512_ShiftRightArithmetic : NI_AVX512_ShiftRightArithmeticVariable;
                 }
             }
-            else if ((simdSize == 64) || varTypeIsShort(simdBaseType) || (genTypeSize(simdBaseType) == 8))
+            else if (genTypeSize(simdBaseType) == 8)
             {
                 if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
+                {
+                    id = varTypeIsInt(op2) ? NI_AVX512_ShiftRightArithmetic : NI_AVX512_ShiftRightArithmeticVariable;
+                }
+            }
+            else if (varTypeIsShort(simdBaseType))
+            {
+                if (varTypeIsInt(op2))
+                {
+                    if (simdSize == 32)
+                    {
+                        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
+                        id = NI_AVX2_ShiftRightArithmetic;
+                    }
+                    else
+                    {
+                        id = NI_X86Base_ShiftRightArithmetic;
+                    }
+                }
+                else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
                 {
                     id = NI_AVX512_ShiftRightArithmeticVariable;
                 }
             }
-            else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+            else if (!varTypeIsByte(simdBaseType))
             {
-                id = NI_AVX2_ShiftRightArithmeticVariable;
+                if (simdSize == 32)
+                {
+                    assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
+                    id = varTypeIsInt(op2) ? NI_AVX2_ShiftRightArithmetic : NI_AVX2_ShiftRightArithmeticVariable;
+                }
+                else if (varTypeIsInt(op2))
+                {
+                    id = NI_X86Base_ShiftRightArithmetic;
+                }
+                else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+                {
+                    id = NI_AVX2_ShiftRightArithmeticVariable;
+                }
             }
 #elif defined(TARGET_ARM64)
             if ((simdSize == 8) && (genTypeSize(simdBaseType) == 8))
@@ -34156,52 +30406,62 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
             {
                 id = op2->IsCnsIntOrI() ? NI_AdvSimd_ShiftRightArithmetic : NI_AdvSimd_ShiftArithmetic;
             }
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_ShiftRightArithmetic;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_RSZ:
         {
             assert(!isScalar);
-            assert(isFullVectorOp(op2) || varTypeIsInt(op2));
+            assert(op2->TypeIs(simdType) || varTypeIsInt(op2));
             assert(varTypeIsIntegral(simdBaseType));
 
 #if defined(TARGET_XARCH)
-            if (varTypeIsByte(simdBaseType))
+            if (simdSize == 64)
             {
-                break;
-            }
-
-            if (varTypeIsInt(op2))
-            {
-                if (simdSize == 64)
+                if (varTypeIsShort(simdBaseType))
                 {
-                    id = NI_AVX512_ShiftRightLogical;
+                    id = varTypeIsInt(op2) ? NI_AVX512_ShiftRightLogical : NI_AVX512_ShiftRightLogicalVariable;
                 }
-                else if (simdSize == 32)
+                else if (!varTypeIsByte(simdBaseType))
                 {
-                    assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
-                    id = NI_AVX2_ShiftRightLogical;
-                }
-                else
-                {
-                    id = NI_X86Base_ShiftRightLogical;
+                    id = varTypeIsInt(op2) ? NI_AVX512_ShiftRightLogical : NI_AVX512_ShiftRightLogicalVariable;
                 }
             }
-            else if ((simdSize == 64) || varTypeIsShort(simdBaseType))
+            else if (varTypeIsShort(simdBaseType))
             {
-                if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
+                if (varTypeIsInt(op2))
+                {
+                    if (simdSize == 32)
+                    {
+                        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
+                        id = NI_AVX2_ShiftRightLogical;
+                    }
+                    else
+                    {
+                        id = NI_X86Base_ShiftRightLogical;
+                    }
+                }
+                else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
                 {
                     id = NI_AVX512_ShiftRightLogicalVariable;
                 }
             }
-            else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+            else if (!varTypeIsByte(simdBaseType))
             {
-                id = NI_AVX2_ShiftRightLogicalVariable;
+                if (simdSize == 32)
+                {
+                    assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
+                    id = varTypeIsInt(op2) ? NI_AVX2_ShiftRightLogical : NI_AVX2_ShiftRightLogicalVariable;
+                }
+                else if (varTypeIsInt(op2))
+                {
+                    id = NI_X86Base_ShiftRightLogical;
+                }
+                else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+                {
+                    id = NI_AVX2_ShiftRightLogicalVariable;
+                }
             }
 #elif defined(TARGET_ARM64)
             if ((simdSize == 8) && (genTypeSize(simdBaseType) == 8))
@@ -34212,22 +30472,25 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
             {
                 id = varTypeIsInt(op2) ? NI_AdvSimd_ShiftRightLogical : NI_AdvSimd_ShiftLogical;
             }
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_ShiftRightLogical;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_SUB:
         {
-            assert(isFullVectorOp(op2) || varTypeIsFloating(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (simdSize == 64)
             {
-                id = NI_AVX512_Subtract;
+                if (varTypeIsSmall(simdBaseType))
+                {
+                    id = NI_AVX512_Subtract;
+                }
+                else
+                {
+                    id = NI_AVX512_Subtract;
+                }
             }
             else if (simdSize == 32)
             {
@@ -34258,23 +30521,26 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
             {
                 id = NI_AdvSimd_Subtract;
             }
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_Subtract;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_XOR:
         {
             assert(!isScalar);
-            assert(isFullVectorOp(op2) || varTypeIsFloating(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (simdSize == 64)
             {
-                id = NI_AVX512_Xor;
+                if (varTypeIsFloating(simdBaseType))
+                {
+                    id = NI_AVX512_Xor;
+                }
+                else
+                {
+                    id = NI_AVX512_Xor;
+                }
             }
             else if (simdSize == 32)
             {
@@ -34294,11 +30560,7 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(Compiler*  comp,
             }
 #elif defined(TARGET_ARM64)
             id = NI_AdvSimd_Xor;
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_Xor;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
@@ -34344,18 +30606,8 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
     assert(varTypeIsArithmetic(simdBaseType));
     assert(varTypeIsSIMD(simdType));
 
-#ifdef DEBUG
-    // Once in LIR, lowering may feed a size-changing SIMD reinterpret operand directly -- e.g. an
-    // elided GetLower or ToVectorXXXUnsafe -- or a scalar FP operand from CreateScalarUnsafe.
-    // These occupy SIMD registers and are consumed at the node's width; containment separately
-    // checks the memory-access size. In HIR the operand size must still be exact.
-    auto isFullVectorOp = [=](GenTree* op) -> bool {
-        return op->TypeIs(simdType) || ((comp->fgNodeThreading == NodeThreading::LIR) && varTypeUsesFloatReg(op));
-    };
-#endif // DEBUG
-
     assert(op1 != nullptr);
-    assert(isFullVectorOp(op1));
+    assert(op1->TypeIs(simdType));
     assert(op2 != nullptr);
 
 #if defined(TARGET_XARCH)
@@ -34367,15 +30619,12 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
     else if (simdSize == 32)
     {
         assert(!isScalar);
+        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
     }
     else
 #endif // TARGET_XARCH
     {
-#if defined(TARGET_ARM64)
-        assert((simdSize == 8) || (simdSize == 16) || (simdSize == SIZE_UNKNOWN));
-#else
-        assert((simdSize == 8) || (simdSize == 16));
-#endif // TARGET_ARM64
+        assert((simdSize == 8) || (simdSize == 12) || (simdSize == 16));
 
 #if defined(TARGET_ARM64)
         assert(!isScalar || (simdSize == 8));
@@ -34407,37 +30656,11 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
 #endif
     }
 
-#if defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        assert(!isScalar);
-        assert(isFullVectorOp(op2));
-
-        switch (oper)
-        {
-            case GT_EQ:
-                return NI_Sve_CompareEqual;
-            case GT_GE:
-                return NI_Sve_CompareGreaterThanOrEqual;
-            case GT_GT:
-                return NI_Sve_CompareGreaterThan;
-            case GT_LE:
-                return NI_Sve_CompareLessThanOrEqual;
-            case GT_LT:
-                return NI_Sve_CompareLessThan;
-            case GT_NE:
-                return NI_Sve_CompareNotEqualTo;
-            default:
-                unreached();
-        }
-    }
-#endif // TARGET_ARM64
-
     switch (oper)
     {
         case GT_EQ:
         {
-            assert(isFullVectorOp(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (varTypeIsMask(type))
@@ -34456,6 +30679,13 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
                     id = NI_AVX_CompareEqual;
                 }
             }
+            else if (varTypeIsLong(simdBaseType))
+            {
+                if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                {
+                    id = NI_SSE42_CompareEqual;
+                }
+            }
             else
             {
                 id = isScalar ? NI_X86Base_CompareScalarEqual : NI_X86Base_CompareEqual;
@@ -34469,17 +30699,13 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
             {
                 id = NI_AdvSimd_CompareEqual;
             }
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_CompareEqual;
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_GE:
         {
-            assert(isFullVectorOp(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (varTypeIsMask(type))
@@ -34513,20 +30739,13 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
             {
                 id = NI_AdvSimd_CompareGreaterThanOrEqual;
             }
-#elif defined(TARGET_WASM)
-            if (simdBaseType != TYP_ULONG)
-            {
-                id = NI_PackedSimd_CompareGreaterThanOrEqual;
-            }
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_GT:
         {
-            assert(isFullVectorOp(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (varTypeIsMask(type))
@@ -34541,6 +30760,13 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
                     {
                         assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
                         id = NI_AVX2_CompareGreaterThan;
+                    }
+                    else if (varTypeIsLong(simdBaseType))
+                    {
+                        if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                        {
+                            id = NI_SSE42_CompareGreaterThan;
+                        }
                     }
                     else
                     {
@@ -34559,7 +30785,7 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
             }
             else if (isScalar)
             {
-                id = reverseCond ? NI_X86Base_CompareScalarNotLessThanOrEqual : NI_X86Base_CompareScalarGreaterThan;
+                reverseCond ? NI_X86Base_CompareScalarNotLessThanOrEqual : NI_X86Base_CompareScalarGreaterThan;
             }
             else
             {
@@ -34574,20 +30800,13 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
             {
                 id = NI_AdvSimd_CompareGreaterThan;
             }
-#elif defined(TARGET_WASM)
-            if (simdBaseType != TYP_ULONG)
-            {
-                id = NI_PackedSimd_CompareGreaterThan;
-            }
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_LE:
         {
-            assert(isFullVectorOp(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (varTypeIsMask(type))
@@ -34621,20 +30840,13 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
             {
                 id = NI_AdvSimd_CompareLessThanOrEqual;
             }
-#elif defined(TARGET_WASM)
-            if (simdBaseType != TYP_ULONG)
-            {
-                id = NI_PackedSimd_CompareLessThanOrEqual;
-            }
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_LT:
         {
-            assert(isFullVectorOp(op2));
+            assert(op2->TypeIs(simdType));
 
             // !GE
 
@@ -34651,6 +30863,13 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
                     {
                         assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
                         id = NI_AVX2_CompareLessThan;
+                    }
+                    else if (varTypeIsLong(simdBaseType))
+                    {
+                        if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                        {
+                            id = NI_SSE42_CompareLessThan;
+                        }
                     }
                     else
                     {
@@ -34684,20 +30903,13 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
             {
                 id = NI_AdvSimd_CompareLessThan;
             }
-#elif defined(TARGET_WASM)
-            if (simdBaseType != TYP_ULONG)
-            {
-                id = NI_PackedSimd_CompareLessThan;
-            }
-#else
-#error Unsupported platform
-#endif
+#endif // !TARGET_XARCH && !TARGET_ARM64
             break;
         }
 
         case GT_NE:
         {
-            assert(isFullVectorOp(op2));
+            assert(op2->TypeIs(simdType));
 
 #if defined(TARGET_XARCH)
             if (varTypeIsMask(type))
@@ -34717,13 +30929,7 @@ NamedIntrinsic GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(Compiler*  comp,
             {
                 id = isScalar ? NI_X86Base_CompareScalarNotEqual : NI_X86Base_CompareNotEqual;
             }
-#elif defined(TARGET_ARM64)
-            id = NI_Illegal;
-#elif defined(TARGET_WASM)
-            id = NI_PackedSimd_CompareNotEqual;
-#else
-#error Unsupported platform
-#endif
+#endif // TARGET_XARCH
             break;
         }
 
@@ -34770,99 +30976,10 @@ var_types GenTreeHWIntrinsic::GetLookupTypeForCmpOp(
     {
         lookupType = TYP_MASK;
     }
-#elif defined(TARGET_ARM64)
-    if (simdSize == SIZE_UNKNOWN)
-    {
-        lookupType = TYP_MASK;
-    }
-#endif // TARGET_XARCH || TARGET_ARM64
+#endif // TARGET_XARCH
 
     return lookupType;
 }
-
-#ifdef TARGET_ARM64
-//------------------------------------------------------------------------------
-// GetSveIntrinsicIdForBinOp: Returns the SVE intrinsic for a SIMD binary operation
-//
-// Arguments:
-//    oper         - The binary operation to perform
-//    op1          - First operand
-//    op2          - Second operand
-//    simdBaseType - The base type on which oper is executed
-//    simdSize     - The simd size on which oper is executed
-//
-// Returns:
-//    A named intrinsic from the SVE ISA that can fulfill this operation.
-//
-// Remarks:
-//    Performs some validation of the tree in debug builds, checking only expected
-//    patterns are passed through.
-//
-NamedIntrinsic GenTreeHWIntrinsic::GetSveIntrinsicIdForBinOp(genTreeOps oper,
-                                                             GenTree*   op1,
-                                                             GenTree*   op2,
-                                                             var_types  simdBaseType)
-{
-    NamedIntrinsic id = NI_Illegal;
-
-    switch (oper)
-    {
-        case GT_ADD:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            id = NI_Sve_Add;
-            break;
-        case GT_AND:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            id = NI_Sve_And;
-            break;
-        case GT_AND_NOT:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            // Keep AND_NOT decomposed as AND(NOT(...)) in HIR. Lowering::LowerHWIntrinsic recognizes
-            // this pattern and creates NI_Sve_BitwiseClear.
-            break;
-        case GT_OR:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            id = NI_Sve_Or;
-            break;
-        case GT_XOR:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            id = NI_Sve_Xor;
-            break;
-        case GT_SUB:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            id = NI_Sve_Subtract;
-            break;
-
-        case GT_LSH:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            id = NI_Sve_ShiftLeftLogical;
-            break;
-        case GT_RSH:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            id = NI_Sve_ShiftRightArithmetic;
-            break;
-        case GT_RSZ:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            id = NI_Sve_ShiftRightLogical;
-            break;
-
-        case GT_MUL:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            id = NI_Sve_Multiply;
-            break;
-        case GT_DIV:
-            assert(op1->TypeIs(TYP_SIMD) && op2->TypeIs(TYP_SIMD));
-            id = NI_Sve_Divide;
-            break;
-
-        default:
-            assert(!"Unimplemented SVE binary op");
-            break;
-    }
-
-    return id;
-}
-#endif
 
 //---------------------------------------------------------------------------------------
 // GenTreeHWIntrinsic::ShouldConstantProp:
@@ -34887,8 +31004,18 @@ bool GenTreeHWIntrinsic::ShouldConstantProp(GenTree* operand, GenTreeVecCon* vec
 
     switch (gtHWIntrinsicId)
     {
-        case NI_Vector_op_Equality:
-        case NI_Vector_op_Inequality:
+#if defined(TARGET_ARM64)
+        case NI_Vector64_op_Equality:
+        case NI_Vector64_op_Inequality:
+#endif // TARGET_ARM64
+        case NI_Vector128_op_Equality:
+        case NI_Vector128_op_Inequality:
+#if defined(TARGET_XARCH)
+        case NI_Vector256_op_Equality:
+        case NI_Vector256_op_Inequality:
+        case NI_Vector512_op_Equality:
+        case NI_Vector512_op_Inequality:
+#endif // TARGET_XARCH
         {
             // We can optimize when the constant is zero, but only
             // for non floating-point since +0.0 == -0.0.
@@ -34920,7 +31047,7 @@ bool GenTreeHWIntrinsic::ShouldConstantProp(GenTree* operand, GenTreeVecCon* vec
 #endif // TARGET_ARM64
 
 #if defined(TARGET_XARCH)
-        case NI_X86Base_Insert:
+        case NI_SSE42_Insert:
         {
             // We can optimize for float when the constant is zero
             // due to a specialized encoding for the instruction
@@ -34936,9 +31063,21 @@ bool GenTreeHWIntrinsic::ShouldConstantProp(GenTree* operand, GenTreeVecCon* vec
         }
 #endif // TARGET_XARCH
 
-        case NI_Vector_Shuffle:
-        case NI_Vector_ShuffleNative:
-        case NI_Vector_ShuffleNativeFallback:
+        case NI_Vector128_Shuffle:
+        case NI_Vector128_ShuffleNative:
+        case NI_Vector128_ShuffleNativeFallback:
+#if defined(TARGET_XARCH)
+        case NI_Vector256_Shuffle:
+        case NI_Vector256_ShuffleNative:
+        case NI_Vector256_ShuffleNativeFallback:
+        case NI_Vector512_Shuffle:
+        case NI_Vector512_ShuffleNative:
+        case NI_Vector512_ShuffleNativeFallback:
+#elif defined(TARGET_ARM64)
+        case NI_Vector64_Shuffle:
+        case NI_Vector64_ShuffleNative:
+        case NI_Vector64_ShuffleNativeFallback:
+#endif
         {
             // The shuffle indices ideally are constant so we can get the best
             // codegen possible. There are also some case/s where it would have
@@ -35152,11 +31291,6 @@ void ReturnTypeDesc::InitializeStructReturnType(Compiler*                comp,
                 m_regType[i] = comp->getJitGCType(gcPtrs[i]);
             }
 
-#elif defined(TARGET_WASM)
-
-            // For Wasm, structs are either returned by-ref or as primitives.
-            unreached();
-
 #else //  TARGET_XXX
 
             // This target needs support here!
@@ -35196,7 +31330,7 @@ void ReturnTypeDesc::InitializeSwiftReturnRegs(Compiler* comp, CORINFO_CLASS_HAN
     const CORINFO_SWIFT_LOWERING* lowering = comp->GetSwiftLowering(clsHnd);
     assert(!lowering->byReference);
 
-    static_assert(MAX_SWIFT_LOWERED_ELEMENTS <= MAX_RET_REG_COUNT);
+    static_assert_no_msg(MAX_SWIFT_LOWERED_ELEMENTS <= MAX_RET_REG_COUNT);
     assert(lowering->numLoweredElements <= MAX_RET_REG_COUNT);
 
     for (size_t i = 0; i < lowering->numLoweredElements; i++)
@@ -35478,15 +31612,13 @@ regNumber ReturnTypeDesc::GetABIReturnReg(unsigned idx, CorInfoCallConvExtension
             resultReg = varTypeIsIntegralOrI(GetReturnRegType(0)) ? REG_FLOATRET : REG_FLOATRET_1; // FA0 or FA1
         }
     }
-#endif
 
-#if HAS_FIXED_REGISTER_SET
+#endif // TARGET_XXX
+
     assert(resultReg != REG_NA);
-#endif
     return resultReg;
 }
 
-#if HAS_FIXED_REGISTER_SET
 //--------------------------------------------------------------------------------
 // GetABIReturnRegs: get the mask of return registers as per target arch ABI.
 //
@@ -35513,7 +31645,6 @@ regMaskTP ReturnTypeDesc::GetABIReturnRegs(CorInfoCallConvExtension callConv) co
 
     return resultMask;
 }
-#endif // HAS_FIXED_REGISTER_SET
 
 //------------------------------------------------------------------------
 //  GetNum: Get the SSA number for a given field.
@@ -35714,47 +31845,6 @@ ClassLayout* GenTreeLclVarCommon::GetLayout(Compiler* compiler) const
 }
 
 //------------------------------------------------------------------------
-// EqualsLocal:
-//   Check if the locals information of two locals is equal.
-//
-// Arguments:
-//   lcl1 - The first local
-//   lcl2 - The second local
-//
-// Returns:
-//   True if equal.
-//
-// Remarks:
-//   For LCL_VAR, LCL_FLD and LCL_ADDR this is equivalent to GenTree::Compare.
-//   For STORE_LCL_VAR and STORE_LCL_FLD this only checks the local
-//   information; it does not check the data node for equality.
-//
-bool GenTreeLclVarCommon::EqualsLocal(GenTreeLclVarCommon* lcl1, GenTreeLclVarCommon* lcl2)
-{
-    if (lcl1->OperGet() != lcl2->OperGet())
-    {
-        return false;
-    }
-
-    if (lcl1->GetLclNum() != lcl2->GetLclNum())
-    {
-        return false;
-    }
-
-    if (lcl1->GetLclOffs() != lcl2->GetLclOffs())
-    {
-        return false;
-    }
-
-    if (lcl1->OperIs(GT_LCL_FLD, GT_STORE_LCL_FLD) && lcl1->AsLclFld()->GetLayout() != lcl2->AsLclFld()->GetLayout())
-    {
-        return false;
-    }
-
-    return true;
-}
-
-//------------------------------------------------------------------------
 // GenTreeLclVar::IsNeverNegative: Gets true if the lcl var is never negative; otherwise false.
 //
 // Arguments:
@@ -35830,12 +31920,7 @@ unsigned GenTreeHWIntrinsic::GetResultOpNumForRmwIntrinsic(GenTree* use, GenTree
 
 unsigned GenTreeLclFld::GetSize() const
 {
-    return GetValueSize().GetExact();
-}
-
-ValueSize GenTreeLclFld::GetValueSize() const
-{
-    return (TypeGet() == TYP_STRUCT) ? ValueSize(GetLayout()->GetSize()) : ValueSize::FromJitType(TypeGet());
+    return TypeIs(TYP_STRUCT) ? GetLayout()->GetSize() : genTypeSize(TypeGet());
 }
 
 #ifdef TARGET_ARM
@@ -35861,121 +31946,91 @@ bool GenTree::IsInvariant() const
 }
 
 //-------------------------------------------------------------------
-// IsVectorPerElementMask: returns true if this node is known to be a vector per-element mask
-//                         (every element has either all bits set or none of them) for the given
-//                         SIMD size and base type.
+// IsVectorPerElementMask: returns true if this node is a vector constant per-element mask
+//                         (every element has either all bits set or none of them).
 //
 // Arguments:
-//    comp         - the compiler instance.
-//    simdBaseType - the base type being checked.
+//    simdBaseType - the base type of the constant being checked.
 //    simdSize     - the size of the SIMD type of the intrinsic.
 //
 // Returns:
-//     True if this node is a per-element mask compatible with simdBaseType and simdSize
+//     True if this node is a vector constant per-element mask.
 //
-bool GenTree::IsVectorPerElementMask(Compiler* comp, var_types simdBaseType, unsigned simdSize) const
+bool GenTree::IsVectorPerElementMask(var_types simdBaseType, unsigned simdSize) const
 {
 #ifdef FEATURE_SIMD
-    assert(comp != nullptr);
-
-    // This should be kept in sync with ValueNumStore::IsVectorPerElementMask
-
-    var_types simdType     = TypeGet();
-    unsigned  elementCount = GenTreeVecCon::ElementCount(simdSize, simdBaseType);
-
-    if (!varTypeIsSIMD(simdType) || (genTypeSize(simdType) != simdSize))
-    {
-        return false;
-    }
-
     if (IsCnsVec())
     {
         const GenTreeVecCon* vecCon = AsVecCon();
-        return ElementsAreAllBitsSetOrZero(&vecCon->gtSimdVal, simdBaseType, elementCount);
-    }
 
-    if (OperIs(GT_LCL_VAR))
-    {
-        return comp->lvaGetDesc(AsLclVar())->IsVectorPerElementMask(simdBaseType);
-    }
+        int elementCount = vecCon->ElementCount(simdSize, simdBaseType);
 
-    if (!OperIsHWIntrinsic())
+        switch (simdBaseType)
+        {
+            case TYP_BYTE:
+            case TYP_UBYTE:
+                return ElementsAreAllBitsSetOrZero(&vecCon->gtSimdVal.u8[0], elementCount);
+            case TYP_SHORT:
+            case TYP_USHORT:
+                return ElementsAreAllBitsSetOrZero(&vecCon->gtSimdVal.u16[0], elementCount);
+            case TYP_INT:
+            case TYP_UINT:
+            case TYP_FLOAT:
+                return ElementsAreAllBitsSetOrZero(&vecCon->gtSimdVal.u32[0], elementCount);
+            case TYP_LONG:
+            case TYP_ULONG:
+            case TYP_DOUBLE:
+                return ElementsAreAllBitsSetOrZero(&vecCon->gtSimdVal.u64[0], elementCount);
+            default:
+                unreached();
+        }
+    }
+    else if (OperIsHWIntrinsic())
     {
+        const GenTreeHWIntrinsic* intrinsic   = AsHWIntrinsic();
+        const NamedIntrinsic      intrinsicId = intrinsic->GetHWIntrinsicId();
+
+        if (HWIntrinsicInfo::ReturnsPerElementMask(intrinsicId))
+        {
+            // We directly return a per-element mask
+            return true;
+        }
+
+        bool       isScalar = false;
+        genTreeOps oper     = intrinsic->GetOperForHWIntrinsicId(&isScalar);
+
+        switch (oper)
+        {
+            case GT_AND:
+            case GT_AND_NOT:
+            case GT_OR:
+            case GT_OR_NOT:
+            case GT_XOR:
+            case GT_XOR_NOT:
+            {
+                // We are a binary bitwise operation where both inputs are per-element masks
+                return intrinsic->Op(1)->IsVectorPerElementMask(simdBaseType, simdSize) &&
+                       intrinsic->Op(2)->IsVectorPerElementMask(simdBaseType, simdSize);
+            }
+
+            case GT_NOT:
+            {
+                // We are an unary bitwise operation where the input is a per-element mask
+                return intrinsic->Op(1)->IsVectorPerElementMask(simdBaseType, simdSize);
+            }
+
+            default:
+            {
+                assert(!GenTreeHWIntrinsic::OperIsBitwiseHWIntrinsic(oper));
+                break;
+            }
+        }
+
         return false;
     }
-
-    const GenTreeHWIntrinsic* intrinsic = AsHWIntrinsic();
-
-    NamedIntrinsic intrinsicId           = intrinsic->GetHWIntrinsicId();
-    unsigned       intrinsicSimdSize     = intrinsic->GetSimdSize();
-    var_types      intrinsicSimdBaseType = intrinsic->GetSimdBaseType();
-
-    if (intrinsicSimdSize != simdSize)
+    else if (IsCnsMsk())
     {
-        return false;
-    }
-
-    if (HWIntrinsicInfo::ReturnsPerElementMask(intrinsicId))
-    {
-        // When producing a SIMD result, we need for it to
-        // have a base type that is the same size or larger
-        // as what we expect.
-        //
-        // Consider for example us expecting `byte` and the
-        // intrinsic here produces `ushort`. In that case we
-        // expect every byte to be either `0x00` or `0xFF`
-        // and the intrinsic produces either `0x0000` or `0xFFFF`
-        // and so it meets this need.
-        //
-        // However, the inverse is not safe as we would expect
-        // `0x0000` or `0xFFFF`, but the intrinsic could produce
-        // `0x00FF` or `0xFF00` which fails the expectation.
-
-        return genTypeSize(intrinsicSimdBaseType) >= genTypeSize(simdBaseType);
-    }
-
-    bool       isScalar = false;
-    genTreeOps oper     = GenTreeHWIntrinsic::GetOperForHWIntrinsicId(intrinsicId, simdBaseType, &isScalar);
-
-#if defined(TARGET_ARM64)
-    // TODO-Arm64: Remove this once all AdvSimd compare intrinsics are annotated with
-    // HW_Flag_ReturnsPerElementMask.
-    if (!isScalar && GenTree::OperIsCmpCompare(oper))
-    {
-        return genTypeSize(intrinsicSimdBaseType) >= genTypeSize(simdBaseType);
-    }
-#endif // TARGET_ARM64
-
-    switch (oper)
-    {
-        case GT_AND:
-        case GT_AND_NOT:
-        case GT_OR:
-        case GT_OR_NOT:
-        case GT_XOR:
-        case GT_XOR_NOT:
-        {
-            // We are a binary bitwise operation where both inputs are per-element masks
-            //
-            // While some cases like OR could combine in ways that produce a usable mask
-            // there isn't any way to statically determine this for non-constants and
-            // the constant cases should've already been folded.
-
-            return intrinsic->Op(1)->IsVectorPerElementMask(comp, simdBaseType, simdSize) &&
-                   intrinsic->Op(2)->IsVectorPerElementMask(comp, simdBaseType, simdSize);
-        }
-
-        case GT_NOT:
-        {
-            // We are a unary bitwise operation where the input is a per-element mask
-            return intrinsic->Op(1)->IsVectorPerElementMask(comp, simdBaseType, simdSize);
-        }
-
-        default:
-        {
-            assert(!GenTreeHWIntrinsic::OperIsBitwiseHWIntrinsic(oper));
-            break;
-        }
+        return true;
     }
 #endif // FEATURE_SIMD
 
@@ -35999,7 +32054,7 @@ bool GenTree::IsNeverNegative(Compiler* comp) const
 
     if (IsIntegralConst())
     {
-        return !AsIntConCommon()->ImmedValNeedsReloc(comp) && (AsIntConCommon()->IntegralValue() >= 0);
+        return AsIntConCommon()->IntegralValue() >= 0;
     }
 
     if (OperIs(GT_LCL_VAR))
@@ -36116,18 +32171,6 @@ bool GenTree::CanDivOrModPossiblyOverflow(Compiler* comp) const
     return true;
 }
 
-#if defined(FEATURE_HW_INTRINSICS)
-#if defined(FEATURE_MASKED_HW_INTRINSICS) && defined(TARGET_ARM64)
-//------------------------------------------------------------------------
-// GenTree::IsSveMaskOperand:
-//   Return true if this node can be represented directly as an SVE predicate.
-//
-bool GenTree::IsSveMaskOperand() const
-{
-    return OperIsConvertMaskToVector() || varTypeIsMask(this) || IsVectorZero();
-}
-#endif // FEATURE_MASKED_HW_INTRINSICS && TARGET_ARM64
-
 //------------------------------------------------------------------------
 // gtFoldExprHWIntrinsic: Attempt to fold a HWIntrinsic
 //
@@ -36137,23 +32180,21 @@ bool GenTree::IsSveMaskOperand() const
 // Return Value:
 //    folded expression if it could be folded, else the original tree
 //
+#if defined(FEATURE_HW_INTRINSICS)
 GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
 {
     assert(!optValnumCSE_phase);
     assert(opts.Tier0OptimizationEnabled());
 
-    NamedIntrinsic ni           = tree->GetHWIntrinsicId();
-    var_types      retType      = tree->TypeGet();
-    var_types      simdBaseType = tree->GetSimdBaseType();
-    unsigned int   simdSize     = tree->GetSimdSize();
+    NamedIntrinsic ni              = tree->GetHWIntrinsicId();
+    var_types      retType         = tree->TypeGet();
+    var_types      simdBaseType    = tree->GetSimdBaseType();
+    CorInfoType    simdBaseJitType = tree->GetSimdBaseJitType();
+    unsigned int   simdSize        = tree->GetSimdSize();
 
     simd_t simdVal = {};
 
-    if (
-#if defined(TARGET_ARM64)
-        (retType != TYP_SIMD) &&
-#endif // TARGET_ARM64
-        GenTreeVecCon::IsHWIntrinsicCreateConstant<simd_t>(tree, simdVal))
+    if (GenTreeVecCon::IsHWIntrinsicCreateConstant<simd_t>(tree, simdVal))
     {
         GenTreeVecCon* vecCon = gtNewVconNode(retType);
 
@@ -36163,6 +32204,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
         }
 
         vecCon->gtSimdVal = simdVal;
+        vecCon->SetMorphed(this);
         fgUpdateConstTreeValueNumber(vecCon);
         return vecCon;
     }
@@ -36225,6 +32267,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
 #endif // !TARGET_XARCH && !TARGET_ARM64
 
                     DEBUG_DESTROY_NODE(op, tree);
+                    vectorNode->SetMorphed(this);
                     return vectorNode;
                 }
             }
@@ -36278,13 +32321,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
     genTreeOps oper     = tree->GetOperForHWIntrinsicId(&isScalar);
 
     // We shouldn't find AND_NOT nodes since it should only be produced in lowering
-    // Exception: Arm64 SVE BitwiseClear with mask operands will be converted to its mask variant.
-#if defined(FEATURE_MASKED_HW_INTRINSICS) && defined(TARGET_ARM64)
-    assert((oper != GT_AND_NOT) || ((ni == NI_Sve_BitwiseClear) && (opCount == 2) && op1->OperIsConvertMaskToVector() &&
-                                    op2->OperIsConvertMaskToVector()));
-#else
     assert(oper != GT_AND_NOT);
-#endif
 
 #ifdef FEATURE_MASKED_HW_INTRINSICS
 #ifdef TARGET_XARCH
@@ -36380,8 +32417,8 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     // The bitwise operation is likely normalized to int or uint, while
                     // the underlying convert ops may be a small type. We need to preserve
                     // such a small type since that indicates how many elements are in the mask.
-                    simdBaseType = cvtOp1->GetSimdBaseType();
-                    tree->SetSimdBaseType(simdBaseType);
+                    simdBaseJitType = cvtOp1->GetSimdBaseJitType();
+                    tree->SetSimdBaseJitType(simdBaseJitType);
 
                     tree->gtType = TYP_MASK;
                     DEBUG_DESTROY_NODE(op1);
@@ -36395,7 +32432,10 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     {
                         DEBUG_DESTROY_NODE(op2);
                     }
-                    tree = gtNewSimdCvtMaskToVectorNode(retType, tree, simdBaseType, simdSize)->AsHWIntrinsic();
+                    tree->SetMorphed(this);
+
+                    tree = gtNewSimdCvtMaskToVectorNode(retType, tree, simdBaseJitType, simdSize)->AsHWIntrinsic();
+                    tree->SetMorphed(this);
 
                     return tree;
                 }
@@ -36410,22 +32450,19 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
 
         assert(opCount == (size_t)HWIntrinsicInfo::lookupNumArgs(maskVariant));
 
-        size_t firstVectorOperand = 1;
+        // Check all operands are valid
+        bool canFold = true;
         if (ni == NI_Sve_ConditionalSelect)
         {
             assert(varTypeIsMask(op1));
-            firstVectorOperand = 2;
+            canFold = (op2->OperIsConvertMaskToVector() && op3->OperIsConvertMaskToVector());
         }
-
-        // Predicate bits are spaced according to element size. Reinterpreting the
-        // expanded vector does not reinterpret the predicate at the new granularity.
-        bool canFold = true;
-        for (size_t i = firstVectorOperand; (i <= opCount) && canFold; i++)
+        else
         {
-            GenTree* operand = tree->Op(i);
-            canFold          = operand->IsSveMaskOperand() &&
-                      (!operand->OperIsConvertMaskToVector() ||
-                       (genTypeSize(operand->AsHWIntrinsic()->GetSimdBaseType()) == genTypeSize(simdBaseType)));
+            for (size_t i = 1; i <= opCount && canFold; i++)
+            {
+                canFold &= tree->Op(i)->OperIsConvertMaskToVector();
+            }
         }
 
         if (canFold)
@@ -36442,6 +32479,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                 {
                     // Replace the vector of zeroes with a mask of zeroes.
                     tree->Op(i) = gtNewSimdFalseMaskByteNode();
+                    tree->Op(i)->SetMorphed(this);
                 }
                 assert(varTypeIsMask(tree->Op(i)));
             }
@@ -36463,10 +32501,12 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
             }
 
             tree->gtType = TYP_MASK;
-            tree         = gtNewSimdCvtMaskToVectorNode(retType, tree, simdBaseType, simdSize)->AsHWIntrinsic();
-            op1          = tree->Op(1);
-            op2          = nullptr;
-            op3          = nullptr;
+            tree->SetMorphed(this);
+            tree = gtNewSimdCvtMaskToVectorNode(retType, tree, simdBaseJitType, simdSize)->AsHWIntrinsic();
+            tree->SetMorphed(this);
+            op1 = tree->Op(1);
+            op2 = nullptr;
+            op3 = nullptr;
         }
     }
 #endif // TARGET_ARM64
@@ -36508,18 +32548,13 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
     {
         if (oper != GT_NONE)
         {
-#ifdef FEATURE_MASKED_HW_INTRINSICS
             if (varTypeIsMask(retType))
             {
                 cnsNode->AsMskCon()->EvaluateUnaryInPlace(oper, isScalar, simdBaseType, simdSize);
             }
             else
-#endif
             {
-                if (!cnsNode->AsVecCon()->TryEvaluateUnaryInPlace(oper, isScalar, simdBaseType))
-                {
-                    return tree;
-                }
+                cnsNode->AsVecCon()->EvaluateUnaryInPlace(oper, isScalar, simdBaseType);
             }
             resultNode = cnsNode;
         }
@@ -36528,23 +32563,10 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
         {
             GenTreeMskCon* mskCon = cnsNode->AsMskCon();
 
-#if defined(TARGET_ARM64)
-            if (retType == TYP_SIMD)
-            {
-                simdscalable_t vecConSimd;
-                if (EvaluateSimdCvtScalableMaskToVector(simdBaseType, &vecConSimd, mskCon->gtSimdScalableMaskVal))
-                {
-                    resultNode = gtNewSimdVconNode(retType, &vecConSimd);
-                }
-            }
-            else
-#endif // defined(TARGET_ARM64)
-            {
-                simd_t simdVal;
-                EvaluateSimdCvtMaskToVector(simdBaseType, &simdVal, mskCon->gtSimdMaskVal);
+            simd_t simdVal;
+            EvaluateSimdCvtMaskToVector(simdBaseType, &simdVal, mskCon->gtSimdMaskVal);
 
-                resultNode = gtNewVconNode(retType, &simdVal);
-            }
+            resultNode = gtNewVconNode(retType, &simdVal);
         }
 #if defined(TARGET_XARCH)
         else if (tree->OperIsConvertVectorToMask())
@@ -36557,26 +32579,25 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
         {
             switch (ni)
             {
-                case NI_Vector_ExtractMostSignificantBits:
-#if defined(TARGET_XARCH)
+#if defined(TARGET_ARM64)
+                case NI_Vector64_ExtractMostSignificantBits:
+#elif defined(TARGET_XARCH)
+                case NI_Vector256_ExtractMostSignificantBits:
                 case NI_X86Base_MoveMask:
                 case NI_AVX_MoveMask:
                 case NI_AVX2_MoveMask:
-#elif defined(TARGET_WASM)
-                case NI_PackedSimd_Bitmask:
 #endif
+                case NI_Vector128_ExtractMostSignificantBits:
                 {
                     simdmask_t simdMaskVal;
 
                     switch (simdSize)
                     {
-#if defined(TARGET_ARM64)
                         case 8:
                         {
                             EvaluateExtractMSB<simd8_t>(simdBaseType, &simdMaskVal, cnsNode->AsVecCon()->gtSimd8Val);
                             break;
                         }
-#endif // TARGET_ARM64
 
                         case 16:
                         {
@@ -36630,10 +32651,9 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                 }
 #endif // TARGET_XARCH
 
-#ifndef TARGET_WASM
 #ifdef TARGET_ARM64
                 case NI_ArmBase_LeadingZeroCount:
-#elif defined(TARGET_XARCH)
+#else
                 case NI_AVX2_LeadingZeroCount:
 #endif
                 {
@@ -36646,7 +32666,6 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     resultNode = cnsNode;
                     break;
                 }
-#endif
 
 #ifdef TARGET_ARM64
                 case NI_ArmBase_Arm64_LeadingZeroCount:
@@ -36662,7 +32681,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     resultNode = cnsNode;
                     break;
                 }
-#elif defined(TARGET_XARCH)
+#else
                 case NI_AVX2_X64_LeadingZeroCount:
                 {
                     assert(varTypeIsLong(retType));
@@ -36676,21 +32695,18 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                 }
 #endif
 
-                case NI_Vector_AsVector3:
-                case NI_Vector_AsVector128Unsafe:
-#if defined(TARGET_XARCH)
-                case NI_Vector_AsVector2:
-                case NI_Vector_GetLower:
-                case NI_Vector_GetLower128:
-                case NI_Vector_ToVector256Unsafe:
-                case NI_Vector_ToVector512Unsafe:
-#elif defined(TARGET_ARM64)
-                case NI_Vector_GetLower:
-                case NI_Vector_ToVector128Unsafe:
-#elif defined(TARGET_WASM)
-                case NI_Vector_AsVector2:
+                case NI_Vector128_AsVector3:
+                case NI_Vector128_AsVector128Unsafe:
+#ifdef TARGET_ARM64
+                case NI_Vector64_ToVector128Unsafe:
+                case NI_Vector128_GetLower:
 #else
-#error Unsupported platform
+                case NI_Vector128_AsVector2:
+                case NI_Vector128_ToVector256Unsafe:
+                case NI_Vector256_GetLower:
+                case NI_Vector256_ToVector512Unsafe:
+                case NI_Vector512_GetLower:
+                case NI_Vector512_GetLower128:
 #endif
                 {
                     // These are all going to a smaller type taking the lowest bits
@@ -36703,7 +32719,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                 }
 
 #ifdef TARGET_ARM64
-                case NI_Vector_ToVector128:
+                case NI_Vector64_ToVector128:
                 {
                     assert(retType == TYP_SIMD16);
                     assert(cnsNode->TypeIs(TYP_SIMD8));
@@ -36713,8 +32729,8 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     resultNode      = cnsNode;
                     break;
                 }
-#elif defined(TARGET_XARCH)
-                case NI_Vector_ToVector256:
+#else
+                case NI_Vector128_ToVector256:
                 {
                     assert(retType == TYP_SIMD32);
                     assert(cnsNode->TypeIs(TYP_SIMD16));
@@ -36725,18 +32741,22 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     break;
                 }
 
-                case NI_Vector_ToVector512:
+                case NI_Vector128_ToVector512:
                 {
                     assert(retType == TYP_SIMD64);
+                    assert(cnsNode->TypeIs(TYP_SIMD16));
+                    cnsNode->AsVecCon()->gtSimd64Val.v128[1] = {};
+                    cnsNode->AsVecCon()->gtSimd64Val.v256[1] = {};
 
-                    if (cnsNode->TypeIs(TYP_SIMD16))
-                    {
-                        cnsNode->AsVecCon()->gtSimd64Val.v128[1] = {};
-                    }
-                    else
-                    {
-                        assert(cnsNode->TypeIs(TYP_SIMD32));
-                    }
+                    cnsNode->gtType = retType;
+                    resultNode      = cnsNode;
+                    break;
+                }
+
+                case NI_Vector256_ToVector512:
+                {
+                    assert(retType == TYP_SIMD64);
+                    assert(cnsNode->TypeIs(TYP_SIMD32));
                     cnsNode->AsVecCon()->gtSimd64Val.v256[1] = {};
 
                     cnsNode->gtType = retType;
@@ -36746,7 +32766,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
 #endif
 
 #ifdef TARGET_ARM64
-                case NI_Vector_GetUpper:
+                case NI_Vector128_GetUpper:
                 {
                     assert(retType == TYP_SIMD8);
                     assert(cnsNode->TypeIs(TYP_SIMD16));
@@ -36756,20 +32776,23 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     resultNode      = cnsNode;
                     break;
                 }
-#elif defined(TARGET_XARCH)
-                case NI_Vector_GetUpper:
+#else
+                case NI_Vector256_GetUpper:
                 {
-                    if (retType == TYP_SIMD16)
-                    {
-                        assert(cnsNode->TypeIs(TYP_SIMD32));
-                        cnsNode->AsVecCon()->gtSimd16Val = cnsNode->AsVecCon()->gtSimd32Val.v128[1];
-                    }
-                    else
-                    {
-                        assert(retType == TYP_SIMD32);
-                        assert(cnsNode->TypeIs(TYP_SIMD64));
-                        cnsNode->AsVecCon()->gtSimd32Val = cnsNode->AsVecCon()->gtSimd64Val.v256[1];
-                    }
+                    assert(retType == TYP_SIMD16);
+                    assert(cnsNode->TypeIs(TYP_SIMD32));
+                    cnsNode->AsVecCon()->gtSimd16Val = cnsNode->AsVecCon()->gtSimd32Val.v128[1];
+
+                    cnsNode->gtType = retType;
+                    resultNode      = cnsNode;
+                    break;
+                }
+
+                case NI_Vector512_GetUpper:
+                {
+                    assert(retType == TYP_SIMD32);
+                    assert(cnsNode->TypeIs(TYP_SIMD64));
+                    cnsNode->AsVecCon()->gtSimd32Val = cnsNode->AsVecCon()->gtSimd64Val.v256[1];
 
                     cnsNode->gtType = retType;
                     resultNode      = cnsNode;
@@ -36777,7 +32800,13 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                 }
 #endif
 
-                case NI_Vector_ToScalar:
+                case NI_Vector128_ToScalar:
+#ifdef TARGET_ARM64
+                case NI_Vector64_ToScalar:
+#else
+                case NI_Vector256_ToScalar:
+                case NI_Vector512_ToScalar:
+#endif
                 {
                     var_types simdType = getSIMDTypeForSize(simdSize);
 
@@ -36855,7 +32884,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     break;
                 }
 
-                case NI_X86Base_PopCount:
+                case NI_SSE42_PopCount:
                 {
                     assert(!varTypeIsSmall(retType) && !varTypeIsLong(retType));
 
@@ -36867,7 +32896,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     break;
                 }
 
-                case NI_X86Base_X64_PopCount:
+                case NI_SSE42_X64_PopCount:
                 {
                     assert(varTypeIsLong(retType));
 
@@ -36965,7 +32994,6 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
         {
             if (oper != GT_NONE)
             {
-#if FEATURE_MASKED_HW_INTRINSICS
                 if (varTypeIsMask(retType))
                 {
                     if (varTypeIsMask(cnsNode))
@@ -36979,11 +33007,10 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     }
                 }
                 else
-#endif
                 {
+#if defined(TARGET_XARCH)
                     if ((oper == GT_LSH) || (oper == GT_RSH) || (oper == GT_RSZ))
                     {
-#if defined(TARGET_XARCH)
                         if (otherNode->TypeIs(TYP_SIMD16))
                         {
                             if (!HWIntrinsicInfo::IsVariableShift(ni))
@@ -37007,23 +33034,8 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                                 otherNode->AsVecCon()->EvaluateBroadcastInPlace(simdBaseType, shiftAmount);
                             }
                         }
-#elif defined(TARGET_ARM64)
-                        var_types auxType = tree->GetAuxiliaryType();
-                        if (auxType != TYP_UNKNOWN && genTypeSize(auxType) != genTypeSize(simdBaseType))
-                        {
-                            // Handle the "wide elements" variant of shift, where otherNode is a vector of ulongs,
-                            // which is looped over to read the shift values. The values can safely be narrowed
-                            // to the result type.
-                            assert(auxType == TYP_ULONG);
-                            assert(tree->TypeIs(TYP_SIMD16));
-
-                            simd16_t result = {};
-                            NarrowAndDuplicateSimdLong<simd16_t>(simdBaseType, &result,
-                                                                 otherNode->AsVecCon()->gtSimd16Val);
-                            otherNode->AsVecCon()->gtSimd16Val = result;
-                        }
-#endif // TARGET_XARCH
                     }
+#endif // TARGET_XARCH
 
                     if (otherNode->IsIntegralConst())
                     {
@@ -37041,7 +33053,13 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
             {
                 switch (ni)
                 {
-                    case NI_Vector_GetElement:
+                    case NI_Vector128_GetElement:
+#ifdef TARGET_ARM64
+                    case NI_Vector64_GetElement:
+#else
+                    case NI_Vector256_GetElement:
+                    case NI_Vector512_GetElement:
+#endif
                     {
                         uint32_t index = static_cast<uint32_t>(otherNode->AsIntConCommon()->IconValue());
 
@@ -37106,7 +33124,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
 #endif
 
 #ifdef TARGET_ARM64
-                    case NI_Vector_WithLower:
+                    case NI_Vector128_WithLower:
                     {
                         assert(retType == TYP_SIMD16);
                         assert(cnsNode->TypeIs(TYP_SIMD16));
@@ -37116,22 +33134,24 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                         resultNode = cnsNode;
                         break;
                     }
-#elif defined(TARGET_XARCH)
-                    case NI_Vector_WithLower:
+#else
+                    case NI_Vector256_WithLower:
                     {
-                        assert(cnsNode->TypeIs(retType));
+                        assert(retType == TYP_SIMD32);
+                        assert(cnsNode->TypeIs(TYP_SIMD32));
+                        assert(otherNode->TypeIs(TYP_SIMD16));
+                        cnsNode->AsVecCon()->gtSimd32Val.v128[0] = otherNode->AsVecCon()->gtSimd16Val;
 
-                        if (retType == TYP_SIMD32)
-                        {
-                            assert(otherNode->TypeIs(TYP_SIMD16));
-                            cnsNode->AsVecCon()->gtSimd32Val.v128[0] = otherNode->AsVecCon()->gtSimd16Val;
-                        }
-                        else
-                        {
-                            assert(retType == TYP_SIMD64);
-                            assert(otherNode->TypeIs(TYP_SIMD32));
-                            cnsNode->AsVecCon()->gtSimd64Val.v256[0] = otherNode->AsVecCon()->gtSimd32Val;
-                        }
+                        resultNode = cnsNode;
+                        break;
+                    }
+
+                    case NI_Vector512_WithLower:
+                    {
+                        assert(retType == TYP_SIMD64);
+                        assert(cnsNode->TypeIs(TYP_SIMD64));
+                        assert(otherNode->TypeIs(TYP_SIMD32));
+                        cnsNode->AsVecCon()->gtSimd64Val.v256[0] = otherNode->AsVecCon()->gtSimd32Val;
 
                         resultNode = cnsNode;
                         break;
@@ -37139,7 +33159,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
 #endif
 
 #ifdef TARGET_ARM64
-                    case NI_Vector_WithUpper:
+                    case NI_Vector128_WithUpper:
                     {
                         assert(retType == TYP_SIMD16);
                         assert(cnsNode->TypeIs(TYP_SIMD16));
@@ -37149,29 +33169,37 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                         resultNode = cnsNode;
                         break;
                     }
-#elif defined(TARGET_XARCH)
-                    case NI_Vector_WithUpper:
+#else
+                    case NI_Vector256_WithUpper:
                     {
-                        assert(cnsNode->TypeIs(retType));
+                        assert(retType == TYP_SIMD32);
+                        assert(cnsNode->TypeIs(TYP_SIMD32));
+                        assert(otherNode->TypeIs(TYP_SIMD16));
+                        cnsNode->AsVecCon()->gtSimd32Val.v128[1] = otherNode->AsVecCon()->gtSimd16Val;
 
-                        if (retType == TYP_SIMD32)
-                        {
-                            assert(otherNode->TypeIs(TYP_SIMD16));
-                            cnsNode->AsVecCon()->gtSimd32Val.v128[1] = otherNode->AsVecCon()->gtSimd16Val;
-                        }
-                        else
-                        {
-                            assert(retType == TYP_SIMD64);
-                            assert(otherNode->TypeIs(TYP_SIMD32));
-                            cnsNode->AsVecCon()->gtSimd64Val.v256[1] = otherNode->AsVecCon()->gtSimd32Val;
-                        }
+                        resultNode = cnsNode;
+                        break;
+                    }
+
+                    case NI_Vector512_WithUpper:
+                    {
+                        assert(retType == TYP_SIMD64);
+                        assert(cnsNode->TypeIs(TYP_SIMD64));
+                        assert(otherNode->TypeIs(TYP_SIMD32));
+                        cnsNode->AsVecCon()->gtSimd64Val.v256[1] = otherNode->AsVecCon()->gtSimd32Val;
 
                         resultNode = cnsNode;
                         break;
                     }
 #endif
 
-                    case NI_Vector_op_Equality:
+                    case NI_Vector128_op_Equality:
+#if defined(TARGET_ARM64)
+                    case NI_Vector64_op_Equality:
+#elif defined(TARGET_XARCH)
+                    case NI_Vector256_op_Equality:
+                    case NI_Vector512_op_Equality:
+#endif // !TARGET_ARM64 && !TARGET_XARCH
                     {
                         cnsNode->AsVecCon()->EvaluateBinaryInPlace(GT_EQ, isScalar, simdBaseType,
                                                                    otherNode->AsVecCon());
@@ -37179,7 +33207,13 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                         break;
                     }
 
-                    case NI_Vector_op_Inequality:
+                    case NI_Vector128_op_Inequality:
+#if defined(TARGET_ARM64)
+                    case NI_Vector64_op_Inequality:
+#elif defined(TARGET_XARCH)
+                    case NI_Vector256_op_Inequality:
+                    case NI_Vector512_op_Inequality:
+#endif // !TARGET_ARM64 && !TARGET_XARCH
                     {
                         cnsNode->AsVecCon()->EvaluateBinaryInPlace(GT_NE, isScalar, simdBaseType,
                                                                    otherNode->AsVecCon());
@@ -37264,12 +33298,12 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                         // Handle `x & 0 == 0` and `0 & x == 0`
                         if (cnsNode->IsMaskZero())
                         {
-                            resultNode = gtWrapWithSideEffects(cnsNode, otherNode, GTF_ALL_EFFECT);
+                            resultNode = otherNode;
                             break;
                         }
 
                         // Handle `x & AllBitsSet == x` and `AllBitsSet & x == x`
-                        if (cnsNode->IsMaskAllBitsSet(simdBaseType))
+                        if (cnsNode->IsMaskAllBitsSet())
                         {
                             resultNode = otherNode;
                         }
@@ -37340,24 +33374,24 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                             break;
                         }
                     }
-                    else if (otherNode->IsVectorPerElementMask(this, simdBaseType, simdSize))
+                    else if (otherNode->OperIsHWIntrinsic())
                     {
-                        // Handle `Equals(PerElementMask, AllBitsSet)` and `Equals(AllBitsSet, PerElementMask)` for
-                        // integrals
-                        if (cnsNode->IsVectorAllBitsSet())
-                        {
-                            // We are comparing something that is known per element to be either
-                            // AllBitsSet or Zero, with AllBitsSet.
-                            //
-                            // In such a case:
-                            // * `AllBitsSet == AllBitsSet` is true and so produces `AllBitsSet`
-                            // * `AllBitsSet == Zero` is false and so produces `Zero`
-                            //
-                            // This means that we are not changing anything and can just return
-                            // the per element mask
+                        GenTreeHWIntrinsic* otherIntrinsic   = otherNode->AsHWIntrinsic();
+                        NamedIntrinsic      otherIntrinsicId = otherIntrinsic->GetHWIntrinsicId();
 
-                            resultNode = otherNode;
-                            break;
+                        if (HWIntrinsicInfo::ReturnsPerElementMask(otherIntrinsicId) &&
+                            (genTypeSize(simdBaseType) == genTypeSize(otherIntrinsic->GetSimdBaseType())))
+                        {
+                            // This optimization is only safe if we know the other node produces
+                            // AllBitsSet or Zero per element and if the outer comparison is the
+                            // same size as what the other node produces for its mask
+
+                            // Handle `(Mask == AllBitsSet) == Mask` and `(AllBitsSet == Mask) == Mask` for integrals
+                            if (cnsNode->IsVectorAllBitsSet())
+                            {
+                                resultNode = otherNode;
+                                break;
+                            }
                         }
                     }
                     break;
@@ -37528,25 +33562,6 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                             break;
                         }
                     }
-                    else if (otherNode->IsVectorPerElementMask(this, simdBaseType, simdSize))
-                    {
-                        // Handle `~Equals(PerElementMask, Zero)` and `~Equals(Zero, PerElementMask)` for integrals
-                        if (cnsNode->IsVectorZero())
-                        {
-                            // We are comparing something that is known per element to be either
-                            // AllBitsSet or Zero, with Zero.
-                            //
-                            // In such a case:
-                            // * `AllBitsSet != Zero` is true and so produces `AllBitsSet`
-                            // * `Zero != Zero` is false and so produces `Zero`
-                            //
-                            // This means that we are not changing anything and can just return
-                            // the per element mask
-
-                            resultNode = otherNode;
-                            break;
-                        }
-                    }
                     else if (otherNode->OperIsHWIntrinsic())
                     {
                         GenTreeHWIntrinsic* otherIntrinsic   = otherNode->AsHWIntrinsic();
@@ -37582,7 +33597,7 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                         }
 
                         // Handle `x | AllBitsSet == AllBitsSet` and `AllBitsSet | x == AllBitsSet`
-                        if (cnsNode->IsMaskAllBitsSet(simdBaseType))
+                        if (cnsNode->IsMaskAllBitsSet())
                         {
                             resultNode = gtWrapWithSideEffects(cnsNode, otherNode, GTF_ALL_EFFECT);
                         }
@@ -37787,7 +33802,13 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                 }
 #endif
 
-                case NI_Vector_op_Equality:
+                case NI_Vector128_op_Equality:
+#if defined(TARGET_ARM64)
+                case NI_Vector64_op_Equality:
+#elif defined(TARGET_XARCH)
+                case NI_Vector256_op_Equality:
+                case NI_Vector512_op_Equality:
+#endif // !TARGET_ARM64 && !TARGET_XARCH
                 {
                     if (varTypeIsFloating(simdBaseType))
                     {
@@ -37802,7 +33823,13 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                     break;
                 }
 
-                case NI_Vector_op_Inequality:
+                case NI_Vector128_op_Inequality:
+#if defined(TARGET_ARM64)
+                case NI_Vector64_op_Inequality:
+#elif defined(TARGET_XARCH)
+                case NI_Vector256_op_Inequality:
+                case NI_Vector512_op_Inequality:
+#endif // !TARGET_ARM64 && !TARGET_XARCH
                 {
                     if (varTypeIsFloating(simdBaseType))
                     {
@@ -37827,10 +33854,13 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
     else
     {
         assert(opCount == 3);
+
         switch (ni)
         {
-#if defined(TARGET_XARCH) || defined(TARGET_WASM)
-            case NI_Vector_ConditionalSelect:
+#if defined(TARGET_XARCH)
+            case NI_Vector128_ConditionalSelect:
+            case NI_Vector256_ConditionalSelect:
+            case NI_Vector512_ConditionalSelect:
 #elif defined(TARGET_ARM64)
             case NI_AdvSimd_BitwiseSelect:
 #endif
@@ -37845,10 +33875,15 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
 
                 if (op1->IsVectorAllBitsSet())
                 {
-                    if ((op3->gtFlags & GTF_OBS_EFFECT) != 0)
+                    if ((op3->gtFlags & GTF_SIDE_EFFECT) != 0)
                     {
+                        // op3 has side effects, this would require us to append a new statement
+                        // to ensure that it isn't lost, which isn't safe to do from the general
+                        // purpose handler here. We'll recognize this and mark it in VN instead
                         break;
                     }
+
+                    // op3 has no side effects, so we can return op2 directly
                     return op2;
                 }
 
@@ -37886,10 +33921,15 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
 
                 if (op1->IsTrueMask(simdBaseType))
                 {
-                    if ((op3->gtFlags & GTF_OBS_EFFECT) != 0)
+                    if ((op3->gtFlags & GTF_SIDE_EFFECT) != 0)
                     {
+                        // op3 has side effects, this would require us to append a new statement
+                        // to ensure that it isn't lost, which isn't safe to do from the general
+                        // purpose handler here. We'll recognize this and mark it in VN instead
                         break;
                     }
+
+                    // op3 has no side effects, so we can return op2 directly
                     return op2;
                 }
 
@@ -37930,20 +33970,20 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
 
                     // op2 = op2 & op1
                     simdmask_t result = {};
-                    EvaluateBinaryMask(GT_AND, false, simdBaseType, simdSize, &result, op2->AsMskCon()->gtSimdMaskVal,
-                                       op1->AsMskCon()->gtSimdMaskVal);
+                    EvaluateBinaryMask<simd16_t>(GT_AND, false, simdBaseType, &result, op2->AsMskCon()->gtSimdMaskVal,
+                                                 op1->AsMskCon()->gtSimdMaskVal);
                     op2->AsMskCon()->gtSimdMaskVal = result;
 
                     // op3 = op3 & ~op1
                     result = {};
-                    EvaluateBinaryMask(GT_AND_NOT, false, simdBaseType, simdSize, &result,
-                                       op3->AsMskCon()->gtSimdMaskVal, op1->AsMskCon()->gtSimdMaskVal);
+                    EvaluateBinaryMask<simd16_t>(GT_AND_NOT, false, simdBaseType, &result,
+                                                 op3->AsMskCon()->gtSimdMaskVal, op1->AsMskCon()->gtSimdMaskVal);
                     op3->AsMskCon()->gtSimdMaskVal = result;
 
                     // op2 = op2 | op3
                     result = {};
-                    EvaluateBinaryMask(GT_OR, false, simdBaseType, simdSize, &result, op2->AsMskCon()->gtSimdMaskVal,
-                                       op3->AsMskCon()->gtSimdMaskVal);
+                    EvaluateBinaryMask<simd16_t>(GT_OR, false, simdBaseType, &result, op2->AsMskCon()->gtSimdMaskVal,
+                                                 op3->AsMskCon()->gtSimdMaskVal);
                     op2->AsMskCon()->gtSimdMaskVal = result;
 
                     resultNode = op2;
@@ -37952,9 +33992,15 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
             }
 #endif // TARGET_ARM64
 
-            case NI_Vector_WithElement:
+            case NI_Vector128_WithElement:
+#ifdef TARGET_ARM64
+            case NI_Vector64_WithElement:
+#else
+            case NI_Vector256_WithElement:
+            case NI_Vector512_WithElement:
+#endif
             {
-                if ((cnsNode != op1) || !op2->IsCnsIntOrI() || !op3->OperIsConst())
+                if ((cnsNode != op1) || !op3->OperIsConst())
                 {
                     break;
                 }
@@ -38002,61 +34048,16 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                 {
                     case FloatComparisonMode::OrderedFalseNonSignaling:
                     case FloatComparisonMode::OrderedFalseSignaling:
+                    {
+                        resultNode = gtNewZeroConNode(retType);
+                        resultNode = gtWrapWithSideEffects(resultNode, tree, GTF_ALL_EFFECT);
+                        break;
+                    }
+
                     case FloatComparisonMode::UnorderedTrueNonSignaling:
                     case FloatComparisonMode::UnorderedTrueSignaling:
                     {
-                        bool isFalse = (mode == FloatComparisonMode::OrderedFalseNonSignaling) ||
-                                       (mode == FloatComparisonMode::OrderedFalseSignaling);
-
-                        if (ni == NI_AVX_CompareScalar)
-                        {
-                            // CompareScalar only updates the lowest element and copies the remaining
-                            // (upper) elements from op1 unchanged. We can therefore only constant fold
-                            // this when op1 is itself a constant so that those upper elements are known.
-
-                            if (!op1->IsCnsVec())
-                            {
-                                break;
-                            }
-
-                            GenTreeVecCon* vecCon = op1->AsVecCon();
-
-                            // Set the lowest element to the comparison result (all zeros for a false
-                            // mode, all ones for a true mode) while leaving the upper elements intact.
-
-                            if (simdBaseType == TYP_FLOAT)
-                            {
-                                vecCon->gtSimdVal.u32[0] = isFalse ? 0 : 0xFFFFFFFF;
-                            }
-                            else
-                            {
-                                assert(simdBaseType == TYP_DOUBLE);
-                                vecCon->gtSimdVal.u64[0] = isFalse ? 0 : 0xFFFFFFFFFFFFFFFF;
-                            }
-
-                            fgUpdateConstTreeValueNumber(vecCon);
-                            resultNode = vecCon;
-                        }
-                        else if (isFalse)
-                        {
-                            resultNode = gtNewZeroConNode(retType);
-                        }
-#if defined(FEATURE_MASKED_HW_INTRINSICS)
-                        else if (varTypeIsMask(retType))
-                        {
-                            // A true comparison produces an all-true mask for the given element count.
-
-                            GenTreeMskCon* mskCon = gtNewMskConNode(retType);
-                            mskCon->gtSimdMaskVal =
-                                simdmask_t::AllBitsSet(GenTreeVecCon::ElementCount(simdSize, simdBaseType));
-                            resultNode = mskCon;
-                        }
-#endif // FEATURE_MASKED_HW_INTRINSICS
-                        else
-                        {
-                            resultNode = gtNewAllBitsSetConNode(retType);
-                        }
-
+                        resultNode = gtNewAllBitsSetConNode(retType);
                         resultNode = gtWrapWithSideEffects(resultNode, tree, GTF_ALL_EFFECT);
                         break;
                     }
@@ -38076,65 +34077,8 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
                 tree->ResetHWIntrinsicId(id, op1, op2);
                 DEBUG_DESTROY_NODE(op3);
 
+                tree->SetMorphed(this);
                 return gtFoldExprHWIntrinsic(tree);
-            }
-
-            case NI_X86Base_BlendVariable:
-            case NI_AVX_BlendVariable:
-            case NI_AVX2_BlendVariable:
-            case NI_AVX512_BlendVariableMask:
-            {
-                if (!op3->OperIsConst())
-                {
-                    break;
-                }
-
-                bool maskIsZero       = false;
-                bool maskIsAllBitsSet = false;
-
-                if (op3->IsCnsMsk())
-                {
-                    maskIsZero = op3->IsMaskZero();
-
-                    if (!maskIsZero)
-                    {
-                        GenTreeMskCon* mask      = op3->AsMskCon();
-                        uint32_t       elemCount = simdSize / genTypeSize(simdBaseType);
-
-                        maskIsAllBitsSet = mask->gtSimdMaskVal.GetRawBits() == simdmask_t::GetBitMask(elemCount);
-                    }
-                }
-                else
-                {
-                    assert(op3->IsCnsVec());
-
-                    maskIsZero = op3->IsVectorZero();
-
-                    if (!maskIsZero)
-                    {
-                        maskIsAllBitsSet = op3->IsVectorAllBitsSet();
-                    }
-                }
-
-                if (maskIsAllBitsSet)
-                {
-                    if ((op1->gtFlags & GTF_OBS_EFFECT) != 0)
-                    {
-                        break;
-                    }
-                    return op2;
-                }
-
-                if (maskIsZero)
-                {
-                    if ((op2->gtFlags & GTF_OBS_EFFECT) != 0)
-                    {
-                        break;
-                    }
-                    return op1;
-                }
-
-                break;
             }
 #endif // TARGET_XARCH
 
@@ -38145,39 +34089,43 @@ GenTree* Compiler::gtFoldExprHWIntrinsic(GenTreeHWIntrinsic* tree)
         }
     }
 
-#if FEATURE_MASKED_HW_INTRINSICS
     if (varTypeIsMask(retType) && !varTypeIsMask(resultNode))
     {
-        resultNode = gtNewSimdCvtVectorToMaskNode(retType, resultNode, simdBaseType, simdSize);
+        resultNode = gtNewSimdCvtVectorToMaskNode(retType, resultNode, simdBaseJitType, simdSize);
         return gtFoldExprHWIntrinsic(resultNode->AsHWIntrinsic());
     }
-#endif
 
-    if ((resultNode != tree) && resultNode->OperIsConst())
+    if (resultNode != tree)
     {
-        fgUpdateConstTreeValueNumber(resultNode);
+        resultNode->SetMorphed(this);
+        if (resultNode->OperIs(GT_COMMA))
+        {
+            resultNode->AsOp()->gtGetOp2()->SetMorphed(this);
+        }
 
-        // Make sure no side effect flags are set on this constant node.
-        resultNode->gtFlags &= ~GTF_ALL_EFFECT;
+        if (resultNode->OperIsConst())
+        {
+            fgUpdateConstTreeValueNumber(resultNode);
+
+            // Make sure no side effect flags are set on this constant node.
+            resultNode->gtFlags &= ~GTF_ALL_EFFECT;
+        }
     }
     return resultNode;
 }
 
-#if defined(FEATURE_MASKED_HW_INTRINSICS)
 //------------------------------------------------------------------------------
-// gtFoldExprConvertVecCnsToMask: Attempts to folds a constant vector plus
-//                                conversion to mask into a constant mask.
+// gtFoldExprConvertVecCnsToMask: Folds a constant vector plus conversion to
+//                                mask into a constant mask.
 //
 // Arguments:
 //    tree   -  The convert vector to mask node
 //    vecCon -  The vector constant converted by the convert
 //
 // Return Value:
-//    Returns a constant mask or the original tree
+//    Returns a constant mask
 //
-// This may only fail to convert for vectors of TYP_SIMD
-//
-GenTree* Compiler::gtFoldExprConvertVecCnsToMask(GenTreeHWIntrinsic* tree, GenTreeVecCon* vecCon)
+GenTreeMskCon* Compiler::gtFoldExprConvertVecCnsToMask(GenTreeHWIntrinsic* tree, GenTreeVecCon* vecCon)
 {
     assert(tree->OperIsConvertVectorToMask());
     assert(vecCon == tree->Op(1) || vecCon == tree->Op(2));
@@ -38218,18 +34166,6 @@ GenTree* Compiler::gtFoldExprConvertVecCnsToMask(GenTreeHWIntrinsic* tree, GenTr
             EvaluateSimdCvtVectorToMask<simd64_t>(simdBaseType, &mskCon->gtSimdMaskVal, vecCon->gtSimd64Val);
             break;
         }
-
-#elif defined(TARGET_ARM64)
-        case TYP_SIMD:
-        {
-            if (!EvaluateSimdCvtScalableVectorToMask(simdBaseType, &mskCon->gtSimdScalableMaskVal,
-                                                     vecCon->gtSimdScalableVal))
-            {
-                // Could not be converted to a mask.
-                return tree;
-            }
-            break;
-        }
 #endif // TARGET_XARCH
 
         default:
@@ -38240,7 +34176,7 @@ GenTree* Compiler::gtFoldExprConvertVecCnsToMask(GenTreeHWIntrinsic* tree, GenTr
 
     return mskCon;
 }
-#endif // FEATURE_MASKED_HW_INTRINSICS
+
 #endif // FEATURE_HW_INTRINSICS
 
 //------------------------------------------------------------------------
@@ -38279,7 +34215,7 @@ bool Compiler::gtCanSkipCovariantStoreCheck(GenTree* value, GenTree* array)
     if (value->OperIs(GT_CNS_INT))
     {
         assert(value->TypeIs(TYP_REF));
-        if (value->AsIntCon()->IconValue() == 0)
+        if (value->AsIntCon()->gtIconVal == 0)
         {
             JITDUMP("\nstelem of null: skipping covariant store check\n");
             return true;
@@ -38336,9 +34272,8 @@ bool Compiler::gtCanSkipCovariantStoreCheck(GenTree* value, GenTree* array)
     bool                 valueIsNonNull = false;
     CORINFO_CLASS_HANDLE valueHandle    = gtGetClassHandle(value, &valueIsExact, &valueIsNonNull);
 
-    // Array's type is sealed and equals to value's type.
-    // Shared handles (e.g. G<__Canon>) may represent different runtime types, so they don't qualify.
-    if (arrayTypeIsSealed && (valueHandle == arrayElementHandle) && !eeIsSharedInst(arrayElementHandle))
+    // Array's type is sealed and equals to value's type
+    if (arrayTypeIsSealed && (valueHandle == arrayElementHandle))
     {
         JITDUMP("\nstelem to T[] with T exact: skipping covariant store check\n");
         return true;
@@ -38354,6 +34289,68 @@ bool Compiler::gtCanSkipCovariantStoreCheck(GenTree* value, GenTree* array)
 
     return false;
 }
+
+#if defined(DEBUG)
+//------------------------------------------------------------------------
+// SetMorphed: mark a node as having been morphed
+//
+// Arguments:
+//   compiler - compiler instance
+//   doChildren - recursive mark child nodes
+//
+// Notes:
+//   Does nothing outside of global morph.
+//
+//   Useful for morph post-order expansions / optimizations.
+//
+//   Use care when invoking this on an assignment (or when doChildren is true,
+//   on trees containing assignments) as those usually will also require
+//   local assertion updates.
+//
+void GenTree::SetMorphed(Compiler* compiler, bool doChildren /* = false */)
+{
+    if (!compiler->fgGlobalMorph)
+    {
+        return;
+    }
+
+    struct Visitor : GenTreeVisitor<Visitor>
+    {
+        enum
+        {
+            DoPostOrder = true,
+        };
+
+        Visitor(Compiler* comp)
+            : GenTreeVisitor(comp)
+        {
+        }
+
+        fgWalkResult PostOrderVisit(GenTree** use, GenTree* user)
+        {
+            GenTree* const node = *use;
+            if (!node->WasMorphed())
+            {
+                node->gtDebugFlags |= GTF_DEBUG_NODE_MORPHED;
+                node->gtMorphCount++;
+            }
+            return Compiler::WALK_CONTINUE;
+        }
+    };
+
+    if (doChildren)
+    {
+        Visitor  v(compiler);
+        GenTree* node = this;
+        v.WalkTree(&node, nullptr);
+    }
+    else if (!WasMorphed())
+    {
+        gtDebugFlags |= GTF_DEBUG_NODE_MORPHED;
+        gtMorphCount++;
+    }
+}
+#endif
 
 //------------------------------------------------------------------------
 // gtLatestStmt: determine which of two statements happens later
@@ -38392,86 +34389,4 @@ Statement* Compiler::gtLatestStatement(Statement* stmt1, Statement* stmt2)
     }
 
     assert(!"could not determine latest stmt");
-}
-
-ValueSize ValueSize::FromJitType(var_types type)
-{
-    assert(genTypeSize(type) != 0);
-    switch (type)
-    {
-#ifdef TARGET_ARM64
-        case TYP_SIMD:
-            return ValueSize::Vector();
-            // TODO-SVE: Implement scalable mask
-            // case TYP_MASK:
-            //     return ValueSize::Mask();
-#endif
-        default:
-            assert(genTypeSize(type) != SIZE_UNKNOWN);
-            return ValueSize(genTypeSize(type));
-    }
-}
-
-//------------------------------------------------------------------------
-// gtFirstNodeInOperandOrder : return the first node of this tree
-//    in operand order
-//
-// Returns:
-//   If tree is a leaf, return the tree.
-//   If the tree has operands, recurse on the first operand.
-//
-GenTree* GenTree::gtFirstNodeInOperandOrder()
-{
-    GenTree*             op = this;
-    GenTree::VisitResult visitResult;
-    do
-    {
-        visitResult = op->VisitOperands([&op](GenTree* operand) {
-            op = operand;
-            return GenTree::VisitResult::Abort;
-        });
-    } while (visitResult == GenTree::VisitResult::Abort);
-
-    return op;
-}
-
-//------------------------------------------------------------------------
-// IsTrueMask: Is the given node a true mask
-//
-// Arguments:
-//   simdBaseType - the base type of the mask
-//
-// Returns true if the node is a true mask for the given simdBaseType.
-//
-// Note that a byte true mask (1111...) is different to an int true mask
-// (10001000...), therefore the simdBaseType of the mask needs to be
-// taken into account.
-//
-bool GenTree::IsTrueMask(var_types simdBaseType) const
-{
-#ifdef TARGET_ARM64
-    // This should only be called when a mask is expected
-    assert(TypeGet() == TYP_MASK);
-
-    if (IsCnsMsk())
-    {
-#if defined(DEBUG)
-        if (JitConfig.JitUseScalableVectorT())
-        {
-            if (AsMskCon()->gtSimdScalableMaskVal.gtSimdMaskScalableIndex != 1)
-            {
-                return false;
-            }
-
-            // A true mask can be used with a larger type. Eg: A short true mask will be valid for a long vector.
-            var_types maskBaseType = AsMskCon()->gtSimdScalableMaskVal.gtSimdMaskScalableBaseType;
-
-            return (genTypeSize(maskBaseType) <= genTypeSize(simdBaseType));
-        }
-#endif // DEBUG
-        return SveMaskPatternAll == EvaluateSimdMaskToPattern<simd16_t>(simdBaseType, AsMskCon()->gtSimdMaskVal);
-    }
-#endif
-
-    return false;
 }

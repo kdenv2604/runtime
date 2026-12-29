@@ -163,7 +163,10 @@ namespace System.Data.OleDb
             {
                 OleDbConnectionInternal openConnection = GetOpenConnection();
 
-                openConnection?.LocalTransaction = value;
+                if (null != openConnection)
+                {
+                    openConnection.LocalTransaction = value;
+                }
             }
         }
 

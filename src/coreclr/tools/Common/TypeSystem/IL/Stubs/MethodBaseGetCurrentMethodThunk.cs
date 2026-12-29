@@ -1,9 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
-
-using Internal.Text;
 using Internal.TypeSystem;
 
 using Debug = System.Diagnostics.Debug;
@@ -23,7 +20,7 @@ namespace Internal.IL.Stubs
 
             Method = method;
             Signature = new MethodSignature(MethodSignatureFlags.Static, 0,
-                Context.SystemModule.GetKnownType("System.Reflection"u8, "MethodBase"u8), TypeDesc.EmptyTypes);
+                Context.SystemModule.GetKnownType("System.Reflection", "MethodBase"), TypeDesc.EmptyTypes);
         }
 
         public override TypeSystemContext Context
@@ -39,7 +36,7 @@ namespace Internal.IL.Stubs
             get;
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
@@ -75,16 +72,16 @@ namespace Internal.IL.Stubs
 
             codeStream.Emit(ILOpcode.ldtoken, emit.NewToken(Method));
 
-            ReadOnlySpan<byte> helperName;
+            string helperName;
             if (Method.OwningType.HasInstantiation)
             {
                 codeStream.Emit(ILOpcode.ldtoken, emit.NewToken(Method.OwningType));
-                helperName = "GetCurrentMethodGeneric"u8;
+                helperName = "GetCurrentMethodGeneric";
             }
             else
-                helperName = "GetCurrentMethodNonGeneric"u8;
+                helperName = "GetCurrentMethodNonGeneric";
 
-            MethodDesc classlibHelper = Context.GetHelperEntryPoint("ReflectionHelpers"u8, helperName);
+            MethodDesc classlibHelper = Context.GetHelperEntryPoint("ReflectionHelpers", helperName);
 
             codeStream.Emit(ILOpcode.call, emit.NewToken(classlibHelper));
             codeStream.Emit(ILOpcode.ret);

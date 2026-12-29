@@ -11,10 +11,10 @@ using Xunit;
 public class Async2Struct
 {
     [Fact]
-    public static async Task TestEntryPoint()
+    public static void TestEntryPoint()
     {
-        await Async();
-        await Async2();
+        Async().Wait();
+        Async2().Wait();
     }
 
     [System.Runtime.CompilerServices.RuntimeAsyncMethodGeneration(false)]
@@ -32,6 +32,7 @@ public class Async2Struct
         AssertEqual(100, s.Value);
     }
 
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void AssertEqual(int expected, int val)
     {
@@ -46,22 +47,28 @@ public class Async2Struct
 
         public async Task Test()
         {
-            AssertEqual(100, this.Value);
-            this.Value++;
-            await this.InstanceCall();
-            AssertEqual(101, this.Value);
+            // TODO: C# compiler is expected to do this, but not in the prototype.
+            S @this = this;
 
-            await this.TaskButNotAsync();
-            AssertEqual(102, this.Value);
+            AssertEqual(100, @this.Value);
+            @this.Value++;
+            await @this.InstanceCall();
+            AssertEqual(101, @this.Value);
+
+            await @this.TaskButNotAsync();
+            AssertEqual(102, @this.Value);
         }
 
         private async Task InstanceCall()
         {
-            AssertEqual(101, this.Value);
-            this.Value++;
-            AssertEqual(102, this.Value);
+            // TODO: C# compiler is expected to do this, but not in the prototype.
+            S @this = this;
+
+            AssertEqual(101, @this.Value);
+            @this.Value++;
+            AssertEqual(102, @this.Value);
             await Task.Yield();
-            AssertEqual(102, this.Value);
+            AssertEqual(102, @this.Value);
         }
 
         private Task TaskButNotAsync()

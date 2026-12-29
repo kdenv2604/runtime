@@ -255,7 +255,10 @@ namespace System.Xml.Resolvers
         {
             set
             {
-                _fallbackResolver?.Credentials = value;
+                if (_fallbackResolver != null)
+                {
+                    _fallbackResolver.Credentials = value;
+                }
             }
         }
 

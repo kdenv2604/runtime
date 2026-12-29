@@ -206,7 +206,7 @@ namespace Internal.IL
                 // as empty at the use site.
                 if (kind is not UnsafeAccessorKind.Constructor)
                 {
-                    name = method.GetName();
+                    name = method.Name;
                 }
             }
 
@@ -440,7 +440,7 @@ namespace Internal.IL
                 }
 
                 // Check for matching name
-                if (!md.GetName().Equals(name))
+                if (!md.Name.Equals(name))
                 {
                     continue;
                 }
@@ -503,7 +503,7 @@ namespace Internal.IL
                 }
 
                 // Validate the name and target type match.
-                if (fd.GetName().Equals(name)
+                if (fd.Name.Equals(name)
                     && fieldType == fd.FieldType)
                 {
                     context.TargetField = fd;
@@ -818,20 +818,20 @@ namespace Internal.IL
             if (result is SetTargetResult.Ambiguous)
             {
                 codeStream.EmitLdc((int)ExceptionStringID.AmbiguousMatchUnsafeAccessor);
-                thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowAmbiguousMatchException"u8);
+                thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers", "ThrowAmbiguousMatchException");
             }
             else if (result is SetTargetResult.Invalid)
             {
                 codeStream.EmitLdc((int)ExceptionStringID.InvalidProgramDefault);
-                thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowInvalidProgramException"u8);
+                thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers", "ThrowInvalidProgramException");
             }
             else if (result is SetTargetResult.NotSupported)
             {
-                thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowNotSupportedException"u8);
+                thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers", "ThrowNotSupportedException");
             }
             else if (result is SetTargetResult.MissingType)
             {
-                thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowUnavailableType"u8);
+                thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers", "ThrowUnavailableType");
             }
             else
             {
@@ -840,12 +840,12 @@ namespace Internal.IL
                 if (context.Kind == UnsafeAccessorKind.Field || context.Kind == UnsafeAccessorKind.StaticField)
                 {
                     id = ExceptionStringID.MissingField;
-                    thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowMissingFieldException"u8);
+                    thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers", "ThrowMissingFieldException");
                 }
                 else
                 {
                     id = ExceptionStringID.MissingMethod;
-                    thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowMissingMethodException"u8);
+                    thrower = typeSysContext.GetHelperEntryPoint("ThrowHelpers", "ThrowMissingMethodException");
                 }
 
                 codeStream.EmitLdc((int)id);
@@ -866,7 +866,7 @@ namespace Internal.IL
             ILCodeLabel label = emit.NewCodeLabel();
             codeStream.EmitLabel(label);
             codeStream.EmitLdc((int)ExceptionStringID.BadImageFormatGeneric);
-            MethodDesc thrower = method.Context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowBadImageFormatException"u8);
+            MethodDesc thrower = method.Context.GetHelperEntryPoint("ThrowHelpers", "ThrowBadImageFormatException");
             codeStream.Emit(ILOpcode.call, emit.NewToken(thrower));
             codeStream.Emit(ILOpcode.br, label);
 

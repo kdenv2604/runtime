@@ -1,4 +1,5 @@
 parameters:
+  useHelixMonitor: false
   displayName: ''
   condition: true
   archType: ''
@@ -12,7 +13,7 @@ parameters:
   helixSource: ''
   helixQueues: ''
   helixType: ''
-  useHelixMonitor: false
+  msbuildParallelism: '/maxcpucount'
   scenarios: ''
   timeoutPerTestCollectionInMinutes: ''
   timeoutPerTestInMinutes: ''
@@ -24,7 +25,6 @@ parameters:
   runInterpreter: ''
   tieringTest: ''
   hotColdSplitting: ''
-  largeVersionBubble: false
   nativeAotTest: ''
   longRunningGcTests: ''
   gcSimulatorTests: ''
@@ -42,17 +42,8 @@ steps:
 - template: send-to-helix-inner-step.yml
   parameters:
     osGroup: ${{ parameters.osGroup }}
-    sendParams: >
-      ${{ parameters.helixProjectArguments }}
-      /m
-      /bl:$(Build.SourcesDirectory)/artifacts/log/SendToHelix.binlog
-      /p:TargetArchitecture=${{ parameters.archType }}
-      /p:TargetOS=${{ parameters.osGroup }}
-      /p:TargetOSSubgroup=${{ parameters.osSubgroup }}
-      /p:Configuration=${{ parameters.buildConfig }}
-      /p:EnableHelixJobMonitor=${{ parameters.useHelixMonitor }}
-      ${{ parameters.extraHelixArguments }}
-    condition: ${{ parameters.condition }}
+    sendParams: ${{ parameters.helixProjectArguments }} ${{ parameters.msbuildParallelism }} /bl:$(Build.SourcesDirectory)/artifacts/log/SendToHelix.binlog /p:TargetArchitecture=${{ parameters.archType }} /p:TargetOS=${{ parameters.osGroup }} /p:TargetOSSubgroup=${{ parameters.osSubgroup }} /p:Configuration=${{ parameters.buildConfig }} /p:EnableHelixJobMonitor=${{ parameters.useHelixMonitor }} ${{ parameters.extraHelixArguments }}
+    condition: and(succeeded(), ${{ parameters.condition }})
     shouldContinueOnError: ${{ parameters.shouldContinueOnError }}
     displayName: ${{ parameters.displayName }}
     environment:
@@ -69,7 +60,6 @@ steps:
       _RunInterpreter: ${{ parameters.runInterpreter }}
       _TieringTest: ${{ parameters.tieringTest }}
       _HotColdSplitting: ${{ parameters.hotColdSplitting }}
-      _LargeVersionBubble: ${{ parameters.largeVersionBubble }}
       _NativeAotTest: ${{ parameters.nativeAotTest }}
       _LongRunningGcTests: ${{ parameters.longRunningGcTests }}
       _GcSimulatorTests: ${{ parameters.gcSimulatorTests }}

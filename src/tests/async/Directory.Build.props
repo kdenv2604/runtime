@@ -9,9 +9,7 @@
     <EnableNETAnalyzers>false</EnableNETAnalyzers>
     <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
-
   <ItemGroup>
-    <Compile Include="$(MSBuildThisFileDirectory)RuntimeAsyncMethodGenerationAttribute.cs"
-             Condition="'$(Language)' == 'C#'" />
+    <Compile Include="$(MSBuildThisFileDirectory)RuntimeAsyncMethodGenerationAttribute.cs" />
   </ItemGroup>
 </Project>

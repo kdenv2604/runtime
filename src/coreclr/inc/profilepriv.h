@@ -158,11 +158,10 @@ struct StoredProfilerNode
 {
     CLSID guid;
     SString path;
-    // Next pointer for SList linkage.
-    DPTR(StoredProfilerNode) m_pNext;
+    SLink m_Link;
 };
 
-typedef SList<StoredProfilerNode> STOREDPROFILERLIST;
+typedef SList<StoredProfilerNode, true> STOREDPROFILERLIST;
 // ---------------------------------------------------------------------------------------
 // Global struct that lets the EE see the load status of the profiler, and provides a
 // pointer (pProfInterface) through which profiler calls can be made
@@ -192,8 +191,10 @@ private:
         // This is the dirty read
         if (pProfilerInfo->pProfInterface.Load() != NULL)
         {
+#ifdef FEATURE_PROFAPI_ATTACH_DETACH
             // Now indicate we are accessing the profiler
             EvacuationCounterHolder evacuationCounter(pProfilerInfo);
+#endif // FEATURE_PROFAPI_ATTACH_DETACH
 
             if ((callbackType == ProfilerCallbackType::Active && IsProfilerPresent(pProfilerInfo))
                 || (callbackType == ProfilerCallbackType::ActiveOrInitializing && IsProfilerPresentOrInitializing(pProfilerInfo)))
@@ -219,8 +220,8 @@ private:
     }
 
 public:
-    bool fGCInProgress;
-    bool fBaseSystemClassesLoaded;
+    BOOL fGCInProgress;
+    BOOL fBaseSystemClassesLoaded;
 
     STOREDPROFILERLIST storedProfilers;
 
@@ -242,7 +243,7 @@ public:
     //
     // See code:AreCallbackStateFlagsSet#P2CLRRestrictionsOverview for general information
     // on how the test hooks lift restrictions normally in place for the Info functions.
-    bool fTestOnlyForceEnterLeave;
+    BOOL fTestOnlyForceEnterLeave;
 #endif
 
 #ifdef PROF_TEST_ONLY_FORCE_OBJECT_ALLOCATED_DATA
@@ -256,23 +257,21 @@ public:
     //
     // See code:AreCallbackStateFlagsSet#P2CLRRestrictionsOverview for general information
     // on how the test hooks lift restrictions normally in place for the Info functions.
-    bool fTestOnlyForceObjectAllocated;
+    BOOL fTestOnlyForceObjectAllocated;
 #endif
 
 #ifdef _DEBUG
     // Test-only, debug-only code to allow attaching profilers to call ICorProfilerInfo interface,
     // which would otherwise be disallowed for attaching profilers
-    bool                    fTestOnlyEnableICorProfilerInfo;
+    BOOL                    fTestOnlyEnableICorProfilerInfo;
 #endif // _DEBUG
 
     // Whether we've turned off concurrent GC during attach
-    Volatile<bool> fConcurrentGCDisabledForAttach;
+    Volatile<BOOL> fConcurrentGCDisabledForAttach;
 
-    Volatile<bool> fProfControlBlockInitialized;
+    Volatile<BOOL> fProfControlBlockInitialized;
 
-    Volatile<bool> fProfilerRequestedRuntimeSuspend;
-
-    bool fRejitOnAttachEnabled;
+    Volatile<BOOL> fProfilerRequestedRuntimeSuspend;
 
     void Init();
     BOOL IsMainProfiler(EEToProfInterfaceImpl *pEEToProf);

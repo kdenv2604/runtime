@@ -79,20 +79,20 @@ namespace Internal.JitInterface
 
         protected override void AppendNameForNamespaceType(StringBuilder sb, DefType type)
         {
-            string ns = type.GetNamespace();
+            string ns = type.Namespace;
             if (ns.Length > 0)
             {
                 sb.Append(ns);
                 sb.Append('.');
             }
-            sb.Append(type.GetName());
+            sb.Append(type.Name);
         }
 
         protected override void AppendNameForNestedType(StringBuilder sb, DefType nestedType, DefType containingType)
         {
             AppendName(sb, containingType);
             sb.Append('+');
-            sb.Append(nestedType.GetName());
+            sb.Append(nestedType.Name);
         }
     }
 }

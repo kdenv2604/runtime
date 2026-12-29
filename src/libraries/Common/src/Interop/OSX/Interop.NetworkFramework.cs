@@ -3,7 +3,6 @@
 
 using System;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.Marshalling;
 using Microsoft.Win32.SafeHandles;
 
 internal static partial class Interop
@@ -63,21 +62,21 @@ internal static partial class Interop
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        internal unsafe struct NetworkFrameworkError
+        internal struct NetworkFrameworkError
         {
             public int ErrorCode;
             public int ErrorDomain;
-            public byte* ErrorMessage; // C string of NULL
+            public IntPtr ErrorMessage; // C string of NULL
         }
 
-        internal static unsafe Exception CreateExceptionForNetworkFrameworkError(in NetworkFrameworkError error)
+        internal static Exception CreateExceptionForNetworkFrameworkError(in NetworkFrameworkError error)
         {
             string? message = null;
             NetworkFrameworkErrorDomain domain = (NetworkFrameworkErrorDomain)error.ErrorDomain;
 
-            if (error.ErrorMessage != null)
+            if (error.ErrorMessage != IntPtr.Zero)
             {
-                message = Utf8StringMarshaller.ConvertToManaged(error.ErrorMessage);
+                message = Marshal.PtrToStringUTF8(error.ErrorMessage);
             }
 
             return new NetworkFrameworkException(error.ErrorCode, domain, message);

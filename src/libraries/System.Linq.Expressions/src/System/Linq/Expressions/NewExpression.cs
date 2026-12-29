@@ -272,7 +272,10 @@ namespace System.Linq.Expressions
                             newArguments[j] = arguments[j];
                         }
                     }
-                    newArguments?[i] = arg;
+                    if (newArguments != null)
+                    {
+                        newArguments[i] = arg;
+                    }
 
                     if (newMembers == null && member != members[i])
                     {
@@ -282,7 +285,10 @@ namespace System.Linq.Expressions
                             newMembers[j] = members[j];
                         }
                     }
-                    newMembers?[i] = member;
+                    if (newMembers != null)
+                    {
+                        newMembers[i] = member;
+                    }
                 }
                 if (newArguments != null)
                 {

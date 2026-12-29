@@ -36,7 +36,7 @@ XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
       That is, the destination register is one of the sources.  In this case, we must not use the same register for
       the non-RMW operand as for the destination.
 
-  Overview (doRegisterAllocation):
+  Overview (doLinearScan):
     - Walk all blocks, building intervals and RefPositions (buildIntervals)
     - Allocate registers (allocateRegisters)
     - Annotate nodes with register assignments (resolveRegisters)
@@ -186,12 +186,12 @@ weight_t LinearScan::getWeight(RefPosition* refPos)
         {
             // Tracked locals: use weighted ref cnt as the weight of the
             // ref position.
-            const LclVarDsc* varDsc = m_compiler->lvaGetDesc(treeNode->AsLclVarCommon());
+            const LclVarDsc* varDsc = compiler->lvaGetDesc(treeNode->AsLclVarCommon());
             weight                  = varDsc->lvRefCntWtd();
             if (refPos->getInterval()->isSpilled)
             {
                 // Decrease the weight if the interval has already been spilled.
-                if (varDsc->IsLiveInOutOfHandler() || refPos->getInterval()->firstRefPosition->singleDefSpill)
+                if (varDsc->lvLiveInOutOfHndlr || refPos->getInterval()->firstRefPosition->singleDefSpill)
                 {
                     // An EH-var/single-def is always spilled at defs, and we'll decrease the weight by half,
                     // since only the reload is needed.
@@ -476,7 +476,7 @@ SingleTypeRegSet LinearScan::internalFloatRegCandidates()
 {
     needNonIntegerRegisters = true;
 
-    if (m_compiler->compFloatingPointUsed)
+    if (compiler->compFloatingPointUsed)
     {
         return availableFloatRegs;
     }
@@ -653,7 +653,7 @@ SingleTypeRegSet LinearScan::stressLimitRegs(RefPosition* refPosition, RegisterT
         switch (getStressLimitRegs())
         {
             case LSRA_LIMIT_CALLEE:
-                if (!m_compiler->opts.compDbgEnC)
+                if (!compiler->opts.compDbgEnC)
                 {
                     mask = getConstrainedRegMask(refPosition, regType, mask, RBM_CALLEE_SAVED.GetRegSetForType(regType),
                                                  minRegCount);
@@ -793,11 +793,11 @@ LsraLocation Referenceable::getNextRefLocation()
 void LinearScan::dumpVarToRegMap(VarToRegMap map)
 {
     bool anyPrinted = false;
-    for (unsigned varIndex = 0; varIndex < m_compiler->lvaTrackedCount; varIndex++)
+    for (unsigned varIndex = 0; varIndex < compiler->lvaTrackedCount; varIndex++)
     {
         if (map[varIndex] != REG_STK)
         {
-            printf("V%02u=%s ", m_compiler->lvaTrackedIndexToLclNum(varIndex), getRegName(map[varIndex]));
+            printf("V%02u=%s ", compiler->lvaTrackedIndexToLclNum(varIndex), getRegName(map[varIndex]));
             anyPrinted = true;
         }
     }
@@ -824,7 +824,7 @@ void LinearScan::dumpOutVarToRegMap(BasicBlock* block)
 
 #endif // DEBUG
 
-RegAllocInterface* GetRegisterAllocator(Compiler* comp)
+LinearScanInterface* getLinearScanAllocator(Compiler* comp)
 {
     return new (comp, CMK_LSRA) LinearScan(comp);
 }
@@ -841,7 +841,7 @@ RegAllocInterface* GetRegisterAllocator(Compiler* comp)
 //    as they may affect the block ordering.
 //
 LinearScan::LinearScan(Compiler* theCompiler)
-    : m_compiler(theCompiler)
+    : compiler(theCompiler)
     , intervals(theCompiler->getAllocator(CMK_LSRA_Interval))
     , allocationPassComplete(false)
     , refPositions(theCompiler->getAllocator(CMK_LSRA_RefPosition))
@@ -853,15 +853,15 @@ LinearScan::LinearScan(Compiler* theCompiler)
     needNonIntegerRegisters = false;
 
 #if defined(TARGET_XARCH)
-    evexIsSupported = m_compiler->canUseEvexEncoding();
+    evexIsSupported = compiler->canUseEvexEncoding();
 
 #if defined(TARGET_AMD64)
-    rbmAllFloat       = m_compiler->rbmAllFloat;
-    rbmFltCalleeTrash = m_compiler->rbmFltCalleeTrash;
-    rbmAllInt         = m_compiler->rbmAllInt;
-    rbmIntCalleeTrash = m_compiler->rbmIntCalleeTrash;
-    regIntLast        = m_compiler->regIntLast;
-    apxIsSupported    = m_compiler->canUseApxEncoding();
+    rbmAllFloat       = compiler->rbmAllFloat;
+    rbmFltCalleeTrash = compiler->rbmFltCalleeTrash;
+    rbmAllInt         = compiler->rbmAllInt;
+    rbmIntCalleeTrash = compiler->rbmIntCalleeTrash;
+    regIntLast        = compiler->regIntLast;
+    apxIsSupported    = compiler->canUseApxEncoding();
 
     if (apxIsSupported)
     {
@@ -886,9 +886,9 @@ LinearScan::LinearScan(Compiler* theCompiler)
     }
 #endif // TARGET_AMD64
 
-    rbmAllMask        = m_compiler->rbmAllMask;
-    rbmMskCalleeTrash = m_compiler->rbmMskCalleeTrash;
-    memcpy(varTypeCalleeTrashRegs, m_compiler->varTypeCalleeTrashRegs, sizeof(regMaskTP) * TYP_COUNT);
+    rbmAllMask        = compiler->rbmAllMask;
+    rbmMskCalleeTrash = compiler->rbmMskCalleeTrash;
+    memcpy(varTypeCalleeTrashRegs, compiler->varTypeCalleeTrashRegs, sizeof(regMaskTP) * TYP_COUNT);
 
     if (!evexIsSupported)
     {
@@ -913,7 +913,7 @@ LinearScan::LinearScan(Compiler* theCompiler)
         //
         static ConfigMethodRange JitStressRegsRange;
         JitStressRegsRange.EnsureInit(JitConfig.JitStressRegsRange());
-        const unsigned methHash = m_compiler->info.compMethodHash();
+        const unsigned methHash = compiler->info.compMethodHash();
         const bool     inRange  = JitStressRegsRange.Contains(methHash);
 
         if (!inRange)
@@ -933,7 +933,7 @@ LinearScan::LinearScan(Compiler* theCompiler)
     // after the first liveness analysis - either by optimizations or by Lowering, and the tracked
     // set won't be recomputed until after Lowering (and this constructor is called prior to Lowering),
     // so we don't want to check that yet.
-    enregisterLocalVars = m_compiler->compEnregLocals();
+    enregisterLocalVars = compiler->compEnregLocals();
 
     regSelector = new (theCompiler, CMK_LSRA) RegisterSelection(this);
 
@@ -942,26 +942,31 @@ LinearScan::LinearScan(Compiler* theCompiler)
     //       using LR as a GPR. See: https://github.com/dotnet/runtime/issues/101932
     //       Once that is addressed, we may consider allowing LR in availableIntRegs.
     availableIntRegs =
-        (RBM_ALLINT & ~(RBM_PR | RBM_FP | RBM_LR) & ~m_compiler->codeGen->regSet.rsMaskResvd).GetIntRegSet();
+        (RBM_ALLINT & ~(RBM_PR | RBM_FP | RBM_LR) & ~compiler->codeGen->regSet.rsMaskResvd).GetIntRegSet();
 #elif defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
-    availableIntRegs = (RBM_ALLINT & ~(RBM_FP | RBM_RA) & ~m_compiler->codeGen->regSet.rsMaskResvd).GetIntRegSet();
+    availableIntRegs = (RBM_ALLINT & ~(RBM_FP | RBM_RA) & ~compiler->codeGen->regSet.rsMaskResvd).GetIntRegSet();
 #else
-    availableIntRegs = (RBM_ALLINT & ~m_compiler->codeGen->regSet.rsMaskResvd).GetIntRegSet();
+    availableIntRegs = (RBM_ALLINT & ~compiler->codeGen->regSet.rsMaskResvd).GetIntRegSet();
 #endif
 
 #if ETW_EBP_FRAMED
     availableIntRegs &= ~RBM_FPBASE.GetIntRegSet();
 #endif // ETW_EBP_FRAMED
 
+#ifdef TARGET_AMD64
     availableFloatRegs  = RBM_ALLFLOAT.GetFloatRegSet();
     availableDoubleRegs = RBM_ALLDOUBLE.GetFloatRegSet();
+#else
+    availableFloatRegs  = RBM_ALLFLOAT.GetFloatRegSet();
+    availableDoubleRegs = RBM_ALLDOUBLE.GetFloatRegSet();
+#endif
 
 #if defined(TARGET_XARCH) || defined(TARGET_ARM64)
     availableMaskRegs = RBM_ALLMASK.GetPredicateRegSet();
 #endif
 
 #if defined(TARGET_AMD64) || defined(TARGET_ARM64)
-    if (m_compiler->opts.compDbgEnC)
+    if (compiler->opts.compDbgEnC)
     {
         // When the EnC option is set we have an exact set of registers that we always save
         // that are also available in future versions.
@@ -978,22 +983,6 @@ LinearScan::LinearScan(Compiler* theCompiler)
 #endif // TARGET_XARCH
     }
 #endif // TARGET_AMD64 || TARGET_ARM64
-
-#ifdef TARGET_AMD64
-    // On x64 the OSR method does not restore float/mask registers from the
-    // tier0 frame, so disallow using those in the tier0 method.
-    if (m_compiler->doesMethodHavePatchpoints())
-    {
-#if defined(UNIX_AMD64_ABI)
-        availableFloatRegs &= ~RBM_FLT_CALLEE_SAVED;
-        availableDoubleRegs &= ~RBM_FLT_CALLEE_SAVED;
-#else
-        availableFloatRegs &= ~RBM_FLT_CALLEE_SAVED.GetFloatRegSet();
-        availableDoubleRegs &= ~RBM_FLT_CALLEE_SAVED.GetFloatRegSet();
-#endif // UNIX_AMD64_ABI
-        availableMaskRegs &= ~RBM_MSK_CALLEE_SAVED;
-    }
-#endif
 
 #if defined(TARGET_AMD64)
     if (evexIsSupported)
@@ -1017,8 +1006,11 @@ LinearScan::LinearScan(Compiler* theCompiler)
     lowGprRegs = availableIntRegs;
 #endif // TARGET_AMD64
 #endif // TARGET_XARCH
-    m_compiler->rpFrameType           = FT_NOT_SET;
-    m_compiler->rpMustCreateEBPCalled = false;
+    compiler->rpFrameType           = FT_NOT_SET;
+    compiler->rpMustCreateEBPCalled = false;
+
+    compiler->codeGen->intRegState.rsIsFloat   = false;
+    compiler->codeGen->floatRegState.rsIsFloat = true;
 
     // Block sequencing (the order in which we schedule).
     // Note that we don't initialize the bbVisitedSet until we do the first traversal
@@ -1054,33 +1046,33 @@ void LinearScan::setBlockSequence()
     assert(!blockSequencingDone); // The method should be called only once.
 
     // Initialize the "visited" blocks set.
-    traits       = new (m_compiler, CMK_LSRA) BitVecTraits(m_compiler->fgBBcount, m_compiler);
+    traits       = new (compiler, CMK_LSRA) BitVecTraits(compiler->fgBBcount, compiler);
     bbVisitedSet = BitVecOps::MakeEmpty(traits);
 
     assert((blockSequence == nullptr) && (bbSeqCount == 0));
-    blockSequence = new (m_compiler, CMK_LSRA) BasicBlock*[m_compiler->fgBBcount];
+    blockSequence = new (compiler, CMK_LSRA) BasicBlock*[compiler->fgBBcount];
 
-    if (m_compiler->opts.OptimizationEnabled())
+    if (compiler->opts.OptimizationEnabled())
     {
         // If optimizations are enabled, allocate blocks in reverse post-order.
         // This ensures each block's predecessors are visited first.
         // Also, ensure loop bodies are compact in the visitation order.
-        m_compiler->m_dfsTree              = m_compiler->fgComputeDfs</* useProfile */ true>();
-        m_compiler->m_loops                = FlowGraphNaturalLoops::Find(m_compiler->m_dfsTree);
-        FlowGraphNaturalLoops* const loops = m_compiler->m_loops;
+        compiler->m_dfsTree                = compiler->fgComputeDfs</* useProfile */ true>();
+        compiler->m_loops                  = FlowGraphNaturalLoops::Find(compiler->m_dfsTree);
+        FlowGraphNaturalLoops* const loops = compiler->m_loops;
 
         auto addToSequence = [this](BasicBlock* block) {
             blockSequence[bbSeqCount++] = block;
         };
 
-        m_compiler->fgVisitBlocksInLoopAwareRPO(m_compiler->m_dfsTree, loops, addToSequence);
+        compiler->fgVisitBlocksInLoopAwareRPO(compiler->m_dfsTree, loops, addToSequence);
     }
     else
     {
         // If we aren't optimizing, we won't have any cross-block live registers,
         // so the order of blocks allocated shouldn't matter.
         // Just use the linear order.
-        for (BasicBlock* const block : m_compiler->Blocks())
+        for (BasicBlock* const block : compiler->Blocks())
         {
             // Give this block a unique post-order number that can be used as a key into bbVisitedSet
             block->bbPostorderNum       = bbSeqCount;
@@ -1088,8 +1080,8 @@ void LinearScan::setBlockSequence()
         }
     }
 
-    bbNumMaxBeforeResolution = m_compiler->fgBBNumMax;
-    blockInfo                = new (m_compiler, CMK_LSRA) LsraBlockInfo[bbNumMaxBeforeResolution + 1];
+    bbNumMaxBeforeResolution = compiler->fgBBNumMax;
+    blockInfo                = new (compiler, CMK_LSRA) LsraBlockInfo[bbNumMaxBeforeResolution + 1];
 
     hasCriticalEdges = false;
     // We use a bbNum of 0 for entry RefPositions.
@@ -1113,7 +1105,7 @@ void LinearScan::setBlockSequence()
         // We check for critical edges below, but initialize to false.
         blockInfo[block->bbNum].hasCriticalInEdge  = false;
         blockInfo[block->bbNum].hasCriticalOutEdge = false;
-        blockInfo[block->bbNum].weight             = block->getBBWeight(m_compiler);
+        blockInfo[block->bbNum].weight             = block->getBBWeight(compiler);
         blockInfo[block->bbNum].hasEHBoundaryIn    = block->hasEHBoundaryIn();
         blockInfo[block->bbNum].hasEHBoundaryOut   = block->hasEHBoundaryOut();
         blockInfo[block->bbNum].hasEHPred          = false;
@@ -1133,7 +1125,7 @@ void LinearScan::setBlockSequence()
             blockInfo[block->bbNum].hasEHBoundaryOut = true;
         }
 
-        bool hasUniquePred = (block->GetUniquePred(m_compiler) != nullptr);
+        bool hasUniquePred = (block->GetUniquePred(compiler) != nullptr);
         for (BasicBlock* const predBlock : block->PredBlocks())
         {
             if (!hasUniquePred)
@@ -1177,7 +1169,7 @@ void LinearScan::setBlockSequence()
 
         for (BasicBlock* const succ : block->Succs())
         {
-            if (checkForCriticalOutEdge && (succ->GetUniquePred(m_compiler) == nullptr))
+            if (checkForCriticalOutEdge && (succ->GetUniquePred(compiler) == nullptr))
             {
                 blockInfo[block->bbNum].hasCriticalOutEdge = true;
                 hasCriticalEdges                           = true;
@@ -1195,13 +1187,13 @@ void LinearScan::setBlockSequence()
 
     // If any blocks remain unvisited, add them to the end of blockSequence.
     // Unvisited blocks are more likely to be at the back of the list, so iterate backwards.
-    for (BasicBlock* block = m_compiler->fgLastBB; bbSeqCount < m_compiler->fgBBcount; block = block->Prev())
+    for (BasicBlock* block = compiler->fgLastBB; bbSeqCount < compiler->fgBBcount; block = block->Prev())
     {
-        assert(m_compiler->opts.OptimizationEnabled());
+        assert(compiler->opts.OptimizationEnabled());
         assert(block != nullptr);
-        assert(m_compiler->m_dfsTree != nullptr);
+        assert(compiler->m_dfsTree != nullptr);
 
-        if (!m_compiler->m_dfsTree->Contains(block))
+        if (!compiler->m_dfsTree->Contains(block))
         {
             // Give this block a unique post-order number that can be used as a key into bbVisitedSet
             block->bbPostorderNum = bbSeqCount;
@@ -1210,12 +1202,12 @@ void LinearScan::setBlockSequence()
         }
     }
 
-    assert(bbSeqCount == m_compiler->fgBBcount);
+    assert(bbSeqCount == compiler->fgBBcount);
     blockSequencingDone = true;
 
 #ifdef DEBUG
     // Make sure that we've visited all the blocks.
-    for (BasicBlock* const block : m_compiler->Blocks())
+    for (BasicBlock* const block : compiler->Blocks())
     {
         assert(isBlockVisited(block));
     }
@@ -1268,10 +1260,10 @@ BasicBlock* LinearScan::startBlockSequence()
         clearVisitedBlocks();
     }
 
-    BasicBlock* curBB = m_compiler->fgFirstBB;
+    BasicBlock* curBB = compiler->fgFirstBB;
     curBBSeqNum       = 0;
     curBBNum          = curBB->bbNum;
-    assert(blockSequence[0] == m_compiler->fgFirstBB);
+    assert(blockSequence[0] == compiler->fgFirstBB);
     markBlockVisited(curBB);
     return curBB;
 }
@@ -1325,7 +1317,7 @@ BasicBlock* LinearScan::getNextBlock()
 }
 
 //------------------------------------------------------------------------
-// doRegisterAllocation: The main method for register allocation.
+// doLinearScan: The main method for register allocation.
 //
 // Arguments:
 //    None
@@ -1333,13 +1325,13 @@ BasicBlock* LinearScan::getNextBlock()
 // Return Value:
 //    Suitable phase status
 //
-PhaseStatus LinearScan::doRegisterAllocation()
+PhaseStatus LinearScan::doLinearScan()
 {
     // Check to see whether we have any local variables to enregister.
     // We initialize this in the constructor based on opt settings,
     // but we don't want to spend time on the lclVar parts of LinearScan
     // if we have no tracked locals.
-    if (enregisterLocalVars && (m_compiler->lvaTrackedCount == 0))
+    if (enregisterLocalVars && (compiler->lvaTrackedCount == 0))
     {
         enregisterLocalVars = false;
     }
@@ -1350,7 +1342,7 @@ PhaseStatus LinearScan::doRegisterAllocation()
     // with locations where they are killed (e.g. calls), but we don't want to
     // count these as being touched.
 
-    m_compiler->codeGen->regSet.rsClearRegsModified();
+    compiler->codeGen->regSet.rsClearRegsModified();
 
     initMaxSpill();
 
@@ -1368,21 +1360,21 @@ PhaseStatus LinearScan::doRegisterAllocation()
     }
 
     DBEXEC(VERBOSE, TupleStyleDump(LSRA_DUMP_REFPOS));
-    m_compiler->EndPhase(PHASE_LINEAR_SCAN_BUILD);
+    compiler->EndPhase(PHASE_LINEAR_SCAN_BUILD);
 
     DBEXEC(VERBOSE, lsraDumpIntervals("after buildIntervals"));
 
     initVarRegMaps();
 
 #ifdef TARGET_ARM64
-    if (m_compiler->info.compNeedsConsecutiveRegisters)
+    if (compiler->info.compNeedsConsecutiveRegisters)
     {
         allocateRegisters<true>();
     }
     else
 #endif // TARGET_ARM64
     {
-        if (enregisterLocalVars || m_compiler->opts.OptimizationEnabled())
+        if (enregisterLocalVars || compiler->opts.OptimizationEnabled())
         {
             allocateRegisters();
         }
@@ -1393,7 +1385,7 @@ PhaseStatus LinearScan::doRegisterAllocation()
     }
 
     allocationPassComplete = true;
-    m_compiler->EndPhase(PHASE_LINEAR_SCAN_ALLOC);
+    compiler->EndPhase(PHASE_LINEAR_SCAN_ALLOC);
     if (enregisterLocalVars)
     {
         resolveRegisters<true>();
@@ -1402,7 +1394,7 @@ PhaseStatus LinearScan::doRegisterAllocation()
     {
         resolveRegisters<false>();
     }
-    m_compiler->EndPhase(PHASE_LINEAR_SCAN_RESOLVE);
+    compiler->EndPhase(PHASE_LINEAR_SCAN_RESOLVE);
 
     assert(blockSequencingDone); // Should do at least one traversal.
 
@@ -1419,14 +1411,18 @@ PhaseStatus LinearScan::doRegisterAllocation()
 
     DBEXEC(VERBOSE, TupleStyleDump(LSRA_DUMP_POST));
 
-    m_compiler->compRegAllocDone = true;
+#ifdef DEBUG
+    compiler->fgDebugCheckLinks();
+#endif
+
+    compiler->compLSRADone = true;
 
     // If edge resolution didn't create new blocks,
     // we can reuse the current flowgraph annotations during block layout.
-    if (m_compiler->fgBBcount != bbSeqCount)
+    if (compiler->fgBBcount != bbSeqCount)
     {
-        assert(m_compiler->fgBBcount > bbSeqCount);
-        m_compiler->fgInvalidateDfsTree();
+        assert(compiler->fgBBcount > bbSeqCount);
+        compiler->fgInvalidateDfsTree();
     }
 
     return PhaseStatus::MODIFIED_EVERYTHING;
@@ -1457,22 +1453,22 @@ void LinearScan::recordVarLocationsAtStartOfBB(BasicBlock* bb)
     VarToRegMap map   = getInVarToRegMap(bb->bbNum);
     unsigned    count = 0;
 
-    VarSetOps::AssignNoCopy(m_compiler, currentLiveVars,
-                            VarSetOps::Intersection(m_compiler, registerCandidateVars, bb->bbLiveIn));
-    VarSetOps::Iter iter(m_compiler, currentLiveVars);
+    VarSetOps::AssignNoCopy(compiler, currentLiveVars,
+                            VarSetOps::Intersection(compiler, registerCandidateVars, bb->bbLiveIn));
+    VarSetOps::Iter iter(compiler, currentLiveVars);
     unsigned        varIndex = 0;
     while (iter.NextElem(&varIndex))
     {
-        unsigned   varNum = m_compiler->lvaTrackedIndexToLclNum(varIndex);
-        LclVarDsc* varDsc = m_compiler->lvaGetDesc(varNum);
+        unsigned   varNum = compiler->lvaTrackedIndexToLclNum(varIndex);
+        LclVarDsc* varDsc = compiler->lvaGetDesc(varNum);
 
         regNumber oldRegNum = varDsc->GetRegNum();
         regNumber newRegNum = getVarReg(map, varIndex);
 
         if (oldRegNum != newRegNum)
         {
-            JITDUMP("  V%02u(%s->%s)", varNum, m_compiler->compRegVarName(oldRegNum),
-                    m_compiler->compRegVarName(newRegNum));
+            JITDUMP("  V%02u(%s->%s)", varNum, compiler->compRegVarName(oldRegNum),
+                    compiler->compRegVarName(newRegNum));
             varDsc->SetRegNum(newRegNum);
             count++;
 
@@ -1487,17 +1483,17 @@ void LinearScan::recordVarLocationsAtStartOfBB(BasicBlock* bb)
                 prevReportedBlock = bb->Prev()->Prev();
             }
 
-            if (prevReportedBlock != nullptr && VarSetOps::IsMember(m_compiler, prevReportedBlock->bbLiveOut, varIndex))
+            if (prevReportedBlock != nullptr && VarSetOps::IsMember(compiler, prevReportedBlock->bbLiveOut, varIndex))
             {
                 // varDsc was alive on previous block end so it has an open
                 // "VariableLiveRange" which should change to be according to
                 // "getInVarToRegMap"
-                m_compiler->codeGen->getVariableLiveKeeper()->siUpdateVariableLiveRange(varDsc, varNum);
+                compiler->codeGen->getVariableLiveKeeper()->siUpdateVariableLiveRange(varDsc, varNum);
             }
         }
         else if (newRegNum != REG_STK)
         {
-            JITDUMP("  V%02u(%s)", varNum, m_compiler->compRegVarName(newRegNum));
+            JITDUMP("  V%02u(%s)", varNum, compiler->compRegVarName(newRegNum));
             count++;
         }
     }
@@ -1510,11 +1506,11 @@ void LinearScan::recordVarLocationsAtStartOfBB(BasicBlock* bb)
     JITDUMP("\n");
 }
 
-void Interval::setLocalNumber(Compiler* m_compiler, unsigned lclNum, LinearScan* linScan)
+void Interval::setLocalNumber(Compiler* compiler, unsigned lclNum, LinearScan* linScan)
 {
-    const LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+    const LclVarDsc* varDsc = compiler->lvaGetDesc(lclNum);
     assert(varDsc->lvTracked);
-    assert(varDsc->lvVarIndex < m_compiler->lvaTrackedCount);
+    assert(varDsc->lvVarIndex < compiler->lvaTrackedCount);
 
     linScan->localVarIntervals[varDsc->lvVarIndex] = this;
 
@@ -1531,23 +1527,23 @@ void Interval::setLocalNumber(Compiler* m_compiler, unsigned lclNum, LinearScan*
 //
 void LinearScan::identifyCandidatesExceptionDataflow()
 {
-    for (BasicBlock* const block : m_compiler->Blocks())
+    for (BasicBlock* const block : compiler->Blocks())
     {
         if (block->hasEHBoundaryIn())
         {
             // live on entry to handler
-            VarSetOps::UnionD(m_compiler, exceptVars, block->bbLiveIn);
+            VarSetOps::UnionD(compiler, exceptVars, block->bbLiveIn);
         }
 
         if (block->hasEHBoundaryOut())
         {
-            VarSetOps::UnionD(m_compiler, exceptVars, block->bbLiveOut);
+            VarSetOps::UnionD(compiler, exceptVars, block->bbLiveOut);
             if (block->KindIs(BBJ_EHFINALLYRET))
             {
                 // Live on exit from finally.
                 // We track these separately because, in addition to having EH live-out semantics,
                 // we need to mark them must-init.
-                VarSetOps::UnionD(m_compiler, finallyVars, block->bbLiveOut);
+                VarSetOps::UnionD(compiler, finallyVars, block->bbLiveOut);
             }
         }
     }
@@ -1556,30 +1552,172 @@ void LinearScan::identifyCandidatesExceptionDataflow()
     if (VERBOSE)
     {
         JITDUMP("EH Vars: ");
-        INDEBUG(dumpConvertedVarSet(m_compiler, exceptVars));
+        INDEBUG(dumpConvertedVarSet(compiler, exceptVars));
         JITDUMP("\nFinally Vars: ");
-        INDEBUG(dumpConvertedVarSet(m_compiler, finallyVars));
+        INDEBUG(dumpConvertedVarSet(compiler, finallyVars));
         JITDUMP("\n\n");
     }
 
     // All variables live on exit from a 'finally' block should be marked lvLiveInOutOfHndlr.
     // and as 'explicitly initialized' (must-init) for GC-ref types.
-    VarSetOps::Iter iter(m_compiler, exceptVars);
+    VarSetOps::Iter iter(compiler, exceptVars);
     unsigned        varIndex = 0;
     while (iter.NextElem(&varIndex))
     {
-        unsigned   varNum = m_compiler->lvaTrackedIndexToLclNum(varIndex);
-        LclVarDsc* varDsc = m_compiler->lvaGetDesc(varNum);
+        unsigned   varNum = compiler->lvaTrackedIndexToLclNum(varIndex);
+        LclVarDsc* varDsc = compiler->lvaGetDesc(varNum);
 
-        assert(varDsc->IsLiveInOutOfHandler());
+        assert(varDsc->lvLiveInOutOfHndlr);
 
-        if (varTypeIsGC(varDsc) && VarSetOps::IsMember(m_compiler, finallyVars, varIndex) && !varDsc->lvIsParam &&
+        if (varTypeIsGC(varDsc) && VarSetOps::IsMember(compiler, finallyVars, varIndex) && !varDsc->lvIsParam &&
             !varDsc->lvIsParamRegTarget)
         {
             assert(varDsc->lvMustInit);
         }
     }
 #endif
+}
+
+bool LinearScan::isRegCandidate(LclVarDsc* varDsc)
+{
+    if (!enregisterLocalVars)
+    {
+        return false;
+    }
+    assert(compiler->compEnregLocals());
+
+    if (!varDsc->lvTracked)
+    {
+        return false;
+    }
+
+#if !defined(TARGET_64BIT)
+    if (varDsc->lvType == TYP_LONG)
+    {
+        // Long variables should not be register candidates.
+        // Lowering will have split any candidate lclVars into lo/hi vars.
+        return false;
+    }
+#endif // !defined(TARGET_64BIT)
+
+    // If we have JMP, reg args must be put on the stack
+
+    if (compiler->compJmpOpUsed && varDsc->lvIsRegArg)
+    {
+        return false;
+    }
+
+    // Don't allocate registers for dependently promoted struct fields
+    if (compiler->lvaIsFieldOfDependentlyPromotedStruct(varDsc))
+    {
+        return false;
+    }
+
+    // Don't enregister if the ref count is zero.
+    if (varDsc->lvRefCnt() == 0)
+    {
+        varDsc->setLvRefCntWtd(0);
+        return false;
+    }
+
+    // Variables that are address-exposed are never enregistered, or tracked.
+    // A struct may be promoted, and a struct that fits in a register may be fully enregistered.
+    // Pinned variables may not be tracked (a condition of the GCInfo representation)
+    // or enregistered, on x86 -- it is believed that we can enregister pinned (more properly, "pinning")
+    // references when using the general GC encoding.
+    unsigned lclNum = compiler->lvaGetLclNum(varDsc);
+    if (varDsc->IsAddressExposed() || !varDsc->IsEnregisterableType() ||
+        (!compiler->compEnregStructLocals() && (varDsc->lvType == TYP_STRUCT)))
+    {
+#ifdef DEBUG
+        DoNotEnregisterReason dner;
+        if (varDsc->IsAddressExposed())
+        {
+            dner = DoNotEnregisterReason::AddrExposed;
+        }
+        else if (!varDsc->IsEnregisterableType())
+        {
+            dner = DoNotEnregisterReason::NotRegSizeStruct;
+        }
+        else
+        {
+            dner = DoNotEnregisterReason::DontEnregStructs;
+        }
+#endif // DEBUG
+        compiler->lvaSetVarDoNotEnregister(lclNum DEBUGARG(dner));
+        return false;
+    }
+    else if (varDsc->lvPinned)
+    {
+        varDsc->lvTracked = 0;
+#ifdef JIT32_GCENCODER
+        compiler->lvaSetVarDoNotEnregister(lclNum DEBUGARG(DoNotEnregisterReason::PinningRef));
+#endif // JIT32_GCENCODER
+        return false;
+    }
+
+    //  Are we not optimizing and we have exception handlers?
+    //   if so mark all args and locals as volatile, so that they
+    //   won't ever get enregistered.
+    //
+    if (compiler->opts.MinOpts() && compiler->compHndBBtabCount > 0)
+    {
+        compiler->lvaSetVarDoNotEnregister(lclNum DEBUGARG(DoNotEnregisterReason::LiveInOutOfHandler));
+    }
+
+    if (varDsc->lvDoNotEnregister)
+    {
+        return false;
+    }
+
+    switch (genActualType(varDsc->TypeGet()))
+    {
+        case TYP_FLOAT:
+        case TYP_DOUBLE:
+            return !compiler->opts.compDbgCode;
+
+        case TYP_INT:
+        case TYP_LONG:
+        case TYP_REF:
+        case TYP_BYREF:
+            break;
+
+#ifdef FEATURE_SIMD
+        case TYP_SIMD8:
+        case TYP_SIMD12:
+        case TYP_SIMD16:
+#if defined(TARGET_XARCH)
+        case TYP_SIMD32:
+        case TYP_SIMD64:
+#endif // TARGET_XARCH
+#ifdef FEATURE_MASKED_HW_INTRINSICS
+        case TYP_MASK:
+#endif // FEATURE_MASKED_HW_INTRINSICS
+        {
+            return !varDsc->lvPromoted;
+        }
+#endif // FEATURE_SIMD
+
+        case TYP_STRUCT:
+        {
+            // TODO-1stClassStructs: support vars with GC pointers. The issue is that such
+            // vars will have `lvMustInit` set, because emitter has poor support for struct liveness,
+            // but if the variable is tracked the prolog generator would expect it to be in liveIn set,
+            // so an assert in `genFnProlog` will fire.
+            return compiler->compEnregStructLocals() && !varDsc->HasGCPtr();
+        }
+
+        case TYP_UNDEF:
+        case TYP_UNKNOWN:
+            noway_assert(!"lvType not set correctly");
+            varDsc->lvType = TYP_INT;
+            return false;
+
+        default:
+            return false;
+    }
+
+    return true;
 }
 
 template void LinearScan::identifyCandidates<true>();
@@ -1594,28 +1732,28 @@ void LinearScan::identifyCandidates()
     if (localVarsEnregistered)
     {
         // Initialize the set of lclVars that are candidates for register allocation.
-        VarSetOps::AssignNoCopy(m_compiler, registerCandidateVars, VarSetOps::MakeEmpty(m_compiler));
+        VarSetOps::AssignNoCopy(compiler, registerCandidateVars, VarSetOps::MakeEmpty(compiler));
 
         // Initialize the sets of lclVars that are used to determine whether, and for which lclVars,
         // we need to perform resolution across basic blocks.
         // Note that we can't do this in the constructor because the number of tracked lclVars may
         // change between the constructor and the actual allocation.
-        VarSetOps::AssignNoCopy(m_compiler, resolutionCandidateVars, VarSetOps::MakeEmpty(m_compiler));
-        VarSetOps::AssignNoCopy(m_compiler, splitOrSpilledVars, VarSetOps::MakeEmpty(m_compiler));
+        VarSetOps::AssignNoCopy(compiler, resolutionCandidateVars, VarSetOps::MakeEmpty(compiler));
+        VarSetOps::AssignNoCopy(compiler, splitOrSpilledVars, VarSetOps::MakeEmpty(compiler));
 
         // We set enregisterLocalVars to true only if there are tracked lclVars
-        assert(m_compiler->lvaCount != 0);
+        assert(compiler->lvaCount != 0);
     }
-    else if (m_compiler->lvaCount == 0)
+    else if (compiler->lvaCount == 0)
     {
         // Nothing to do. Note that even if enregisterLocalVars is false, we still need to set the
         // lvLRACandidate field on all the lclVars to false if we have any.
         return;
     }
 
-    VarSetOps::AssignNoCopy(m_compiler, exceptVars, VarSetOps::MakeEmpty(m_compiler));
-    VarSetOps::AssignNoCopy(m_compiler, finallyVars, VarSetOps::MakeEmpty(m_compiler));
-    if (m_compiler->compHndBBtabCount > 0)
+    VarSetOps::AssignNoCopy(compiler, exceptVars, VarSetOps::MakeEmpty(compiler));
+    VarSetOps::AssignNoCopy(compiler, finallyVars, VarSetOps::MakeEmpty(compiler));
+    if (compiler->compHndBBtabCount > 0)
     {
         identifyCandidatesExceptionDataflow();
     }
@@ -1652,11 +1790,11 @@ void LinearScan::identifyCandidates()
 #endif // FEATURE_PARTIAL_SIMD_CALLEE_SAVE
     if (localVarsEnregistered)
     {
-        VarSetOps::AssignNoCopy(m_compiler, fpCalleeSaveCandidateVars, VarSetOps::MakeEmpty(m_compiler));
-        VarSetOps::AssignNoCopy(m_compiler, fpMaybeCandidateVars, VarSetOps::MakeEmpty(m_compiler));
+        VarSetOps::AssignNoCopy(compiler, fpCalleeSaveCandidateVars, VarSetOps::MakeEmpty(compiler));
+        VarSetOps::AssignNoCopy(compiler, fpMaybeCandidateVars, VarSetOps::MakeEmpty(compiler));
 #if FEATURE_PARTIAL_SIMD_CALLEE_SAVE
-        VarSetOps::AssignNoCopy(m_compiler, largeVectorVars, VarSetOps::MakeEmpty(m_compiler));
-        VarSetOps::AssignNoCopy(m_compiler, largeVectorCalleeSaveCandidateVars, VarSetOps::MakeEmpty(m_compiler));
+        VarSetOps::AssignNoCopy(compiler, largeVectorVars, VarSetOps::MakeEmpty(compiler));
+        VarSetOps::AssignNoCopy(compiler, largeVectorCalleeSaveCandidateVars, VarSetOps::MakeEmpty(compiler));
 #endif // FEATURE_PARTIAL_SIMD_CALLEE_SAVE
     }
 #if DOUBLE_ALIGN
@@ -1667,13 +1805,13 @@ void LinearScan::identifyCandidates()
     weight_t refCntWtdStkDbl = 0; // sum of wtd ref counts for stack based doubles
     doDoubleAlign            = false;
     bool checkDoubleAlign    = true;
-    if (m_compiler->codeGen->isFramePointerRequired() || m_compiler->opts.MinOpts())
+    if (compiler->codeGen->isFramePointerRequired() || compiler->opts.MinOpts())
     {
         checkDoubleAlign = false;
     }
     else
     {
-        switch (m_compiler->getCanDoubleAlign())
+        switch (compiler->getCanDoubleAlign())
         {
             case MUST_DOUBLE_ALIGN:
                 doDoubleAlign    = true;
@@ -1696,14 +1834,14 @@ void LinearScan::identifyCandidates()
     {
         localVarIntervals = nullptr;
     }
-    else if (m_compiler->lvaTrackedCount > 0)
+    else if (compiler->lvaTrackedCount > 0)
     {
         // initialize mapping from tracked local to interval
-        localVarIntervals = new (m_compiler, CMK_LSRA) Interval*[m_compiler->lvaTrackedCount];
+        localVarIntervals = new (compiler, CMK_LSRA) Interval*[compiler->lvaTrackedCount];
     }
 
     INTRACK_STATS(regCandidateVarCount = 0);
-    for (lclNum = 0, varDsc = m_compiler->lvaTable; lclNum < m_compiler->lvaCount; lclNum++, varDsc++)
+    for (lclNum = 0, varDsc = compiler->lvaTable; lclNum < compiler->lvaCount; lclNum++, varDsc++)
     {
         // Initialize all variables to REG_STK
         varDsc->SetRegNum(REG_STK);
@@ -1729,7 +1867,7 @@ void LinearScan::identifyCandidates()
                 refCntStk += varDsc->lvRefCnt();
                 if ((varDsc->lvType == TYP_DOUBLE) ||
                     ((varTypeIsStruct(varDsc) && varDsc->lvStructDoubleAlign &&
-                      (m_compiler->lvaGetPromotionType(varDsc) != Compiler::PROMOTION_TYPE_INDEPENDENT))))
+                      (compiler->lvaGetPromotionType(varDsc) != Compiler::PROMOTION_TYPE_INDEPENDENT))))
                 {
                     refCntWtdStkDbl += varDsc->lvRefCntWtd();
                 }
@@ -1750,8 +1888,6 @@ void LinearScan::identifyCandidates()
         // the same register assignment throughout
         varDsc->lvRegister = false;
 
-        checkForDNER(lclNum, varDsc);
-
         if (!isRegCandidate(varDsc))
         {
             varDsc->lvLRACandidate = 0;
@@ -1764,22 +1900,22 @@ void LinearScan::identifyCandidates()
             // on all or none of the fields being candidates.
             if (varDsc->lvIsStructField)
             {
-                LclVarDsc* parentVarDsc = m_compiler->lvaGetDesc(varDsc->lvParentLcl);
+                LclVarDsc* parentVarDsc = compiler->lvaGetDesc(varDsc->lvParentLcl);
                 if (parentVarDsc->lvIsMultiRegDest && !parentVarDsc->lvDoNotEnregister)
                 {
                     JITDUMP("Setting multi-reg-dest struct V%02u as not enregisterable:", varDsc->lvParentLcl);
-                    m_compiler->lvaSetVarDoNotEnregister(varDsc->lvParentLcl DEBUGARG(DoNotEnregisterReason::BlockOp));
+                    compiler->lvaSetVarDoNotEnregister(varDsc->lvParentLcl DEBUGARG(DoNotEnregisterReason::BlockOp));
                     for (unsigned int i = 0; i < parentVarDsc->lvFieldCnt; i++)
                     {
-                        LclVarDsc* fieldVarDsc = m_compiler->lvaGetDesc(parentVarDsc->lvFieldLclStart + i);
+                        LclVarDsc* fieldVarDsc = compiler->lvaGetDesc(parentVarDsc->lvFieldLclStart + i);
                         JITDUMP(" V%02u", parentVarDsc->lvFieldLclStart + i);
                         if (fieldVarDsc->lvTracked)
                         {
                             fieldVarDsc->lvLRACandidate                = 0;
                             localVarIntervals[fieldVarDsc->lvVarIndex] = nullptr;
-                            VarSetOps::RemoveElemD(m_compiler, registerCandidateVars, fieldVarDsc->lvVarIndex);
+                            VarSetOps::RemoveElemD(compiler, registerCandidateVars, fieldVarDsc->lvVarIndex);
 #if FEATURE_PARTIAL_SIMD_CALLEE_SAVE
-                            VarSetOps::RemoveElemD(m_compiler, largeVectorVars, fieldVarDsc->lvVarIndex);
+                            VarSetOps::RemoveElemD(compiler, largeVectorVars, fieldVarDsc->lvVarIndex);
 #endif
                             JITDUMP("*");
                         }
@@ -1798,11 +1934,11 @@ void LinearScan::identifyCandidates()
             var_types type = varDsc->GetStackSlotHomeType();
             if (!varTypeUsesIntReg(type))
             {
-                m_compiler->compFloatingPointUsed = true;
+                compiler->compFloatingPointUsed = true;
             }
             Interval* newInt = newInterval(type);
-            newInt->setLocalNumber(m_compiler, lclNum, this);
-            VarSetOps::AddElemD(m_compiler, registerCandidateVars, varDsc->lvVarIndex);
+            newInt->setLocalNumber(compiler, lclNum, this);
+            VarSetOps::AddElemD(compiler, registerCandidateVars, varDsc->lvVarIndex);
 
             // we will set this later when we have determined liveness
             varDsc->lvMustInit = false;
@@ -1812,7 +1948,7 @@ void LinearScan::identifyCandidates()
                 newInt->isStructField = true;
             }
 
-            if (varDsc->IsLiveInOutOfHandler())
+            if (varDsc->lvLiveInOutOfHndlr)
             {
                 newInt->isWriteThru = varDsc->lvSingleDefRegCandidate;
                 setIntervalAsSpilled(newInt);
@@ -1831,11 +1967,11 @@ void LinearScan::identifyCandidates()
             if (Compiler::varTypeNeedsPartialCalleeSave(varDsc->GetRegisterType()))
             {
                 largeVectorVarCount++;
-                VarSetOps::AddElemD(m_compiler, largeVectorVars, varDsc->lvVarIndex);
+                VarSetOps::AddElemD(compiler, largeVectorVars, varDsc->lvVarIndex);
                 weight_t refCntWtd = varDsc->lvRefCntWtd();
                 if (refCntWtd >= thresholdLargeVectorRefCntWtd)
                 {
-                    VarSetOps::AddElemD(m_compiler, largeVectorCalleeSaveCandidateVars, varDsc->lvVarIndex);
+                    VarSetOps::AddElemD(compiler, largeVectorCalleeSaveCandidateVars, varDsc->lvVarIndex);
                 }
             }
             else
@@ -1852,15 +1988,15 @@ void LinearScan::identifyCandidates()
                     }
                     if (refCntWtd >= thresholdFPRefCntWtd)
                     {
-                        VarSetOps::AddElemD(m_compiler, fpCalleeSaveCandidateVars, varDsc->lvVarIndex);
+                        VarSetOps::AddElemD(compiler, fpCalleeSaveCandidateVars, varDsc->lvVarIndex);
                     }
                     else if (refCntWtd >= maybeFPRefCntWtd)
                     {
-                        VarSetOps::AddElemD(m_compiler, fpMaybeCandidateVars, varDsc->lvVarIndex);
+                        VarSetOps::AddElemD(compiler, fpMaybeCandidateVars, varDsc->lvVarIndex);
                     }
                 }
             JITDUMP("  ");
-            DBEXEC(VERBOSE, newInt->dump(m_compiler));
+            DBEXEC(VERBOSE, newInt->dump(compiler));
         }
     }
 
@@ -1868,7 +2004,7 @@ void LinearScan::identifyCandidates()
     // Create Intervals to use for the save & restore of the upper halves of large vector lclVars.
     if (localVarsEnregistered)
     {
-        VarSetOps::Iter largeVectorVarsIter(m_compiler, largeVectorVars);
+        VarSetOps::Iter largeVectorVarsIter(compiler, largeVectorVars);
         unsigned        largeVectorVarIndex = 0;
         while (largeVectorVarsIter.NextElem(&largeVectorVarIndex))
         {
@@ -1891,7 +2027,7 @@ void LinearScan::identifyCandidates()
         weight_t refCntWtdEBP = refCntWtdReg / 8;
 
         doDoubleAlign =
-            m_compiler->shouldDoubleAlign(refCntStk, refCntEBP, refCntWtdEBP, refCntStkParam, refCntWtdStkDbl);
+            compiler->shouldDoubleAlign(refCntStk, refCntEBP, refCntWtdEBP, refCntStkParam, refCntWtdStkDbl);
     }
 #endif // DOUBLE_ALIGN
 
@@ -1904,9 +2040,9 @@ void LinearScan::identifyCandidates()
     if (VERBOSE)
     {
         printf("\nFP callee save candidate vars: ");
-        if (localVarsEnregistered && !VarSetOps::IsEmpty(m_compiler, fpCalleeSaveCandidateVars))
+        if (localVarsEnregistered && !VarSetOps::IsEmpty(compiler, fpCalleeSaveCandidateVars))
         {
-            dumpConvertedVarSet(m_compiler, fpCalleeSaveCandidateVars);
+            dumpConvertedVarSet(compiler, fpCalleeSaveCandidateVars);
             printf("\n");
         }
         else
@@ -1916,21 +2052,21 @@ void LinearScan::identifyCandidates()
     }
 #endif
 
-    JITDUMP("floatVarCount = %d; hasLoops = %s, singleExit = %s\n", floatVarCount, dspBool(m_compiler->fgHasLoops),
-            dspBool(m_compiler->fgReturnBlocks == nullptr || m_compiler->fgReturnBlocks->next == nullptr));
+    JITDUMP("floatVarCount = %d; hasLoops = %s, singleExit = %s\n", floatVarCount, dspBool(compiler->fgHasLoops),
+            dspBool(compiler->fgReturnBlocks == nullptr || compiler->fgReturnBlocks->next == nullptr));
 
     // Determine whether to use the 2nd, more aggressive, threshold for fp callee saves.
-    if (floatVarCount > 6 && m_compiler->fgHasLoops &&
-        (m_compiler->fgReturnBlocks == nullptr || m_compiler->fgReturnBlocks->next == nullptr))
+    if (floatVarCount > 6 && compiler->fgHasLoops &&
+        (compiler->fgReturnBlocks == nullptr || compiler->fgReturnBlocks->next == nullptr))
     {
         assert(localVarsEnregistered);
 #ifdef DEBUG
         if (VERBOSE)
         {
             printf("Adding additional fp callee save candidates: \n");
-            if (!VarSetOps::IsEmpty(m_compiler, fpMaybeCandidateVars))
+            if (!VarSetOps::IsEmpty(compiler, fpMaybeCandidateVars))
             {
-                dumpConvertedVarSet(m_compiler, fpMaybeCandidateVars);
+                dumpConvertedVarSet(compiler, fpMaybeCandidateVars);
                 printf("\n");
             }
             else
@@ -1939,13 +2075,13 @@ void LinearScan::identifyCandidates()
             }
         }
 #endif
-        VarSetOps::UnionD(m_compiler, fpCalleeSaveCandidateVars, fpMaybeCandidateVars);
+        VarSetOps::UnionD(compiler, fpCalleeSaveCandidateVars, fpMaybeCandidateVars);
     }
 
     // From here on, we're only interested in the exceptVars that are candidates.
-    if (localVarsEnregistered && (m_compiler->compHndBBtabCount > 0))
+    if (localVarsEnregistered && (compiler->compHndBBtabCount > 0))
     {
-        VarSetOps::IntersectionD(m_compiler, exceptVars, registerCandidateVars);
+        VarSetOps::IntersectionD(compiler, exceptVars, registerCandidateVars);
     }
 
 #ifdef TARGET_ARM
@@ -1954,7 +2090,7 @@ void LinearScan::identifyCandidates()
     {
         // Frame layout is only pre-computed for ARM
         printf("\nlvaTable after IdentifyCandidates\n");
-        m_compiler->lvaTableDump(Compiler::FrameLayoutState::PRE_REGALLOC_FRAME_LAYOUT);
+        compiler->lvaTableDump(Compiler::FrameLayoutState::PRE_REGALLOC_FRAME_LAYOUT);
     }
 #endif // DEBUG
 #endif // TARGET_ARM
@@ -1969,30 +2105,30 @@ void LinearScan::initVarRegMaps()
         outVarToRegMaps = nullptr;
         return;
     }
-    assert(m_compiler->lvaTrackedFixed); // We should have already set this to prevent us from adding any new tracked
-                                         // variables.
+    assert(compiler->lvaTrackedFixed); // We should have already set this to prevent us from adding any new tracked
+                                       // variables.
 
     // The compiler memory allocator requires that the allocation be an
     // even multiple of int-sized objects
-    unsigned int varCount = m_compiler->lvaTrackedCount;
+    unsigned int varCount = compiler->lvaTrackedCount;
     regMapCount           = roundUp(varCount, (unsigned)sizeof(int));
 
     // Not sure why blocks aren't numbered from zero, but they don't appear to be.
     // So, if we want to index by bbNum we have to know the maximum value.
-    unsigned int bbCount = m_compiler->fgBBNumMax + 1;
+    unsigned int bbCount = compiler->fgBBNumMax + 1;
 
-    inVarToRegMaps  = new (m_compiler, CMK_LSRA) regNumberSmall*[bbCount];
-    outVarToRegMaps = new (m_compiler, CMK_LSRA) regNumberSmall*[bbCount];
+    inVarToRegMaps  = new (compiler, CMK_LSRA) regNumberSmall*[bbCount];
+    outVarToRegMaps = new (compiler, CMK_LSRA) regNumberSmall*[bbCount];
 
     if (varCount > 0)
     {
         // This VarToRegMap is used during the resolution of critical edges.
-        sharedCriticalVarToRegMap = new (m_compiler, CMK_LSRA) regNumberSmall[regMapCount];
+        sharedCriticalVarToRegMap = new (compiler, CMK_LSRA) regNumberSmall[regMapCount];
 
         for (unsigned int i = 0; i < bbCount; i++)
         {
-            VarToRegMap inVarToRegMap  = new (m_compiler, CMK_LSRA) regNumberSmall[regMapCount];
-            VarToRegMap outVarToRegMap = new (m_compiler, CMK_LSRA) regNumberSmall[regMapCount];
+            VarToRegMap inVarToRegMap  = new (compiler, CMK_LSRA) regNumberSmall[regMapCount];
+            VarToRegMap outVarToRegMap = new (compiler, CMK_LSRA) regNumberSmall[regMapCount];
 
             for (unsigned int j = 0; j < regMapCount; j++)
             {
@@ -2017,22 +2153,22 @@ void LinearScan::initVarRegMaps()
 void LinearScan::setInVarRegForBB(unsigned int bbNum, unsigned int varNum, regNumber reg)
 {
     assert(enregisterLocalVars);
-    assert(reg < UCHAR_MAX && varNum < m_compiler->lvaCount);
-    inVarToRegMaps[bbNum][m_compiler->lvaTable[varNum].lvVarIndex] = (regNumberSmall)reg;
+    assert(reg < UCHAR_MAX && varNum < compiler->lvaCount);
+    inVarToRegMaps[bbNum][compiler->lvaTable[varNum].lvVarIndex] = (regNumberSmall)reg;
 }
 
 void LinearScan::setOutVarRegForBB(unsigned int bbNum, unsigned int varNum, regNumber reg)
 {
     assert(enregisterLocalVars);
-    assert(reg < UCHAR_MAX && varNum < m_compiler->lvaCount);
-    outVarToRegMaps[bbNum][m_compiler->lvaTable[varNum].lvVarIndex] = (regNumberSmall)reg;
+    assert(reg < UCHAR_MAX && varNum < compiler->lvaCount);
+    outVarToRegMaps[bbNum][compiler->lvaTable[varNum].lvVarIndex] = (regNumberSmall)reg;
 }
 
 LinearScan::SplitEdgeInfo LinearScan::getSplitEdgeInfo(unsigned int bbNum)
 {
     assert(enregisterLocalVars);
     SplitEdgeInfo splitEdgeInfo;
-    assert(bbNum <= m_compiler->fgBBNumMax);
+    assert(bbNum <= compiler->fgBBNumMax);
     assert(bbNum > bbNumMaxBeforeResolution);
     assert(splitBBNumToTargetBBNumMap != nullptr);
     splitBBNumToTargetBBNumMap->Lookup(bbNum, &splitEdgeInfo);
@@ -2044,7 +2180,7 @@ LinearScan::SplitEdgeInfo LinearScan::getSplitEdgeInfo(unsigned int bbNum)
 VarToRegMap LinearScan::getInVarToRegMap(unsigned int bbNum)
 {
     assert(enregisterLocalVars);
-    assert(bbNum <= m_compiler->fgBBNumMax);
+    assert(bbNum <= compiler->fgBBNumMax);
     // For the blocks inserted to split critical edges, the inVarToRegMap is
     // equal to the outVarToRegMap at the "from" block.
     if (bbNum > bbNumMaxBeforeResolution)
@@ -2068,7 +2204,7 @@ VarToRegMap LinearScan::getInVarToRegMap(unsigned int bbNum)
 VarToRegMap LinearScan::getOutVarToRegMap(unsigned int bbNum)
 {
     assert(enregisterLocalVars);
-    assert(bbNum <= m_compiler->fgBBNumMax);
+    assert(bbNum <= compiler->fgBBNumMax);
     if (bbNum == 0)
     {
         return nullptr;
@@ -2107,7 +2243,7 @@ VarToRegMap LinearScan::getOutVarToRegMap(unsigned int bbNum)
 //
 void LinearScan::setVarReg(VarToRegMap bbVarToRegMap, unsigned int trackedVarIndex, regNumber reg)
 {
-    assert(trackedVarIndex < m_compiler->lvaTrackedCount);
+    assert(trackedVarIndex < compiler->lvaTrackedCount);
     regNumberSmall regSmall = (regNumberSmall)reg;
     assert((regNumber)regSmall == reg);
     bbVarToRegMap[trackedVarIndex] = regSmall;
@@ -2126,7 +2262,7 @@ void LinearScan::setVarReg(VarToRegMap bbVarToRegMap, unsigned int trackedVarInd
 regNumber LinearScan::getVarReg(VarToRegMap bbVarToRegMap, unsigned int trackedVarIndex)
 {
     assert(enregisterLocalVars);
-    assert(trackedVarIndex < m_compiler->lvaTrackedCount);
+    assert(trackedVarIndex < compiler->lvaTrackedCount);
     return (regNumber)bbVarToRegMap[trackedVarIndex];
 }
 
@@ -2163,15 +2299,15 @@ void LinearScan::checkLastUses(BasicBlock* block)
     if (VERBOSE)
     {
         JITDUMP("\n\nCHECKING LAST USES for " FMT_BB ", liveout=", block->bbNum);
-        dumpConvertedVarSet(m_compiler, block->bbLiveOut);
+        dumpConvertedVarSet(compiler, block->bbLiveOut);
         JITDUMP("\n==============================\n");
     }
 
     unsigned keepAliveVarNum = BAD_VAR_NUM;
-    if (m_compiler->lvaKeepAliveAndReportThis())
+    if (compiler->lvaKeepAliveAndReportThis())
     {
-        keepAliveVarNum = m_compiler->info.compThisArg;
-        assert(m_compiler->info.compIsStatic == false);
+        keepAliveVarNum = compiler->info.compThisArg;
+        assert(compiler->info.compIsStatic == false);
     }
 
     // find which uses are lastUses
@@ -2181,7 +2317,7 @@ void LinearScan::checkLastUses(BasicBlock* block)
     // block that we've already seen).  When we encounter a use, if it's
     // not in that set, then it's a last use.
 
-    VARSET_TP computedLive(VarSetOps::MakeCopy(m_compiler, block->bbLiveOut));
+    VARSET_TP computedLive(VarSetOps::MakeCopy(compiler, block->bbLiveOut));
 
     bool                       foundDiff          = false;
     RefPositionReverseIterator currentRefPosition = refPositions.rbegin();
@@ -2192,7 +2328,7 @@ void LinearScan::checkLastUses(BasicBlock* block)
         if (currentRefPosition->isIntervalRef() && currentRefPosition->getInterval()->isLocalVar)
         {
             unsigned varNum   = currentRefPosition->getInterval()->varNum;
-            unsigned varIndex = currentRefPosition->getInterval()->getVarIndex(m_compiler);
+            unsigned varIndex = currentRefPosition->getInterval()->getVarIndex(compiler);
 
             LsraLocation loc = currentRefPosition->nodeLocation;
 
@@ -2201,7 +2337,7 @@ void LinearScan::checkLastUses(BasicBlock* block)
             assert(tree != nullptr || currentRefPosition->refType == RefTypeExpUse ||
                    currentRefPosition->refType == RefTypeDummyDef);
 
-            if (!VarSetOps::IsMember(m_compiler, computedLive, varIndex) && varNum != keepAliveVarNum)
+            if (!VarSetOps::IsMember(compiler, computedLive, varIndex) && varNum != keepAliveVarNum)
             {
                 // There was no exposed use, so this is a "last use" (and we mark it thus even if it's a def)
 
@@ -2221,15 +2357,15 @@ void LinearScan::checkLastUses(BasicBlock* block)
                 }
                 else if (!currentRefPosition->lastUse)
                 {
-                    JITDUMP("missing expected last use of V%02u @%u\n", m_compiler->lvaTrackedIndexToLclNum(varIndex),
+                    JITDUMP("missing expected last use of V%02u @%u\n", compiler->lvaTrackedIndexToLclNum(varIndex),
                             loc);
                     foundDiff = true;
                 }
-                VarSetOps::AddElemD(m_compiler, computedLive, varIndex);
+                VarSetOps::AddElemD(compiler, computedLive, varIndex);
             }
             else if (currentRefPosition->lastUse)
             {
-                JITDUMP("unexpected last use of V%02u @%u\n", m_compiler->lvaTrackedIndexToLclNum(varIndex), loc);
+                JITDUMP("unexpected last use of V%02u @%u\n", compiler->lvaTrackedIndexToLclNum(varIndex), loc);
                 foundDiff = true;
             }
             else if (extendLifetimes() && tree != nullptr)
@@ -2240,47 +2376,47 @@ void LinearScan::checkLastUses(BasicBlock* block)
 
             if (currentRefPosition->refType == RefTypeDef || currentRefPosition->refType == RefTypeDummyDef)
             {
-                VarSetOps::RemoveElemD(m_compiler, computedLive, varIndex);
+                VarSetOps::RemoveElemD(compiler, computedLive, varIndex);
             }
         }
 
         assert(currentRefPosition != refPositions.rend());
     }
 
-    VARSET_TP liveInNotComputedLive(VarSetOps::Diff(m_compiler, block->bbLiveIn, computedLive));
+    VARSET_TP liveInNotComputedLive(VarSetOps::Diff(compiler, block->bbLiveIn, computedLive));
 
     // We may have exception vars in the liveIn set of exception blocks that are not computed live.
-    if (block->HasPotentialEHSuccs(m_compiler))
+    if (block->HasPotentialEHSuccs(compiler))
     {
-        VARSET_TP     ehHandlerLiveVars(VarSetOps::MakeEmpty(m_compiler));
+        VARSET_TP     ehHandlerLiveVars(VarSetOps::MakeEmpty(compiler));
         MemoryKindSet memoryLiveness = emptyMemoryKindSet;
-        m_compiler->fgAddHandlerLiveVars(block, ehHandlerLiveVars, memoryLiveness);
-        VarSetOps::DiffD(m_compiler, liveInNotComputedLive, ehHandlerLiveVars);
+        compiler->fgAddHandlerLiveVars(block, ehHandlerLiveVars, memoryLiveness);
+        VarSetOps::DiffD(compiler, liveInNotComputedLive, ehHandlerLiveVars);
     }
-    VarSetOps::Iter liveInNotComputedLiveIter(m_compiler, liveInNotComputedLive);
+    VarSetOps::Iter liveInNotComputedLiveIter(compiler, liveInNotComputedLive);
     unsigned        liveInNotComputedLiveIndex = 0;
     while (liveInNotComputedLiveIter.NextElem(&liveInNotComputedLiveIndex))
     {
-        LclVarDsc* varDesc = m_compiler->lvaGetDescByTrackedIndex(liveInNotComputedLiveIndex);
+        LclVarDsc* varDesc = compiler->lvaGetDescByTrackedIndex(liveInNotComputedLiveIndex);
         if (varDesc->lvLRACandidate)
         {
             JITDUMP(FMT_BB ": V%02u is in LiveIn set, but not computed live.\n", block->bbNum,
-                    m_compiler->lvaTrackedIndexToLclNum(liveInNotComputedLiveIndex));
+                    compiler->lvaTrackedIndexToLclNum(liveInNotComputedLiveIndex));
             foundDiff = true;
         }
     }
 
-    VarSetOps::DiffD(m_compiler, computedLive, block->bbLiveIn);
+    VarSetOps::DiffD(compiler, computedLive, block->bbLiveIn);
     const VARSET_TP& computedLiveNotLiveIn(computedLive); // reuse the buffer.
-    VarSetOps::Iter  computedLiveNotLiveInIter(m_compiler, computedLiveNotLiveIn);
+    VarSetOps::Iter  computedLiveNotLiveInIter(compiler, computedLiveNotLiveIn);
     unsigned         computedLiveNotLiveInIndex = 0;
     while (computedLiveNotLiveInIter.NextElem(&computedLiveNotLiveInIndex))
     {
-        LclVarDsc* varDesc = m_compiler->lvaGetDescByTrackedIndex(computedLiveNotLiveInIndex);
+        LclVarDsc* varDesc = compiler->lvaGetDescByTrackedIndex(computedLiveNotLiveInIndex);
         if (varDesc->lvLRACandidate)
         {
             JITDUMP(FMT_BB ": V%02u is computed live, but not in LiveIn set.\n", block->bbNum,
-                    m_compiler->lvaTrackedIndexToLclNum(computedLiveNotLiveInIndex));
+                    compiler->lvaTrackedIndexToLclNum(computedLiveNotLiveInIndex));
             foundDiff = true;
         }
     }
@@ -2330,14 +2466,14 @@ BasicBlock* LinearScan::findPredBlockForLiveIn(BasicBlock*           block,
         return nullptr;
     }
 
-    if (block == m_compiler->fgFirstBB)
+    if (block == compiler->fgFirstBB)
     {
         return nullptr;
     }
 
     if (block->bbPreds == nullptr)
     {
-        assert((block != m_compiler->fgFirstBB) || (prevBlock != nullptr));
+        assert((block != compiler->fgFirstBB) || (prevBlock != nullptr));
         JITDUMP("\n\nNo predecessor; ");
 
         // Some throw blocks do not have predecessor. For such blocks, we want to return the fact
@@ -2386,7 +2522,7 @@ BasicBlock* LinearScan::findPredBlockForLiveIn(BasicBlock*           block,
     else
 #endif // DEBUG
     {
-        predBlock = block->GetUniquePred(m_compiler);
+        predBlock = block->GetUniquePred(compiler);
         if (predBlock != nullptr)
         {
             // We should already have returned null if this block has a single incoming EH boundary edge.
@@ -2472,11 +2608,11 @@ void LinearScan::dumpVarRefPositions(const char* title)
     {
         printf("\nVAR REFPOSITIONS %s\n", title);
 
-        for (unsigned i = 0; i < m_compiler->lvaCount; i++)
+        for (unsigned i = 0; i < compiler->lvaCount; i++)
         {
             printf("--- V%02u", i);
 
-            const LclVarDsc* varDsc = m_compiler->lvaGetDesc(i);
+            const LclVarDsc* varDsc = compiler->lvaGetDesc(i);
             if (varDsc->lvIsRegCandidate())
             {
                 Interval* interval = getIntervalForLocalVar(varDsc->lvVarIndex);
@@ -2504,34 +2640,34 @@ void LinearScan::setFrameType()
 {
     FrameType frameType = FT_NOT_SET;
 #if DOUBLE_ALIGN
-    m_compiler->codeGen->setDoubleAlign(false);
+    compiler->codeGen->setDoubleAlign(false);
     if (doDoubleAlign)
     {
         frameType = FT_DOUBLE_ALIGN_FRAME;
-        m_compiler->codeGen->setDoubleAlign(true);
+        compiler->codeGen->setDoubleAlign(true);
     }
     else
 #endif // DOUBLE_ALIGN
-        if (m_compiler->codeGen->isFramePointerRequired())
+        if (compiler->codeGen->isFramePointerRequired())
         {
             frameType = FT_EBP_FRAME;
         }
         else
         {
-            if (m_compiler->rpMustCreateEBPCalled == false)
+            if (compiler->rpMustCreateEBPCalled == false)
             {
 #ifdef DEBUG
                 const char* reason;
 #endif // DEBUG
-                m_compiler->rpMustCreateEBPCalled = true;
-                if (m_compiler->rpMustCreateEBPFrame(INDEBUG(&reason)))
+                compiler->rpMustCreateEBPCalled = true;
+                if (compiler->rpMustCreateEBPFrame(INDEBUG(&reason)))
                 {
                     JITDUMP("; Decided to create an EBP based frame for ETW stackwalking (%s)\n", reason);
-                    m_compiler->codeGen->setFrameRequired(true);
+                    compiler->codeGen->setFrameRequired(true);
                 }
             }
 
-            if (m_compiler->codeGen->isFrameRequired())
+            if (compiler->codeGen->isFrameRequired())
             {
                 frameType = FT_EBP_FRAME;
             }
@@ -2544,17 +2680,17 @@ void LinearScan::setFrameType()
     switch (frameType)
     {
         case FT_ESP_FRAME:
-            noway_assert(!m_compiler->codeGen->isFramePointerRequired());
-            noway_assert(!m_compiler->codeGen->isFrameRequired());
-            m_compiler->codeGen->setFramePointerUsed(false);
+            noway_assert(!compiler->codeGen->isFramePointerRequired());
+            noway_assert(!compiler->codeGen->isFrameRequired());
+            compiler->codeGen->setFramePointerUsed(false);
             break;
         case FT_EBP_FRAME:
-            m_compiler->codeGen->setFramePointerUsed(true);
+            compiler->codeGen->setFramePointerUsed(true);
             break;
 #if DOUBLE_ALIGN
         case FT_DOUBLE_ALIGN_FRAME:
-            noway_assert(!m_compiler->codeGen->isFramePointerRequired());
-            m_compiler->codeGen->setFramePointerUsed(false);
+            noway_assert(!compiler->codeGen->isFramePointerRequired());
+            compiler->codeGen->setFramePointerUsed(false);
             break;
 #endif // DOUBLE_ALIGN
         default:
@@ -2570,39 +2706,19 @@ void LinearScan::setFrameType()
         removeMask |= RBM_FPBASE.GetIntRegSet();
     }
 
-    m_compiler->rpFrameType = frameType;
+    compiler->rpFrameType = frameType;
 
 #if defined(TARGET_ARMARCH) || defined(TARGET_RISCV64)
     // Determine whether we need to reserve a register for large lclVar offsets.
-    if (m_compiler->compRsvdRegCheck(Compiler::REGALLOC_FRAME_LAYOUT))
+    if (compiler->compRsvdRegCheck(Compiler::REGALLOC_FRAME_LAYOUT))
     {
         // We reserve R10/IP1 in this case to hold the offsets in load/store instructions
-        m_compiler->codeGen->regSet.rsMaskResvd |= RBM_OPT_RSVD;
+        compiler->codeGen->regSet.rsMaskResvd |= RBM_OPT_RSVD;
         assert(REG_OPT_RSVD != REG_FP);
         JITDUMP("  Reserved REG_OPT_RSVD (%s) due to large frame\n", getRegName(REG_OPT_RSVD));
         removeMask |= RBM_OPT_RSVD.GetIntRegSet();
     }
 #endif // TARGET_ARMARCH || TARGET_RISCV64
-
-#ifdef TARGET_ARM
-    if (m_compiler->compLocallocUsed)
-    {
-        // We reserve REG_SAVED_LOCALLOC_SP to store SP on entry for stack unwinding
-        m_compiler->codeGen->regSet.rsMaskResvd |= RBM_SAVED_LOCALLOC_SP;
-        JITDUMP("  Reserved REG_SAVED_LOCALLOC_SP (%s) due to localloc\n", getRegName(REG_SAVED_LOCALLOC_SP));
-        removeMask |= RBM_SAVED_LOCALLOC_SP.GetIntRegSet();
-    }
-#endif // TARGET_ARM
-
-#if defined(TARGET_ARM64)
-    if (m_compiler->compUsesUnknownSizeFrame)
-    {
-        // We reserve x19 for addressing vector and mask locals on the UnknownSizeFrame.
-        m_compiler->codeGen->regSet.rsMaskResvd |= RBM_UNKBASE;
-        JITDUMP("  Reserved REG_UNKBASE (%s) due to presence of UnknownSizeFrame\n", getRegName(REG_UNKBASE));
-        removeMask |= RBM_UNKBASE.GetIntRegSet();
-    }
-#endif
 
     if ((removeMask != RBM_NONE) && ((availableIntRegs & removeMask) != 0))
     {
@@ -2900,7 +3016,7 @@ regNumber LinearScan::allocateReg(Interval*                currentInterval,
             bool wasAssigned = regSelector->foundUnassignedReg() && (assignedInterval != nullptr) &&
                                (assignedInterval->physReg == foundReg);
             unassignPhysReg(availablePhysRegRecord ARM_ARG(currentInterval->registerType));
-            if (regSelector->isMatchingConstant() && m_compiler->opts.OptimizationEnabled())
+            if (regSelector->isMatchingConstant() && compiler->opts.OptimizationEnabled())
             {
                 assert(assignedInterval->isConstant);
                 refPosition->treeNode->SetReuseRegVal();
@@ -2940,15 +3056,14 @@ bool LinearScan::canSpillReg(RegRecord* physRegRecord, LsraLocation refLocation)
 
     if (recentAssignedRef != nullptr)
     {
-        bool isActive = isRefPositionActive(recentAssignedRef, refLocation);
-        bool isHome   = isHomeReg(physRegRecord);
-        // An active interval can only be displaced from a stale copy register.
-        assert(!(isActive && isHome));
-        return !(isActive && isHome);
+        // We can't spill a register that's active at the current location.
+        // We should already have determined this with isRegBusy before calling this method.
+        assert(!isRefPositionActive(recentAssignedRef, refLocation));
+        return true;
     }
     // recentAssignedRef can only be null if this is a parameter that has not yet been
     // moved to a register (or stack), in which case we can't spill it yet.
-    assert(physRegRecord->assignedInterval->getLocalVar(m_compiler)->lvIsParam);
+    assert(physRegRecord->assignedInterval->getLocalVar(compiler)->lvIsParam);
     return false;
 }
 
@@ -3309,7 +3424,7 @@ void LinearScan::checkAndAssignInterval(RegRecord* regRec, Interval* interval)
 // Assign the given physical register interval to the given interval
 void LinearScan::assignPhysReg(RegRecord* regRec, Interval* interval)
 {
-    m_compiler->codeGen->regSet.rsSetRegsModified(genRegMask(regRec->regNum) DEBUGARG(true));
+    compiler->codeGen->regSet.rsSetRegsModified(genRegMask(regRec->regNum) DEBUGARG(true));
 
     interval->assignedReg = regRec;
     checkAndAssignInterval(regRec, interval);
@@ -3344,14 +3459,14 @@ void LinearScan::setIntervalAsSplit(Interval* interval)
 {
     if (interval->isLocalVar)
     {
-        unsigned varIndex = interval->getVarIndex(m_compiler);
+        unsigned varIndex = interval->getVarIndex(compiler);
         if (!interval->isSplit)
         {
-            VarSetOps::AddElemD(m_compiler, splitOrSpilledVars, varIndex);
+            VarSetOps::AddElemD(compiler, splitOrSpilledVars, varIndex);
         }
         else
         {
-            assert(VarSetOps::IsMember(m_compiler, splitOrSpilledVars, varIndex));
+            assert(VarSetOps::IsMember(compiler, splitOrSpilledVars, varIndex));
         }
     }
     interval->isSplit = true;
@@ -3390,7 +3505,7 @@ void LinearScan::setIntervalAsSpilled(Interval* interval)
         RefPosition* recentRefPos = interval->recentRefPosition;
         if (!interval->isSpilled && interval->isActive && (recentRefPos != nullptr))
         {
-            VarSetOps::AddElemD(m_compiler, splitOrSpilledVars, interval->getVarIndex(m_compiler));
+            VarSetOps::AddElemD(compiler, splitOrSpilledVars, interval->getVarIndex(compiler));
             interval->isSpilled = true;
             regNumber reg       = interval->physReg;
             spillCost[reg]      = getSpillWeight(getRegisterRecord(reg));
@@ -3403,14 +3518,14 @@ void LinearScan::setIntervalAsSpilled(Interval* interval)
 
     if (interval->isLocalVar)
     {
-        unsigned varIndex = interval->getVarIndex(m_compiler);
+        unsigned varIndex = interval->getVarIndex(compiler);
         if (!interval->isSpilled)
         {
-            VarSetOps::AddElemD(m_compiler, splitOrSpilledVars, varIndex);
+            VarSetOps::AddElemD(compiler, splitOrSpilledVars, varIndex);
         }
         else
         {
-            assert(VarSetOps::IsMember(m_compiler, splitOrSpilledVars, varIndex));
+            assert(VarSetOps::IsMember(compiler, splitOrSpilledVars, varIndex));
         }
     }
     interval->isSpilled = true;
@@ -4169,14 +4284,6 @@ bool LinearScan::isAssignedToInterval(Interval* interval, RegRecord* regRec)
     return isAssigned;
 }
 
-// Returns whether regRec is the recorded home of its assigned interval.
-// The interval need not be active.
-bool LinearScan::isHomeReg(RegRecord* regRec)
-{
-    Interval* interval = regRec->assignedInterval;
-    return (interval != nullptr) && isAssignedToInterval(interval, regRec);
-}
-
 void LinearScan::unassignIntervalBlockStart(RegRecord* regRecord, VarToRegMap inVarToRegMap)
 {
     // Is there another interval currently assigned to this register?  If so unassign it.
@@ -4200,10 +4307,9 @@ void LinearScan::unassignIntervalBlockStart(RegRecord* regRecord, VarToRegMap in
             // assigned to this register).
             assignedInterval->isActive = false;
             unassignPhysReg(assignedInterval->assignedReg, nullptr);
-            if ((inVarToRegMap != nullptr) &&
-                inVarToRegMap[assignedInterval->getVarIndex(m_compiler)] == assignedRegNum)
+            if ((inVarToRegMap != nullptr) && inVarToRegMap[assignedInterval->getVarIndex(compiler)] == assignedRegNum)
             {
-                inVarToRegMap[assignedInterval->getVarIndex(m_compiler)] = REG_STK;
+                inVarToRegMap[assignedInterval->getVarIndex(compiler)] = REG_STK;
             }
         }
         else
@@ -4271,13 +4377,13 @@ void LinearScan::processBlockStartLocations(BasicBlock* currentBlock)
         if (blockInfo[currentBlock->bbNum].hasEHBoundaryIn || !allocationPassComplete)
         {
             // This should still be in its initialized empty state.
-            for (unsigned varIndex = 0; varIndex < m_compiler->lvaTrackedCount; varIndex++)
+            for (unsigned varIndex = 0; varIndex < compiler->lvaTrackedCount; varIndex++)
             {
                 // In the case where we're extending lifetimes for stress, we are intentionally modeling variables
                 // as live when they really aren't to create extra register pressure & constraints.
                 // However, this means that non-EH-vars will be live into EH regions. We can and should ignore the
                 // locations of these. Note that they aren't reported to codegen anyway.
-                if (!getLsraExtendLifeTimes() || VarSetOps::IsMember(m_compiler, currentBlock->bbLiveIn, varIndex))
+                if (!getLsraExtendLifeTimes() || VarSetOps::IsMember(compiler, currentBlock->bbLiveIn, varIndex))
                 {
                     assert(inVarToRegMap[varIndex] == REG_STK);
                 }
@@ -4287,23 +4393,23 @@ void LinearScan::processBlockStartLocations(BasicBlock* currentBlock)
         predVarToRegMap = inVarToRegMap;
     }
 
-    VarSetOps::AssignNoCopy(m_compiler, currentLiveVars,
-                            VarSetOps::Intersection(m_compiler, registerCandidateVars, currentBlock->bbLiveIn));
+    VarSetOps::AssignNoCopy(compiler, currentLiveVars,
+                            VarSetOps::Intersection(compiler, registerCandidateVars, currentBlock->bbLiveIn));
 #ifdef DEBUG
     if (getLsraExtendLifeTimes())
     {
-        VarSetOps::AssignNoCopy(m_compiler, currentLiveVars, registerCandidateVars);
+        VarSetOps::AssignNoCopy(compiler, currentLiveVars, registerCandidateVars);
     }
     // If we are rotating register assignments at block boundaries, we want to make the
     // inactive registers available for the rotation.
     regMaskTP inactiveRegs = RBM_NONE;
 #endif // DEBUG
     regMaskTP       liveRegs = RBM_NONE;
-    VarSetOps::Iter iter(m_compiler, currentLiveVars);
+    VarSetOps::Iter iter(compiler, currentLiveVars);
     unsigned        varIndex = 0;
     while (iter.NextElem(&varIndex))
     {
-        if (!m_compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate)
+        if (!compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate)
         {
             continue;
         }
@@ -4518,7 +4624,7 @@ void LinearScan::processBlockStartLocations(BasicBlock* currentBlock)
                     }
                     if (!assignedInterval->IsUpperVector())
                     {
-                        inVarToRegMap[assignedInterval->getVarIndex(m_compiler)] = REG_STK;
+                        inVarToRegMap[assignedInterval->getVarIndex(compiler)] = REG_STK;
                     }
                 }
                 else
@@ -4602,7 +4708,7 @@ void LinearScan::handleDeadCandidates(SingleTypeRegSet deadCandidates, int regBa
                 }
                 if (!assignedInterval->IsUpperVector())
                 {
-                    inVarToRegMap[assignedInterval->getVarIndex(m_compiler)] = REG_STK;
+                    inVarToRegMap[assignedInterval->getVarIndex(compiler)] = REG_STK;
                 }
             }
             else
@@ -4635,15 +4741,15 @@ void LinearScan::processBlockEndLocations(BasicBlock* currentBlock)
     assert(currentBlock != nullptr && currentBlock->bbNum == curBBNum);
     VarToRegMap outVarToRegMap = getOutVarToRegMap(curBBNum);
 
-    VarSetOps::AssignNoCopy(m_compiler, currentLiveVars,
-                            VarSetOps::Intersection(m_compiler, registerCandidateVars, currentBlock->bbLiveOut));
+    VarSetOps::AssignNoCopy(compiler, currentLiveVars,
+                            VarSetOps::Intersection(compiler, registerCandidateVars, currentBlock->bbLiveOut));
 #ifdef DEBUG
     if (getLsraExtendLifeTimes())
     {
-        VarSetOps::Assign(m_compiler, currentLiveVars, registerCandidateVars);
+        VarSetOps::Assign(compiler, currentLiveVars, registerCandidateVars);
     }
 #endif // DEBUG
-    VarSetOps::Iter iter(m_compiler, currentLiveVars);
+    VarSetOps::Iter iter(compiler, currentLiveVars);
     unsigned        varIndex = 0;
     while (iter.NextElem(&varIndex))
     {
@@ -5025,7 +5131,7 @@ void LinearScan::allocateRegistersMinimal()
             if (currentBlock == nullptr)
             {
                 currentBlock = startBlockSequence();
-                INDEBUG(dumpLsraAllocationEvent(LSRA_EVENT_START_BB, nullptr, REG_NA, m_compiler->fgFirstBB));
+                INDEBUG(dumpLsraAllocationEvent(LSRA_EVENT_START_BB, nullptr, REG_NA, compiler->fgFirstBB));
             }
             else
             {
@@ -5449,7 +5555,7 @@ void LinearScan::allocateRegistersMinimal()
             if (interval.isActive)
             {
                 printf("Active ");
-                interval.dump(this->m_compiler);
+                interval.dump(this->compiler);
             }
         }
 
@@ -5478,8 +5584,8 @@ void LinearScan::allocateRegisters()
         currentInterval->isActive          = false;
         if (currentInterval->isLocalVar && !stressInitialParamReg())
         {
-            LclVarDsc* varDsc = currentInterval->getLocalVar(m_compiler);
-            if (varDsc->lvIsRegArg && (currentInterval->firstRefPosition != nullptr) && !m_compiler->opts.IsOSR())
+            LclVarDsc* varDsc = currentInterval->getLocalVar(compiler);
+            if (varDsc->lvIsRegArg && (currentInterval->firstRefPosition != nullptr) && !compiler->opts.IsOSR())
             {
                 currentInterval->isActive = true;
             }
@@ -5489,7 +5595,7 @@ void LinearScan::allocateRegisters()
 #if FEATURE_PARTIAL_SIMD_CALLEE_SAVE
     if (enregisterLocalVars)
     {
-        VarSetOps::Iter largeVectorVarsIter(m_compiler, largeVectorVars);
+        VarSetOps::Iter largeVectorVarsIter(compiler, largeVectorVars);
         unsigned        largeVectorVarIndex = 0;
         while (largeVectorVarsIter.NextElem(&largeVectorVarIndex))
         {
@@ -5732,7 +5838,7 @@ void LinearScan::allocateRegisters()
             if (currentBlock == nullptr)
             {
                 currentBlock = startBlockSequence();
-                INDEBUG(dumpLsraAllocationEvent(LSRA_EVENT_START_BB, nullptr, REG_NA, m_compiler->fgFirstBB));
+                INDEBUG(dumpLsraAllocationEvent(LSRA_EVENT_START_BB, nullptr, REG_NA, compiler->fgFirstBB));
             }
             else
             {
@@ -5843,11 +5949,11 @@ void LinearScan::allocateRegisters()
                 INDEBUG(dumpLsraAllocationEvent(LSRA_EVENT_ZERO_REF, currentInterval));
                 currentRefPosition.lastUse = true;
             }
-            LclVarDsc* varDsc = currentInterval->getLocalVar(m_compiler);
+            LclVarDsc* varDsc = currentInterval->getLocalVar(compiler);
             assert(varDsc != nullptr);
-            assert(!blockInfo[m_compiler->fgFirstBB->bbNum].hasEHBoundaryIn || currentInterval->isWriteThru);
-            if (blockInfo[m_compiler->fgFirstBB->bbNum].hasEHBoundaryIn ||
-                blockInfo[m_compiler->fgFirstBB->bbNum].hasEHPred)
+            assert(!blockInfo[compiler->fgFirstBB->bbNum].hasEHBoundaryIn || currentInterval->isWriteThru);
+            if (blockInfo[compiler->fgFirstBB->bbNum].hasEHBoundaryIn ||
+                blockInfo[compiler->fgFirstBB->bbNum].hasEHPred)
             {
                 allocate = false;
             }
@@ -5902,25 +6008,17 @@ void LinearScan::allocateRegisters()
                 RefPosition* nextRefPosition        = currentRefPosition.nextRefPosition;
                 bool         isExtraUpperVectorSave = currentRefPosition.IsExtraUpperVectorSave();
 
-                bool profHookUpperHalfPreserved = CanSkipUpperVectorSave(&currentRefPosition, lclVarInterval);
-
-                if ((lclVarInterval->physReg == REG_NA) || isExtraUpperVectorSave || profHookUpperHalfPreserved ||
+                if ((lclVarInterval->physReg == REG_NA) || isExtraUpperVectorSave ||
                     (lclVarInterval->isPartiallySpilled && (currentInterval->physReg == REG_STK)))
                 {
-                    if (!currentRefPosition.liveVarUpperSave || profHookUpperHalfPreserved)
+                    if (!currentRefPosition.liveVarUpperSave)
                     {
                         if (isExtraUpperVectorSave)
                         {
-                            // If this was just an extra upperVectorSave that does not have a corresponding
+                            // If this was just an extra upperVectorSave that do not have corresponding
                             // upperVectorRestore, we do not need to mark this as isPartiallySpilled
                             // or need to insert the save/restore.
                             currentRefPosition.skipSaveRestore = true;
-                        }
-                        else if (profHookUpperHalfPreserved)
-                        {
-                            currentRefPosition.skipSaveRestore = true;
-                            assert(nextRefPosition->refType == RefTypeUpperVectorRestore);
-                            nextRefPosition->skipSaveRestore = true;
                         }
 
                         if (assignedRegister != REG_NA)
@@ -6093,7 +6191,7 @@ void LinearScan::allocateRegisters()
                 if (RefTypeIsUse(refType))
                 {
                     assert(enregisterLocalVars);
-                    assert(inVarToRegMaps[curBBNum][currentInterval->getVarIndex(m_compiler)] == REG_STK &&
+                    assert(inVarToRegMaps[curBBNum][currentInterval->getVarIndex(compiler)] == REG_STK &&
                            previousRefPosition->nodeLocation <= curBBStartLocation);
                     isInRegister = false;
                 }
@@ -6657,9 +6755,9 @@ void LinearScan::allocateRegisters()
     // For the JIT32_GCENCODER, when lvaKeepAliveAndReportThis is true, we must either keep the "this" pointer
     // in the same register for the entire method, or keep it on the stack. Rather than imposing this constraint
     // as we allocate, we will force all refs to the stack if it is split or spilled.
-    if (m_compiler->lvaKeepAliveAndReportThis())
+    if (compiler->lvaKeepAliveAndReportThis())
     {
-        LclVarDsc* thisVarDsc = m_compiler->lvaGetDesc(m_compiler->info.compThisArg);
+        LclVarDsc* thisVarDsc = compiler->lvaGetDesc(compiler->info.compThisArg);
         if (thisVarDsc->lvLRACandidate)
         {
             Interval* interval = getIntervalForLocalVar(thisVarDsc->lvVarIndex);
@@ -6758,7 +6856,7 @@ void LinearScan::allocateRegisters()
             if (interval.isActive)
             {
                 printf("Active ");
-                interval.dump(this->m_compiler);
+                interval.dump(this->compiler);
             }
         }
 
@@ -6925,8 +7023,8 @@ void LinearScan::writeLocalReg(GenTreeLclVar* lclNode, unsigned varNum, regNumbe
     }
     else
     {
-        assert(m_compiler->lvaEnregMultiRegVars);
-        LclVarDsc* parentVarDsc = m_compiler->lvaGetDesc(lclNode);
+        assert(compiler->lvaEnregMultiRegVars);
+        LclVarDsc* parentVarDsc = compiler->lvaGetDesc(lclNode);
         assert(parentVarDsc->lvPromoted);
         unsigned regIndex = varNum - parentVarDsc->lvFieldLclStart;
         assert(regIndex < MAX_MULTIREG_COUNT);
@@ -6983,7 +7081,7 @@ void LinearScan::resolveLocalRef(BasicBlock* block, GenTreeLclVar* treeNode, Ref
     assert(interval->isLocalVar);
 
     interval->recentRefPosition = currentRefPosition;
-    LclVarDsc* varDsc           = interval->getLocalVar(m_compiler);
+    LclVarDsc* varDsc           = interval->getLocalVar(compiler);
 
     // NOTE: we set the LastUse flag here unless we are extending lifetimes, in which case we write
     // this bit in checkLastUses. This is a bit of a hack, but is necessary because codegen requires
@@ -7382,10 +7480,10 @@ void LinearScan::insertCopyOrReload(BasicBlock* block, GenTree* tree, unsigned m
         var_types regType = tree->TypeGet();
         if ((regType == TYP_STRUCT) && !tree->IsMultiRegNode())
         {
-            assert(m_compiler->compEnregStructLocals());
+            assert(compiler->compEnregStructLocals());
             assert(tree->IsLocal());
             const GenTreeLclVarCommon* lcl    = tree->AsLclVarCommon();
-            const LclVarDsc*           varDsc = m_compiler->lvaGetDesc(lcl);
+            const LclVarDsc*           varDsc = compiler->lvaGetDesc(lcl);
             // We create struct copies with a primitive type so we don't bother copy node with parsing structHndl.
             // Note that for multiReg node we keep each regType in the tree and don't need this.
             regType = varDsc->GetRegisterType(lcl);
@@ -7393,7 +7491,7 @@ void LinearScan::insertCopyOrReload(BasicBlock* block, GenTree* tree, unsigned m
         }
 
         // Create the new node, with "tree" as its only child.
-        GenTreeCopyOrReload* newNode = new (m_compiler, oper) GenTreeCopyOrReload(oper, regType, tree);
+        GenTreeCopyOrReload* newNode = new (compiler, oper) GenTreeCopyOrReload(oper, regType, tree);
         assert(refPosition->registerAssignment != RBM_NONE);
         SetLsraAdded(newNode);
         newNode->SetRegNumByIdx(refPosition->assignedReg(), multiRegIdx);
@@ -7412,32 +7510,6 @@ void LinearScan::insertCopyOrReload(BasicBlock* block, GenTree* tree, unsigned m
 }
 
 #if FEATURE_PARTIAL_SIMD_CALLEE_SAVE
-//------------------------------------------------------------------------
-// CanSkipUpperVectorSave: Determine whether an UpperVectorSave ref position doesn't actually require a save.
-//
-// Arguments:
-//    refPosition             - The RefTypeUpperVectorSave RefPosition.
-//    lclVarInterval          - The Interval for the local variable whose upper vector half might be saved.
-//
-bool LinearScan::CanSkipUpperVectorSave(RefPosition* refPosition, Interval* lclVarInterval)
-{
-    assert(refPosition->refType == RefTypeUpperVectorSave);
-
-#ifdef TARGET_ARM64
-    // PROF_HOOK preserves upper halves of q0-q7, LSRA must be told explicitly that saving these is not needed
-    // So skip the save if reg is assigned, ref is a PROF_HOOK, kill set does not contain reg, and reg is not
-    // a upper-half-only-callee saved reg
-    return (lclVarInterval->physReg != REG_NA) && (refPosition->treeNode != nullptr) &&
-           refPosition->treeNode->OperIs(GT_PROF_HOOK) &&
-           !getKillSetForProfilerHook().IsRegNumInMask(lclVarInterval->physReg) &&
-           !RBM_FLT_CALLEE_SAVED.IsRegNumInMask(lclVarInterval->physReg);
-#else
-    // Tail call profiler stub for amd64 target explicitly calls out that upper halves of ymm registers are not
-    // preserved
-    return false;
-#endif
-}
-
 //------------------------------------------------------------------------
 // insertUpperVectorSave: Insert code to save the upper half of a vector that lives
 //                        in a callee-save register at the point of a kill (the upper half is
@@ -7474,7 +7546,7 @@ void LinearScan::insertUpperVectorSave(GenTree*     tree,
     }
 #endif
 
-    LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclVarInterval->varNum);
+    LclVarDsc* varDsc = compiler->lvaGetDesc(lclVarInterval->varNum);
     assert(Compiler::varTypeNeedsPartialCalleeSave(varDsc->GetRegisterType()));
 
     // On Arm64, we must always have a register to save the upper half,
@@ -7492,7 +7564,7 @@ void LinearScan::insertUpperVectorSave(GenTree*     tree,
 
     // Insert the save before the call.
 
-    GenTree* saveLcl = m_compiler->gtNewLclvNode(lclVarInterval->varNum, varDsc->lvType);
+    GenTree* saveLcl = compiler->gtNewLclvNode(lclVarInterval->varNum, varDsc->lvType);
     saveLcl->SetRegNum(lclVarReg);
     SetLsraAdded(saveLcl);
 
@@ -7503,7 +7575,7 @@ void LinearScan::insertUpperVectorSave(GenTree*     tree,
     entryPoint.accessType = IAT_VALUE;
 #endif // FEATURE_READYTORUN
 
-    GenTreeIntrinsic* simdUpperSave = new (m_compiler, GT_INTRINSIC)
+    GenTreeIntrinsic* simdUpperSave = new (compiler, GT_INTRINSIC)
         GenTreeIntrinsic(LargeVectorSaveType, saveLcl, NI_SIMD_UpperSave, nullptr R2RARG(entryPoint));
 
     SetLsraAdded(simdUpperSave);
@@ -7520,7 +7592,7 @@ void LinearScan::insertUpperVectorSave(GenTree*     tree,
         upperVectorInterval->physReg = spillReg;
     }
 
-    blockRange.InsertBefore(tree, LIR::SeqTree(m_compiler, simdUpperSave));
+    blockRange.InsertBefore(tree, LIR::SeqTree(compiler, simdUpperSave));
     DISPTREE(simdUpperSave);
     JITDUMP("\n");
 }
@@ -7553,11 +7625,11 @@ void LinearScan::insertUpperVectorRestore(GenTree*     tree,
     // We should not call this method if the lclVar is not in a register (we should have simply marked the entire
     // lclVar as spilled).
     assert(lclVarReg != REG_NA);
-    LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclVarInterval->varNum);
+    LclVarDsc* varDsc = compiler->lvaGetDesc(lclVarInterval->varNum);
     assert(Compiler::varTypeNeedsPartialCalleeSave(varDsc->GetRegisterType()));
 
     GenTree* restoreLcl = nullptr;
-    restoreLcl          = m_compiler->gtNewLclvNode(lclVarInterval->varNum, varDsc->lvType);
+    restoreLcl          = compiler->gtNewLclvNode(lclVarInterval->varNum, varDsc->lvType);
     restoreLcl->SetRegNum(lclVarReg);
     SetLsraAdded(restoreLcl);
 
@@ -7568,7 +7640,7 @@ void LinearScan::insertUpperVectorRestore(GenTree*     tree,
     entryPoint.accessType = IAT_VALUE;
 #endif // FEATURE_READYTORUN
 
-    GenTreeIntrinsic* simdUpperRestore = new (m_compiler, GT_INTRINSIC)
+    GenTreeIntrinsic* simdUpperRestore = new (compiler, GT_INTRINSIC)
         GenTreeIntrinsic(varDsc->TypeGet(), restoreLcl, NI_SIMD_UpperRestore, nullptr R2RARG(entryPoint));
 
     regNumber restoreReg = upperVectorInterval->physReg;
@@ -7608,7 +7680,7 @@ void LinearScan::insertUpperVectorRestore(GenTree*     tree,
         JITDUMP("before %d.%s:\n", useNode->gtTreeID, GenTree::OpName(useNode->gtOper));
 
         // We need to insert the restore prior to the use, not (necessarily) immediately after the lclVar.
-        blockRange.InsertBefore(useNode, LIR::SeqTree(m_compiler, simdUpperRestore));
+        blockRange.InsertBefore(useNode, LIR::SeqTree(compiler, simdUpperRestore));
     }
     else
     {
@@ -7620,12 +7692,12 @@ void LinearScan::insertUpperVectorRestore(GenTree*     tree,
             GenTree* branch = blockRange.LastNode();
             assert(branch->OperIsConditionalJump() || branch->OperIs(GT_SWITCH_TABLE) || branch->OperIs(GT_SWITCH));
 
-            blockRange.InsertBefore(branch, LIR::SeqTree(m_compiler, simdUpperRestore));
+            blockRange.InsertBefore(branch, LIR::SeqTree(compiler, simdUpperRestore));
         }
         else
         {
             assert(block->KindIs(BBJ_ALWAYS));
-            blockRange.InsertAtEnd(LIR::SeqTree(m_compiler, simdUpperRestore));
+            blockRange.InsertAtEnd(LIR::SeqTree(compiler, simdUpperRestore));
         }
     }
     DISPTREE(simdUpperRestore);
@@ -7636,7 +7708,7 @@ void LinearScan::insertUpperVectorRestore(GenTree*     tree,
 //------------------------------------------------------------------------
 // initMaxSpill: Initializes the LinearScan members used to track the max number
 //               of concurrent spills.  This is needed so that we can set the
-//               fields in m_compiler, so that the code generator, in turn can
+//               fields in Compiler, so that the code generator, in turn can
 //               allocate the right number of spill locations.
 //
 // Arguments:
@@ -7679,7 +7751,7 @@ void LinearScan::recordMaxSpill()
     // only a few types should actually be seen here.
     JITDUMP("Recording the maximum number of concurrent spills:\n");
 #ifdef TARGET_X86
-    var_types returnType = RegSet::tmpNormalizeType(m_compiler->info.compRetType);
+    var_types returnType = RegSet::tmpNormalizeType(compiler->info.compRetType);
     if (needDoubleTmpForFPCall || (returnType == TYP_DOUBLE))
     {
         JITDUMP("Adding a spill temp for moving a double call/return value between xmm reg and x87 stack.\n");
@@ -7692,7 +7764,7 @@ void LinearScan::recordMaxSpill()
     }
 #endif // TARGET_X86
 
-    m_compiler->codeGen->regSet.tmpBeginPreAllocateTemps();
+    compiler->codeGen->regSet.tmpBeginPreAllocateTemps();
     for (int i = 0; i < TYP_COUNT; i++)
     {
         if (var_types(i) != RegSet::tmpNormalizeType(var_types(i)))
@@ -7705,7 +7777,7 @@ void LinearScan::recordMaxSpill()
         if (maxSpill[i] != 0)
         {
             JITDUMP("  %s: %d\n", varTypeName(var_types(i)), maxSpill[i]);
-            m_compiler->codeGen->regSet.tmpPreAllocateTemps(var_types(i), maxSpill[i]);
+            compiler->codeGen->regSet.tmpPreAllocateTemps(var_types(i), maxSpill[i]);
         }
     }
     JITDUMP("\n");
@@ -7861,7 +7933,7 @@ void LinearScan::resolveRegisters()
         }
 
         // Clear "recentRefPosition" for lclVar intervals
-        for (unsigned varIndex = 0; varIndex < m_compiler->lvaTrackedCount; varIndex++)
+        for (unsigned varIndex = 0; varIndex < compiler->lvaTrackedCount; varIndex++)
         {
             if (localVarIntervals[varIndex] != nullptr)
             {
@@ -7870,7 +7942,7 @@ void LinearScan::resolveRegisters()
             }
             else
             {
-                assert(!m_compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate);
+                assert(!compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate);
             }
         }
     }
@@ -7880,7 +7952,7 @@ void LinearScan::resolveRegisters()
 
     if (localVarsEnregistered)
     {
-        VarToRegMap entryVarToRegMap = inVarToRegMaps[m_compiler->fgFirstBB->bbNum];
+        VarToRegMap entryVarToRegMap = inVarToRegMaps[compiler->fgFirstBB->bbNum];
         for (; currentRefPosition != refPositions.end(); ++currentRefPosition)
         {
             if (currentRefPosition->refType != RefTypeParamDef && currentRefPosition->refType != RefTypeZeroInit)
@@ -7892,7 +7964,7 @@ void LinearScan::resolveRegisters()
             assert(interval != nullptr && interval->isLocalVar);
             resolveLocalRef(nullptr, nullptr, currentRefPosition);
             regNumber reg      = REG_STK;
-            int       varIndex = interval->getVarIndex(m_compiler);
+            int       varIndex = interval->getVarIndex(compiler);
 
             if (!currentRefPosition->spillAfter && currentRefPosition->registerAssignment != RBM_NONE)
             {
@@ -7923,7 +7995,7 @@ void LinearScan::resolveRegisters()
             // (If it's fgFirstBB, we've already done that above, see entryVarToRegMap)
 
             curBBStartLocation = currentRefPosition->nodeLocation;
-            if (block != m_compiler->fgFirstBB)
+            if (block != compiler->fgFirstBB)
             {
                 processBlockStartLocations(block);
             }
@@ -7996,8 +8068,8 @@ void LinearScan::resolveRegisters()
                     // it as in its current location and resolution will take care of any
                     // mismatch.
                     assert(getNextBlock() == nullptr ||
-                           !VarSetOps::IsMember(m_compiler, getNextBlock()->bbLiveIn,
-                                                currentRefPosition->getInterval()->getVarIndex(m_compiler)));
+                           !VarSetOps::IsMember(compiler, getNextBlock()->bbLiveIn,
+                                                currentRefPosition->getInterval()->getVarIndex(compiler)));
                     currentRefPosition->referent->recentRefPosition = currentRefPosition;
                     continue;
                 case RefTypeKill:
@@ -8105,7 +8177,7 @@ void LinearScan::resolveRegisters()
 
                 if (interval->isLocalVar && !interval->isStructField)
                 {
-                    LclVarDsc* varDsc = interval->getLocalVar(m_compiler);
+                    LclVarDsc* varDsc = interval->getLocalVar(compiler);
 
                     // This must be a dead definition.  We need to mark the lclVar
                     // so that it's not considered a candidate for lvRegister, as
@@ -8119,7 +8191,7 @@ void LinearScan::resolveRegisters()
             assert(currentRefPosition->isIntervalRef());
             if (currentRefPosition->getInterval()->isInternal)
             {
-                m_compiler->codeGen->internalRegisters.Add(treeNode, currentRefPosition->registerAssignment);
+                compiler->codeGen->internalRegisters.Add(treeNode, currentRefPosition->registerAssignment);
             }
             else
             {
@@ -8140,15 +8212,6 @@ void LinearScan::resolveRegisters()
                 {
                     if (treeNode != nullptr)
                     {
-#ifdef TARGET_XARCH
-                        // A narrow producer can still need a full-width reload or register copy.
-                        // Record it before codegen decides where calls need vzeroupper.
-                        if (varTypeIsSIMD(treeNode))
-                        {
-                            SetContainsAVXFlags(genTypeSize(treeNode->TypeGet()));
-                        }
-#endif // TARGET_XARCH
-
                         if (currentRefPosition->spillAfter)
                         {
                             treeNode->gtFlags |= GTF_SPILL;
@@ -8225,19 +8288,6 @@ void LinearScan::resolveRegisters()
                         unreached();
                     }
                 }
-
-#ifdef TARGET_XARCH
-                // A local store only dirties upper state when it copies to a different register.
-                // Its final destination is not known until local reference resolution above.
-                if (varTypeIsSIMD(treeNode) && treeNode->OperIsLocalStore() && (treeNode->GetRegNum() != REG_NA))
-                {
-                    GenTree* source = treeNode->AsLclVarCommon()->Data();
-                    if (!source->isContained() && (source->GetRegNum() != treeNode->GetRegNum()))
-                    {
-                        SetContainsAVXFlags(genTypeSize(treeNode->TypeGet()));
-                    }
-                }
-#endif // TARGET_XARCH
             }
         }
 
@@ -8257,12 +8307,12 @@ void LinearScan::resolveRegisters()
             printf("-----------------------\n");
 
             printf("Resolution Candidates: ");
-            dumpConvertedVarSet(m_compiler, resolutionCandidateVars);
+            dumpConvertedVarSet(compiler, resolutionCandidateVars);
             printf("\n");
             printf("Has %sCritical Edges\n\n", hasCriticalEdges ? "" : "No ");
 
             printf("Prior to Resolution\n");
-            for (BasicBlock* const block : m_compiler->Blocks())
+            for (BasicBlock* const block : compiler->Blocks())
             {
                 printf("\n" FMT_BB, block->bbNum);
                 if (block->hasEHBoundaryIn())
@@ -8275,13 +8325,13 @@ void LinearScan::resolveRegisters()
                 }
 
                 printf("\nuse: ");
-                dumpConvertedVarSet(m_compiler, block->bbVarUse);
+                dumpConvertedVarSet(compiler, block->bbVarUse);
                 printf("\ndef: ");
-                dumpConvertedVarSet(m_compiler, block->bbVarDef);
+                dumpConvertedVarSet(compiler, block->bbVarDef);
                 printf("\n in: ");
-                dumpConvertedVarSet(m_compiler, block->bbLiveIn);
+                dumpConvertedVarSet(compiler, block->bbLiveIn);
                 printf("\nout: ");
-                dumpConvertedVarSet(m_compiler, block->bbLiveOut);
+                dumpConvertedVarSet(compiler, block->bbLiveOut);
                 printf("\n");
 
                 dumpInVarToRegMap(block);
@@ -8297,7 +8347,7 @@ void LinearScan::resolveRegisters()
         // Verify register assignments on variables
         unsigned   lclNum;
         LclVarDsc* varDsc;
-        for (lclNum = 0, varDsc = m_compiler->lvaTable; lclNum < m_compiler->lvaCount; lclNum++, varDsc++)
+        for (lclNum = 0, varDsc = compiler->lvaTable; lclNum < compiler->lvaCount; lclNum++, varDsc++)
         {
             if (!isCandidateVar(varDsc))
             {
@@ -8332,7 +8382,7 @@ void LinearScan::resolveRegisters()
 
                     // Stack args that are part of dependently-promoted structs should never be register candidates (see
                     // LinearScan::isRegCandidate).
-                    assert(varDsc->lvIsRegArg || !m_compiler->lvaIsFieldOfDependentlyPromotedStruct(varDsc));
+                    assert(varDsc->lvIsRegArg || !compiler->lvaIsFieldOfDependentlyPromotedStruct(varDsc));
                 }
 
                 // If lvRegNum is REG_STK, that means that either no register
@@ -8426,13 +8476,13 @@ void LinearScan::resolveRegisters()
     if (VERBOSE)
     {
         printf("Trees after linear scan register allocator (LSRA)\n");
-        m_compiler->fgDispBasicBlocks(true);
+        compiler->fgDispBasicBlocks(true);
     }
 
     verifyFinalAllocation();
 #endif // DEBUG
 
-    m_compiler->raMarkStkVars();
+    compiler->raMarkStkVars();
     recordMaxSpill();
 
     // TODO-CQ: Review this comment and address as needed.
@@ -8442,7 +8492,7 @@ void LinearScan::resolveRegisters()
     // PRECONDITIONS: Ensure that lvPromoted is set on promoted structs, if and
     // only if it is promoted on all paths.
     // Call might be something like:
-    // m_compiler->BashUnusedStructLocals();
+    // compiler->BashUnusedStructLocals();
 }
 
 //------------------------------------------------------------------------
@@ -8465,7 +8515,7 @@ void LinearScan::resolveRegisters()
 void LinearScan::insertMove(
     BasicBlock* block, GenTree* insertionPoint, unsigned lclNum, regNumber fromReg, regNumber toReg)
 {
-    LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+    LclVarDsc* varDsc = compiler->lvaGetDesc(lclNum);
     // the lclVar must be a register candidate
     assert(isRegCandidate(varDsc));
     // One or both MUST be a register
@@ -8478,13 +8528,13 @@ void LinearScan::insertMove(
 
     var_types typ = varDsc->TypeGet();
 #if defined(FEATURE_SIMD)
-    if ((typ == TYP_SIMD12) && m_compiler->lvaMapSimd12ToSimd16(lclNum))
+    if ((typ == TYP_SIMD12) && compiler->lvaMapSimd12ToSimd16(lclNum))
     {
         typ = TYP_SIMD16;
     }
 #endif
 
-    GenTree* src = m_compiler->gtNewLclvNode(lclNum, typ);
+    GenTree* src = compiler->gtNewLclvNode(lclNum, typ);
     SetLsraAdded(src);
 
     // There are three cases we need to handle:
@@ -8515,7 +8565,7 @@ void LinearScan::insertMove(
         var_types movType = varDsc->GetRegisterType();
         src->gtType       = movType;
 
-        dst = new (m_compiler, GT_COPY) GenTreeCopyOrReload(GT_COPY, movType, src);
+        dst = new (compiler, GT_COPY) GenTreeCopyOrReload(GT_COPY, movType, src);
         // This is the new home of the lclVar - indicate that by clearing the GTF_VAR_DEATH flag.
         // Note that if src is itself a lastUse, this will have no effect.
         dst->gtFlags &= ~(GTF_VAR_DEATH);
@@ -8525,7 +8575,7 @@ void LinearScan::insertMove(
     }
     dst->SetUnusedValue();
 
-    LIR::Range treeRange = LIR::SeqTree(m_compiler, dst);
+    LIR::Range treeRange = LIR::SeqTree(compiler, dst);
     DISPRANGE(treeRange);
 
     LIR::Range& blockRange = LIR::AsRange(block);
@@ -8574,19 +8624,19 @@ void LinearScan::insertSwap(
     }
 #endif // DEBUG
 
-    LclVarDsc* varDsc1 = m_compiler->lvaGetDesc(lclNum1);
-    LclVarDsc* varDsc2 = m_compiler->lvaGetDesc(lclNum2);
+    LclVarDsc* varDsc1 = compiler->lvaGetDesc(lclNum1);
+    LclVarDsc* varDsc2 = compiler->lvaGetDesc(lclNum2);
     assert(reg1 != REG_STK && reg1 != REG_NA && reg2 != REG_STK && reg2 != REG_NA);
 
-    GenTree* lcl1 = m_compiler->gtNewLclvNode(lclNum1, varDsc1->TypeGet());
+    GenTree* lcl1 = compiler->gtNewLclvNode(lclNum1, varDsc1->TypeGet());
     lcl1->SetRegNum(reg1);
     SetLsraAdded(lcl1);
 
-    GenTree* lcl2 = m_compiler->gtNewLclvNode(lclNum2, varDsc2->TypeGet());
+    GenTree* lcl2 = compiler->gtNewLclvNode(lclNum2, varDsc2->TypeGet());
     lcl2->SetRegNum(reg2);
     SetLsraAdded(lcl2);
 
-    GenTree* swap = m_compiler->gtNewOperNode(GT_SWAP, TYP_VOID, lcl1, lcl2);
+    GenTree* swap = compiler->gtNewOperNode(GT_SWAP, TYP_VOID, lcl1, lcl2);
     swap->SetRegNum(REG_NA);
     SetLsraAdded(swap);
 
@@ -8595,7 +8645,7 @@ void LinearScan::insertSwap(
     lcl2->gtNext = swap;
     swap->gtPrev = lcl2;
 
-    LIR::Range  swapRange  = LIR::SeqTree(m_compiler, swap);
+    LIR::Range  swapRange  = LIR::SeqTree(compiler, swap);
     LIR::Range& blockRange = LIR::AsRange(block);
 
     if (insertionPoint != nullptr)
@@ -8682,7 +8732,7 @@ regNumber LinearScan::getTempRegForResolution(BasicBlock*      fromBlock,
     freeRegs &= ~terminatorConsumedRegs;
 
     // We are only interested in the variables that are live-in to the "to" block.
-    VarSetOps::Iter iter(m_compiler, toBlock == nullptr ? fromBlock->bbLiveOut : toBlock->bbLiveIn);
+    VarSetOps::Iter iter(compiler, toBlock == nullptr ? fromBlock->bbLiveOut : toBlock->bbLiveIn);
     unsigned        varIndex = 0;
     while (iter.NextElem(&varIndex) && freeRegs != RBM_NONE)
     {
@@ -8710,7 +8760,7 @@ regNumber LinearScan::getTempRegForResolution(BasicBlock*      fromBlock,
         // all vars requiring resolution are going into the same registers for
         // all successor edges).
 
-        VarSetOps::Iter iter(m_compiler, sharedCriticalLiveSet);
+        VarSetOps::Iter iter(compiler, sharedCriticalLiveSet);
         varIndex = 0;
         while (iter.NextElem(&varIndex) && freeRegs != RBM_NONE)
         {
@@ -8918,13 +8968,13 @@ void LinearScan::addResolution(BasicBlock*       block,
 //
 void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
 {
-    VARSET_TP outResolutionSet(VarSetOps::Intersection(m_compiler, block->bbLiveOut, resolutionCandidateVars));
-    if (VarSetOps::IsEmpty(m_compiler, outResolutionSet))
+    VARSET_TP outResolutionSet(VarSetOps::Intersection(compiler, block->bbLiveOut, resolutionCandidateVars));
+    if (VarSetOps::IsEmpty(compiler, outResolutionSet))
     {
         return;
     }
-    VARSET_TP sameResolutionSet(VarSetOps::MakeEmpty(m_compiler));
-    VARSET_TP diffResolutionSet(VarSetOps::MakeEmpty(m_compiler));
+    VARSET_TP sameResolutionSet(VarSetOps::MakeEmpty(compiler));
+    VARSET_TP diffResolutionSet(VarSetOps::MakeEmpty(compiler));
 
     // Get the outVarToRegMap for this block
     VarToRegMap outVarToRegMap = getOutVarToRegMap(block->bbNum);
@@ -8936,7 +8986,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
     // Note that for this purpose we use the full live-out set, because we must ensure that
     // even the registers that remain the same across the edge are preserved correctly.
     regMaskTP       liveOutRegs = RBM_NONE;
-    VarSetOps::Iter liveOutIter(m_compiler, block->bbLiveOut);
+    VarSetOps::Iter liveOutIter(compiler, block->bbLiveOut);
     unsigned        liveOutVarIndex = 0;
     while (liveOutIter.NextElem(&liveOutVarIndex))
     {
@@ -8962,7 +9012,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
         GenTree* switchTable = LIR::AsRange(block).LastNode();
         assert(switchTable != nullptr && switchTable->OperIs(GT_SWITCH_TABLE));
 
-        consumedRegs = m_compiler->codeGen->internalRegisters.GetAll(switchTable).GetRegSetForType(IntRegisterType);
+        consumedRegs = compiler->codeGen->internalRegisters.GetAll(switchTable).GetRegSetForType(IntRegisterType);
         GenTree* op1 = switchTable->gtGetOp1();
         GenTree* op2 = switchTable->gtGetOp2();
         noway_assert(op1 != nullptr && op2 != nullptr);
@@ -8983,7 +9033,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
         else if (op1->IsLocal())
         {
             GenTreeLclVarCommon* lcl = op1->AsLclVarCommon();
-            terminatorNodeLclVarDsc  = &m_compiler->lvaTable[lcl->GetLclNum()];
+            terminatorNodeLclVarDsc  = &compiler->lvaTable[lcl->GetLclNum()];
         }
         if (op2->OperIs(GT_COPY))
         {
@@ -8993,7 +9043,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
         else if (op2->IsLocal())
         {
             GenTreeLclVarCommon* lcl = op2->AsLclVarCommon();
-            terminatorNodeLclVarDsc2 = &m_compiler->lvaTable[lcl->GetLclNum()];
+            terminatorNodeLclVarDsc2 = &compiler->lvaTable[lcl->GetLclNum()];
         }
     }
     // Next, if this blocks ends with a JCMP/JTEST/JTRUE, we have to make sure:
@@ -9015,27 +9065,23 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
 
         if (lastNode->OperIs(GT_JTRUE, GT_JCMP, GT_JTEST))
         {
-            assert(!lastNode->OperIs(GT_JTRUE) || !lastNode->gtGetOp1()->isContained());
-            if (!lastNode->gtGetOp1()->isContained())
-            {
-                GenTree* op = lastNode->gtGetOp1();
-                consumedRegs |= genSingleTypeRegMask(op->GetRegNum());
+            GenTree* op = lastNode->gtGetOp1();
+            consumedRegs |= genSingleTypeRegMask(op->GetRegNum());
 
-                if (op->OperIs(GT_COPY))
-                {
-                    GenTree* srcOp = op->gtGetOp1();
-                    consumedRegs |= genSingleTypeRegMask(srcOp->GetRegNum());
-                }
-                else if (op->IsLocal())
-                {
-                    GenTreeLclVarCommon* lcl = op->AsLclVarCommon();
-                    terminatorNodeLclVarDsc  = &m_compiler->lvaTable[lcl->GetLclNum()];
-                }
+            if (op->OperIs(GT_COPY))
+            {
+                GenTree* srcOp = op->gtGetOp1();
+                consumedRegs |= genSingleTypeRegMask(srcOp->GetRegNum());
+            }
+            else if (op->IsLocal())
+            {
+                GenTreeLclVarCommon* lcl = op->AsLclVarCommon();
+                terminatorNodeLclVarDsc  = &compiler->lvaTable[lcl->GetLclNum()];
             }
 
             if (lastNode->OperIs(GT_JCMP, GT_JTEST) && !lastNode->gtGetOp2()->isContained())
             {
-                GenTree* op = lastNode->gtGetOp2();
+                op = lastNode->gtGetOp2();
                 consumedRegs |= genSingleTypeRegMask(op->GetRegNum());
 
                 if (op->OperIs(GT_COPY))
@@ -9046,7 +9092,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
                 else if (op->IsLocal())
                 {
                     GenTreeLclVarCommon* lcl = op->AsLclVarCommon();
-                    terminatorNodeLclVarDsc2 = &m_compiler->lvaTable[lcl->GetLclNum()];
+                    terminatorNodeLclVarDsc2 = &compiler->lvaTable[lcl->GetLclNum()];
                 }
             }
         }
@@ -9065,7 +9111,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
     //   write to any registers that are read by those in the diffResolutionSet:
     //     sameResolutionSet
 
-    VarSetOps::Iter outResolutionSetIter(m_compiler, outResolutionSet);
+    VarSetOps::Iter outResolutionSetIter(compiler, outResolutionSet);
     unsigned        outResolutionSetVarIndex = 0;
     while (outResolutionSetIter.NextElem(&outResolutionSetVarIndex))
     {
@@ -9076,7 +9122,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
         for (unsigned succIndex = 0; succIndex < succCount; succIndex++)
         {
             BasicBlock* succBlock = block->GetSucc(succIndex);
-            if (!VarSetOps::IsMember(m_compiler, succBlock->bbLiveIn, outResolutionSetVarIndex))
+            if (!VarSetOps::IsMember(compiler, succBlock->bbLiveIn, outResolutionSetVarIndex))
             {
                 maybeSameLivePaths = true;
                 continue;
@@ -9085,7 +9131,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
             {
                 // Is the var live only at those target blocks which are connected by a split edge to this block
                 liveOnlyAtSplitEdge =
-                    ((succBlock->bbPreds->getNextPredEdge() == nullptr) && (succBlock != m_compiler->fgFirstBB));
+                    ((succBlock->bbPreds->getNextPredEdge() == nullptr) && (succBlock != compiler->fgFirstBB));
             }
 
             regNumber toReg = getVarReg(getInVarToRegMap(succBlock->bbNum), outResolutionSetVarIndex);
@@ -9154,7 +9200,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
 
         if (sameToReg == REG_NA)
         {
-            VarSetOps::AddElemD(m_compiler, diffResolutionSet, outResolutionSetVarIndex);
+            VarSetOps::AddElemD(compiler, diffResolutionSet, outResolutionSetVarIndex);
             if (fromReg != REG_STK)
             {
                 diffReadRegs.AddRegNumInMask(
@@ -9163,7 +9209,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
         }
         else if (sameToReg != fromReg)
         {
-            VarSetOps::AddElemD(m_compiler, sameResolutionSet, outResolutionSetVarIndex);
+            VarSetOps::AddElemD(compiler, sameResolutionSet, outResolutionSetVarIndex);
             setVarReg(sameVarToRegMap, outResolutionSetVarIndex, sameToReg);
             if (sameToReg != REG_STK)
             {
@@ -9173,7 +9219,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
         }
     }
 
-    if (!VarSetOps::IsEmpty(m_compiler, sameResolutionSet))
+    if (!VarSetOps::IsEmpty(compiler, sameResolutionSet))
     {
         if ((sameWriteRegs & diffReadRegs).IsNonEmpty())
         {
@@ -9181,8 +9227,8 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
             // that must be read by the "diff" set.  (Note that when these are done as a "batch"
             // we carefully order them to ensure all the input regs are read before they are
             // overwritten.)
-            VarSetOps::UnionD(m_compiler, diffResolutionSet, sameResolutionSet);
-            VarSetOps::ClearD(m_compiler, sameResolutionSet);
+            VarSetOps::UnionD(compiler, diffResolutionSet, sameResolutionSet);
+            VarSetOps::ClearD(compiler, sameResolutionSet);
         }
         else
         {
@@ -9190,7 +9236,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
             resolveEdge(block, nullptr, ResolveSharedCritical, sameResolutionSet, consumedRegs);
         }
     }
-    if (!VarSetOps::IsEmpty(m_compiler, diffResolutionSet))
+    if (!VarSetOps::IsEmpty(compiler, diffResolutionSet))
     {
         for (unsigned succIndex = 0; succIndex < succCount; succIndex++)
         {
@@ -9198,7 +9244,7 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
 
             // Any "diffResolutionSet" resolution for a block with no other predecessors will be handled later
             // as split resolution.
-            if ((succBlock->bbPreds->getNextPredEdge() == nullptr) && (succBlock != m_compiler->fgFirstBB))
+            if ((succBlock->bbPreds->getNextPredEdge() == nullptr) && (succBlock != compiler->fgFirstBB))
             {
                 continue;
             }
@@ -9206,8 +9252,8 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
             // Now collect the resolution set for just this edge, if any.
             // Check only the vars in diffResolutionSet that are live-in to this successor.
             VarToRegMap succInVarToRegMap = getInVarToRegMap(succBlock->bbNum);
-            VARSET_TP   edgeResolutionSet(VarSetOps::Intersection(m_compiler, diffResolutionSet, succBlock->bbLiveIn));
-            VarSetOps::Iter iter(m_compiler, edgeResolutionSet);
+            VARSET_TP   edgeResolutionSet(VarSetOps::Intersection(compiler, diffResolutionSet, succBlock->bbLiveIn));
+            VarSetOps::Iter iter(compiler, edgeResolutionSet);
             unsigned        varIndex = 0;
             while (iter.NextElem(&varIndex))
             {
@@ -9216,18 +9262,17 @@ void LinearScan::handleOutgoingCriticalEdges(BasicBlock* block)
 
                 if (fromReg == toReg)
                 {
-                    VarSetOps::RemoveElemD(m_compiler, edgeResolutionSet, varIndex);
+                    VarSetOps::RemoveElemD(compiler, edgeResolutionSet, varIndex);
                 }
             }
-            if (!VarSetOps::IsEmpty(m_compiler, edgeResolutionSet))
+            if (!VarSetOps::IsEmpty(compiler, edgeResolutionSet))
             {
                 // For EH vars, we can always safely load them from the stack into the target for this block,
                 // so if we have only EH vars, we'll do that instead of splitting the edge.
-                if ((m_compiler->compHndBBtabCount > 0) &&
-                    VarSetOps::IsSubset(m_compiler, edgeResolutionSet, exceptVars))
+                if ((compiler->compHndBBtabCount > 0) && VarSetOps::IsSubset(compiler, edgeResolutionSet, exceptVars))
                 {
                     GenTree*        insertionPoint = LIR::AsRange(succBlock).FirstNode();
-                    VarSetOps::Iter edgeSetIter(m_compiler, edgeResolutionSet);
+                    VarSetOps::Iter edgeSetIter(compiler, edgeResolutionSet);
                     unsigned        edgeVarIndex = 0;
                     while (edgeSetIter.NextElem(&edgeVarIndex))
                     {
@@ -9277,8 +9322,8 @@ void LinearScan::resolveEdges()
     // The resolutionCandidateVars set was initialized with all the lclVars that are live-in to
     // any block. We now intersect that set with any lclVars that ever spilled or split.
     // If there are no candidates for resolution, simply return.
-    VarSetOps::IntersectionD(m_compiler, resolutionCandidateVars, splitOrSpilledVars);
-    if (VarSetOps::IsEmpty(m_compiler, resolutionCandidateVars))
+    VarSetOps::IntersectionD(compiler, resolutionCandidateVars, splitOrSpilledVars);
+    if (VarSetOps::IsEmpty(compiler, resolutionCandidateVars))
     {
         return;
     }
@@ -9291,7 +9336,7 @@ void LinearScan::resolveEdges()
 
     if (hasCriticalEdges)
     {
-        for (BasicBlock* const block : m_compiler->Blocks())
+        for (BasicBlock* const block : compiler->Blocks())
         {
             if (block->bbNum > bbNumMaxBeforeResolution)
             {
@@ -9305,7 +9350,7 @@ void LinearScan::resolveEdges()
         }
     }
 
-    for (BasicBlock* const block : m_compiler->Blocks())
+    for (BasicBlock* const block : compiler->Blocks())
     {
         if (block->bbNum > bbNumMaxBeforeResolution)
         {
@@ -9314,14 +9359,14 @@ void LinearScan::resolveEdges()
         }
 
         unsigned    succCount       = block->NumSucc();
-        BasicBlock* uniquePredBlock = block->GetUniquePred(m_compiler);
+        BasicBlock* uniquePredBlock = block->GetUniquePred(compiler);
 
         // First, if this block has a single predecessor,
         // we may need resolution at the beginning of this block.
         // This may be true even if it's the block we used for starting locations,
         // if a variable was spilled.
-        VARSET_TP inResolutionSet(VarSetOps::Intersection(m_compiler, block->bbLiveIn, resolutionCandidateVars));
-        if (!VarSetOps::IsEmpty(m_compiler, inResolutionSet))
+        VARSET_TP inResolutionSet(VarSetOps::Intersection(compiler, block->bbLiveIn, resolutionCandidateVars));
+        if (!VarSetOps::IsEmpty(compiler, inResolutionSet))
         {
             if (uniquePredBlock != nullptr)
             {
@@ -9331,7 +9376,7 @@ void LinearScan::resolveEdges()
                 // I don't think it's possible), but there's no need to assume that it can't.
                 while (uniquePredBlock->bbNum > bbNumMaxBeforeResolution)
                 {
-                    uniquePredBlock = uniquePredBlock->GetUniquePred(m_compiler);
+                    uniquePredBlock = uniquePredBlock->GetUniquePred(compiler);
                     noway_assert(uniquePredBlock != nullptr);
                 }
                 resolveEdge(uniquePredBlock, block, ResolveSplit, inResolutionSet, RBM_NONE);
@@ -9347,11 +9392,11 @@ void LinearScan::resolveEdges()
         if (succCount == 1)
         {
             BasicBlock* succBlock = block->GetSucc(0);
-            if (succBlock->GetUniquePred(m_compiler) == nullptr)
+            if (succBlock->GetUniquePred(compiler) == nullptr)
             {
                 VARSET_TP outResolutionSet(
-                    VarSetOps::Intersection(m_compiler, succBlock->bbLiveIn, resolutionCandidateVars));
-                if (!VarSetOps::IsEmpty(m_compiler, outResolutionSet))
+                    VarSetOps::Intersection(compiler, succBlock->bbLiveIn, resolutionCandidateVars));
+                if (!VarSetOps::IsEmpty(compiler, outResolutionSet))
                 {
                     resolveEdge(block, succBlock, ResolveJoin, outResolutionSet, RBM_NONE);
                 }
@@ -9363,9 +9408,9 @@ void LinearScan::resolveEdges()
     // See the comment prior to the call to fgSplitEdge() in resolveEdge().
     // Note that we could fold this loop in with the checking code below, but that
     // would only improve the debug case, and would clutter up the code somewhat.
-    if (m_compiler->fgBBNumMax > bbNumMaxBeforeResolution)
+    if (compiler->fgBBNumMax > bbNumMaxBeforeResolution)
     {
-        for (BasicBlock* const block : m_compiler->Blocks())
+        for (BasicBlock* const block : compiler->Blocks())
         {
             if (block->bbNum > bbNumMaxBeforeResolution)
             {
@@ -9385,7 +9430,7 @@ void LinearScan::resolveEdges()
                 BasicBlock* predBlock = block;
                 do
                 {
-                    predBlock = predBlock->GetUniquePred(m_compiler);
+                    predBlock = predBlock->GetUniquePred(compiler);
                     noway_assert(predBlock != nullptr);
                 } while ((predBlock->bbNum > bbNumMaxBeforeResolution) && predBlock->isEmpty());
 
@@ -9413,8 +9458,8 @@ void LinearScan::resolveEdges()
 
                 // Set both the live-in and live-out to the live-in of the successor (by construction liveness
                 // doesn't change in a split block).
-                VarSetOps::Assign(m_compiler, block->bbLiveIn, succBlock->bbLiveIn);
-                VarSetOps::Assign(m_compiler, block->bbLiveOut, succBlock->bbLiveIn);
+                VarSetOps::Assign(compiler, block->bbLiveIn, succBlock->bbLiveIn);
+                VarSetOps::Assign(compiler, block->bbLiveOut, succBlock->bbLiveIn);
             }
         }
     }
@@ -9422,7 +9467,7 @@ void LinearScan::resolveEdges()
 #ifdef DEBUG
     // Make sure the varToRegMaps match up on all edges.
     bool foundMismatch = false;
-    for (BasicBlock* const block : m_compiler->Blocks())
+    for (BasicBlock* const block : compiler->Blocks())
     {
         if (block->isEmpty() && block->bbNum > bbNumMaxBeforeResolution)
         {
@@ -9432,7 +9477,7 @@ void LinearScan::resolveEdges()
         for (BasicBlock* const predBlock : block->PredBlocks())
         {
             VarToRegMap     fromVarToRegMap = getOutVarToRegMap(predBlock->bbNum);
-            VarSetOps::Iter iter(m_compiler, block->bbLiveIn);
+            VarSetOps::Iter iter(compiler, block->bbLiveIn);
             unsigned        varIndex = 0;
             while (iter.NextElem(&varIndex))
             {
@@ -9523,7 +9568,7 @@ void LinearScan::resolveEdge(BasicBlock*      fromBlock,
             // the calls to recordVarLocationsAtStartOfBB() from codegen.  That mapping is handled
             // in resolveEdges(), after all the edge resolution has been done (by calling this
             // method for each edge).
-            block = m_compiler->fgSplitEdge(fromBlock, toBlock);
+            block = compiler->fgSplitEdge(fromBlock, toBlock);
 
             // Split edges are counted against fromBlock.
             INTRACK_STATS(updateLsraStat(STAT_SPLIT_EDGE, fromBlock->bbNum));
@@ -9543,7 +9588,7 @@ void LinearScan::resolveEdge(BasicBlock*      fromBlock,
 #ifdef TARGET_ARM
     regNumber tempRegDbl = REG_NA;
 #endif
-    if (m_compiler->compFloatingPointUsed)
+    if (compiler->compFloatingPointUsed)
     {
 #ifdef TARGET_ARM
         // Try to reserve a double register for TYP_DOUBLE and use it for TYP_FLOAT too if available.
@@ -9577,7 +9622,7 @@ void LinearScan::resolveEdge(BasicBlock*      fromBlock,
     // This indicates that the var originally in rax is now in its target register.
 
     regNumberSmall location[REG_COUNT];
-    static_assert(sizeof(char) == sizeof(regNumberSmall)); // for memset to work
+    C_ASSERT(sizeof(char) == sizeof(regNumberSmall)); // for memset to work
     memset(location, REG_NA, REG_COUNT);
     regNumberSmall source[REG_COUNT];
     memset(source, REG_NA, REG_COUNT);
@@ -9601,11 +9646,11 @@ void LinearScan::resolveEdge(BasicBlock*      fromBlock,
     // If this is an edge between EH regions, we may have "extra" live-out EH vars.
     // If we are adding resolution at the end of the block, we need to create "virtual" moves
     // for these so that their registers are freed and can be reused.
-    if ((resolveType == ResolveJoin) && (m_compiler->compHndBBtabCount > 0))
+    if ((resolveType == ResolveJoin) && (compiler->compHndBBtabCount > 0))
     {
-        VARSET_TP extraLiveSet(VarSetOps::Diff(m_compiler, block->bbLiveOut, toBlock->bbLiveIn));
-        VarSetOps::IntersectionD(m_compiler, extraLiveSet, exceptVars);
-        VarSetOps::Iter iter(m_compiler, extraLiveSet);
+        VARSET_TP extraLiveSet(VarSetOps::Diff(compiler, block->bbLiveOut, toBlock->bbLiveIn));
+        VarSetOps::IntersectionD(compiler, extraLiveSet, exceptVars);
+        VarSetOps::Iter iter(compiler, extraLiveSet);
         unsigned        extraVarIndex = 0;
         while (iter.NextElem(&extraVarIndex))
         {
@@ -9630,7 +9675,7 @@ void LinearScan::resolveEdge(BasicBlock*      fromBlock,
     // TODO-Throughput: We should be looping over the liveIn and liveOut registers, since
     // that will scale better than the live variables
 
-    VarSetOps::Iter iter(m_compiler, liveSet);
+    VarSetOps::Iter iter(compiler, liveSet);
     unsigned        varIndex = 0;
     while (iter.NextElem(&varIndex))
     {
@@ -9960,7 +10005,7 @@ void LinearScan::resolveEdge(BasicBlock*      fromBlock,
                 }
                 else
                 {
-                    m_compiler->codeGen->regSet.rsSetRegsModified(genRegMask(tempReg) DEBUGARG(true));
+                    compiler->codeGen->regSet.rsSetRegsModified(genRegMask(tempReg) DEBUGARG(true));
 #ifdef TARGET_ARM
                     Interval* otherTargetInterval = nullptr;
                     regNumber otherHalfTargetReg  = REG_NA;
@@ -10100,7 +10145,7 @@ void LinearScan::dumpLsraStats(FILE* file)
 #ifdef DEBUG
     if (!VERBOSE)
     {
-        fprintf(file, " : %s\n", m_compiler->info.compFullName);
+        fprintf(file, " : %s\n", compiler->info.compFullName);
     }
     else
     {
@@ -10109,7 +10154,7 @@ void LinearScan::dumpLsraStats(FILE* file)
         fprintf(file, "\n");
     }
 #else
-    fprintf(file, " : %s\n", m_compiler->eeGetMethodFullName(m_compiler->info.compCompHnd));
+    fprintf(file, " : %s\n", compiler->eeGetMethodFullName(compiler->info.compCompHnd));
 #endif
 
     fprintf(file, "----------\n");
@@ -10117,7 +10162,7 @@ void LinearScan::dumpLsraStats(FILE* file)
     const char* lsraOrder = JitConfig.JitLsraOrdering() == nullptr ? "ABCDEFGHIJKLMNOPQ" : JitConfig.JitLsraOrdering();
     fprintf(file, "Register selection order: %s\n", lsraOrder);
 #endif
-    fprintf(file, "Total Tracked Vars:  %d\n", m_compiler->lvaTrackedCount);
+    fprintf(file, "Total Tracked Vars:  %d\n", compiler->lvaTrackedCount);
     fprintf(file, "Total Reg Cand Vars: %d\n", regCandidateVarCount);
     fprintf(file, "Total number of Intervals: %d\n",
             static_cast<unsigned>((intervals.size() == 0 ? 0 : (intervals.size() - 1))));
@@ -10163,7 +10208,7 @@ void LinearScan::dumpLsraStats(FILE* file)
     }
 
     // Iterate for remaining blocks
-    for (BasicBlock* const block : m_compiler->Blocks())
+    for (BasicBlock* const block : compiler->Blocks())
     {
         if (block->bbNum > bbNumMaxBeforeResolution)
         {
@@ -10255,7 +10300,7 @@ void LinearScan::dumpLsraStatsCsv(FILE* file)
     }
 
     // blocks
-    for (BasicBlock* const block : m_compiler->Blocks())
+    for (BasicBlock* const block : compiler->Blocks())
     {
         if (block->bbNum > bbNumMaxBeforeResolution)
         {
@@ -10268,12 +10313,12 @@ void LinearScan::dumpLsraStatsCsv(FILE* file)
         }
     }
 
-    fprintf(file, "\"%s\"", m_compiler->info.compFullName);
+    fprintf(file, "\"%s\"", compiler->info.compFullName);
     for (int statIndex = 0; statIndex < LsraStat::COUNT; statIndex++)
     {
         fprintf(file, ",%u", sumStats[statIndex]);
     }
-    fprintf(file, ",%.2f\n", m_compiler->Metrics.PerfScore);
+    fprintf(file, ",%.2f\n", compiler->Metrics.PerfScore);
 }
 
 // -----------------------------------------------------------
@@ -10296,7 +10341,7 @@ void LinearScan::dumpLsraStatsSummary(FILE* file)
     }
 
     // Iterate for remaining blocks
-    for (BasicBlock* const block : m_compiler->Blocks())
+    for (BasicBlock* const block : compiler->Blocks())
     {
         if (block->bbNum > bbNumMaxBeforeResolution)
         {
@@ -10393,7 +10438,7 @@ void RefPosition::dump(LinearScan* linearScan)
     printf("regmask=");
     if (refType == RefTypeKill)
     {
-        linearScan->m_compiler->dumpRegMask(getKilledRegisters());
+        linearScan->compiler->dumpRegMask(getKilledRegisters());
     }
     else
     {
@@ -10407,7 +10452,7 @@ void RefPosition::dump(LinearScan* linearScan)
         {
             type = getRegisterType();
         }
-        linearScan->m_compiler->dumpRegMask(registerAssignment, type);
+        linearScan->compiler->dumpRegMask(registerAssignment, type);
     }
 
     printf(" minReg=%d", minRegCandidateCount);
@@ -10632,7 +10677,7 @@ void LinearScan::lsraDumpIntervals(const char* msg)
     {
         // only dump something if it has references
         // if (interval->firstRefPosition)
-        interval.dump(this->m_compiler);
+        interval.dump(this->compiler);
     }
 
     printf("\n");
@@ -10660,7 +10705,7 @@ void LinearScan::lsraGetOperandString(GenTree*          tree,
         {
             Compiler* compiler = JitTls::GetCompiler();
 
-            if (!tree->gtHasReg(m_compiler))
+            if (!tree->gtHasReg(compiler))
             {
                 _snprintf_s(operandString, operandStringLength, operandStringLength, "STK%s", lastUseChar);
             }
@@ -10673,7 +10718,7 @@ void LinearScan::lsraGetOperandString(GenTree*          tree,
 
                 if (tree->IsMultiRegNode())
                 {
-                    unsigned regCount = tree->GetMultiRegCount(m_compiler);
+                    unsigned regCount = tree->GetMultiRegCount(compiler);
                     for (unsigned regIndex = 1; regIndex < regCount; regIndex++)
                     {
                         charCount = _snprintf_s(operandString, operandStringLength, operandStringLength, ",%s%s",
@@ -10704,7 +10749,7 @@ void LinearScan::lsraDispNode(GenTree* tree, LsraTupleDumpMode mode, bool hasDes
         {
             spillChar = 'S';
         }
-        if (!hasDest && tree->gtHasReg(m_compiler))
+        if (!hasDest && tree->gtHasReg(compiler))
         {
             // A node can define a register, but not produce a value for a parent to consume,
             // i.e. in the "localDefUse" case.
@@ -10730,7 +10775,7 @@ void LinearScan::lsraDispNode(GenTree* tree, LsraTupleDumpMode mode, bool hasDes
     if (tree->IsLocal())
     {
         varNum = tree->AsLclVarCommon()->GetLclNum();
-        varDsc = m_compiler->lvaGetDesc(varNum);
+        varDsc = compiler->lvaGetDesc(varNum);
         if (varDsc->lvLRACandidate)
         {
             hasDest = false;
@@ -10740,7 +10785,7 @@ void LinearScan::lsraDispNode(GenTree* tree, LsraTupleDumpMode mode, bool hasDes
     {
         if (mode == LinearScan::LSRA_DUMP_POST && tree->gtFlags & GTF_SPILLED)
         {
-            assert(tree->gtHasReg(m_compiler));
+            assert(tree->gtHasReg(compiler));
         }
         lsraGetOperandString(tree, mode, operandString, operandStringLength);
         printf("%-15s =", operandString);
@@ -10774,10 +10819,10 @@ void LinearScan::lsraDispNode(GenTree* tree, LsraTupleDumpMode mode, bool hasDes
     }
     else
     {
-        m_compiler->gtDispNodeName(tree);
+        compiler->gtDispNodeName(tree);
         if (tree->OperKind() & GTK_LEAF)
         {
-            m_compiler->gtDispLeaf(tree, nullptr);
+            compiler->gtDispLeaf(tree, nullptr);
         }
     }
 }
@@ -10872,7 +10917,7 @@ void LinearScan::TupleStyleDump(LsraTupleDumpMode mode)
                 {
                     reg = currentRefPosition->assignedReg();
                 }
-                const LclVarDsc* varDsc = m_compiler->lvaGetDesc(interval->varNum);
+                const LclVarDsc* varDsc = compiler->lvaGetDesc(interval->varNum);
                 printf("(");
                 regNumber assignedReg = varDsc->GetRegNum();
 
@@ -10880,13 +10925,13 @@ void LinearScan::TupleStyleDump(LsraTupleDumpMode mode)
                 if (varDsc->lvIsParamRegTarget)
                 {
                     const ParameterRegisterLocalMapping* mapping =
-                        m_compiler->FindParameterRegisterLocalMappingByLocal(interval->varNum, 0);
+                        compiler->FindParameterRegisterLocalMappingByLocal(interval->varNum, 0);
                     assert(mapping != nullptr);
                     argReg = mapping->RegisterSegment->GetRegister();
                 }
                 else if (varDsc->lvIsRegArg && !varDsc->lvIsStructField)
                 {
-                    const ABIPassingInformation& abiInfo = m_compiler->lvaGetParameterABIInfo(
+                    const ABIPassingInformation& abiInfo = compiler->lvaGetParameterABIInfo(
                         varDsc->lvIsStructField ? varDsc->lvParentLcl : interval->varNum);
                     argReg = abiInfo.Segment(0).GetRegister();
                 }
@@ -10894,7 +10939,7 @@ void LinearScan::TupleStyleDump(LsraTupleDumpMode mode)
                 assert(reg == assignedReg || varDsc->lvRegister == false);
                 if (reg != argReg)
                 {
-                    printf("%s", getRegName(argReg));
+                    printf(getRegName(argReg));
                     printf("=>");
                 }
                 printf("%s)", getRegName(reg));
@@ -10958,7 +11003,7 @@ void LinearScan::TupleStyleDump(LsraTupleDumpMode mode)
             block->dspBlockHeader();
             printf("=====\n");
         }
-        if (enregisterLocalVars && mode == LSRA_DUMP_POST && block != m_compiler->fgFirstBB &&
+        if (enregisterLocalVars && mode == LSRA_DUMP_POST && block != compiler->fgFirstBB &&
             block->bbNum <= bbNumMaxBeforeResolution)
         {
             printf("Predecessor for variable locations: " FMT_BB "\n", blockInfo[block->bbNum].predBBNum);
@@ -11083,7 +11128,7 @@ void LinearScan::TupleStyleDump(LsraTupleDumpMode mode)
                                 printf("\n        Kill: ");
                                 killPrinted = true;
                             }
-                            m_compiler->dumpRegMask(currentRefPosition->getKilledRegisters());
+                            compiler->dumpRegMask(currentRefPosition->getKilledRegisters());
                             printf(" ");
                             break;
                         case RefTypeFixedReg:
@@ -11136,20 +11181,29 @@ void LinearScan::dumpLsraAllocationEvent(LsraDumpEvent event,
             printf("DUconflict    ");
             dumpRegRecords();
             break;
-        case LSRA_EVENT_DEFUSE_DEF_IN_FIXED_USE:
-            printf(indentFormat, "  Define in fixed use reg");
+        case LSRA_EVENT_DEFUSE_CASE1:
+            printf(indentFormat, "  Case #1 use defRegAssignment");
             dumpRegRecords();
             break;
-        case LSRA_EVENT_DEFUSE_DEF_IN_USE:
-            printf(indentFormat, "  Define in candidate use reg");
+        case LSRA_EVENT_DEFUSE_CASE2:
+            printf(indentFormat, "  Case #2 use useRegAssignment");
             dumpRegRecords();
             break;
-        case LSRA_EVENT_DEFUSE_ANY_DEF:
-            printf(indentFormat, "  Define in any reg");
+        case LSRA_EVENT_DEFUSE_CASE3:
+            printf(indentFormat, "  Case #3 use useRegAssignment");
+            dumpRegRecords();
             dumpRegRecords();
             break;
-        case LSRA_EVENT_DEFUSE_COPY:
-            printf(indentFormat, "  Need a copy");
+        case LSRA_EVENT_DEFUSE_CASE4:
+            printf(indentFormat, "  Case #4 use defRegAssignment");
+            dumpRegRecords();
+            break;
+        case LSRA_EVENT_DEFUSE_CASE5:
+            printf(indentFormat, "  Case #5 set def to all regs");
+            dumpRegRecords();
+            break;
+        case LSRA_EVENT_DEFUSE_CASE6:
+            printf(indentFormat, "  Case #6 need a copy");
             dumpRegRecords();
             if (interval == nullptr)
             {
@@ -11322,6 +11376,7 @@ void LinearScan::dumpLsraAllocationEvent(LsraDumpEvent event,
             break;
 
         // We currently don't dump anything for these events.
+        case LSRA_EVENT_DEFUSE_FIXED_DELAY_USE:
         case LSRA_EVENT_SPILL_EXTENDED_LIFETIME:
         case LSRA_EVENT_END_BB:
         case LSRA_EVENT_FREE_REGS:
@@ -11424,7 +11479,7 @@ void LinearScan::dumpRegRecordHeader()
     regTableIndent = treeIdWidth + shortRefPositionDumpWidth + allocationInfoWidth;
 
     // BBnn printed left-justified in the NAME Typeld and allocationInfo space.
-    int bbNumWidth = (int)log10((double)m_compiler->fgBBNumMax) + 1;
+    int bbNumWidth = (int)log10((double)compiler->fgBBNumMax) + 1;
     // In the unlikely event that BB numbers overflow the space, we'll simply omit the predBB
     int predBBNumDumpSpace =
         regTableIndent - locationAndRPNumWidth - bbNumWidth - treeIdWidth - 9 /* 'BB' + ' PredBB' */;
@@ -11437,7 +11492,7 @@ void LinearScan::dumpRegRecordHeader()
         sprintf_s(bbRefPosFormat, MAX_LEGEND_FORMAT_CHARS, "BB%%-%dd PredBB%%-%dd", bbNumWidth, predBBNumDumpSpace);
     }
 
-    if (m_compiler->shouldDumpASCIITrees())
+    if (compiler->shouldDumpASCIITrees())
     {
         columnSeparator = "|";
         line            = "-";
@@ -11470,13 +11525,13 @@ void LinearScan::dumpRegRecordTitleIfNeeded()
     if ((lastDumpedRegisters != registersToDump) || (rowCountSinceLastTitle > MAX_ROWS_BETWEEN_TITLES))
     {
         lastUsedRegNumIndex = 0;
-        int lastRegNumIndex = m_compiler->compFloatingPointUsed ?
+        int lastRegNumIndex = compiler->compFloatingPointUsed ?
 #ifdef HAS_MORE_THAN_64_REGISTERS
-                                                                REG_MASK_LAST
+                                                              REG_MASK_LAST
 #else
-                                                                REG_FP_LAST
+                                                              REG_FP_LAST
 #endif
-                                                                : REG_INT_LAST;
+                                                              : REG_INT_LAST;
         for (int regNumIndex = 0; regNumIndex <= lastRegNumIndex; regNumIndex++)
         {
             if (registersToDump.IsRegNumInMask((regNumber)regNumIndex))
@@ -11634,7 +11689,7 @@ void LinearScan::dumpNewBlock(BasicBlock* currentBlock, LsraLocation location)
 
     // Always print a title row before a RefTypeBB (except for the first, because we
     // will already have printed it before the parameters)
-    if ((currentBlock != m_compiler->fgFirstBB) && (currentBlock != nullptr))
+    if ((currentBlock != compiler->fgFirstBB) && (currentBlock != nullptr))
     {
         dumpRegRecordTitle();
     }
@@ -11659,7 +11714,7 @@ void LinearScan::dumpNewBlock(BasicBlock* currentBlock, LsraLocation location)
     else
     {
         printf(bbRefPosFormat, currentBlock->bbNum,
-               currentBlock == m_compiler->fgFirstBB ? 0 : blockInfo[currentBlock->bbNum].predBBNum);
+               currentBlock == compiler->fgFirstBB ? 0 : blockInfo[currentBlock->bbNum].predBBNum);
     }
 }
 
@@ -11993,13 +12048,13 @@ void LinearScan::verifyFinalAllocation()
                     if (enregisterLocalVars)
                     {
                         VarToRegMap     outVarToRegMap = outVarToRegMaps[currentBlock->bbNum];
-                        VarSetOps::Iter iter(m_compiler, currentBlock->bbLiveOut);
+                        VarSetOps::Iter iter(compiler, currentBlock->bbLiveOut);
                         unsigned        varIndex = 0;
                         while (iter.NextElem(&varIndex))
                         {
                             if (localVarIntervals[varIndex] == nullptr)
                             {
-                                assert(!m_compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate);
+                                assert(!compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate);
                                 continue;
                             }
                             regNumber regNum = getVarReg(outVarToRegMap, varIndex);
@@ -12032,13 +12087,13 @@ void LinearScan::verifyFinalAllocation()
                     if (enregisterLocalVars)
                     {
                         VarToRegMap     inVarToRegMap = inVarToRegMaps[currentBlock->bbNum];
-                        VarSetOps::Iter iter(m_compiler, currentBlock->bbLiveIn);
+                        VarSetOps::Iter iter(compiler, currentBlock->bbLiveIn);
                         unsigned        varIndex = 0;
                         while (iter.NextElem(&varIndex))
                         {
                             if (localVarIntervals[varIndex] == nullptr)
                             {
-                                assert(!m_compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate);
+                                assert(!compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate);
                                 continue;
                             }
                             regNumber regNum                  = getVarReg(inVarToRegMap, varIndex);
@@ -12325,7 +12380,7 @@ void LinearScan::verifyFinalAllocation()
     // Now, verify the resolution blocks.
     // Currently these are nearly always at the end of the method, but that may not always be the case.
     // So, we'll go through all the BBs looking for blocks whose bbNum is greater than bbNumMaxBeforeResolution.
-    for (BasicBlock* const currentBlock : m_compiler->Blocks())
+    for (BasicBlock* const currentBlock : compiler->Blocks())
     {
         if (currentBlock->bbNum > bbNumMaxBeforeResolution)
         {
@@ -12351,13 +12406,13 @@ void LinearScan::verifyFinalAllocation()
 
             // Set the incoming register assignments
             VarToRegMap     inVarToRegMap = getInVarToRegMap(currentBlock->bbNum);
-            VarSetOps::Iter iter(m_compiler, currentBlock->bbLiveIn);
+            VarSetOps::Iter iter(compiler, currentBlock->bbLiveIn);
             unsigned        varIndex = 0;
             while (iter.NextElem(&varIndex))
             {
                 if (localVarIntervals[varIndex] == nullptr)
                 {
-                    assert(!m_compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate);
+                    assert(!compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate);
                     continue;
                 }
                 regNumber regNum                  = getVarReg(inVarToRegMap, varIndex);
@@ -12384,13 +12439,13 @@ void LinearScan::verifyFinalAllocation()
             // Verify the outgoing register assignments
             {
                 VarToRegMap     outVarToRegMap = getOutVarToRegMap(currentBlock->bbNum);
-                VarSetOps::Iter iter(m_compiler, currentBlock->bbLiveOut);
+                VarSetOps::Iter iter(compiler, currentBlock->bbLiveOut);
                 unsigned        varIndex = 0;
                 while (iter.NextElem(&varIndex))
                 {
                     if (localVarIntervals[varIndex] == nullptr)
                     {
-                        assert(!m_compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate);
+                        assert(!compiler->lvaGetDescByTrackedIndex(varIndex)->lvLRACandidate);
                         continue;
                     }
                     regNumber regNum   = getVarReg(outVarToRegMap, varIndex);
@@ -12434,8 +12489,8 @@ void LinearScan::verifyResolutionMove(GenTree* resolutionMove, LsraLocation curr
         GenTreeLclVarCommon* right         = dst->gtGetOp2()->AsLclVarCommon();
         regNumber            leftRegNum    = left->GetRegNum();
         regNumber            rightRegNum   = right->GetRegNum();
-        LclVarDsc*           leftVarDsc    = m_compiler->lvaGetDesc(left);
-        LclVarDsc*           rightVarDsc   = m_compiler->lvaGetDesc(right);
+        LclVarDsc*           leftVarDsc    = compiler->lvaGetDesc(left);
+        LclVarDsc*           rightVarDsc   = compiler->lvaGetDesc(right);
         Interval*            leftInterval  = getIntervalForLocalVar(leftVarDsc->lvVarIndex);
         Interval*            rightInterval = getIntervalForLocalVar(rightVarDsc->lvVarIndex);
         assert(leftInterval->physReg == leftRegNum && rightInterval->physReg == rightRegNum);
@@ -12520,8 +12575,7 @@ LinearScan::RegisterSelection::RegisterSelection(LinearScan* linearScan)
     this->linearScan = linearScan;
 
 #ifdef DEBUG
-    mappingTable =
-        new (linearScan->m_compiler, CMK_LSRA) ScoreMappingTable(linearScan->m_compiler->getAllocator(CMK_LSRA));
+    mappingTable = new (linearScan->compiler, CMK_LSRA) ScoreMappingTable(linearScan->compiler->getAllocator(CMK_LSRA));
 
 #define REG_SEL_DEF(stat, value, shortname, orderSeqId)                                                                \
     mappingTable->Set(stat, &LinearScan::RegisterSelection::try_##stat);
@@ -12533,9 +12587,9 @@ LinearScan::RegisterSelection::RegisterSelection(LinearScan* linearScan)
     {
         ordering = "ABCDEFGHIJKLMNOPQ";
 
-        if (!linearScan->enregisterLocalVars && linearScan->m_compiler->opts.OptimizationDisabled()
+        if (!linearScan->enregisterLocalVars && linearScan->compiler->opts.OptimizationDisabled()
 #ifdef TARGET_ARM64
-            && !linearScan->m_compiler->info.compNeedsConsecutiveRegisters
+            && !linearScan->compiler->info.compNeedsConsecutiveRegisters
 #endif
         )
         {
@@ -12985,69 +13039,8 @@ void LinearScan::RegisterSelection::try_REG_ORDER()
     // This will always result in a single candidate. That is, it is the tie-breaker
     // for free candidates, and doesn't make sense as anything other than the last
     // heuristic for free registers.
-#ifdef TARGET_ARM64
-    // These groups preserve REG_VAR_ORDER and REG_VAR_ORDER_FLT in targetarm64.h. Select from
-    // the first nonempty group instead of visiting every candidate's rank.
-    SingleTypeRegSet preferred;
-    SingleTypeRegSet lowestRegOrderBit;
-    if (varTypeUsesFloatReg(regType))
-    {
-        // Mask off V0-V15 to select the V16-V31 group.
-        preferred = candidates & (RBM_ALLFLOAT.GetFloatRegSet() & ~((1ULL << REG_V16) - 1));
-        if (preferred != RBM_NONE)
-        {
-            lowestRegOrderBit = genFindLowestBit(preferred);
-        }
-        else
-        {
-            preferred = candidates & (RBM_V4 | RBM_V5 | RBM_V6 | RBM_V7).GetFloatRegSet();
-            if (preferred != RBM_NONE)
-            {
-                // V7..V4 are preferred in descending register-number order.
-                lowestRegOrderBit = 1ULL << BitOperations::BitScanReverse(preferred);
-            }
-            else
-            {
-                preferred =
-                    candidates &
-                    (RBM_V8 | RBM_V9 | RBM_V10 | RBM_V11 | RBM_V12 | RBM_V13 | RBM_V14 | RBM_V15).GetFloatRegSet();
-                if (preferred != RBM_NONE)
-                {
-                    lowestRegOrderBit = genFindLowestBit(preferred);
-                }
-                else
-                {
-                    // The remaining floating-point registers are V3..V0.
-                    lowestRegOrderBit = 1ULL << BitOperations::BitScanReverse(candidates);
-                }
-            }
-        }
-    }
-    else if (varTypeIsMask(regType))
-    {
-        // ARM64 predicate registers have equal regOrder ranks.
-        lowestRegOrderBit = genFindLowestBit(candidates);
-    }
-    else
-    {
-        preferred = candidates & (((1ULL << REG_R12) - 1) | (RBM_R13 | RBM_R14).GetIntRegSet());
-        if (preferred == RBM_NONE)
-        {
-            // After R13/R14, the remaining ranked registers are in ascending order.
-            preferred = candidates & RBM_ALLINT.GetIntRegSet();
-            if (preferred == RBM_NONE)
-            {
-                // Registers absent from REG_VAR_ORDER retain the same last rank.
-                preferred = candidates;
-            }
-        }
-        lowestRegOrderBit = genFindLowestBit(preferred);
-    }
-#endif // TARGET_ARM64
-
-#if !defined(TARGET_ARM64) || defined(DEBUG)
-    unsigned  lowestRegOrder = UINT_MAX;
-    regNumber lowestReg      = REG_NA;
+    unsigned         lowestRegOrder    = UINT_MAX;
+    SingleTypeRegSet lowestRegOrderBit = RBM_NONE;
     for (SingleTypeRegSet regOrderCandidates = candidates; regOrderCandidates != RBM_NONE;)
     {
         regNumber        regOrderCandidateRegNum = genFirstRegNumFromMask(regOrderCandidates, regType);
@@ -13057,19 +13050,10 @@ void LinearScan::RegisterSelection::try_REG_ORDER()
         unsigned thisRegOrder = linearScan->getRegisterRecord(regOrderCandidateRegNum)->regOrder;
         if (thisRegOrder < lowestRegOrder)
         {
-            lowestRegOrder = thisRegOrder;
-            lowestReg      = regOrderCandidateRegNum;
+            lowestRegOrder    = thisRegOrder;
+            lowestRegOrderBit = regOrderCandidateBit;
         }
     }
-    assert(lowestReg != REG_NA);
-    SingleTypeRegSet scannedRegOrderBit = genSingleTypeRegMask(lowestReg);
-#ifdef TARGET_ARM64
-    // Check the grouped selection against the rank scan, including stress modes.
-    assert(lowestRegOrderBit == scannedRegOrderBit);
-#else
-    SingleTypeRegSet lowestRegOrderBit = scannedRegOrderBit;
-#endif
-#endif // !TARGET_ARM64 || DEBUG
     assert(lowestRegOrderBit != RBM_NONE);
     found = applySingleRegSelection(REG_ORDER, lowestRegOrderBit);
 }
@@ -13620,7 +13604,7 @@ SingleTypeRegSet LinearScan::RegisterSelection::select(Interval*                
             // We'll only prefer a callee-save register if it's already been used.
             SingleTypeRegSet unusedCalleeSaves =
                 calleeSaveCandidates &
-                ~(linearScan->m_compiler->codeGen->regSet.rsGetModifiedRegsMask()).GetRegSetForType(regType);
+                ~(linearScan->compiler->codeGen->regSet.rsGetModifiedRegsMask()).GetRegSetForType(regType);
             callerCalleePrefs = calleeSaveCandidates & ~unusedCalleeSaves;
             preferences &= ~unusedCalleeSaves;
         }

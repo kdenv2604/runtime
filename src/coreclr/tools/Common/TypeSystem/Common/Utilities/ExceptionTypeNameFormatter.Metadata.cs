@@ -8,12 +8,12 @@ namespace Internal.TypeSystem
     {
         private static string GetTypeName(DefType type)
         {
-            return type.GetName();
+            return type.Name;
         }
 
         private static string GetTypeNamespace(DefType type)
         {
-            return type.GetNamespace();
+            return type.Namespace;
         }
     }
 }

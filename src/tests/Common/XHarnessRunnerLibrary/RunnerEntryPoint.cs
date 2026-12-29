@@ -11,23 +11,30 @@ public static class RunnerEntryPoint
 {
     public static async Task<int> RunTests(
         Func<TestFilter?,
-        Task<TestSummary>> runTestsCallback,
+        TestSummary> runTestsCallback,
         string assemblyName,
-        string? filter)
+        string? filter,
+        Dictionary<string, string> testExclusionTable)
     {
+        // If an exclusion list is passed as a filter, treat it as though no filter is provided here.
+        if (filter?.StartsWith("--exclusion-list=") == true)
+        {
+            filter = null;
+        }
+
         ApplicationEntryPoint? entryPoint = null;
 
         if (OperatingSystem.IsAndroid())
         {
-            entryPoint = new AndroidEntryPoint(new SimpleDevice(assemblyName), runTestsCallback, assemblyName, filter);
+            entryPoint = new AndroidEntryPoint(new SimpleDevice(assemblyName), runTestsCallback, assemblyName, filter, testExclusionTable);
         }
         if (OperatingSystem.IsMacCatalyst() || OperatingSystem.IsIOS() || OperatingSystem.IsTvOS())
         {
-            entryPoint = new AppleEntryPoint(new SimpleDevice(assemblyName), runTestsCallback, assemblyName, filter);
+            entryPoint = new AppleEntryPoint(new SimpleDevice(assemblyName), runTestsCallback, assemblyName, filter, testExclusionTable);
         }
         if (OperatingSystem.IsBrowser() || OperatingSystem.IsWasi() )
         {
-            entryPoint = new WasmEntryPoint(runTestsCallback, assemblyName, filter);
+            entryPoint = new WasmEntryPoint(runTestsCallback, assemblyName, filter, testExclusionTable);
         }
         if (entryPoint is null)
         {
@@ -48,20 +55,23 @@ public static class RunnerEntryPoint
 
     sealed class AppleEntryPoint : iOSApplicationEntryPointBase
     {
-        private readonly Func<TestFilter?, Task<TestSummary>> _runTestsCallback;
+        private readonly Func<TestFilter?, TestSummary> _runTestsCallback;
         private readonly string _assemblyName;
         private readonly string? _methodNameToRun;
+        private readonly Dictionary<string, string> _testExclusionTable;
 
         public AppleEntryPoint(
             IDevice device,
-            Func<TestFilter?, Task<TestSummary>> runTestsCallback,
+            Func<TestFilter?, TestSummary> runTestsCallback,
             string assemblyName,
-            string? methodNameToRun)
+            string? methodNameToRun,
+            Dictionary<string, string> testExclusionTable)
         {
             Device = device;
             _runTestsCallback = runTestsCallback;
             _assemblyName = assemblyName;
             _methodNameToRun = methodNameToRun;
+            _testExclusionTable = testExclusionTable;
         }
 
         protected override IDevice? Device { get; }
@@ -69,7 +79,7 @@ public static class RunnerEntryPoint
         protected override bool IsXunit => true;
         protected override TestRunner GetTestRunner(LogWriter logWriter)
         {
-            var runner = new GeneratedTestRunner(logWriter, _runTestsCallback, _assemblyName, writeBase64TestResults: false);
+            var runner = new GeneratedTestRunner(logWriter, _runTestsCallback, _assemblyName, _testExclusionTable, writeBase64TestResults: false);
             if (_methodNameToRun is not null)
             {
                 runner.SkipMethod(_methodNameToRun, isExcluded: false);
@@ -83,20 +93,23 @@ public static class RunnerEntryPoint
 
     sealed class AndroidEntryPoint : AndroidApplicationEntryPointBase
     {
-        private readonly Func<TestFilter?, Task<TestSummary>> _runTestsCallback;
+        private readonly Func<TestFilter?, TestSummary> _runTestsCallback;
         private readonly string _assemblyName;
         private readonly string? _methodNameToRun;
+        private readonly Dictionary<string, string> _testExclusionTable;
 
         public AndroidEntryPoint(
             IDevice device,
-            Func<TestFilter?, Task<TestSummary>> runTestsCallback,
+            Func<TestFilter?, TestSummary> runTestsCallback,
             string assemblyName,
-            string? methodNameToRun)
+            string? methodNameToRun,
+            Dictionary<string, string> testExclusionTable)
         {
             Device = device;
             _runTestsCallback = runTestsCallback;
             _assemblyName = assemblyName;
             _methodNameToRun = methodNameToRun;
+            _testExclusionTable = testExclusionTable;
         }
 
         protected override IDevice? Device { get; }
@@ -104,7 +117,7 @@ public static class RunnerEntryPoint
         protected override bool IsXunit => true;
         protected override TestRunner GetTestRunner(LogWriter logWriter)
         {
-            var runner = new GeneratedTestRunner(logWriter, _runTestsCallback, _assemblyName, writeBase64TestResults: false);
+            var runner = new GeneratedTestRunner(logWriter, _runTestsCallback, _assemblyName, _testExclusionTable, writeBase64TestResults: false);
             if (_methodNameToRun is not null)
             {
                 runner.SkipMethod(_methodNameToRun, isExcluded: false);
@@ -132,24 +145,27 @@ public static class RunnerEntryPoint
 
     sealed class WasmEntryPoint : WasmApplicationEntryPointBase
     {
-        private readonly Func<TestFilter?, Task<TestSummary>> _runTestsCallback;
+        private readonly Func<TestFilter?, TestSummary> _runTestsCallback;
         private readonly string _assemblyName;
         private readonly string? _methodNameToRun;
+        private readonly Dictionary<string, string> _testExclusionTable;
 
         public WasmEntryPoint(
-            Func<TestFilter?, Task<TestSummary>> runTestsCallback,
+            Func<TestFilter?, TestSummary> runTestsCallback,
             string assemblyName,
-            string? methodNameToRun)
+            string? methodNameToRun,
+            Dictionary<string, string> testExclusionTable)
         {
             _runTestsCallback = runTestsCallback;
             _assemblyName = assemblyName;
             _methodNameToRun = methodNameToRun;
+            _testExclusionTable = testExclusionTable;
         }
         protected override int? MaxParallelThreads => 1;
         protected override bool IsXunit => true;
         protected override TestRunner GetTestRunner(LogWriter logWriter)
         {
-            var runner = new GeneratedTestRunner(logWriter, _runTestsCallback, _assemblyName, writeBase64TestResults: true);
+            var runner = new GeneratedTestRunner(logWriter, _runTestsCallback, _assemblyName, _testExclusionTable, writeBase64TestResults: true);
             if (_methodNameToRun is not null)
             {
                 runner.SkipMethod(_methodNameToRun, isExcluded: false);

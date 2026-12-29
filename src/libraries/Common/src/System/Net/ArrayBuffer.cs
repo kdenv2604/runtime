@@ -21,6 +21,12 @@ namespace System.Net
     [StructLayout(LayoutKind.Auto)]
     internal struct ArrayBuffer : IDisposable
     {
+#if NET
+        private static int ArrayMaxLength => Array.MaxLength;
+#else
+        private const int ArrayMaxLength = 0X7FFFFFC7;
+#endif
+
         private readonly bool _usePool;
         private byte[] _bytes;
         private int _activeStart;
@@ -53,7 +59,8 @@ namespace System.Net
 
         public void Dispose()
         {
-            DiscardAll();
+            _activeStart = 0;
+            _availableStart = 0;
 
             byte[] array = _bytes;
             _bytes = null!;
@@ -70,7 +77,8 @@ namespace System.Net
             Debug.Assert(_usePool);
             Debug.Assert(_bytes is not null);
 
-            DiscardAll();
+            _activeStart = 0;
+            _availableStart = 0;
 
             byte[] bufferToReturn = _bytes;
             _bytes = Array.Empty<byte>();
@@ -102,12 +110,6 @@ namespace System.Net
                 _activeStart = 0;
                 _availableStart = 0;
             }
-        }
-
-        public void DiscardAll()
-        {
-            _activeStart = 0;
-            _availableStart = 0;
         }
 
         public void Commit(int byteCount)
@@ -150,13 +152,13 @@ namespace System.Net
 
             int desiredSize = ActiveLength + byteCount;
 
-            if ((uint)desiredSize > Array.MaxLength)
+            if ((uint)desiredSize > ArrayMaxLength)
             {
                 throw new OutOfMemoryException();
             }
 
             // Double the existing buffer size (capped at Array.MaxLength).
-            int newSize = Math.Max(desiredSize, (int)Math.Min(Array.MaxLength, 2 * (uint)_bytes.Length));
+            int newSize = Math.Max(desiredSize, (int)Math.Min(ArrayMaxLength, 2 * (uint)_bytes.Length));
 
             byte[] newBytes = _usePool ?
                 ArrayPool<byte>.Shared.Rent(newSize) :

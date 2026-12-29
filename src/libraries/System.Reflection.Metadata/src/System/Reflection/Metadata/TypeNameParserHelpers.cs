@@ -15,9 +15,10 @@ namespace System.Reflection.Metadata
         internal const int Pointer = -2;
         internal const int ByRef = -3;
         private const char EscapeCharacter = '\\';
-
-        private static readonly SearchValues<char> s_endOfFullTypeNameDelimiterChars = SearchValues.Create("[]&*,+\\");
-
+#if NET
+        // Keep this in sync with GetFullTypeNameLength/NeedsEscaping
+        private static readonly SearchValues<char> s_endOfFullTypeNameDelimitersSearchValues = SearchValues.Create("[]&*,+\\");
+#endif
         /// <returns>Positive length or negative value for invalid name</returns>
         internal static int GetFullTypeNameLength(ReadOnlySpan<char> input, out bool isNestedType)
         {
@@ -34,7 +35,9 @@ namespace System.Reflection.Metadata
             // the search space. Since we're running this in a loop over untrusted user
             // input, that makes the total loop complexity potentially O(m * n^2), where
             // 'n' is adversary-controlled. To avoid DoS issues here, we'll loop manually.
-            int offset = input.IndexOfAny(s_endOfFullTypeNameDelimiterChars);
+
+#if NET
+            int offset = input.IndexOfAny(s_endOfFullTypeNameDelimitersSearchValues);
             if (offset < 0)
             {
                 return input.Length; // no type name end chars were found, the whole input is the type name
@@ -44,7 +47,9 @@ namespace System.Reflection.Metadata
             {
                 offset = GetUnescapedOffset(input, startOffset: offset); // this is slower, but very rare so acceptable
             }
-
+#else
+            int offset = GetUnescapedOffset(input, startOffset: 0);
+#endif
             isNestedType = offset > 0 && offset < input.Length && input[offset] == '+';
             return offset;
 
@@ -59,18 +64,21 @@ namespace System.Reflection.Metadata
                         offset++; // skip the escaped char
 
                         if (offset == input.Length || // invalid name that ends with escape character
-                            !s_endOfFullTypeNameDelimiterChars.Contains(input[offset])) // invalid name, escapes a char that does not need escaping
+                            !NeedsEscaping(input[offset])) // invalid name, escapes a char that does not need escaping
                         {
                             return -1;
                         }
                     }
-                    else if (s_endOfFullTypeNameDelimiterChars.Contains(c))
+                    else if (NeedsEscaping(c))
                     {
                         break;
                     }
                 }
                 return offset;
             }
+
+            // Keep this in sync with s_endOfFullTypeNameDelimitersSearchValues
+            static bool NeedsEscaping(char c) => c is '[' or ']' or '&' or '*' or ',' or '+' or EscapeCharacter;
         }
 
         internal static int IndexOfNamespaceDelimiter(ReadOnlySpan<char> fullName)
@@ -431,31 +439,6 @@ namespace System.Reflection.Metadata
         }
 
 #if SYSTEM_REFLECTION_METADATA
-        internal static string Escape(string name)
-        {
-            int indexOfCharToEscape = name.AsSpan().IndexOfAny(s_endOfFullTypeNameDelimiterChars);
-            if (indexOfCharToEscape < 0)
-            {
-                return name;
-            }
-
-            var sb = new ValueStringBuilder(stackalloc char[64]);
-            sb.EnsureCapacity(name.Length + 1);
-            sb.Append(name.AsSpan(0, indexOfCharToEscape));
-
-            for (int i = indexOfCharToEscape; i < name.Length; i++)
-            {
-                char c = name[i];
-                if (s_endOfFullTypeNameDelimiterChars.Contains(c))
-                {
-                    sb.Append(EscapeCharacter);
-                }
-                sb.Append(c);
-            }
-
-            return sb.ToString();
-        }
-
         [DoesNotReturn]
         internal static void ThrowInvalidOperation_NotSimpleName(string fullName)
         {

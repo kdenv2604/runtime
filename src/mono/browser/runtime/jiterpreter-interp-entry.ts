@@ -256,7 +256,6 @@ function flush_wasm_entry_trampoline_jit_queue () {
     const jitQueue : TrampolineInfo[] = [];
     let methodPtr = <MonoMethod><any>0;
     while ((methodPtr = <any>cwraps.mono_jiterp_tlqueue_next(JitQueue.InterpEntry)) != 0) {
-        methodPtr = methodPtr as any >>> 0 as any;
         const info = infoTable[<any>methodPtr];
         if (!info) {
             mono_log_info(`Failed to find corresponding info for method ptr ${methodPtr} from jit queue!`);
@@ -409,7 +408,7 @@ function flush_wasm_entry_trampoline_jit_queue () {
         if (trace > 0)
             mono_log_info(`jit queue generated ${buffer.length} byte(s) of wasm`);
         modifyCounter(JiterpCounter.BytesGenerated, buffer.length);
-        const traceModule = new WebAssembly.Module(buffer as BufferSource);
+        const traceModule = new WebAssembly.Module(buffer);
         const wasmImports = builder.getWasmImports();
 
         const traceInstance = new WebAssembly.Instance(traceModule, wasmImports);
@@ -452,7 +451,7 @@ function flush_wasm_entry_trampoline_jit_queue () {
                     builder.endSection();
             } catch {
                 // eslint-disable-next-line @typescript-eslint/no-extra-semi
-
+                ;
             }
 
             const buf = builder.getArrayView(false, true);

@@ -181,7 +181,10 @@ namespace System.Data
                 }
                 catch (ConstraintException)
                 {
-                    _dataTable.DataSet?.EnforceConstraints = false;
+                    if (_dataTable.DataSet != null)
+                    {
+                        _dataTable.DataSet.EnforceConstraints = false;
+                    }
                     throw;
                 }
             }

@@ -9,11 +9,11 @@ using System.Runtime.InteropServices;
 namespace System.Security.Cryptography.Asn1
 {
     [StructLayout(LayoutKind.Sequential)]
-    internal ref partial struct ValueDssParms
+    internal partial struct DssParms
     {
-        internal ReadOnlySpan<byte> P;
-        internal ReadOnlySpan<byte> Q;
-        internal ReadOnlySpan<byte> G;
+        internal System.Numerics.BigInteger P;
+        internal System.Numerics.BigInteger Q;
+        internal System.Numerics.BigInteger G;
 
         internal readonly void Encode(AsnWriter writer)
         {
@@ -30,19 +30,20 @@ namespace System.Security.Cryptography.Asn1
             writer.PopSequence(tag);
         }
 
-        internal static void Decode(ReadOnlySpan<byte> encoded, AsnEncodingRules ruleSet, out ValueDssParms decoded)
+        internal static DssParms Decode(ReadOnlyMemory<byte> encoded, AsnEncodingRules ruleSet)
         {
-            Decode(Asn1Tag.Sequence, encoded, ruleSet, out decoded);
+            return Decode(Asn1Tag.Sequence, encoded, ruleSet);
         }
 
-        internal static void Decode(Asn1Tag expectedTag, ReadOnlySpan<byte> encoded, AsnEncodingRules ruleSet, out ValueDssParms decoded)
+        internal static DssParms Decode(Asn1Tag expectedTag, ReadOnlyMemory<byte> encoded, AsnEncodingRules ruleSet)
         {
             try
             {
-                ValueAsnReader reader = new ValueAsnReader(encoded, ruleSet);
+                AsnValueReader reader = new AsnValueReader(encoded.Span, ruleSet);
 
-                DecodeCore(ref reader, expectedTag, out decoded);
+                DecodeCore(ref reader, expectedTag, out DssParms decoded);
                 reader.ThrowIfNotEmpty();
+                return decoded;
             }
             catch (AsnContentException e)
             {
@@ -50,12 +51,12 @@ namespace System.Security.Cryptography.Asn1
             }
         }
 
-        internal static void Decode(scoped ref ValueAsnReader reader, out ValueDssParms decoded)
+        internal static void Decode(ref AsnValueReader reader, out DssParms decoded)
         {
             Decode(ref reader, Asn1Tag.Sequence, out decoded);
         }
 
-        internal static void Decode(scoped ref ValueAsnReader reader, Asn1Tag expectedTag, out ValueDssParms decoded)
+        internal static void Decode(ref AsnValueReader reader, Asn1Tag expectedTag, out DssParms decoded)
         {
             try
             {
@@ -67,14 +68,14 @@ namespace System.Security.Cryptography.Asn1
             }
         }
 
-        private static void DecodeCore(scoped ref ValueAsnReader reader, Asn1Tag expectedTag, out ValueDssParms decoded)
+        private static void DecodeCore(ref AsnValueReader reader, Asn1Tag expectedTag, out DssParms decoded)
         {
             decoded = default;
-            ValueAsnReader sequenceReader = reader.ReadSequence(expectedTag);
+            AsnValueReader sequenceReader = reader.ReadSequence(expectedTag);
 
-            decoded.P = sequenceReader.ReadIntegerBytes();
-            decoded.Q = sequenceReader.ReadIntegerBytes();
-            decoded.G = sequenceReader.ReadIntegerBytes();
+            decoded.P = sequenceReader.ReadInteger();
+            decoded.Q = sequenceReader.ReadInteger();
+            decoded.G = sequenceReader.ReadInteger();
 
             sequenceReader.ThrowIfNotEmpty();
         }

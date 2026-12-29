@@ -145,9 +145,6 @@
 #if defined(TARGET_RISCV64)
 #error Cannot define both TARGET_X86 and TARGET_RISCV64
 #endif
-#if defined(TARGET_WASM32)
-#error Cannot define both TARGET_X86 and TARGET_WASM32
-#endif
 #elif defined(TARGET_AMD64)
 #if defined(TARGET_X86)
 #error Cannot define both TARGET_AMD64 and TARGET_X86
@@ -163,9 +160,6 @@
 #endif
 #if defined(TARGET_RISCV64)
 #error Cannot define both TARGET_AMD64 and TARGET_RISCV64
-#endif
-#if defined(TARGET_WASM32)
-#error Cannot define both TARGET_AMD64 and TARGET_WASM32
 #endif
 #elif defined(TARGET_ARM)
 #if defined(TARGET_X86)
@@ -183,9 +177,6 @@
 #if defined(TARGET_RISCV64)
 #error Cannot define both TARGET_ARM and TARGET_RISCV64
 #endif
-#if defined(TARGET_WASM32)
-#error Cannot define both TARGET_ARM and TARGET_WASM32
-#endif
 #elif defined(TARGET_ARM64)
 #if defined(TARGET_X86)
 #error Cannot define both TARGET_ARM64 and TARGET_X86
@@ -201,9 +192,6 @@
 #endif
 #if defined(TARGET_RISCV64)
 #error Cannot define both TARGET_ARM64 and TARGET_RISCV64
-#endif
-#if defined(TARGET_WASM32)
-#error Cannot define both TARGET_ARM64 and TARGET_WASM32
 #endif
 #elif defined(TARGET_LOONGARCH64)
 #if defined(TARGET_X86)
@@ -221,9 +209,6 @@
 #if defined(TARGET_RISCV64)
 #error Cannot define both TARGET_LOONGARCH64 and TARGET_RISCV64
 #endif
-#if defined(TARGET_WASM32)
-#error Cannot define both TARGET_LOONGARCH64 and TARGET_WASM32
-#endif
 #elif defined(TARGET_RISCV64)
 #if defined(TARGET_X86)
 #error Cannot define both TARGET_RISCV64 and TARGET_X86
@@ -240,29 +225,6 @@
 #if defined(TARGET_LOONGARCH64)
 #error Cannot define both TARGET_RISCV64 and TARGET_LOONGARCH64
 #endif
-#if defined(TARGET_WASM32)
-#error Cannot define both TARGET_RISCV64 and TARGET_WASM32
-#endif
-
-#elif defined(TARGET_WASM32)
-#if defined(TARGET_X86)
-#error Cannot define both TARGET_WASM32 and TARGET_X86
-#endif
-#if defined(TARGET_AMD64)
-#error Cannot define both TARGET_WASM32 and TARGET_AMD64
-#endif
-#if defined(TARGET_ARM)
-#error Cannot define both TARGET_WASM32 and TARGET_ARM
-#endif
-#if defined(TARGET_ARM64)
-#error Cannot define both TARGET_WASM32 and TARGET_ARM64
-#endif
-#if defined(TARGET_LOONGARCH64)
-#error Cannot define both TARGET_WASM32 and TARGET_LOONGARCH64
-#endif
-#if defined(TARGET_RISCV64)
-#error Cannot define both TARGET_WASM32 and TARGET_RISCV64
-#endif
 
 #else
 #error Unsupported or unset target architecture
@@ -274,9 +236,6 @@
 #endif // TARGET_X86
 #ifdef TARGET_ARM
 #error Cannot define both TARGET_ARM and TARGET_64BIT
-#endif // TARGET_ARM
-#ifdef TARGET_WASM32
-#error Cannot define both TARGET_WASM32 and TARGET_64BIT
 #endif // TARGET_ARM
 #endif // TARGET_64BIT
 
@@ -295,6 +254,33 @@
 #endif
 #endif
 
+// If the UNIX_X86_ABI is defined make sure that TARGET_X86 is also defined.
+#if defined(UNIX_X86_ABI)
+#if !defined(TARGET_X86)
+#error When UNIX_X86_ABI is defined you must define TARGET_X86 defined as well.
+#endif
+#endif
+
+// --------------------------------------------------------------------------------
+// IMAGE_FILE_MACHINE_TARGET
+// --------------------------------------------------------------------------------
+
+#if defined(TARGET_X86)
+#define IMAGE_FILE_MACHINE_TARGET IMAGE_FILE_MACHINE_I386
+#elif defined(TARGET_AMD64)
+#define IMAGE_FILE_MACHINE_TARGET IMAGE_FILE_MACHINE_AMD64
+#elif defined(TARGET_ARM)
+#define IMAGE_FILE_MACHINE_TARGET IMAGE_FILE_MACHINE_ARMNT
+#elif defined(TARGET_ARM64)
+#define IMAGE_FILE_MACHINE_TARGET IMAGE_FILE_MACHINE_ARM64 // 0xAA64
+#elif defined(TARGET_LOONGARCH64)
+#define IMAGE_FILE_MACHINE_TARGET IMAGE_FILE_MACHINE_LOONGARCH64 // 0x6264
+#elif defined(TARGET_RISCV64)
+#define IMAGE_FILE_MACHINE_TARGET IMAGE_FILE_MACHINE_RISCV64 // 0x5064
+#else
+#error Unsupported or unset target architecture
+#endif
+
 typedef ptrdiff_t ssize_t;
 
 // Include the AMD64 unwind codes when appropriate.
@@ -311,30 +297,7 @@ typedef ptrdiff_t ssize_t;
                                  // with our new(compiler*) pattern.
 
 #include "utilcode.h" // this defines assert as _ASSERTE
-
-#include <new>
-
-// Shared headers can use the global allocator. Diagnose uses in the JIT.
-// clang-format off
-[[deprecated("Use a JIT allocator instead")]]
-void* __cdecl operator new(std::size_t size);
-[[deprecated("Use a JIT allocator instead")]]
-void* __cdecl operator new[](std::size_t size);
-[[deprecated("Use a JIT allocator instead")]]
-void* __cdecl operator new(std::size_t size, std::align_val_t alignment);
-[[deprecated("Use a JIT allocator instead")]]
-void* __cdecl operator new[](std::size_t size, std::align_val_t alignment);
-[[deprecated("Use a JIT allocator instead")]]
-void* __cdecl operator new(std::size_t size, const std::nothrow_t& tag) noexcept;
-[[deprecated("Use a JIT allocator instead")]]
-void* __cdecl operator new[](std::size_t size, const std::nothrow_t& tag) noexcept;
-[[deprecated("Use a JIT allocator instead")]]
-void* __cdecl operator new(std::size_t size, std::align_val_t alignment, const std::nothrow_t& tag) noexcept;
-[[deprecated("Use a JIT allocator instead")]]
-void* __cdecl operator new[](std::size_t size, std::align_val_t alignment, const std::nothrow_t& tag) noexcept;
-// clang-format on
-
-#include "host.h" // this redefines assert for the JIT to use assertAbort
+#include "host.h"     // this redefines assert for the JIT to use assertAbort
 #include "utils.h"
 #include "targetosarch.h"
 
@@ -358,12 +321,6 @@ void* __cdecl operator new[](std::size_t size, std::align_val_t alignment, const
 #else
 #define INDEBUG(x)
 #define DEBUGARG(x)
-#endif
-
-#if defined(DEBUG) || defined(TARGET_WASM)
-#define INDEBUG_OR_WASM(x) x
-#else
-#define INDEBUG_OR_WASM(x)
 #endif
 
 #if defined(DEBUG) || defined(LATE_DISASM)
@@ -542,13 +499,13 @@ public:
 #define NODEBASH_STATS      0 // Collect stats on changed gtOper values in GenTree's.
 #define COUNT_AST_OPERS     0 // Display use counts for GenTree operators.
 
-#include "jitshared.h" // Defines MEASURE_MEM_ALLOC
-
 #ifdef DEBUG
+#define MEASURE_MEM_ALLOC 1 // Collect memory allocation stats.
 #define LOOP_HOIST_STATS  1 // Collect loop hoisting stats.
 #define TRACK_LSRA_STATS  1 // Collect LSRA stats
 #define TRACK_ENREG_STATS 1 // Collect enregistration stats
 #else
+#define MEASURE_MEM_ALLOC 0 // You can set this to 1 to get memory stats in retail, as well
 #define LOOP_HOIST_STATS  0 // You can set this to 1 to get loop hoist stats in retail, as well
 #define TRACK_LSRA_STATS  0 // You can set this to 1 to get LSRA stats in retail, as well
 #define TRACK_ENREG_STATS 0
@@ -677,16 +634,12 @@ const bool dspGCtbls = true;
 
 #ifdef DEBUG
 
-// The byte that the JIT fills uninitialized memory with in DEBUG builds. Used by alloc.h.
-const unsigned char UninitializedFillByte = 0xcd;
-
-// Returns a word filled with UninitializedFillByte.
+// Forward declarations for UninitializedWord and IsUninitialized are needed by alloc.h
 template <typename T>
-inline T UninitializedWord()
-{
-    const uint64_t word = 0x0101010101010101ULL * UninitializedFillByte;
-    return (T)word;
-}
+inline T UninitializedWord(Compiler* comp);
+
+template <typename T>
+inline bool IsUninitialized(T data);
 
 #endif // DEBUG
 
@@ -751,12 +704,12 @@ inline size_t unsigned_abs(ssize_t x)
     return ((size_t)std::abs((int64_t)x));
 }
 
-#if defined(__APPLE__) || defined(__OpenBSD__)
+#ifdef __APPLE__
 inline size_t unsigned_abs(int64_t x)
 {
     return ((size_t)std::abs(x));
 }
-#endif // __APPLE__ || __OpenBSD__
+#endif // __APPLE__
 #endif // TARGET_64BIT
 
 /*****************************************************************************/
@@ -855,6 +808,40 @@ public:
 //  Include the definition of Compiler for use by these template functions
 //
 #include "compiler.h"
+
+//****************************************************************************
+//
+//  Returns a word filled with the JITs allocator default fill value.
+//
+template <typename T>
+inline T UninitializedWord(Compiler* comp)
+{
+    unsigned char defaultFill = 0xdd;
+    if (comp == nullptr)
+    {
+        comp = JitTls::GetCompiler();
+    }
+    defaultFill = Compiler::compGetJitDefaultFill(comp);
+    assert(defaultFill <= 0xff);
+    int64_t word = 0x0101010101010101LL * defaultFill;
+    return (T)word;
+}
+
+//****************************************************************************
+//
+//  Tries to determine if this value is coming from uninitialized JIT memory
+//    - Returns true if the value matches what we initialized the memory to.
+//
+//  Notes:
+//    - Asserts that use this are assuming that the UninitializedWord value
+//      isn't a legal value for 'data'.  Thus using a default fill value of
+//      0x00 will often trigger such asserts.
+//
+template <typename T>
+inline bool IsUninitialized(T data)
+{
+    return data == UninitializedWord<T>(JitTls::GetCompiler());
+}
 
 #pragma warning(push)
 #pragma warning(disable : 4312)

@@ -10,18 +10,15 @@
 #include "gcrefmap.h"
 #include "threads.h"
 
-#if defined(TARGET_ARM64)
-extern "C" void* PacStripPtr(void* ptr);
-#endif // TARGET_ARM64
 
-FCIMPL0(void*, RuntimeHelpers_GetTailCallArgBuffer)
+FCIMPL0(void*, TailCallHelp::GetTailCallArgBuffer)
 {
     FCALL_CONTRACT;
     return GetThread()->GetTailCallTls()->GetArgBuffer();
 }
 FCIMPLEND
 
-extern "C" void* QCALLTYPE TailCallHelp_AllocTailCallArgBufferInternal(int size, QCallExceptionStatus* qcallError)
+extern "C" void* QCALLTYPE TailCallHelp_AllocTailCallArgBufferInternal(int size)
 {
     QCALL_CONTRACT;
 
@@ -36,21 +33,13 @@ extern "C" void* QCALLTYPE TailCallHelp_AllocTailCallArgBufferInternal(int size,
     return retVal;
 }
 
-FCIMPL2(void*, RuntimeHelpers_GetTailCallInfo, void** retAddrSlot, void** retAddr)
+FCIMPL2(void*, TailCallHelp::GetTailCallInfo, void** retAddrSlot, void** retAddr)
 {
     FCALL_CONTRACT;
 
     Thread* thread = GetThread();
 
-    void* retAddrFromSlot = thread->GetReturnAddress(retAddrSlot);
-
-#if defined(TARGET_ARM64)
-    // We strip the return address here as it's only used for comparison and
-    // not being used to branch execution to.
-    retAddrFromSlot = PacStripPtr(retAddrFromSlot);
-#endif // TARGET_ARM64
-    *retAddr = retAddrFromSlot;
-
+    *retAddr = thread->GetReturnAddress(retAddrSlot);
     return thread->GetTailCallTls();
 }
 FCIMPLEND
@@ -118,7 +107,7 @@ MethodDesc* TailCallHelp::GetOrLoadTailCallDispatcherMD()
     {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
+        INJECT_FAULT(ThrowOutOfMemory());
     }
     CONTRACTL_END;
 
@@ -293,8 +282,7 @@ bool TailCallHelp::GenerateGCDescriptor(
         TypeHandle tyHnd = val.TyHnd;
         if (tyHnd.IsValueType())
         {
-            // Byref-like structs (e.g. Span<T>) have no GC series but can contain byref fields.
-            if (!tyHnd.GetMethodTable()->ContainsGCPointers() && !tyHnd.GetMethodTable()->IsByRefLike())
+            if (!tyHnd.GetMethodTable()->ContainsGCPointers())
             {
 #ifndef TARGET_X86
                 // The generic instantiation arg is right after this pointer

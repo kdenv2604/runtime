@@ -21,12 +21,12 @@ SHash<TRAITS>::SHash()
     LIMITED_METHOD_CONTRACT;
 
 #ifndef __GNUC__ // these crash GCC
-    static_assert(SHash<TRAITS>::s_growth_factor_numerator > SHash<TRAITS>::s_growth_factor_denominator);
-    static_assert(SHash<TRAITS>::s_density_factor_numerator < SHash<TRAITS>::s_density_factor_denominator);
+    static_assert_no_msg(SHash<TRAITS>::s_growth_factor_numerator > SHash<TRAITS>::s_growth_factor_denominator);
+    static_assert_no_msg(SHash<TRAITS>::s_density_factor_numerator < SHash<TRAITS>::s_density_factor_denominator);
 #endif
 
-    static_assert(TRAITS::s_supports_remove || !TRAITS::s_supports_autoremove);
-    static_assert(!TRAITS::s_DestructPerEntryCleanupAction || !TRAITS::s_RemovePerEntryCleanupAction);
+    static_assert_no_msg(TRAITS::s_supports_remove || !TRAITS::s_supports_autoremove);
+    static_assert_no_msg(!TRAITS::s_DestructPerEntryCleanupAction || !TRAITS::s_RemovePerEntryCleanupAction);
 }
 
 template <typename TRAITS>
@@ -52,16 +52,6 @@ SHash<TRAITS>::~SHash()
     delete [] m_table;
 }
 
-#ifdef DACCESS_COMPILE
-template <typename TRAITS>
-void SHash<TRAITS>::EnumMemoryRegions()
-{
-    SUPPORTS_DAC;
-    if (m_table != nullptr)
-        DacEnumMemoryRegion(dac_cast<TADDR>(m_table), m_tableSize * sizeof(element_t));
-}
-#endif
-
 template <typename TRAITS>
 typename SHash<TRAITS>::count_t SHash<TRAITS>::GetCount() const
 {
@@ -81,83 +71,92 @@ typename SHash<TRAITS>::count_t SHash<TRAITS>::GetCapacity() const
 template <typename TRAITS>
 typename SHash<TRAITS>::element_t SHash<TRAITS>::Lookup(key_t key) const
 {
-    CONTRACTL
+    CONTRACT(element_t)
     {
         NOTHROW_UNLESS_TRAITS_THROWS;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
+        POSTCONDITION(TRAITS::IsNull(RETVAL) || TRAITS::Equals(key, TRAITS::GetKey(RETVAL)));
         SUPPORTS_DAC_WRAPPER;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     const element_t *pRet = Lookup(m_table, m_tableSize, key);
-    return (pRet != NULL) ? (*pRet) : TRAITS::Null();
+    RETURN ((pRet != NULL) ? (*pRet) : TRAITS::Null());
 }
 
 template <typename TRAITS>
 const typename SHash<TRAITS>::element_t * SHash<TRAITS>::LookupPtr(key_t key) const
 {
-    CONTRACTL
+    CONTRACT(const element_t *)
     {
         NOTHROW_UNLESS_TRAITS_THROWS;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
+        POSTCONDITION(RETVAL == NULL || TRAITS::Equals(key, TRAITS::GetKey(*RETVAL)));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
-    return Lookup(m_table, m_tableSize, key);
+    RETURN Lookup(m_table, m_tableSize, key);
 }
 
 template <typename TRAITS>
-template <typename Functor>
-bool SHash<TRAITS>::Update(key_t key, Functor &&functor)
+void SHash<TRAITS>::ReplacePtr(const element_t *elementPtr, const element_t &newElement, bool invokeCleanupAction)
 {
-    WRAPPER_NO_CONTRACT;
+    CONTRACT_VOID
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        INSTANCE_CHECK;
+        PRECONDITION(m_table <= elementPtr);
+        PRECONDITION(elementPtr < m_table + m_tableSize);
+        PRECONDITION(!TRAITS::IsNull(*elementPtr));
+        PRECONDITION(!TRAITS::IsDeleted(*elementPtr));
+        PRECONDITION(!TRAITS::IsNull(newElement));
+        PRECONDITION(!TRAITS::IsDeleted(newElement));
+        PRECONDITION(TRAITS::Equals(TRAITS::GetKey(newElement), TRAITS::GetKey(*elementPtr)));
+    }
+    CONTRACT_END;
 
-    element_t *element = Lookup(m_table, m_tableSize, key);
-    if (element == nullptr)
-        return false;
+    if (TRAITS::s_RemovePerEntryCleanupAction && invokeCleanupAction)
+    {
+        TRAITS::OnRemovePerEntryCleanupAction(*elementPtr);
+    }
 
-#ifdef _DEBUG
-    PTR_element_t table = m_table;
-    count_t tableSize = m_tableSize;
-    count_t count = m_tableCount;
-#endif // _DEBUG
-
-    functor(*element);
-
-    _ASSERTE(m_table == table && m_tableSize == tableSize && m_tableCount == count);
-    _ASSERTE(!TRAITS::IsNull(*element) && !TRAITS::IsDeleted(*element));
-    _ASSERTE(TRAITS::Equals(TRAITS::GetKey(*element), key));
-    return true;
+    *const_cast<element_t *>(elementPtr) = newElement;
+    RETURN;
 }
 
 template <typename TRAITS>
 void SHash<TRAITS>::Add(const element_t & element)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         THROWS;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
+        POSTCONDITION(TRAITS::Equals(TRAITS::GetKey(element), TRAITS::GetKey(*LookupPtr(TRAITS::GetKey(element)))));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     CheckGrowth();
 
     Add_GrowthChecked(element);
+
+    RETURN;
 }
 
 template <typename TRAITS>
 BOOL SHash<TRAITS>::AddNoThrow(const element_t & element)
 {
-    CONTRACTL
+    CONTRACT(BOOL)
     {
         NOTHROW;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
+        POSTCONDITION(TRAITS::Equals(TRAITS::GetKey(element), TRAITS::GetKey(*LookupPtr(TRAITS::GetKey(element)))));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     static_assert(TRAITS::s_NoThrow, "This SHash does not support NOTHROW.");
 
@@ -165,53 +164,60 @@ BOOL SHash<TRAITS>::AddNoThrow(const element_t & element)
     if (haveSpace)
         Add_GrowthChecked(element);
 
-    return haveSpace;
+    RETURN haveSpace;
 }
 
 template <typename TRAITS>
 void SHash<TRAITS>::Add_GrowthChecked(const element_t & element)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW_UNLESS_TRAITS_THROWS;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
+        POSTCONDITION(TRAITS::Equals(TRAITS::GetKey(element), TRAITS::GetKey(*LookupPtr(TRAITS::GetKey(element)))));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (Add(m_table, m_tableSize, element))
         m_tableOccupied++;
     m_tableCount++;
+
+    RETURN;
 }
 
 template <typename TRAITS>
 void SHash<TRAITS>::AddOrReplace(const element_t &element)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         THROWS;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
         static_assert(!TRAITS::s_supports_remove, "SHash::AddOrReplace is not implemented for SHash with support for remove operations.");
+        POSTCONDITION(TRAITS::Equals(TRAITS::GetKey(element), TRAITS::GetKey(*LookupPtr(TRAITS::GetKey(element)))));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     CheckGrowth();
 
     AddOrReplace(m_table, m_tableSize, element);
+
+    RETURN;
 }
 
 template <typename TRAITS>
 BOOL SHash<TRAITS>::AddOrReplaceNoThrow(const element_t &element)
 {
-     CONTRACTL
+     CONTRACT(BOOL)
     {
         NOTHROW;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
         static_assert(!TRAITS::s_supports_remove, "SHash::AddOrReplaceNoThrow is not implemented for SHash with support for remove operations.");
+        POSTCONDITION(TRAITS::Equals(TRAITS::GetKey(element), TRAITS::GetKey(*LookupPtr(TRAITS::GetKey(element)))));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     static_assert(TRAITS::s_NoThrow, "This SHash does not support NOTHROW.");
 
@@ -219,13 +225,13 @@ BOOL SHash<TRAITS>::AddOrReplaceNoThrow(const element_t &element)
     if (haveSpace)
         AddOrReplace(m_table, m_tableSize, element);
 
-    return haveSpace;
+    RETURN haveSpace;
 }
 
 template <typename TRAITS>
 void SHash<TRAITS>::Remove(key_t key)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW_UNLESS_TRAITS_THROWS;
         GC_NOTRIGGER;
@@ -233,15 +239,17 @@ void SHash<TRAITS>::Remove(key_t key)
         static_assert(TRAITS::s_supports_remove, "This SHash does not support remove operations.");
         PRECONDITION(!(TRAITS::IsNull(Lookup(key))));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     Remove(m_table, m_tableSize, key);
+
+    RETURN;
 }
 
 template <typename TRAITS>
 void SHash<TRAITS>::Remove(Iterator& i)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW;
         GC_NOTRIGGER;
@@ -250,15 +258,17 @@ void SHash<TRAITS>::Remove(Iterator& i)
         PRECONDITION(!(TRAITS::IsNull(*i)));
         PRECONDITION(!(TRAITS::IsDeleted(*i)));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     RemoveElement(m_table, m_tableSize, (element_t*)&(*i));
+
+    RETURN;
 }
 
 template <typename TRAITS>
 void SHash<TRAITS>::Remove(KeyIterator& i)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW;
         GC_NOTRIGGER;
@@ -267,15 +277,17 @@ void SHash<TRAITS>::Remove(KeyIterator& i)
         PRECONDITION(!(TRAITS::IsNull(*i)));
         PRECONDITION(!(TRAITS::IsDeleted(*i)));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     RemoveElement(m_table, m_tableSize, (element_t*)&(*i));
+
+    RETURN;
 }
 
 template <typename TRAITS>
 void SHash<TRAITS>::RemovePtr(element_t * p)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW;
         GC_NOTRIGGER;
@@ -284,21 +296,23 @@ void SHash<TRAITS>::RemovePtr(element_t * p)
         PRECONDITION(!(TRAITS::IsNull(*p)));
         PRECONDITION(!(TRAITS::IsDeleted(*p)));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     RemoveElement(m_table, m_tableSize, p);
+
+    RETURN;
 }
 
 template <typename TRAITS>
-void SHash<TRAITS>::RemoveAll(bool retainCapacity)
+void SHash<TRAITS>::RemoveAll()
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (TRAITS::s_RemovePerEntryCleanupAction)
     {
@@ -308,20 +322,15 @@ void SHash<TRAITS>::RemoveAll(bool retainCapacity)
         }
     }
 
-    if (retainCapacity)
-    {
-        for (count_t i = 0; i < m_tableSize; i++)
-            m_table[i] = TRAITS::Null();
-    }
-    else
-    {
-        delete [] m_table;
-        m_table = NULL;
-        m_tableSize = 0;
-        m_tableMax = 0;
-    }
+    delete [] m_table;
+
+    m_table = NULL;
+    m_tableSize = 0;
     m_tableCount = 0;
     m_tableOccupied = 0;
+    m_tableMax = 0;
+
+    RETURN;
 }
 
 template <typename TRAITS>
@@ -363,33 +372,33 @@ typename SHash<TRAITS>::KeyIterator SHash<TRAITS>::End(key_t key) const
 template <typename TRAITS>
 BOOL SHash<TRAITS>::CheckGrowth()
 {
-    CONTRACTL
+    CONTRACT(BOOL)
     {
         THROWS;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (m_tableOccupied == m_tableMax)
     {
         Grow();
-        return TRUE;
+        RETURN TRUE;
     }
 
-    return FALSE;
+    RETURN FALSE;
 }
 
 template <typename TRAITS>
 BOOL SHash<TRAITS>::CheckGrowthNoThrow()
 {
-    CONTRACTL
+    CONTRACT(BOOL)
     {
         NOTHROW;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     static_assert(TRAITS::s_NoThrow, "This SHash does not support NOTHROW.");
 
@@ -399,37 +408,39 @@ BOOL SHash<TRAITS>::CheckGrowthNoThrow()
         result = GrowNoThrow();
     }
 
-    return result;
+    RETURN result;
 }
 
 template <typename TRAITS>
 void SHash<TRAITS>::Grow()
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         THROWS;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     count_t     newSize;
     element_t * newTable = Grow_OnlyAllocateNewTable(&newSize);
     element_t * oldTable = ReplaceTable(newTable, newSize);
     DeleteOldTable(oldTable);
+
+    RETURN;
 }
 
 template <typename TRAITS>
 BOOL SHash<TRAITS>::GrowNoThrow()
 {
-    CONTRACTL
+    CONTRACT(BOOL)
     {
         NOTHROW;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
         PRECONDITION(TRAITS::s_NoThrow);
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     count_t     newSize;
     element_t * newTable = Grow_OnlyAllocateNewTableNoThrow(&newSize);
@@ -439,20 +450,20 @@ BOOL SHash<TRAITS>::GrowNoThrow()
         DeleteOldTable(oldTable);
     }
 
-    return newTable != NULL;
+    RETURN (newTable != NULL);
 }
 
 template <typename TRAITS>
 typename SHash<TRAITS>::element_t *
 SHash<TRAITS>::Grow_OnlyAllocateNewTable(count_t * pcNewSize)
 {
-    CONTRACTL
+    CONTRACT(element_t *)
     {
         THROWS;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     count_t newSize = (count_t) (m_tableCount
                                  * TRAITS::s_growth_factor_numerator / TRAITS::s_growth_factor_denominator
@@ -464,21 +475,21 @@ SHash<TRAITS>::Grow_OnlyAllocateNewTable(count_t * pcNewSize)
     if (newSize < m_tableCount)
         ThrowOutOfMemory();
 
-    return AllocateNewTable(newSize, pcNewSize);
+    RETURN AllocateNewTable(newSize, pcNewSize);
 }
 
 template <typename TRAITS>
 typename SHash<TRAITS>::element_t *
 SHash<TRAITS>::Grow_OnlyAllocateNewTableNoThrow(count_t * pcNewSize)
 {
-    CONTRACTL
+    CONTRACT(element_t *)
     {
         NOTHROW;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
         PRECONDITION(TRAITS::s_NoThrow);
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     count_t newSize = (count_t) (m_tableCount
                                  * TRAITS::s_growth_factor_numerator / TRAITS::s_growth_factor_denominator
@@ -490,24 +501,26 @@ SHash<TRAITS>::Grow_OnlyAllocateNewTableNoThrow(count_t * pcNewSize)
     if (newSize < m_tableCount)
         return NULL;
 
-    return AllocateNewTableNoThrow(newSize, pcNewSize);
+    RETURN AllocateNewTableNoThrow(newSize, pcNewSize);
 }
 
 template <typename TRAITS>
 void SHash<TRAITS>::Reallocate(count_t requestedSize)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         THROWS;
         GC_NOTRIGGER;
         INSTANCE_CHECK;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     count_t newTableSize;
     element_t * newTable = AllocateNewTable(requestedSize, &newTableSize);
     element_t * oldTable = ReplaceTable(newTable, newTableSize);
     DeleteOldTable(oldTable);
+
+    RETURN;
 }
 
 template <typename TRAITS>
@@ -538,7 +551,7 @@ template <typename TRAITS>
 typename SHash<TRAITS>::element_t *
 SHash<TRAITS>::AllocateNewTable(count_t requestedSize, count_t * pcNewTableSize)
 {
-    CONTRACTL
+    CONTRACT(element_t *)
     {
         THROWS;
         GC_NOTRIGGER;
@@ -546,7 +559,7 @@ SHash<TRAITS>::AllocateNewTable(count_t requestedSize, count_t * pcNewTableSize)
         PRECONDITION(requestedSize >=
                      (count_t) (GetCount() * TRAITS::s_density_factor_denominator / TRAITS::s_density_factor_numerator));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // Allocation size must be a prime number.  This is necessary so that hashes uniformly
     // distribute to all indices, and so that chaining will visit all indices in the hash table.
@@ -562,14 +575,14 @@ SHash<TRAITS>::AllocateNewTable(count_t requestedSize, count_t * pcNewTableSize)
         p++;
     }
 
-    return newTable;
+    RETURN newTable;
 }
 
 template <typename TRAITS>
 typename SHash<TRAITS>::element_t *
 SHash<TRAITS>::AllocateNewTableNoThrow(count_t requestedSize, count_t * pcNewTableSize)
 {
-    CONTRACTL
+    CONTRACT(element_t *)
     {
         NOTHROW;
         GC_NOTRIGGER;
@@ -578,7 +591,7 @@ SHash<TRAITS>::AllocateNewTableNoThrow(count_t requestedSize, count_t * pcNewTab
                      (count_t) (GetCount() * TRAITS::s_density_factor_denominator / TRAITS::s_density_factor_numerator));
         PRECONDITION(TRAITS::s_NoThrow);
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // Allocation size must be a prime number.  This is necessary so that hashes uniformly
     // distribute to all indices, and so that chaining will visit all indices in the hash table.
@@ -596,14 +609,14 @@ SHash<TRAITS>::AllocateNewTableNoThrow(count_t requestedSize, count_t * pcNewTab
         }
     }
 
-    return newTable;
+    RETURN newTable;
 }
 
 template <typename TRAITS>
 typename SHash<TRAITS>::element_t *
 SHash<TRAITS>::ReplaceTable(element_t * newTable, count_t newTableSize)
 {
-    CONTRACTL
+    CONTRACT(element_t *)
     {
         NOTHROW_UNLESS_TRAITS_THROWS;
         GC_NOTRIGGER;
@@ -611,7 +624,7 @@ SHash<TRAITS>::ReplaceTable(element_t * newTable, count_t newTableSize)
         PRECONDITION(newTableSize >=
                      (count_t) (GetCount() * TRAITS::s_density_factor_denominator / TRAITS::s_density_factor_numerator));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     element_t * oldTable = m_table;
 
@@ -629,39 +642,42 @@ SHash<TRAITS>::ReplaceTable(element_t * newTable, count_t newTableSize)
     m_tableMax = (count_t) (newTableSize * TRAITS::s_density_factor_numerator / TRAITS::s_density_factor_denominator);
     m_tableOccupied = m_tableCount;
 
-    return oldTable;
+    RETURN oldTable;
 }
 
 template <typename TRAITS>
 void
 SHash<TRAITS>::DeleteOldTable(element_t * oldTable)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW;
         GC_NOTRIGGER;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // @todo:
     // We might want to try to delay this cleanup to allow asynchronous readers
     if (oldTable != NULL)
         delete [] oldTable;
+
+    RETURN;
 }
 
 template <typename TRAITS>
-typename SHash<TRAITS>::element_t * SHash<TRAITS>::Lookup(PTR_element_t table, count_t tableSize, key_t key) const
+const typename SHash<TRAITS>::element_t * SHash<TRAITS>::Lookup(PTR_element_t table, count_t tableSize, key_t key) const
 {
-    CONTRACTL
+    CONTRACT(const element_t *)
     {
         NOTHROW_UNLESS_TRAITS_THROWS;
         GC_NOTRIGGER;
+        POSTCONDITION(RETVAL == NULL || TRAITS::Equals(key, TRAITS::GetKey(*RETVAL)));
         SUPPORTS_DAC_WRAPPER;   // supports DAC only if the traits class does
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (tableSize == 0)
-        return NULL;
+        RETURN NULL;
 
     count_t hash = TRAITS::Hash(key);
     count_t index = hash % tableSize;
@@ -672,7 +688,7 @@ typename SHash<TRAITS>::element_t * SHash<TRAITS>::Lookup(PTR_element_t table, c
         element_t& current = table[index];
 
         if (TRAITS::IsNull(current))
-            return NULL;
+            RETURN NULL;
 
         if (!TRAITS::IsDeleted(current))
         {
@@ -682,7 +698,7 @@ typename SHash<TRAITS>::element_t * SHash<TRAITS>::Lookup(PTR_element_t table, c
             }
             else if (TRAITS::Equals(key, TRAITS::GetKey(current)))
             {
-                return &current;
+                RETURN &current;
             }
         }
 
@@ -698,12 +714,13 @@ typename SHash<TRAITS>::element_t * SHash<TRAITS>::Lookup(PTR_element_t table, c
 template <typename TRAITS>
 BOOL SHash<TRAITS>::Add(element_t * table, count_t tableSize, const element_t & element)
 {
-    CONTRACTL
+    CONTRACT(BOOL)
     {
         NOTHROW_UNLESS_TRAITS_THROWS;
         GC_NOTRIGGER;
+        POSTCONDITION(TRAITS::Equals(TRAITS::GetKey(element), TRAITS::GetKey(*Lookup(table, tableSize, TRAITS::GetKey(element)))));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     key_t key = TRAITS::GetKey(element);
 
@@ -718,20 +735,20 @@ BOOL SHash<TRAITS>::Add(element_t * table, count_t tableSize, const element_t & 
         if (TRAITS::IsNull(current))
         {
             table[index] = element;
-            return TRUE;
+            RETURN TRUE;
         }
 
         if (TRAITS::IsDeleted(current))
         {
             table[index] = element;
-            return FALSE;
+            RETURN FALSE;
         }
 
         if (TRAITS::s_supports_autoremove && TRAITS::ShouldDelete(current))
         {
             RemoveElement(table, tableSize, &current);
             table[index] = element;
-            return FALSE;
+            RETURN FALSE;
         }
 
         if (increment == 0)
@@ -746,13 +763,14 @@ BOOL SHash<TRAITS>::Add(element_t * table, count_t tableSize, const element_t & 
 template <typename TRAITS>
 void SHash<TRAITS>::AddOrReplace(element_t *table, count_t tableSize, const element_t &element)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW_UNLESS_TRAITS_THROWS;
         GC_NOTRIGGER;
         static_assert(!TRAITS::s_supports_remove, "SHash::AddOrReplace is not implemented for SHash with support for remove operations.");
+        POSTCONDITION(TRAITS::Equals(TRAITS::GetKey(element), TRAITS::GetKey(*Lookup(table, tableSize, TRAITS::GetKey(element)))));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     key_t key = TRAITS::GetKey(element);
 
@@ -770,7 +788,7 @@ void SHash<TRAITS>::AddOrReplace(element_t *table, count_t tableSize, const elem
             table[index] = element;
             m_tableCount++;
             m_tableOccupied++;
-            return;
+            RETURN;
         }
         else if (TRAITS::Equals(key, TRAITS::GetKey(current)))
         {
@@ -780,7 +798,7 @@ void SHash<TRAITS>::AddOrReplace(element_t *table, count_t tableSize, const elem
             }
 
             table[index] = element;
-            return;
+            RETURN;
         }
 
         if (increment == 0)
@@ -795,14 +813,14 @@ void SHash<TRAITS>::AddOrReplace(element_t *table, count_t tableSize, const elem
 template <typename TRAITS>
 void SHash<TRAITS>::Remove(element_t *table, count_t tableSize, key_t key)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW_UNLESS_TRAITS_THROWS;
         GC_NOTRIGGER;
         static_assert(TRAITS::s_supports_remove, "This SHash does not support remove operations.");
         PRECONDITION(Lookup(table, tableSize, key) != NULL);
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     count_t hash = TRAITS::Hash(key);
     count_t index = hash % tableSize;
@@ -813,7 +831,7 @@ void SHash<TRAITS>::Remove(element_t *table, count_t tableSize, key_t key)
         element_t& current = table[index];
 
         if (TRAITS::IsNull(current))
-            return;
+            RETURN;
 
         if (!TRAITS::IsDeleted(current))
         {
@@ -836,7 +854,7 @@ void SHash<TRAITS>::Remove(element_t *table, count_t tableSize, key_t key)
 template <typename TRAITS>
 void SHash<TRAITS>::RemoveElement(element_t *table, count_t tableSize, element_t *element)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW;
         GC_NOTRIGGER;
@@ -844,7 +862,7 @@ void SHash<TRAITS>::RemoveElement(element_t *table, count_t tableSize, element_t
         PRECONDITION(table <= element && element < table + tableSize);
         PRECONDITION(!TRAITS::IsNull(*element) && !TRAITS::IsDeleted(*element));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (TRAITS::s_RemovePerEntryCleanupAction)
     {
@@ -853,34 +871,35 @@ void SHash<TRAITS>::RemoveElement(element_t *table, count_t tableSize, element_t
 
     *element = TRAITS::Deleted();
     m_tableCount--;
+    RETURN;
 }
 
 template <typename TRAITS>
 BOOL SHash<TRAITS>::IsPrime(COUNT_T number)
 {
-    CONTRACTL
+    CONTRACT(BOOL)
     {
         NOTHROW;
         GC_NOTRIGGER;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // This is a very low-tech check for primality, which doesn't scale very well.
     // There are more efficient tests if this proves to be burdensome for larger
     // tables.
 
     if ((number & 1) == 0)
-        return FALSE;
+        RETURN FALSE;
 
     COUNT_T factor = 3;
     while (factor * factor <= number)
     {
         if ((number % factor) == 0)
-            return FALSE;
+            RETURN FALSE;
         factor += 2;
     }
 
-    return TRUE;
+    RETURN TRUE;
 }
 
 // allow coexistence with simplerhash.inl
@@ -903,19 +922,17 @@ namespace
 template <typename TRAITS>
 COUNT_T SHash<TRAITS>::NextPrime(COUNT_T number)
 {
-    CONTRACTL
+    CONTRACT(COUNT_T)
     {
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(IsPrime(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     for (int i = 0; i < (int) (sizeof(g_shash_primes) / sizeof(g_shash_primes[0])); i++) {
         if (g_shash_primes[i] >= number)
-            {
-            _ASSERTE(IsPrime(g_shash_primes[i]));
-                return g_shash_primes[i];
-            }
+            RETURN g_shash_primes[i];
     }
 
     if ((number&1) == 0)
@@ -923,10 +940,7 @@ COUNT_T SHash<TRAITS>::NextPrime(COUNT_T number)
 
     while (number != 1) {
         if (IsPrime(number))
-            {
-            _ASSERTE(IsPrime(number));
-                return number;
-            }
+            RETURN number;
         number +=2;
     }
 

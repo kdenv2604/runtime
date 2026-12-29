@@ -28,29 +28,31 @@ int verbASMDump::DoWork(const char* nameOfInput, const char* nameOfOutput, int i
         char buff[500];
         sprintf_s(buff, 500, "%s-%d.asm", nameOfOutput, mci.MethodContextNumber());
 
-        FILE* hFileOut = fopen(buff, "wb");
-        if (hFileOut == nullptr)
+        HANDLE hFileOut = CreateFileA(buff, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+        if (hFileOut == INVALID_HANDLE_VALUE)
         {
-            LogError("Failed to open output '%s'. errno=%d", buff, errno);
+            LogError("Failed to open output '%s'. GetLastError()=%u", buff, GetLastError());
             return -1;
         }
 
         if (mc->cr->IsEmpty())
         {
             const size_t bufflen = 4096;
+            DWORD        bytesWritten;
             char         buff[bufflen];
             ZeroMemory(buff, bufflen * sizeof(char));
             int buff_offset = sprintf_s(buff, bufflen, ";;Method context has no compile result");
-            fwrite(buff, 1, buff_offset * sizeof(char), hFileOut);
+            WriteFile(hFileOut, buff, buff_offset * sizeof(char), &bytesWritten, nullptr);
         }
         else
         {
             ASMDumper::DumpToFile(hFileOut, mc, mc->cr);
         }
 
-        if (fclose(hFileOut) != 0)
+        if (!CloseHandle(hFileOut))
         {
-            LogError("fclose failed. errno=%d", errno);
+            LogError("CloseHandle failed. GetLastError()=%u", GetLastError());
             return -1;
         }
         savedCount++;

@@ -55,7 +55,7 @@ GenTree* Lowering::LowerStoreLoc(GenTreeLclVarCommon* storeLoc)
     //
     if (storeLoc->OperIs(GT_STORE_LCL_VAR) && (genTypeSize(storeLoc) == 2) && storeLoc->Data()->IsCnsIntOrI())
     {
-        if (!m_compiler->lvaGetDesc(storeLoc)->lvIsStructField)
+        if (!comp->lvaGetDesc(storeLoc)->lvIsStructField)
         {
             storeLoc->gtType = TYP_INT;
         }
@@ -131,7 +131,7 @@ GenTree* Lowering::TryLowerMulWithConstant(GenTreeOp* node)
     assert(node->OperIs(GT_MUL));
 
     // Do not do these optimizations when min-opts enabled.
-    if (m_compiler->opts.MinOpts())
+    if (comp->opts.MinOpts())
         return nullptr;
 
     if (!varTypeIsIntegral(node))
@@ -201,8 +201,8 @@ GenTree* Lowering::TryLowerMulWithConstant(GenTreeOp* node)
     unsigned int shiftAmount = genLog2(static_cast<uint64_t>(static_cast<size_t>(cnsVal)));
     cns->SetIconValue(shiftAmount);
 
-    node->gtOp1 = m_compiler->gtNewOperNode(GT_LSH, node->gtType, op1, cns);
-    node->gtOp2 = m_compiler->gtClone(op1);
+    node->gtOp1 = comp->gtNewOperNode(GT_LSH, node->gtType, op1, cns);
+    node->gtOp2 = comp->gtClone(op1);
 
     BlockRange().Remove(op1);
     BlockRange().Remove(cns);
@@ -260,17 +260,8 @@ GenTree* Lowering::LowerMul(GenTreeOp* mul)
 //
 GenTree* Lowering::LowerBinaryArithmetic(GenTreeOp* binOp)
 {
-    if (m_compiler->opts.OptimizationEnabled() && varTypeIsIntegral(binOp) && binOp->OperIs(GT_OR, GT_XOR, GT_AND))
-    {
-        GenTree* replacementNode = TryLowerBitwiseOpToBitOp(binOp);
-        if (replacementNode != nullptr)
-        {
-            return replacementNode->gtNext;
-        }
-    }
-
 #ifdef FEATURE_HW_INTRINSICS
-    if (m_compiler->opts.OptimizationEnabled() && varTypeIsIntegral(binOp))
+    if (comp->opts.OptimizationEnabled() && varTypeIsIntegral(binOp))
     {
         if (binOp->OperIs(GT_AND))
         {
@@ -291,12 +282,6 @@ GenTree* Lowering::LowerBinaryArithmetic(GenTreeOp* binOp)
             {
                 return replacementNode->gtNext;
             }
-
-            replacementNode = TryLowerAndOpToZeroHighBits(binOp);
-            if (replacementNode != nullptr)
-            {
-                return replacementNode->gtNext;
-            }
         }
         else if (binOp->OperIs(GT_XOR))
         {
@@ -312,7 +297,7 @@ GenTree* Lowering::LowerBinaryArithmetic(GenTreeOp* binOp)
     ContainCheckBinary(binOp);
 
 #ifdef TARGET_AMD64
-    if (m_compiler->canUseApxEvexEncoding() && JitConfig.EnableApxConditionalChaining())
+    if (JitConfig.EnableApxConditionalChaining())
     {
         if (binOp->OperIs(GT_AND, GT_OR))
         {
@@ -371,6 +356,227 @@ insCflags Lowering::TruthifyingFlags(GenCondition condition)
 #endif // TARGET_AMD64
 
 //------------------------------------------------------------------------
+// LowerBlockStore: Lower a block store node
+//
+// Arguments:
+//    blkNode - The block store node to lower
+//
+void Lowering::LowerBlockStore(GenTreeBlk* blkNode)
+{
+    TryCreateAddrMode(blkNode->Addr(), false, blkNode);
+
+    GenTree* dstAddr = blkNode->Addr();
+    GenTree* src     = blkNode->Data();
+    unsigned size    = blkNode->Size();
+
+    if (blkNode->OperIsInitBlkOp())
+    {
+#ifdef DEBUG
+        // Use BlkOpKindLoop for more cases under stress mode
+        if (comp->compStressCompile(Compiler::STRESS_STORE_BLOCK_UNROLLING, 50) && blkNode->OperIs(GT_STORE_BLK) &&
+            ((blkNode->GetLayout()->GetSize() % TARGET_POINTER_SIZE) == 0) && src->IsIntegralConst(0))
+        {
+            blkNode->gtBlkOpKind = GenTreeBlk::BlkOpKindLoop;
+            return;
+        }
+#endif
+
+        if (src->OperIs(GT_INIT_VAL))
+        {
+            src->SetContained();
+            src = src->AsUnOp()->gtGetOp1();
+        }
+
+        if (size <= comp->getUnrollThreshold(Compiler::UnrollKind::Memset))
+        {
+            if (!src->OperIs(GT_CNS_INT))
+            {
+                // TODO-CQ: We could unroll even when the initialization value is not a constant
+                // by inserting a MUL init, 0x01010101 instruction. We need to determine if the
+                // extra latency that MUL introduces isn't worse that rep stosb. Likely not.
+                blkNode->gtBlkOpKind = GenTreeBlk::BlkOpKindRepInstr;
+            }
+            else
+            {
+                // The fill value of an initblk is interpreted to hold a
+                // value of (unsigned int8) however a constant of any size
+                // may practically reside on the evaluation stack. So extract
+                // the lower byte out of the initVal constant and replicate
+                // it to a larger constant whose size is sufficient to support
+                // the largest width store of the desired inline expansion.
+
+                ssize_t fill = src->AsIntCon()->IconValue() & 0xFF;
+
+                const bool canUseSimd = !blkNode->IsOnHeapAndContainsReferences();
+                if (size > comp->getUnrollThreshold(Compiler::UnrollKind::Memset, canUseSimd))
+                {
+                    // It turns out we can't use SIMD so the default threshold is too big
+                    goto TOO_BIG_TO_UNROLL;
+                }
+                if (canUseSimd && (size >= XMM_REGSIZE_BYTES))
+                {
+                    // We're going to use SIMD (and only SIMD - we don't want to occupy a GPR register
+                    // with a fill value just to handle the remainder when we can do that with
+                    // an overlapped SIMD load).
+                    src->SetContained();
+                }
+                else if (fill == 0)
+                {
+                    // Leave as is - zero shouldn't be contained when we don't use SIMD.
+                }
+#ifdef TARGET_AMD64
+                else if (size >= REGSIZE_BYTES)
+                {
+                    fill *= 0x0101010101010101LL;
+                    src->gtType = TYP_LONG;
+                }
+#endif
+                else
+                {
+                    fill *= 0x01010101;
+                }
+
+                blkNode->gtBlkOpKind = GenTreeBlk::BlkOpKindUnroll;
+                src->AsIntCon()->SetIconValue(fill);
+
+                ContainBlockStoreAddress(blkNode, size, dstAddr, nullptr);
+            }
+        }
+        else
+        {
+        TOO_BIG_TO_UNROLL:
+            if (blkNode->IsZeroingGcPointersOnHeap())
+            {
+                blkNode->gtBlkOpKind = GenTreeBlk::BlkOpKindLoop;
+            }
+            else
+            {
+#ifdef TARGET_AMD64
+                LowerBlockStoreAsHelperCall(blkNode);
+                return;
+#else
+                // TODO-X86-CQ: Investigate whether a helper call would be beneficial on x86
+                blkNode->gtBlkOpKind = GenTreeBlk::BlkOpKindRepInstr;
+#endif
+            }
+        }
+    }
+    else
+    {
+        assert(src->OperIs(GT_IND, GT_LCL_VAR, GT_LCL_FLD));
+        src->SetContained();
+
+        if (src->OperIs(GT_LCL_VAR))
+        {
+            // TODO-1stClassStructs: for now we can't work with STORE_BLOCK source in register.
+            const unsigned srcLclNum = src->AsLclVar()->GetLclNum();
+            comp->lvaSetVarDoNotEnregister(srcLclNum DEBUGARG(DoNotEnregisterReason::StoreBlkSrc));
+        }
+
+        ClassLayout* layout               = blkNode->GetLayout();
+        bool         doCpObj              = layout->HasGCPtr();
+        bool         isNotHeap            = blkNode->IsAddressNotOnHeap(comp);
+        bool         canUseSimd           = !doCpObj || isNotHeap;
+        unsigned     copyBlockUnrollLimit = comp->getUnrollThreshold(Compiler::UnrollKind::Memcpy, canUseSimd);
+
+#ifndef JIT32_GCENCODER
+        if (doCpObj && (size <= copyBlockUnrollLimit))
+        {
+            // No write barriers are needed if the destination is known to be outside of the GC heap.
+            if (isNotHeap)
+            {
+                // If the size is small enough to unroll then we need to mark the block as non-interruptible
+                // to actually allow unrolling. The generated code does not report GC references loaded in the
+                // temporary register(s) used for copying. This is not supported for the JIT32_GCENCODER.
+                doCpObj                  = false;
+                blkNode->gtBlkOpGcUnsafe = true;
+            }
+        }
+#endif
+
+        if (doCpObj)
+        {
+            // Try to use bulk copy helper
+            if (TryLowerBlockStoreAsGcBulkCopyCall(blkNode))
+            {
+                return;
+            }
+
+            assert(dstAddr->TypeIs(TYP_BYREF, TYP_I_IMPL));
+
+            // If we have a long enough sequence of slots that do not require write barriers then
+            // we can use REP MOVSD/Q instead of a sequence of MOVSD/Q instructions. According to the
+            // Intel Manual, the sweet spot for small structs is between 4 to 12 slots of size where
+            // the entire operation takes 20 cycles and encodes in 5 bytes (loading RCX and REP MOVSD/Q).
+            unsigned nonGCSlots = 0;
+
+            if (blkNode->IsAddressNotOnHeap(comp))
+            {
+                // If the destination is on the stack then no write barriers are needed.
+                nonGCSlots = layout->GetSlotCount();
+            }
+            else
+            {
+                // Otherwise a write barrier is needed for every GC pointer in the layout
+                // so we need to check if there's a long enough sequence of non-GC slots.
+                unsigned slots = layout->GetSlotCount();
+                for (unsigned i = 0; i < slots; i++)
+                {
+                    if (layout->IsGCPtr(i))
+                    {
+                        nonGCSlots = 0;
+                    }
+                    else
+                    {
+                        nonGCSlots++;
+
+                        if (nonGCSlots >= CPOBJ_NONGC_SLOTS_LIMIT)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (nonGCSlots >= CPOBJ_NONGC_SLOTS_LIMIT)
+            {
+                blkNode->gtBlkOpKind = GenTreeBlk::BlkOpKindCpObjRepInstr;
+            }
+            else
+            {
+                blkNode->gtBlkOpKind = GenTreeBlk::BlkOpKindCpObjUnroll;
+            }
+        }
+        else if (blkNode->OperIs(GT_STORE_BLK) &&
+                 (size <= comp->getUnrollThreshold(Compiler::UnrollKind::Memcpy, canUseSimd)))
+        {
+            blkNode->gtBlkOpKind = GenTreeBlk::BlkOpKindUnroll;
+
+            if (src->OperIs(GT_IND))
+            {
+                ContainBlockStoreAddress(blkNode, size, src->AsIndir()->Addr(), src->AsIndir());
+            }
+
+            ContainBlockStoreAddress(blkNode, size, dstAddr, nullptr);
+        }
+        else
+        {
+            assert(blkNode->OperIs(GT_STORE_BLK));
+
+#ifdef TARGET_AMD64
+            LowerBlockStoreAsHelperCall(blkNode);
+            return;
+#else
+            // TODO-X86-CQ: Investigate whether a helper call would be beneficial on x86
+            blkNode->gtBlkOpKind = GenTreeBlk::BlkOpKindRepInstr;
+#endif
+        }
+    }
+
+    assert(blkNode->gtBlkOpKind != GenTreeBlk::BlkOpKindInvalid);
+}
+
+//------------------------------------------------------------------------
 // ContainBlockStoreAddress: Attempt to contain an address used by an unrolled block store.
 //
 // Arguments:
@@ -384,7 +590,7 @@ void Lowering::ContainBlockStoreAddress(GenTreeBlk* blkNode, unsigned size, GenT
     assert(blkNode->OperIs(GT_STORE_BLK) && (blkNode->gtBlkOpKind == GenTreeBlk::BlkOpKindUnroll));
     assert(size < INT32_MAX);
 
-    if (addr->OperIs(GT_LCL_ADDR) && IsContainableLclAddr(addr->AsLclFld(), ValueSize(size)))
+    if (addr->OperIs(GT_LCL_ADDR) && IsContainableLclAddr(addr->AsLclFld(), size))
     {
         addr->SetContained();
         return;
@@ -402,8 +608,7 @@ void Lowering::ContainBlockStoreAddress(GenTreeBlk* blkNode, unsigned size, GenT
     // up to 16 bytes lower than offset + size. But offsets large enough to hit this case are likely
     // to be extremely rare for this to ever be a CQ issue.
     // On x86 this shouldn't be needed but then again, offsets large enough to hit this are rare.
-    // Keep offset + size strictly below INT32_MAX, as required by unrolled block codegen.
-    if (addrMode->Offset() >= (INT32_MAX - static_cast<int>(size)))
+    if (addrMode->Offset() > (INT32_MAX - static_cast<int>(size)))
     {
         return;
     }
@@ -488,7 +693,7 @@ void Lowering::LowerPutArgStk(GenTreePutArgStk* putArgStk)
     {
         assert(src->OperIs(GT_BLK) || src->OperIsLocalRead());
 
-        ClassLayout* layout  = src->GetLayout(m_compiler);
+        ClassLayout* layout  = src->GetLayout(comp);
         var_types    regType = layout->GetRegisterType();
 
         if (regType == TYP_UNDEF)
@@ -516,7 +721,7 @@ void Lowering::LowerPutArgStk(GenTreePutArgStk* putArgStk)
                 }
                 else
 #endif // TARGET_X86
-                    if (loadSize <= m_compiler->getUnrollThreshold(Compiler::UnrollKind::Memcpy))
+                    if (loadSize <= comp->getUnrollThreshold(Compiler::UnrollKind::Memcpy))
                     {
                         putArgStk->gtPutArgStkKind = GenTreePutArgStk::Kind::Unroll;
                     }
@@ -539,8 +744,8 @@ void Lowering::LowerPutArgStk(GenTreePutArgStk* putArgStk)
 
             if (src->OperIs(GT_LCL_VAR))
             {
-                m_compiler->lvaSetVarDoNotEnregister(src->AsLclVar()->GetLclNum()
-                                                         DEBUGARG(DoNotEnregisterReason::IsStructArg));
+                comp->lvaSetVarDoNotEnregister(src->AsLclVar()->GetLclNum()
+                                                   DEBUGARG(DoNotEnregisterReason::IsStructArg));
             }
 
             // Always mark the OBJ/LCL_VAR/LCL_FLD as contained trees.
@@ -570,6 +775,8 @@ void Lowering::LowerPutArgStk(GenTreePutArgStk* putArgStk)
     {
         return;
     }
+
+    assert(!src->TypeIs(TYP_STRUCT));
 
     // If the child of GT_PUTARG_STK is a constant, we don't need a register to
     // move it to memory (stack location).
@@ -619,7 +826,7 @@ void Lowering::LowerCast(GenTree* tree)
 
     GenTree*  castOp  = tree->AsCast()->CastOp();
     var_types dstType = tree->CastToType();
-    var_types srcType = genActualType(castOp);
+    var_types srcType = castOp->TypeGet();
 
     // force the srcType to unsigned if GT_UNSIGNED flag is set
     if (tree->IsUnsigned())
@@ -636,465 +843,430 @@ void Lowering::LowerCast(GenTree* tree)
         // Long types should have been handled by helper call or in DecomposeLongs on x86.
         assert(!varTypeIsLong(dstType) || TargetArchitecture::Is64Bit);
     }
-
-#ifdef TARGET_X86
-    if ((srcType == TYP_UINT) && varTypeIsFloating(dstType) &&
-        !m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX512))
+    else if (srcType == TYP_UINT)
     {
-        // Pre-AVX-512, there was no conversion instruction for uint->floating, so we emulate it
-        // using signed int conversion. This is necessary only on 32-bit, because x64 simply casts
-        // the uint up to a signed long before conversion.
-        //
-        // This logic depends on the fact that conversion from int to double is lossless. When
-        // converting to float, we use a double intermediate, and convert to float only after the
-        // double result is fixed up. This ensures the floating result is rounded correctly.
+        // uint->float casts should have an intermediate cast to long unless
+        // we have the EVEX unsigned conversion instructions available.
+        assert(dstType != TYP_FLOAT || comp->canUseEvexEncodingDebugOnly());
+    }
 
-        LABELEDDISPTREERANGE("LowerCast before", BlockRange(), tree);
+#ifdef FEATURE_HW_INTRINSICS
+    if (varTypeIsFloating(srcType) && varTypeIsIntegral(dstType) &&
+        !comp->compOpportunisticallyDependsOn(InstructionSet_AVX10v2))
+    {
+        // If we don't have AVX10v2 saturating conversion instructions for
+        // floating->integral, we have to handle the saturation logic here.
 
-        LIR::Range castRange = LIR::EmptyRange();
+        JITDUMP("LowerCast before:\n");
+        DISPTREERANGE(BlockRange(), tree);
 
-        // This creates the equivalent of the following C# code:
-        //   var castResult = Sse2.ConvertScalarToVector128Double(Vector128<double>.Zero, (int)castOp);
+        CorInfoType srcBaseType = (srcType == TYP_FLOAT) ? CORINFO_TYPE_FLOAT : CORINFO_TYPE_DOUBLE;
+        LIR::Range  castRange   = LIR::EmptyRange();
 
-        GenTree* zero = m_compiler->gtNewZeroConNode(TYP_SIMD16);
-        GenTree* castResult =
-            m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, zero, castOp, NI_X86Base_ConvertScalarToVector128Double,
-                                                 TYP_INT, 16);
-
-        castRange.InsertAtEnd(zero);
-        castRange.InsertAtEnd(castResult);
-
-        // We will use the conversion result multiple times, so replace it with a lclVar.
-        LIR::Use resUse;
-        LIR::Use::MakeDummyUse(castRange, castResult, &resUse);
-        resUse.ReplaceWithLclVar(m_compiler);
-        castResult = resUse.Def();
-
-        // If the input had the MSB set, it will have converted as a negative, so we must wrap the
-        // result back around to positive by adding 2^32. `blendvpd` uses only the MSB of the mask
-        // element.
+        // We'll be using SIMD instructions to fix up castOp before conversion.
         //
         // This creates the equivalent of the following C# code:
-        //   var addRes = Sse2.AddScalar(castResult, Vector128.CreateScalar(4294967296.0));
-        //   castResult = X86Base.BlendVariable(castResult, addRes, castResult);
+        //   var srcVec = Vector128.CreateScalarUnsafe(castOp);
 
-        GenTreeVecCon* addCns    = m_compiler->gtNewVconNode(TYP_SIMD16);
-        addCns->gtSimdVal.f64[0] = 4294967296.0;
+        GenTree* srcVector = comp->gtNewSimdCreateScalarUnsafeNode(TYP_SIMD16, castOp, srcBaseType, 16);
+        castRange.InsertAtEnd(srcVector);
 
-        GenTree* addRes =
-            m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, castResult, addCns, NI_X86Base_AddScalar, TYP_DOUBLE, 16);
-
-        castRange.InsertAtEnd(addCns);
-        castRange.InsertAtEnd(addRes);
-
-        GenTree* resClone1 = m_compiler->gtClone(castResult);
-        GenTree* resClone2 = m_compiler->gtClone(castResult);
-        castResult         = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, resClone1, addRes, resClone2,
-                                                                  NI_X86Base_BlendVariable, TYP_DOUBLE, 16);
-        castRange.InsertAtEnd(resClone1);
-        castRange.InsertAtEnd(resClone2);
-        castRange.InsertAtEnd(castResult);
-
-        // Convert to float if necessary, then ToScalar() the result out.
-        if (dstType == TYP_FLOAT)
+        if (srcVector->IsCnsVec())
         {
-            castResult = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, castResult,
-                                                              NI_X86Base_ConvertToVector128Single, TYP_DOUBLE, 16);
-            castRange.InsertAtEnd(castResult);
+            castOp->SetUnusedValue();
         }
 
-        GenTree* toScalar = m_compiler->gtNewSimdToScalarNode(dstType, castResult, dstType, 16);
-        castRange.InsertAtEnd(toScalar);
-
-        LIR::ReadOnlyRange lowerRange(castRange.FirstNode(), castRange.LastNode());
-        BlockRange().InsertBefore(tree, std::move(castRange));
-
-        LABELEDDISPTREERANGE("LowerCast after", BlockRange(), toScalar);
-
-        LIR::Use castUse;
-        if (BlockRange().TryGetUse(tree, &castUse))
+        if (varTypeIsUnsigned(dstType) && comp->canUseEvexEncoding())
         {
-            castUse.ReplaceWith(toScalar);
+            // EVEX unsigned conversion instructions saturate positive overflow properly, so as
+            // long as we fix up NaN and negative values, we can preserve the existing cast node.
+            //
+            // maxs[sd] will take the value from the second operand if the first operand's value is
+            // NaN, which allows us to fix up both negative and NaN values with a single instruction.
+            //
+            // This creates the equivalent of the following C# code:
+            //   castOp = Sse.MaxScalar(srcVec, Vector128<T>.Zero).ToScalar();
+
+            NamedIntrinsic maxScalarIntrinsic = NI_X86Base_MaxScalar;
+
+            GenTree* zero = comp->gtNewZeroConNode(TYP_SIMD16);
+            GenTree* fixupVal =
+                comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, srcVector, zero, maxScalarIntrinsic, srcBaseType, 16);
+
+            GenTree* toScalar = comp->gtNewSimdToScalarNode(srcType, fixupVal, srcBaseType, 16);
+
+            castRange.InsertAtEnd(zero);
+            castRange.InsertAtEnd(fixupVal);
+            castRange.InsertAtEnd(toScalar);
+
+            tree->AsCast()->CastOp() = toScalar;
         }
         else
         {
-            toScalar->SetUnusedValue();
-        }
+            // We need to fix up NaN as well as handle possible overflow. Signed conversions
+            // return int/long.MinValue for any overflow, which is correct for saturation of
+            // negative, but the result must be replaced with MaxValue for positive overflow.
 
-        BlockRange().Remove(tree);
-        LowerRange(lowerRange);
-        return;
-    }
-#endif // TARGET_X86
+            CorInfoType    dstBaseType      = CORINFO_TYPE_UNDEF;
+            NamedIntrinsic convertIntrinsic = NI_Illegal;
+            GenTree*       maxIntegralValue = nullptr;
+            GenTree*       maxFloatingValue = comp->gtNewVconNode(TYP_SIMD16);
+            simd_t*        maxFloatSimdVal  = &maxFloatingValue->AsVecCon()->gtSimdVal;
 
-    if (varTypeIsFloating(srcType) && varTypeIsIntegral(dstType))
-    {
-        LABELEDDISPTREERANGE("LowerCast before", BlockRange(), tree);
-
-        GenTree*   castResult = nullptr;
-        LIR::Range castRange  = LIR::EmptyRange();
-
-        if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX10v2))
-        {
-            NamedIntrinsic intrinsicId = NI_Illegal;
             switch (dstType)
             {
                 case TYP_INT:
-                    intrinsicId = NI_AVX10v2_ConvertToInt32WithTruncatedSaturation;
+                {
+                    dstBaseType      = CORINFO_TYPE_INT;
+                    maxIntegralValue = comp->gtNewIconNode(INT32_MAX);
+                    if (srcType == TYP_FLOAT)
+                    {
+                        maxFloatSimdVal->f32[0] = 2147483648.0f;
+                        convertIntrinsic        = NI_X86Base_ConvertToInt32WithTruncation;
+                    }
+                    else
+                    {
+                        maxFloatSimdVal->f64[0] = 2147483648.0;
+                        convertIntrinsic        = NI_X86Base_ConvertToInt32WithTruncation;
+                    }
                     break;
+                }
                 case TYP_UINT:
-                    intrinsicId = NI_AVX10v2_ConvertToUInt32WithTruncatedSaturation;
+                {
+                    dstBaseType      = CORINFO_TYPE_UINT;
+                    maxIntegralValue = comp->gtNewIconNode(static_cast<ssize_t>(UINT32_MAX));
+                    if (srcType == TYP_FLOAT)
+                    {
+                        maxFloatSimdVal->f32[0] = 4294967296.0f;
+                        convertIntrinsic        = TargetArchitecture::Is64Bit
+                                                      ? NI_X86Base_X64_ConvertToInt64WithTruncation
+                                                      : NI_X86Base_ConvertToVector128Int32WithTruncation;
+                    }
+                    else
+                    {
+                        maxFloatSimdVal->f64[0] = 4294967296.0;
+                        convertIntrinsic        = TargetArchitecture::Is64Bit
+                                                      ? NI_X86Base_X64_ConvertToInt64WithTruncation
+                                                      : NI_X86Base_ConvertToVector128Int32WithTruncation;
+                    }
                     break;
+                }
                 case TYP_LONG:
-                    intrinsicId = NI_AVX10v2_X64_ConvertToInt64WithTruncatedSaturation;
+                {
+                    dstBaseType      = CORINFO_TYPE_LONG;
+                    maxIntegralValue = comp->gtNewLconNode(INT64_MAX);
+                    if (srcType == TYP_FLOAT)
+                    {
+                        maxFloatSimdVal->f32[0] = 9223372036854775808.0f;
+                        convertIntrinsic        = NI_X86Base_X64_ConvertToInt64WithTruncation;
+                    }
+                    else
+                    {
+                        maxFloatSimdVal->f64[0] = 9223372036854775808.0;
+                        convertIntrinsic        = NI_X86Base_X64_ConvertToInt64WithTruncation;
+                    }
                     break;
+                }
                 case TYP_ULONG:
-                    intrinsicId = NI_AVX10v2_X64_ConvertToUInt64WithTruncatedSaturation;
+                {
+                    dstBaseType      = CORINFO_TYPE_ULONG;
+                    maxIntegralValue = comp->gtNewLconNode(static_cast<int64_t>(UINT64_MAX));
+                    if (srcType == TYP_FLOAT)
+                    {
+                        maxFloatSimdVal->f32[0] = 18446744073709551616.0f;
+                        convertIntrinsic        = NI_X86Base_X64_ConvertToInt64WithTruncation;
+                    }
+                    else
+                    {
+                        maxFloatSimdVal->f64[0] = 18446744073709551616.0;
+                        convertIntrinsic        = NI_X86Base_X64_ConvertToInt64WithTruncation;
+                    }
                     break;
+                }
                 default:
+                {
                     unreached();
+                }
             }
 
-            castResult = m_compiler->gtNewSimdHWIntrinsicNode(genActualType(dstType), castOp, intrinsicId, srcType, 16);
-            castRange.InsertAtEnd(castResult);
-        }
-        else
-        {
-            // If we don't have AVX10v2 saturating conversion instructions available,
-            // we have to handle the saturation logic here.
-            //
-            // We'll be using SIMD instructions to fix up castOp before conversion.
-            //
-            // This creates the equivalent of the following C# code:
-            //   var srcVec = Vector128.CreateScalarUnsafe(castOp);
+            // We will use the input value at least twice, so we preemptively replace it with a lclVar.
+            LIR::Use srcUse;
+            LIR::Use::MakeDummyUse(castRange, srcVector, &srcUse);
+            srcUse.ReplaceWithLclVar(comp);
+            srcVector = srcUse.Def();
 
-            GenTree* srcVector = m_compiler->gtNewSimdCreateScalarUnsafeNode(TYP_SIMD16, castOp, srcType, 16);
-            castRange.InsertAtEnd(srcVector);
+            GenTree* srcClone      = nullptr;
+            GenTree* convertResult = nullptr;
 
-            if (srcVector->IsCnsVec())
+            if (varTypeIsSigned(dstType))
             {
-                castOp->SetUnusedValue();
-            }
-
-            if (varTypeIsUnsigned(dstType) && m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX512))
-            {
-                // EVEX unsigned conversion instructions saturate positive overflow properly, so we
-                // only need special handling for NaN and negative values.
+                // Fix up NaN values before conversion. Saturation is handled after conversion,
+                // because MaxValue may not be precisely representable in the floating format.
                 //
+                // This creates the equivalent of the following C# code:
+                //   var nanMask = Sse.CompareScalarOrdered(srcVec, srcVec);
+                //   var fixupVal = Sse.And(srcVec, nanMask);
+                //   convertResult = Sse.ConvertToInt32WithTruncation(fixupVal);
+
+                NamedIntrinsic compareNaNIntrinsic = NI_X86Base_CompareScalarOrdered;
+
+                srcClone         = comp->gtClone(srcVector);
+                GenTree* nanMask = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, srcVector, srcClone, compareNaNIntrinsic,
+                                                                  srcBaseType, 16);
+
+                castRange.InsertAtEnd(srcClone);
+                castRange.InsertAtEnd(nanMask);
+
+                srcClone          = comp->gtClone(srcVector);
+                GenTree* fixupVal = comp->gtNewSimdBinOpNode(GT_AND, TYP_SIMD16, nanMask, srcClone, srcBaseType, 16);
+
+                castRange.InsertAtEnd(srcClone);
+                castRange.InsertAtEnd(fixupVal);
+
+                convertResult = comp->gtNewSimdHWIntrinsicNode(dstType, fixupVal, convertIntrinsic, srcBaseType, 16);
+            }
+            else
+            {
                 // maxs[sd] will take the value from the second operand if the first operand's value is
                 // NaN, which allows us to fix up both negative and NaN values with a single instruction.
                 //
                 // This creates the equivalent of the following C# code:
-                //   AVX512F.ConvertToUInt32WithTruncation(Sse.MaxScalar(srcVec, Vector128<T>.Zero);
+                //   var fixupVal = Sse.MaxScalar(srcVec, Vector128<T>.Zero);
 
-                NamedIntrinsic convertIntrinsic = (dstType == TYP_UINT) ? NI_AVX512_ConvertToUInt32WithTruncation
-                                                                        : NI_AVX512_X64_ConvertToUInt64WithTruncation;
+                NamedIntrinsic maxScalarIntrinsic = NI_X86Base_MaxScalar;
 
-                GenTree* zero     = m_compiler->gtNewZeroConNode(TYP_SIMD16);
-                GenTree* fixupVal = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, srcVector, zero,
-                                                                         NI_X86Base_MaxScalar, srcType, 16);
-
-                castResult = m_compiler->gtNewSimdHWIntrinsicNode(genActualType(dstType), fixupVal, convertIntrinsic,
-                                                                  srcType, 16);
+                GenTree* zero = comp->gtNewZeroConNode(TYP_SIMD16);
+                GenTree* fixupVal =
+                    comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, srcVector, zero, maxScalarIntrinsic, srcBaseType, 16);
 
                 castRange.InsertAtEnd(zero);
                 castRange.InsertAtEnd(fixupVal);
-                castRange.InsertAtEnd(castResult);
-            }
-            else
-            {
-                // We need to fix up NaN as well as handle possible overflow. Signed conversions
-                // return int/long.MinValue for any overflow, which is correct for saturation of
-                // negative, but the result must be replaced with MaxValue for positive overflow.
 
-                NamedIntrinsic convertIntrinsic = NI_Illegal;
-                GenTree*       maxIntegralValue = nullptr;
-                double         minFloatOverflow = 0;
-
-                switch (dstType)
+                if ((dstType == TYP_UINT) && (convertIntrinsic == NI_X86Base_X64_ConvertToInt64WithTruncation))
                 {
-                    case TYP_INT:
-                    {
-                        convertIntrinsic = NI_X86Base_ConvertToInt32WithTruncation;
-                        maxIntegralValue = m_compiler->gtNewIconNode(INT32_MAX);
-                        minFloatOverflow = 2147483648.0; // 2^31
-                        break;
-                    }
-
-                    case TYP_UINT:
-                    {
-                        convertIntrinsic = TargetArchitecture::Is64Bit
-                                               ? NI_X86Base_X64_ConvertToInt64WithTruncation
-                                               : NI_X86Base_ConvertToVector128Int32WithTruncation;
-                        maxIntegralValue = m_compiler->gtNewIconNode(static_cast<ssize_t>(UINT32_MAX));
-                        minFloatOverflow = 4294967296.0; // 2^32;
-                        break;
-                    }
-
-                    case TYP_LONG:
-                    {
-                        convertIntrinsic = NI_X86Base_X64_ConvertToInt64WithTruncation;
-                        maxIntegralValue = m_compiler->gtNewLconNode(INT64_MAX);
-                        minFloatOverflow = 9223372036854775808.0; // 2^63
-                        break;
-                    }
-
-                    case TYP_ULONG:
-                    {
-                        convertIntrinsic = NI_X86Base_X64_ConvertToInt64WithTruncation;
-                        maxIntegralValue = m_compiler->gtNewLconNode(static_cast<int64_t>(UINT64_MAX));
-                        minFloatOverflow = 18446744073709551616.0; // 2^64
-                        break;
-                    }
-
-                    default:
-                    {
-                        unreached();
-                    }
-                }
-
-                GenTree* ovfFloatingValue = m_compiler->gtNewVconNode(TYP_SIMD16);
-                if (srcType == TYP_FLOAT)
-                {
-                    ovfFloatingValue->AsVecCon()->gtSimdVal.f32[0] = static_cast<float>(minFloatOverflow);
-                }
-                else
-                {
-                    ovfFloatingValue->AsVecCon()->gtSimdVal.f64[0] = minFloatOverflow;
-                }
-
-                // We will use the input value at least twice, so we preemptively replace it with a lclVar.
-                LIR::Use srcUse;
-                LIR::Use::MakeDummyUse(castRange, srcVector, &srcUse);
-                srcUse.ReplaceWithLclVar(m_compiler);
-                srcVector = srcUse.Def();
-
-                GenTree* srcClone      = nullptr;
-                GenTree* convertResult = nullptr;
-
-                if (varTypeIsSigned(dstType))
-                {
-                    // Fix up NaN values before conversion. Saturation is handled after conversion,
-                    // because MaxValue may not be precisely representable in the floating format.
-                    //
-                    // This creates the equivalent of the following C# code:
-                    //   var nanMask = Sse.CompareScalarOrdered(srcVec, srcVec);
-                    //   var fixupVal = Sse.And(srcVec, nanMask);
-                    //   convertResult = Sse.ConvertToInt32WithTruncation(fixupVal);
-
-                    srcClone = m_compiler->gtClone(srcVector);
-                    GenTree* nanMask =
-                        m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, srcVector, srcClone,
-                                                             NI_X86Base_CompareScalarOrdered, srcType, 16);
-
-                    castRange.InsertAtEnd(srcClone);
-                    castRange.InsertAtEnd(nanMask);
-
-                    srcClone = m_compiler->gtClone(srcVector);
-                    GenTree* fixupVal =
-                        m_compiler->gtNewSimdBinOpNode(GT_AND, TYP_SIMD16, nanMask, srcClone, srcType, 16);
-
-                    castRange.InsertAtEnd(srcClone);
-                    castRange.InsertAtEnd(fixupVal);
-
+                    // On x64, we can use long conversion to handle uint directly.
                     convertResult =
-                        m_compiler->gtNewSimdHWIntrinsicNode(dstType, fixupVal, convertIntrinsic, srcType, 16);
+                        comp->gtNewSimdHWIntrinsicNode(TYP_LONG, fixupVal, convertIntrinsic, srcBaseType, 16);
                 }
                 else
                 {
-                    // maxs[sd] will take the value from the second operand if the first operand's value is
-                    // NaN, which allows us to fix up both negative and NaN values with a single instruction.
+                    // We're doing a conversion that isn't supported directly by hardware. We will emulate
+                    // the unsigned conversion by using the signed instruction on both the fixed-up input
+                    // value and a negative value that has the same bit representation when converted to
+                    // integer. If the conversion overflows as a signed integer, the negative conversion
+                    // result is selected.
                     //
                     // This creates the equivalent of the following C# code:
-                    //   var fixupVal = Sse.MaxScalar(srcVec, Vector128<T>.Zero);
+                    //   var wrapVal = Sse.SubtractScalar(srcVec, maxFloatingValue);
 
-                    GenTree* zero     = m_compiler->gtNewZeroConNode(TYP_SIMD16);
-                    GenTree* fixupVal = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, srcVector, zero,
-                                                                             NI_X86Base_MaxScalar, srcType, 16);
+                    NamedIntrinsic subtractIntrinsic = NI_X86Base_SubtractScalar;
 
-                    castRange.InsertAtEnd(zero);
-                    castRange.InsertAtEnd(fixupVal);
+                    // We're going to use maxFloatingValue twice, so replace the constant with a lclVar.
+                    castRange.InsertAtEnd(maxFloatingValue);
 
-                    if ((dstType == TYP_UINT) && (convertIntrinsic == NI_X86Base_X64_ConvertToInt64WithTruncation))
+                    LIR::Use maxFloatUse;
+                    LIR::Use::MakeDummyUse(castRange, maxFloatingValue, &maxFloatUse);
+                    maxFloatUse.ReplaceWithLclVar(comp);
+                    maxFloatingValue = maxFloatUse.Def();
+
+                    GenTree* floorVal = comp->gtClone(srcVector);
+                    castRange.InsertAtEnd(floorVal);
+
+                    if ((srcType == TYP_DOUBLE) && (dstType == TYP_UINT))
                     {
-                        // On x64, we can use long conversion to handle uint directly.
-                        convertResult =
-                            m_compiler->gtNewSimdHWIntrinsicNode(TYP_LONG, fixupVal, convertIntrinsic, srcType, 16);
-                    }
-                    else
-                    {
-                        // We're doing a conversion that isn't supported directly by hardware. We will emulate
-                        // the unsigned conversion by using the signed instruction on both the fixed-up input
-                        // value and a negative value that has the same bit representation when converted to
-                        // integer. If the conversion overflows as a signed integer, the negative conversion
-                        // result is selected.
+                        // This technique works only if the truncating conversion of the positive and negative
+                        // values causes them to round in the same direction. i.e. there is no rounding, because
+                        // we have a whole number. This is always true if the exponent is larger than the number
+                        // of significand bits, which will always be the case for double->ulong or float->uint.
                         //
-                        // This creates the equivalent of the following C# code:
-                        //   var wrapVal = Sse.SubtractScalar(srcVec, ovfFloatingValue);
+                        // For double->uint, the double has enough precision to exactly represent any whole number
+                        // in range, with bits left over. e.g. we might have a value of 4294967295.9999995.
+                        // We must, therefore, truncate the value before wrapping it to negative.
 
-                        // We're going to use ovfFloatingValue twice, so replace the constant with a lclVar.
-                        castRange.InsertAtEnd(ovfFloatingValue);
-
-                        LIR::Use ovfFloatUse;
-                        LIR::Use::MakeDummyUse(castRange, ovfFloatingValue, &ovfFloatUse);
-                        ovfFloatUse.ReplaceWithLclVar(m_compiler);
-                        ovfFloatingValue = ovfFloatUse.Def();
-
-                        GenTree* floorVal = m_compiler->gtClone(srcVector);
-                        castRange.InsertAtEnd(floorVal);
-
-                        if ((srcType == TYP_DOUBLE) && (dstType == TYP_UINT))
+                        if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
                         {
-                            // This technique works only if the truncating conversion of the positive and negative
-                            // values causes them to round in the same direction. i.e. there is no rounding, because
-                            // we have a whole number. This is always true if the exponent is larger than the number
-                            // of significand bits, which will always be the case for double->ulong or float->uint.
-                            //
-                            // For double->uint, the double has enough precision to exactly represent any whole number
-                            // in range, with bits left over. e.g. we might have a value of 4294967295.9999995.
-                            // We must, therefore, truncate the value before wrapping it to negative.
-
                             // This creates the equivalent of the following C# code:
                             //   floorVal = Sse41.RoundToZeroScalar(srcVector);
 
-                            floorVal = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, floorVal,
-                                                                            NI_X86Base_RoundToZeroScalar, srcType, 16);
+                            floorVal = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, floorVal, NI_SSE42_RoundToZeroScalar,
+                                                                      srcBaseType, 16);
                             castRange.InsertAtEnd(floorVal);
                         }
-
-                        GenTree* wrapVal = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, floorVal, ovfFloatingValue,
-                                                                                NI_X86Base_SubtractScalar, srcType, 16);
-                        castRange.InsertAtEnd(wrapVal);
-
-                        ovfFloatingValue = m_compiler->gtClone(ovfFloatingValue);
-
-                        if (dstType == TYP_UINT)
+                        else
                         {
-                            // We can keep the conversion results in SIMD registers to make selection of the
-                            // correct result simpler.
+                            // We don't have `roundsd` available, but we can truncate the value by simply zeroing out
+                            // the low 21 bits of the double. This works because we know we will only use the negative
+                            // value when the exponent is exactly 31, meaning 31 of the 52 bits in the significand are
+                            // used for the whole portion of the number, and the remaining 21 bits are fractional.
                             //
                             // This creates the equivalent of the following C# code:
-                            //   var result = Sse2.ConvertToVector128Int32WithTruncation(fixupVal);
-                            //   var negated = Sse2.ConvertToVector128Int32WithTruncation(wrapVal);
+                            //   floorVal = ((srcVector.AsUInt64() >>> 21) << 21).AsDouble();
 
-                            GenTree* result  = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, fixupVal,
-                                                                                    convertIntrinsic, srcType, 16);
-                            GenTree* negated = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, wrapVal,
-                                                                                    convertIntrinsic, srcType, 16);
+                            GenTree* twentyOne  = comp->gtNewIconNode(21);
+                            GenTree* rightShift = comp->gtNewSimdBinOpNode(GT_RSZ, TYP_SIMD16, floorVal, twentyOne,
+                                                                           CORINFO_TYPE_ULONG, 16);
+                            castRange.InsertAtEnd(twentyOne);
+                            castRange.InsertAtEnd(rightShift);
 
-                            castRange.InsertAtEnd(result);
-                            castRange.InsertAtEnd(negated);
+                            twentyOne = comp->gtClone(twentyOne);
+                            floorVal  = comp->gtNewSimdBinOpNode(GT_LSH, TYP_SIMD16, rightShift, twentyOne,
+                                                                 CORINFO_TYPE_ULONG, 16);
+                            castRange.InsertAtEnd(twentyOne);
+                            castRange.InsertAtEnd(floorVal);
+                        }
+                    }
 
-                            // We need the result twice -- one for the mask bit and one for the blend.
-                            LIR::Use resultUse;
-                            LIR::Use::MakeDummyUse(castRange, result, &resultUse);
-                            resultUse.ReplaceWithLclVar(m_compiler);
-                            result = resultUse.Def();
+                    GenTree* wrapVal = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, floorVal, maxFloatingValue,
+                                                                      subtractIntrinsic, srcBaseType, 16);
+                    castRange.InsertAtEnd(wrapVal);
 
-                            GenTree* resultClone = m_compiler->gtClone(result);
-                            castRange.InsertAtEnd(resultClone);
+                    maxFloatingValue = comp->gtClone(maxFloatingValue);
 
-                            // If the conversion of the fixed-up value overflowed, the result will be
+                    if (dstType == TYP_UINT)
+                    {
+                        // We can keep the conversion results in SIMD registers to make selection of the
+                        // correct result simpler.
+                        //
+                        // This creates the equivalent of the following C# code:
+                        //   var result = Sse2.ConvertToVector128Int32WithTruncation(fixupVal);
+                        //   var negated = Sse2.ConvertToVector128Int32WithTruncation(wrapVal);
+
+                        GenTree* result =
+                            comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, fixupVal, convertIntrinsic, srcBaseType, 16);
+                        GenTree* negated =
+                            comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, wrapVal, convertIntrinsic, srcBaseType, 16);
+
+                        castRange.InsertAtEnd(result);
+                        castRange.InsertAtEnd(negated);
+
+                        // We need the result twice -- one for the mask bit and one for the blend.
+                        LIR::Use resultUse;
+                        LIR::Use::MakeDummyUse(castRange, result, &resultUse);
+                        resultUse.ReplaceWithLclVar(comp);
+                        result = resultUse.Def();
+
+                        GenTree* resultClone = comp->gtClone(result);
+                        castRange.InsertAtEnd(resultClone);
+
+                        if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                        {
+                            // If the conversion of the fixed-up value overflowed, the result wil be
                             // int.MinValue. Since `blendvps` uses only the MSB for result selection,
                             // this is adequate to force selection of the negated result.
                             //
                             // This creates the equivalent of the following C# code:
-                            //   convertResult = X86Base.BlendVariable(result, negated, result);
+                            //   convertResult = Sse41.BlendVariable(result, negated, result);
 
                             convertResult =
-                                m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, result, negated, resultClone,
-                                                                     NI_X86Base_BlendVariable, TYP_FLOAT, 16);
-
-                            // Because the results are in a SIMD register, we need to ToScalar() them out.
-                            castRange.InsertAtEnd(convertResult);
-                            convertResult = m_compiler->gtNewSimdToScalarNode(TYP_INT, convertResult, dstType, 16);
+                                comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, result, negated, resultClone,
+                                                               NI_SSE42_BlendVariable, CORINFO_TYPE_FLOAT, 16);
                         }
                         else
                         {
-                            assert(dstType == TYP_ULONG);
-
-                            // We're emulating floating->ulong conversion on x64. The logic is the same as for
-                            // uint on x86, except that we don't have conversion instructions that keep the
-                            // results in SIMD registers, so we do the final result selection in scalar code.
+                            // If we can't use `blendvps`, we do a bit-wise selection. This works
+                            // using only and+or because if we choose the negated value, both it
+                            // and the overflowed result have MSB set.
                             //
                             // This creates the equivalent of the following C# code:
-                            //   long result = Sse.X64.ConvertToInt64WithTruncation(fixupVal);
-                            //   long negated = Sse.X64.ConvertToInt64WithTruncation(wrapVal);
-                            //   convertResult = (ulong)(result | (negated & (result >> 63)));
+                            //   var mask = Sse2.ShiftRightArithmetic(result, 31);
+                            //   convertResult = Sse.Or(result, Sse.And(negated, mask));
 
-                            GenTree* result =
-                                m_compiler->gtNewSimdHWIntrinsicNode(TYP_LONG, fixupVal, convertIntrinsic, srcType, 16);
-                            GenTree* negated =
-                                m_compiler->gtNewSimdHWIntrinsicNode(TYP_LONG, wrapVal, convertIntrinsic, srcType, 16);
+                            GenTree* thirtyOne = comp->gtNewIconNode(31);
+                            GenTree* mask =
+                                comp->gtNewSimdBinOpNode(GT_RSH, TYP_SIMD16, result, thirtyOne, CORINFO_TYPE_INT, 16);
+                            GenTree* andMask =
+                                comp->gtNewSimdBinOpNode(GT_AND, TYP_SIMD16, mask, negated, dstBaseType, 16);
 
-                            castRange.InsertAtEnd(result);
-                            castRange.InsertAtEnd(negated);
-
-                            // We need the result twice -- once for the mask bit and once for the blend.
-                            LIR::Use resultUse;
-                            LIR::Use::MakeDummyUse(castRange, result, &resultUse);
-                            resultUse.ReplaceWithLclVar(m_compiler);
-                            result = resultUse.Def();
-
-                            GenTree* sixtyThree  = m_compiler->gtNewIconNode(63);
-                            GenTree* mask        = m_compiler->gtNewOperNode(GT_RSH, TYP_LONG, result, sixtyThree);
-                            GenTree* andMask     = m_compiler->gtNewOperNode(GT_AND, TYP_LONG, mask, negated);
-                            GenTree* resultClone = m_compiler->gtClone(result);
-
-                            castRange.InsertAtEnd(sixtyThree);
+                            castRange.InsertAtEnd(thirtyOne);
                             castRange.InsertAtEnd(mask);
                             castRange.InsertAtEnd(andMask);
-                            castRange.InsertAtEnd(resultClone);
 
-                            convertResult = m_compiler->gtNewOperNode(GT_OR, TYP_LONG, andMask, resultClone);
+                            convertResult =
+                                comp->gtNewSimdBinOpNode(GT_OR, TYP_SIMD16, andMask, resultClone, dstBaseType, 16);
                         }
+
+                        // Because the results are in a SIMD register, we need to ToScalar() them out.
+                        castRange.InsertAtEnd(convertResult);
+                        convertResult = comp->gtNewSimdToScalarNode(TYP_INT, convertResult, dstBaseType, 16);
+                    }
+                    else
+                    {
+                        assert(dstType == TYP_ULONG);
+
+                        // We're emulating floating->ulong conversion on x64. The logic is the same as for
+                        // uint on x86, except that we don't have conversion instructions that keep the
+                        // results in SIMD registers, so we do the final result selection in scalar code.
+                        //
+                        // This creates the equivalent of the following C# code:
+                        //   long result = Sse.X64.ConvertToInt64WithTruncation(fixupVal);
+                        //   long negated = Sse.X64.ConvertToInt64WithTruncation(wrapVal);
+                        //   convertResult = (ulong)(result | (negated & (result >> 63)));
+
+                        GenTree* result =
+                            comp->gtNewSimdHWIntrinsicNode(TYP_LONG, fixupVal, convertIntrinsic, srcBaseType, 16);
+                        GenTree* negated =
+                            comp->gtNewSimdHWIntrinsicNode(TYP_LONG, wrapVal, convertIntrinsic, srcBaseType, 16);
+
+                        castRange.InsertAtEnd(result);
+                        castRange.InsertAtEnd(negated);
+
+                        // We need the result twice -- once for the mask bit and once for the blend.
+                        LIR::Use resultUse;
+                        LIR::Use::MakeDummyUse(castRange, result, &resultUse);
+                        resultUse.ReplaceWithLclVar(comp);
+                        result = resultUse.Def();
+
+                        GenTree* sixtyThree  = comp->gtNewIconNode(63);
+                        GenTree* mask        = comp->gtNewOperNode(GT_RSH, TYP_LONG, result, sixtyThree);
+                        GenTree* andMask     = comp->gtNewOperNode(GT_AND, TYP_LONG, mask, negated);
+                        GenTree* resultClone = comp->gtClone(result);
+
+                        castRange.InsertAtEnd(sixtyThree);
+                        castRange.InsertAtEnd(mask);
+                        castRange.InsertAtEnd(andMask);
+                        castRange.InsertAtEnd(resultClone);
+
+                        convertResult = comp->gtNewOperNode(GT_OR, TYP_LONG, andMask, resultClone);
                     }
                 }
-
-                // Now we handle saturation of the result for positive overflow.
-                //
-                // This creates the equivalent of the following C# code:
-                //   bool isOverflow = Sse.CompareScalarUnorderedGreaterThanOrEqual(srcVec, ovfFloatingValue);
-                //   return isOverflow ? maxIntegralValue : convertResult;
-
-                // These nodes were all created above but not used until now.
-                castRange.InsertAtEnd(ovfFloatingValue);
-                castRange.InsertAtEnd(maxIntegralValue);
-                castRange.InsertAtEnd(convertResult);
-
-                srcClone = m_compiler->gtClone(srcVector);
-                GenTree* compareMax =
-                    m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, srcClone, ovfFloatingValue,
-                                                         NI_X86Base_CompareScalarUnorderedGreaterThanOrEqual, srcType,
-                                                         16);
-                castResult = m_compiler->gtNewConditionalNode(GT_SELECT, compareMax, maxIntegralValue, convertResult,
-                                                              genActualType(dstType));
-
-                castRange.InsertAtEnd(srcClone);
-                castRange.InsertAtEnd(compareMax);
-                castRange.InsertAtEnd(castResult);
             }
+
+            // Now we handle saturation of the result for positive overflow.
+            //
+            // This creates the equivalent of the following C# code:
+            //   bool isOverflow = Sse.CompareScalarUnorderedGreaterThanOrEqual(srcVec, maxFloatingValue);
+            //   return isOverflow ? maxIntegralValue : convertResult;
+
+            NamedIntrinsic compareIntrinsic = NI_X86Base_CompareScalarUnorderedGreaterThanOrEqual;
+
+            // These nodes were all created above but not used until now.
+            castRange.InsertAtEnd(maxFloatingValue);
+            castRange.InsertAtEnd(maxIntegralValue);
+            castRange.InsertAtEnd(convertResult);
+
+            srcClone            = comp->gtClone(srcVector);
+            GenTree* compareMax = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, srcClone, maxFloatingValue,
+                                                                 compareIntrinsic, srcBaseType, 16);
+            GenTree* select     = comp->gtNewConditionalNode(GT_SELECT, compareMax, maxIntegralValue, convertResult,
+                                                             genActualType(dstType));
+
+            castRange.InsertAtEnd(srcClone);
+            castRange.InsertAtEnd(compareMax);
+            castRange.InsertAtEnd(select);
+
+            // The original cast becomes a no-op, because its input is already the correct type.
+            tree->AsCast()->CastOp() = select;
         }
 
         LIR::ReadOnlyRange lowerRange(castRange.FirstNode(), castRange.LastNode());
         BlockRange().InsertBefore(tree, std::move(castRange));
 
-        LABELEDDISPTREERANGE("LowerCast after", BlockRange(), castResult);
+        JITDUMP("LowerCast after:\n");
+        DISPTREERANGE(BlockRange(), tree);
 
-        LIR::Use castUse;
-        if (BlockRange().TryGetUse(tree, &castUse))
-        {
-            castUse.ReplaceWith(castResult);
-        }
-        else
-        {
-            castResult->SetUnusedValue();
-        }
-
-        BlockRange().Remove(tree);
         LowerRange(lowerRange);
-        return;
     }
+#endif // FEATURE_HW_INTRINSICS
 
     // Now determine if we have operands that should be contained.
     ContainCheckCast(tree->AsCast());
@@ -1127,8 +1299,6 @@ void Lowering::LowerHWIntrinsicCC(GenTreeHWIntrinsic* node, NamedIntrinsic newIn
     {
         case NI_X86Base_COMIS:
         case NI_X86Base_UCOMIS:
-        case NI_AVX10v1_VCOMISH:
-        case NI_AVX10v1_VUCOMISH:
             // In some cases we can generate better code if we swap the operands:
             //   - If the condition is not one of the "preferred" floating point conditions we can swap
             //     the operands and change the condition to avoid generating an extra JP/JNP branch.
@@ -1151,7 +1321,7 @@ void Lowering::LowerHWIntrinsicCC(GenTreeHWIntrinsic* node, NamedIntrinsic newIn
             }
             break;
 
-        case NI_X86Base_PTEST:
+        case NI_SSE42_PTEST:
         case NI_AVX_PTEST:
         {
             // If we need the Carry flag then we can't swap operands.
@@ -1216,7 +1386,6 @@ void Lowering::LowerHWIntrinsicCC(GenTreeHWIntrinsic* node, NamedIntrinsic newIn
 void Lowering::LowerFusedMultiplyOp(GenTreeHWIntrinsic* node)
 {
     assert(node->GetOperandCount() == 3);
-    assert(varTypeIsFloating(node->GetSimdBaseType()));
 
     bool negated  = false;
     bool subtract = false;
@@ -1298,29 +1467,6 @@ void Lowering::LowerFusedMultiplyOp(GenTreeHWIntrinsic* node)
     {
         GenTree* arg = node->Op(i);
 
-        if (isScalar && arg->OperIs(GT_NEG) && arg->TypeIs(node->GetSimdBaseType()))
-        {
-            // For scalar FMA the CreateScalarUnsafe wrapper around each argument has already been
-            // removed during lowering (floating-point CreateScalarUnsafe is a no-op), so a negated
-            // scalar argument now appears as a bare GT_NEG. Only fold it if its type matches the FMA
-            // element type: a reinterpret can otherwise change which bit represents the sign.
-
-            GenTree* negOp = arg->gtGetOp1();
-            BlockRange().Remove(arg);
-
-            negOp->ClearContained();
-            node->Op(i) = negOp;
-
-            negatedArgs[i - 1] ^= true;
-            continue;
-        }
-
-        if (isScalar && (i == 1))
-        {
-            // Scalar FMA copies the upper elements of its first operand, including any vector negation.
-            continue;
-        }
-
         if (!arg->OperIsHWIntrinsic())
         {
             continue;
@@ -1328,36 +1474,64 @@ void Lowering::LowerFusedMultiplyOp(GenTreeHWIntrinsic* node)
 
         GenTreeHWIntrinsic* hwArg = arg->AsHWIntrinsic();
 
-        bool       isScalarArg = false;
-        genTreeOps oper        = hwArg->GetOperForHWIntrinsicId(&isScalarArg);
-
-        if (oper != GT_XOR)
+        switch (hwArg->GetHWIntrinsicId())
         {
-            continue;
-        }
+            case NI_Vector128_CreateScalarUnsafe:
+            case NI_Vector256_CreateScalarUnsafe:
+            case NI_Vector512_CreateScalarUnsafe:
+            {
+                GenTree*& argOp = hwArg->Op(1);
 
-        GenTree* argOp = hwArg->Op(2);
+                if (argOp->OperIs(GT_NEG))
+                {
+                    BlockRange().Remove(argOp);
 
-        if (!argOp->isContained())
-        {
-            // A constant should have already been contained
-            continue;
-        }
+                    argOp = argOp->gtGetOp1();
+                    argOp->ClearContained();
+                    ContainCheckHWIntrinsic(arg->AsHWIntrinsic());
 
-        // xor is bitwise and the actual xor node might be a different base type
-        // from the FMA node, so we check if its negative zero using the FMA base
-        // type since that's what the end negation would end up using
+                    negatedArgs[i - 1] ^= true;
+                }
 
-        if (argOp->IsVectorNegativeZero(node->GetSimdBaseType()))
-        {
-            BlockRange().Remove(hwArg);
-            BlockRange().Remove(argOp);
+                break;
+            }
 
-            argOp = hwArg->Op(1);
-            argOp->ClearContained();
-            node->Op(i) = argOp;
+            default:
+            {
+                bool       isScalarArg = false;
+                genTreeOps oper        = hwArg->GetOperForHWIntrinsicId(&isScalarArg);
 
-            negatedArgs[i - 1] ^= true;
+                if (oper != GT_XOR)
+                {
+                    break;
+                }
+
+                GenTree* argOp = hwArg->Op(2);
+
+                if (!argOp->isContained())
+                {
+                    // A constant should have already been contained
+                    break;
+                }
+
+                // xor is bitwise and the actual xor node might be a different base type
+                // from the FMA node, so we check if its negative zero using the FMA base
+                // type since that's what the end negation would end up using
+
+                if (argOp->IsVectorNegativeZero(node->GetSimdBaseType()))
+                {
+                    BlockRange().Remove(hwArg);
+                    BlockRange().Remove(argOp);
+
+                    argOp = hwArg->Op(1);
+                    argOp->ClearContained();
+                    node->Op(i) = argOp;
+
+                    negatedArgs[i - 1] ^= true;
+                }
+
+                break;
+            }
         }
     }
 
@@ -1432,16 +1606,21 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
     {
         size_t   numArgs = node->GetOperandCount();
         GenTree* lastOp  = node->Op(numArgs);
+        uint8_t  mode    = 0xFF;
 
         if (lastOp->IsCnsIntOrI())
         {
             // Mark the constant as contained since it's specially encoded
             MakeSrcContained(node, lastOp);
+
+            mode = static_cast<uint8_t>(lastOp->AsIntCon()->IconValue());
         }
 
-        // Codegen consumes the rounding operand. The remaining lowering and containment
-        // expect the ordinary operand count, even when the rounding mode is implicit.
-        return node->gtNext;
+        if ((mode & 0x03) != 0x00)
+        {
+            // Embedded rounding only works for register-to-register operations, so skip containment
+            return node->gtNext;
+        }
     }
 
     bool       isScalar = false;
@@ -1476,7 +1655,7 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
                 GenTreeHWIntrinsic* userIntrin = user->AsHWIntrinsic();
 
                 bool       userIsScalar = false;
-                genTreeOps userOper     = userIntrin->GetOperForHWIntrinsicId(&userIsScalar);
+                genTreeOps userOper     = userIntrin->GetOperForHWIntrinsicId(&isScalar);
 
                 // userIntrin may have re-interpreted the base type
                 //
@@ -1503,15 +1682,15 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
                         }
 
                         NamedIntrinsic intrinsic =
-                            GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(m_compiler, GT_AND_NOT, op1, op2, simdBaseType,
+                            GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(comp, GT_AND_NOT, op1, op2, simdBaseType,
                                                                          simdSize, false);
 
-                        userIntrin->ResetHWIntrinsicId(intrinsic, m_compiler, op1, op2);
+                        userIntrin->ResetHWIntrinsicId(intrinsic, comp, op1, op2);
 
                         return nextNode;
                     }
 
-                    if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX512))
+                    if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
                     {
                         // For everything else we want to lower it to a standard TernaryLogic node
                         GenTree* nextNode = node->gtNext;
@@ -1567,7 +1746,7 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
                                 //   B: op1
                                 //   C: op2 (AllBitsSet)
                                 //
-                                // This represents a double not, so just return op2
+                                // This represents a double not, so so just return op2
                                 // which is the only actual value now that the parameters
                                 // were shifted around
 
@@ -1677,17 +1856,17 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
 
                         NamedIntrinsic ternaryLogicId = NI_AVX512_TernaryLogic;
 
-                        GenTree* op4 = m_compiler->gtNewIconNode(controlByte);
+                        GenTree* op4 = comp->gtNewIconNode(controlByte);
                         BlockRange().InsertBefore(userIntrin, op4);
 
-                        userIntrin->ResetHWIntrinsicId(ternaryLogicId, m_compiler, op1, op2, op3, op4);
+                        userIntrin->ResetHWIntrinsicId(ternaryLogicId, comp, op1, op2, op3, op4);
                         return nextNode;
                     }
                 }
             }
         }
 
-        if (isOperNot && m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX512))
+        if (isOperNot && comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
         {
             // Lowering this to TernaryLogic(zero, zero, op1, ~C) is smaller
             // and faster than emitting the pcmpeqd; pxor sequence.
@@ -1731,29 +1910,35 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
 
             op3 = op1;
 
-            op2 = m_compiler->gtNewZeroConNode(simdType);
+            op2 = comp->gtNewZeroConNode(simdType);
             BlockRange().InsertBefore(node, op2);
 
-            op1 = m_compiler->gtNewZeroConNode(simdType);
+            op1 = comp->gtNewZeroConNode(simdType);
             BlockRange().InsertBefore(node, op1);
 
-            GenTree* control = m_compiler->gtNewIconNode(static_cast<uint8_t>(~C));
+            GenTree* control = comp->gtNewIconNode(static_cast<uint8_t>(~C));
             BlockRange().InsertBefore(node, control);
 
-            node->ResetHWIntrinsicId(ternaryLogicId, m_compiler, op1, op2, op3, control);
+            node->ResetHWIntrinsicId(ternaryLogicId, comp, op1, op2, op3, control);
             return LowerNode(node);
         }
     }
 
     switch (intrinsicId)
     {
-        case NI_Vector_ConditionalSelect:
+        case NI_Vector128_ConditionalSelect:
+        case NI_Vector256_ConditionalSelect:
+        case NI_Vector512_ConditionalSelect:
         {
             return LowerHWIntrinsicCndSel(node);
         }
 
-        case NI_Vector_Create:
-        case NI_Vector_CreateScalar:
+        case NI_Vector128_Create:
+        case NI_Vector256_Create:
+        case NI_Vector512_Create:
+        case NI_Vector128_CreateScalar:
+        case NI_Vector256_CreateScalar:
+        case NI_Vector512_CreateScalar:
         {
             // We don't directly support the Vector128.Create or Vector256.Create methods in codegen
             // and instead lower them to other intrinsic nodes in LowerHWIntrinsicCreate so we expect
@@ -1765,93 +1950,124 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
             return LowerHWIntrinsicCreate(node);
         }
 
-        case NI_Vector_Dot:
+        case NI_Vector128_Dot:
+        case NI_Vector256_Dot:
         {
-            assert((node->GetSimdSize() == 16) || (node->GetSimdSize() == 32));
             return LowerHWIntrinsicDot(node);
         }
 
-        case NI_Vector_GetElement:
+        case NI_Vector128_GetElement:
+        case NI_Vector256_GetElement:
+        case NI_Vector512_GetElement:
         {
             return LowerHWIntrinsicGetElement(node);
         }
 
-        case NI_Vector_GetUpper:
+        case NI_Vector256_GetUpper:
         {
+            assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
             var_types simdBaseType = node->GetSimdBaseType();
 
-            if (node->GetSimdSize() == 32)
+            if (varTypeIsFloating(simdBaseType) || !comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
             {
-                if (varTypeIsFloating(simdBaseType) || !m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
-                {
-                    intrinsicId = NI_AVX_ExtractVector128;
-                }
-                else
-                {
-                    intrinsicId = NI_AVX2_ExtractVector128;
-                }
+                intrinsicId = NI_AVX_ExtractVector128;
             }
             else
             {
-                assert(node->GetSimdSize() == 64);
-                intrinsicId = NI_AVX512_ExtractVector256;
+                intrinsicId = NI_AVX2_ExtractVector128;
             }
 
             GenTree* op1 = node->Op(1);
 
-            GenTree* op2 = m_compiler->gtNewIconNode(1);
+            GenTree* op2 = comp->gtNewIconNode(1);
             BlockRange().InsertBefore(node, op2);
             LowerNode(op2);
 
-            node->ResetHWIntrinsicId(intrinsicId, m_compiler, op1, op2);
+            node->ResetHWIntrinsicId(intrinsicId, comp, op1, op2);
             break;
         }
 
-        case NI_Vector_WithElement:
+        case NI_Vector512_GetUpper:
+        {
+            assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX512));
+            var_types simdBaseType = node->GetSimdBaseType();
+
+            intrinsicId = NI_AVX512_ExtractVector256;
+
+            GenTree* op1 = node->Op(1);
+
+            GenTree* op2 = comp->gtNewIconNode(1);
+            BlockRange().InsertBefore(node, op2);
+            LowerNode(op2);
+
+            node->ResetHWIntrinsicId(intrinsicId, comp, op1, op2);
+            break;
+        }
+
+        case NI_Vector128_WithElement:
+        case NI_Vector256_WithElement:
+        case NI_Vector512_WithElement:
         {
             return LowerHWIntrinsicWithElement(node);
         }
 
-        case NI_Vector_WithLower:
-        case NI_Vector_WithUpper:
+        case NI_Vector256_WithLower:
+        case NI_Vector256_WithUpper:
         {
+            assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
             var_types simdBaseType = node->GetSimdBaseType();
-            int       index        = (intrinsicId == NI_Vector_WithUpper) ? 1 : 0;
+            int       index        = (intrinsicId == NI_Vector256_WithUpper) ? 1 : 0;
 
-            if (node->GetSimdSize() == 32)
+            if (varTypeIsFloating(simdBaseType) || !comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
             {
-                if (varTypeIsFloating(simdBaseType) || !m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
-                {
-                    intrinsicId = NI_AVX_InsertVector128;
-                }
-                else
-                {
-                    intrinsicId = NI_AVX2_InsertVector128;
-                }
+                intrinsicId = NI_AVX_InsertVector128;
             }
             else
             {
-                assert(node->GetSimdSize() == 64);
-                intrinsicId = NI_AVX512_InsertVector256;
+                intrinsicId = NI_AVX2_InsertVector128;
             }
 
             GenTree* op1 = node->Op(1);
             GenTree* op2 = node->Op(2);
 
-            GenTree* op3 = m_compiler->gtNewIconNode(index);
+            GenTree* op3 = comp->gtNewIconNode(index);
             BlockRange().InsertBefore(node, op3);
             LowerNode(op3);
 
-            node->ResetHWIntrinsicId(intrinsicId, m_compiler, op1, op2, op3);
+            node->ResetHWIntrinsicId(intrinsicId, comp, op1, op2, op3);
             break;
         }
 
-        case NI_Vector_op_Equality:
+        case NI_Vector512_WithLower:
+        case NI_Vector512_WithUpper:
+        {
+            assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX512));
+            var_types simdBaseType = node->GetSimdBaseType();
+            int       index        = (intrinsicId == NI_Vector512_WithUpper) ? 1 : 0;
+
+            intrinsicId = NI_AVX512_InsertVector256;
+
+            GenTree* op1 = node->Op(1);
+            GenTree* op2 = node->Op(2);
+
+            GenTree* op3 = comp->gtNewIconNode(index);
+            BlockRange().InsertBefore(node, op3);
+            LowerNode(op3);
+
+            node->ResetHWIntrinsicId(intrinsicId, comp, op1, op2, op3);
+            break;
+        }
+
+        case NI_Vector128_op_Equality:
+        case NI_Vector256_op_Equality:
+        case NI_Vector512_op_Equality:
         {
             return LowerHWIntrinsicCmpOp(node, GT_EQ);
         }
 
-        case NI_Vector_op_Inequality:
+        case NI_Vector128_op_Inequality:
+        case NI_Vector256_op_Inequality:
+        case NI_Vector512_op_Inequality:
         {
             return LowerHWIntrinsicCmpOp(node, GT_NE);
         }
@@ -1859,7 +2075,7 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
         case NI_AVX512_Fixup:
         case NI_AVX512_FixupScalar:
         {
-            if (!node->isRMWHWIntrinsic(m_compiler))
+            if (!node->isRMWHWIntrinsic(comp))
             {
                 GenTree* op1 = node->Op(1);
 
@@ -1871,7 +2087,7 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
                     var_types simdType = node->TypeGet();
 
                     op1->SetUnusedValue();
-                    op1 = m_compiler->gtNewZeroConNode(simdType);
+                    op1 = comp->gtNewZeroConNode(simdType);
 
                     BlockRange().InsertBefore(node, op1);
                     node->Op(1) = op1;
@@ -1910,13 +2126,14 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
                     testIntrinsicId = NI_AVX512_PTESTM;
                 }
 
+                node->Op(1) = op1;
                 BlockRange().Remove(op2);
 
                 LIR::Use op1Use(BlockRange(), &node->Op(1), node);
                 ReplaceWithLclVar(op1Use);
                 op1 = node->Op(1);
 
-                op2 = m_compiler->gtClone(op1);
+                op2 = comp->gtClone(op1);
                 BlockRange().InsertAfter(op1, op2);
                 node->Op(2) = op2;
 
@@ -1992,69 +2209,21 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
                 if (genTypeSize(opIntrin->GetSimdBaseType()) == simdBaseTypeSize)
                 {
                     intrinsicId = NI_AVX512_XnorMask;
-                    node->ResetHWIntrinsicId(intrinsicId, m_compiler, opIntrin->Op(1), opIntrin->Op(2));
+                    node->ResetHWIntrinsicId(intrinsicId, comp, opIntrin->Op(1), opIntrin->Op(2));
                     BlockRange().Remove(opIntrin);
                 }
             }
             break;
         }
 
-        case NI_Vector_ToScalar:
+        case NI_Vector128_ToScalar:
+        case NI_Vector256_ToScalar:
+        case NI_Vector512_ToScalar:
         {
             return LowerHWIntrinsicToScalar(node);
         }
 
-        case NI_Vector_CreateScalarUnsafe:
-        {
-            // A floating-point CreateScalarUnsafe is a pure reinterpret: the scalar value already
-            // resides in the lowest element of a SIMD register and the upper elements are explicitly
-            // undefined ("Unsafe"). When the consumer is another GenTreeHWIntrinsic it reads the
-            // scalar directly from that register, so there is nothing for codegen to do and we remove
-            // the node here in LIR, letting the user consume the underlying scalar directly.
-            //
-            // The scalar is intentionally left at its natural (scalar) type - retyping it to a SIMD
-            // type would corrupt spill and memory-access sizes for other consumers. Correctness is
-            // preserved because a GenTreeHWIntrinsic consumer that reads the value from a register
-            // sees the full SIMD register (with the undefined upper elements matching the Unsafe
-            // contract), while any consumer that could fold the scalar as a memory operand is gated
-            // by the width-aware containment logic in IsContainableHWIntrinsicOp (a 4/8-byte scalar
-            // cannot be contained where a wider operand is required). A store, return, or call
-            // argument instead materializes a value of the node's SIMD type and size, so keep the
-            // node for those and let it fall through to standard containment and codegen.
-            //
-            // Integral scalars (and decomposed longs) still require an explicit movd/movq to move the
-            // value from a general-purpose register into a SIMD register, so those keep the
-            // CreateScalarUnsafe node and fall through to standard containment.
-
-            if (varTypeIsFloating(node->GetSimdBaseType()))
-            {
-                GenTree* op1      = node->Op(1);
-                GenTree* nextNode = node->gtNext;
-
-                LIR::Use use;
-                if (BlockRange().TryGetUse(node, &use))
-                {
-                    if (!use.User()->OperIsHWIntrinsic())
-                    {
-                        break;
-                    }
-                    use.ReplaceWith(op1);
-                }
-                else
-                {
-                    // With no use, transfer the unused marker to op1 so it is DCE'd.
-                    assert(node->IsUnusedValue());
-                    node->ClearUnusedValue();
-                    op1->SetUnusedValue();
-                }
-
-                BlockRange().Remove(node);
-                return nextNode;
-            }
-            break;
-        }
-
-        case NI_X86Base_Extract:
+        case NI_SSE42_Extract:
         {
             if (varTypeIsFloating(node->GetSimdBaseType()))
             {
@@ -2068,23 +2237,23 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
                     // Extract allows the full range while GetElement only allows
                     // 0-3, so we need to mask the index here so codegen works.
 
-                    GenTree* msk = m_compiler->gtNewIconNode(3, TYP_INT);
+                    GenTree* msk = comp->gtNewIconNode(3, TYP_INT);
                     BlockRange().InsertAfter(op2, msk);
 
-                    GenTree* tmp = m_compiler->gtNewOperNode(GT_AND, TYP_INT, op2, msk);
+                    GenTree* tmp = comp->gtNewOperNode(GT_AND, TYP_INT, op2, msk);
                     BlockRange().InsertAfter(msk, tmp);
                     LowerNode(tmp);
 
                     node->Op(2) = tmp;
                 }
 
-                node->ChangeHWIntrinsicId(NI_Vector_GetElement);
+                node->ChangeHWIntrinsicId(NI_Vector128_GetElement);
                 return LowerNode(node);
             }
             break;
         }
 
-        case NI_X86Base_Insert:
+        case NI_SSE42_Insert:
         {
             assert(node->GetOperandCount() == 3);
 
@@ -2202,13 +2371,13 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
 
                 if (BlockRange().TryGetUse(node, &use))
                 {
-                    GenTree* zeroNode = m_compiler->gtNewZeroConNode(TYP_SIMD16);
+                    GenTree* zeroNode = comp->gtNewZeroConNode(TYP_SIMD16);
                     BlockRange().InsertBefore(node, zeroNode);
                     use.ReplaceWith(zeroNode);
                 }
                 else
                 {
-                    // We're an unused zero constant node, so don't bother creating
+                    // We're an unused zero constant node, so don't both creating
                     // a new node for something that will never be consumed
                 }
 
@@ -2220,90 +2389,6 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
                 return nextNode;
             }
 
-            // We can also recognize when the value being inserted is itself a scalar
-            // extracted from another vector, such as:
-            //
-            //   Insert(vector, CreateScalarUnsafe(vector2.GetElement(idx1)), idx2)
-            //
-            // In this case, insertps can select the source element directly from
-            // vector2 using count_s (bits 6-7), which lets us fold away the separate
-            // extraction (which otherwise requires its own movshdup/unpckhps/shufps).
-            //
-            // insertps operates purely on the 32-bit lanes of the low 128 bits of its
-            // source register, so this is valid for any 4-byte element type (float, int,
-            // or uint) and for a source vector of any width, provided the element being
-            // extracted is one of the first four. That is all count_s can encode and all
-            // that resides in the low 128 bits, which is the only part insertps reads.
-            //
-            // A floating-point CreateScalarUnsafe whose user is another HW intrinsic has
-            // already been removed by the time we get here (operands are lowered before
-            // their users), so we must also recognize the bare extraction as op2.
-
-            if ((count_s == 0) && op2->OperIsHWIntrinsic())
-            {
-                GenTreeHWIntrinsic* createScalar =
-                    op2->OperIsHWIntrinsic(NI_Vector_CreateScalarUnsafe) ? op2->AsHWIntrinsic() : nullptr;
-                GenTree* scalarOp = (createScalar != nullptr) ? createScalar->Op(1) : op2;
-
-                if (scalarOp->OperIsHWIntrinsic() && (genTypeSize(scalarOp->AsHWIntrinsic()->GetSimdBaseType()) == 4))
-                {
-                    GenTreeHWIntrinsic* extract   = scalarOp->AsHWIntrinsic();
-                    NamedIntrinsic      extractId = extract->GetHWIntrinsicId();
-
-                    GenTree* srcVec      = nullptr;
-                    GenTree* srcIdx      = nullptr;
-                    ssize_t  count_s_new = 0;
-
-                    if (extractId == NI_Vector_ToScalar)
-                    {
-                        // ToScalar is effectively GetElement with a source index of zero
-                        srcVec = extract->Op(1);
-                    }
-                    else if ((extractId == NI_Vector_GetElement) && extract->Op(2)->IsCnsIntOrI())
-                    {
-                        srcVec      = extract->Op(1);
-                        srcIdx      = extract->Op(2);
-                        count_s_new = srcIdx->AsIntConCommon()->IconValue();
-                    }
-
-                    // The source index must fit in count_s, which also guarantees the element
-                    // resides in the low 128 bits of the source register.
-                    //
-                    // We additionally require that the source vector is used from a register.
-                    // When the extraction reads from a contained memory operand, the existing
-                    // lowering already produces an optimal `insertps xmm, m32` (which encodes
-                    // the element offset in the address) and rewriting it to the register form
-                    // would instead force a full vector load.
-
-                    if ((srcVec != nullptr) && !srcVec->isContained() && (count_s_new >= 0) && (count_s_new <= 3) &&
-                        IsInvariantInRange(srcVec, node))
-                    {
-                        count_s = count_s_new;
-
-                        ival = (count_s << 6) | (count_d << 4) | (zmask);
-                        op3->AsIntConCommon()->SetIconValue(ival);
-
-                        // Carry the original source vector directly and remove the now
-                        // unused extraction and scalar creation nodes.
-
-                        node->Op(2) = srcVec;
-                        op2         = srcVec;
-
-                        if (srcIdx != nullptr)
-                        {
-                            BlockRange().Remove(srcIdx);
-                        }
-
-                        BlockRange().Remove(extract);
-
-                        if (createScalar != nullptr)
-                        {
-                            BlockRange().Remove(createScalar);
-                        }
-                    }
-                }
-            }
-
             if (!op1->OperIsHWIntrinsic())
             {
                 // Nothing to do if op1 isn't an intrinsic
@@ -2312,8 +2397,7 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
 
             GenTreeHWIntrinsic* op1Intrinsic = op1->AsHWIntrinsic();
 
-            if ((op1Intrinsic->GetHWIntrinsicId() != NI_X86Base_Insert) ||
-                (op1Intrinsic->GetSimdBaseType() != TYP_FLOAT))
+            if ((op1Intrinsic->GetHWIntrinsicId() != NI_SSE42_Insert) || (op1Intrinsic->GetSimdBaseType() != TYP_FLOAT))
             {
                 // Nothing to do if op1 isn't a float32 Sse41.Insert
                 break;
@@ -2396,7 +2480,7 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
                 break;
             }
 
-            if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX))
+            if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX))
             {
                 break;
             }
@@ -2445,6 +2529,7 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
         }
 
         case NI_X86Base_CompareLessThan:
+        case NI_SSE42_CompareLessThan:
         case NI_AVX2_CompareLessThan:
         {
             if (varTypeIsFloating(node->GetSimdBaseType()))
@@ -2453,8 +2538,7 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
             }
             assert(varTypeIsIntegral(node->GetSimdBaseType()));
 
-            // There's no integer compare-less-than instruction, so the managed intrinsic ID is unconditionally
-            // rewritten to compare-greater-than with the operands swapped
+            // pre-AVX512 doesn't actually support these intrinsics in hardware so we need to swap the operands around
             NamedIntrinsic newIntrinsicId = NI_Illegal;
 
             switch (intrinsicId)
@@ -2462,6 +2546,12 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
                 case NI_X86Base_CompareLessThan:
                 {
                     newIntrinsicId = NI_X86Base_CompareGreaterThan;
+                    break;
+                }
+
+                case NI_SSE42_CompareLessThan:
+                {
+                    newIntrinsicId = NI_SSE42_CompareGreaterThan;
                     break;
                 }
 
@@ -2523,52 +2613,14 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
             LowerHWIntrinsicCC(node, NI_X86Base_UCOMIS, GenCondition::FGT);
             break;
 
-        case NI_AVX10v1_CompareScalarOrderedEqual:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VCOMISH, GenCondition::FEQ);
+        case NI_SSE42_TestC:
+            LowerHWIntrinsicCC(node, NI_SSE42_PTEST, GenCondition::C);
             break;
-        case NI_AVX10v1_CompareScalarOrderedNotEqual:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VCOMISH, GenCondition::FNEU);
+        case NI_SSE42_TestZ:
+            LowerHWIntrinsicCC(node, NI_SSE42_PTEST, GenCondition::EQ);
             break;
-        case NI_AVX10v1_CompareScalarOrderedLessThan:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VCOMISH, GenCondition::FLT);
-            break;
-        case NI_AVX10v1_CompareScalarOrderedLessThanOrEqual:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VCOMISH, GenCondition::FLE);
-            break;
-        case NI_AVX10v1_CompareScalarOrderedGreaterThan:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VCOMISH, GenCondition::FGT);
-            break;
-        case NI_AVX10v1_CompareScalarOrderedGreaterThanOrEqual:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VCOMISH, GenCondition::FGE);
-            break;
-
-        case NI_AVX10v1_CompareScalarUnorderedEqual:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VUCOMISH, GenCondition::FEQ);
-            break;
-        case NI_AVX10v1_CompareScalarUnorderedNotEqual:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VUCOMISH, GenCondition::FNEU);
-            break;
-        case NI_AVX10v1_CompareScalarUnorderedLessThan:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VUCOMISH, GenCondition::FLT);
-            break;
-        case NI_AVX10v1_CompareScalarUnorderedLessThanOrEqual:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VUCOMISH, GenCondition::FLE);
-            break;
-        case NI_AVX10v1_CompareScalarUnorderedGreaterThan:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VUCOMISH, GenCondition::FGT);
-            break;
-        case NI_AVX10v1_CompareScalarUnorderedGreaterThanOrEqual:
-            LowerHWIntrinsicCC(node, NI_AVX10v1_VUCOMISH, GenCondition::FGE);
-            break;
-
-        case NI_X86Base_TestC:
-            LowerHWIntrinsicCC(node, NI_X86Base_PTEST, GenCondition::C);
-            break;
-        case NI_X86Base_TestZ:
-            LowerHWIntrinsicCC(node, NI_X86Base_PTEST, GenCondition::EQ);
-            break;
-        case NI_X86Base_TestNotZAndNotC:
-            LowerHWIntrinsicCC(node, NI_X86Base_PTEST, GenCondition::UGT);
+        case NI_SSE42_TestNotZAndNotC:
+            LowerHWIntrinsicCC(node, NI_SSE42_PTEST, GenCondition::UGT);
             break;
 
         case NI_AVX_TestC:
@@ -2607,164 +2659,16 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
             return LowerHWIntrinsicTernaryLogic(node);
         }
 
-        case NI_X86Base_BlendVariable:
-        case NI_AVX_BlendVariable:
-        case NI_AVX2_BlendVariable:
+        case NI_GFNI_GaloisFieldAffineTransform:
+        case NI_GFNI_GaloisFieldAffineTransformInverse:
+        case NI_GFNI_V256_GaloisFieldAffineTransform:
+        case NI_GFNI_V256_GaloisFieldAffineTransformInverse:
+        case NI_GFNI_V512_GaloisFieldAffineTransform:
+        case NI_GFNI_V512_GaloisFieldAffineTransformInverse:
         {
-            var_types simdBaseType = node->GetSimdBaseType();
-            unsigned  simdSize     = node->GetSimdSize();
-
-            GenTree* op1 = node->Op(1);
-            GenTree* op2 = node->Op(2);
-            GenTree* op3 = node->Op(3);
-
-            if (varTypeIsIntegral(simdBaseType))
-            {
-                // The integral forms are marked with NormalizeSmallTypeToInt
-                // but actually emit an instruction that operates bytewise. So
-                // fixup the base type so that the per element mask check finds
-                // the greatest number of valid matches.
-
-                simdBaseType = TYP_BYTE;
-            }
-
-            // If either of the value operands is const zero and the mask is either all
-            // zeros or all ones per-element, we can optimize down to AND or AND_NOT.
-            if (op3->IsVectorPerElementMask(m_compiler, simdBaseType, simdSize) &&
-                (op1->IsVectorZero() || op2->IsVectorZero()))
-            {
-                var_types simdType = node->TypeGet();
-                GenTree*  binOp    = nullptr;
-
-                if (op1->IsVectorZero())
-                {
-                    binOp = m_compiler->gtNewSimdBinOpNode(GT_AND, simdType, op3, op2, simdBaseType, simdSize);
-                    BlockRange().Remove(op1);
-                }
-                else
-                {
-                    binOp = m_compiler->gtNewSimdBinOpNode(GT_AND_NOT, simdType, op1, op3, simdBaseType, simdSize);
-                    BlockRange().Remove(op2);
-                }
-
-                BlockRange().InsertBefore(node, binOp);
-
-                LIR::Use use;
-                if (BlockRange().TryGetUse(node, &use))
-                {
-                    use.ReplaceWith(binOp);
-                }
-                else
-                {
-                    binOp->SetUnusedValue();
-                }
-
-                BlockRange().Remove(node);
-                return LowerNode(binOp);
-            }
-            break;
-        }
-
-        case NI_AVX512_BlendVariableMask:
-        {
-            // If we have a zero vector input, we prefer it to be the first operand so we
-            // can use EVEX embedded zero. The mask must be inverted to swap the inputs.
-            if (node->Op(2)->IsVectorZero())
-            {
-                var_types simdBaseType = node->GetSimdBaseType();
-                unsigned  simdSize     = node->GetSimdSize();
-
-                if (TryInvertMask(node->Op(3), simdSize, simdBaseType))
-                {
-                    std::swap(node->Op(1), node->Op(2));
-                }
-            }
-            break;
-        }
-
-        case NI_AVX512_ConvertVectorToMask:
-        {
-            GenTree* op1 = node->Op(1);
-
-            if (op1->IsCnsVec())
-            {
-                GenTree* mask = m_compiler->gtFoldExprConvertVecCnsToMask(node, op1->AsVecCon());
-
-                BlockRange().InsertAfter(node, mask);
-
-                LIR::Use use;
-                if (BlockRange().TryGetUse(node, &use))
-                {
-                    use.ReplaceWith(mask);
-                }
-                else
-                {
-                    mask->SetUnusedValue();
-                }
-
-                BlockRange().Remove(op1);
-                BlockRange().Remove(node);
-
-                return LowerNode(mask);
-            }
-            break;
-        }
-
-        case NI_Vector_ToVector256Unsafe:
-        case NI_Vector_ToVector512Unsafe:
-        case NI_Vector_GetLower:
-        case NI_Vector_GetLower128:
-        {
-            // ToVector*Unsafe widens a narrower vector into a wider one where the upper bits are
-            // undefined; GetLower/GetLower128 narrows a wider vector by reading only its low bits.
-            // At the register level both are a no-op: the value already occupies the low bits of a
-            // register, so the node can be removed and the consumer read op1 directly, avoiding a
-            // register-to-register copy when the source is still live.
-            //
-            // This is only valid when the consumer is another GenTreeHWIntrinsic. Such a consumer
-            // reads op1 as a register operand at the intrinsic's own size (the widening case relies
-            // on the upper bits being undefined, which is exactly the contract of these nodes), and
-            // containment performs its own size check (operandSize >= expectedSize) so op1 can never
-            // be read from an undersized contained memory operand. Any other consumer (a store,
-            // return, or call argument) materializes a value of the node's own type and size via the
-            // ABI, so removing the node there would corrupt the copy size; keep the node for those.
-            //
-            // The one exception is an AVX2 gather index: the VSIB encoding (xmm vs ymm) is selected
-            // from the index operand's own width rather than the gather's size, so a width-changing
-            // reinterpret feeding it is load-bearing and must be kept.
-
-            LIR::Use use;
-            if (BlockRange().TryGetUse(node, &use) && use.User()->OperIsHWIntrinsic())
-            {
-                GenTreeHWIntrinsic* user        = use.User()->AsHWIntrinsic();
-                GenTree*            gatherIndex = nullptr;
-
-                switch (user->GetHWIntrinsicId())
-                {
-                    case NI_AVX2_GatherVector128:
-                    case NI_AVX2_GatherVector256:
-                        gatherIndex = user->Op(2);
-                        break;
-
-                    case NI_AVX2_GatherMaskVector128:
-                    case NI_AVX2_GatherMaskVector256:
-                        gatherIndex = user->Op(3);
-                        break;
-
-                    default:
-                        break;
-                }
-
-                if (gatherIndex != node)
-                {
-                    GenTree* op1  = node->Op(1);
-                    GenTree* next = node->gtNext;
-
-                    use.ReplaceWith(op1);
-                    BlockRange().Remove(node);
-                    return next;
-                }
-            }
+            // Managed API surfaces these with only UBYTE operands.
+            // We retype in order to support EVEX embedded broadcast of op2
+            node->SetSimdBaseJitType(CORINFO_TYPE_ULONG);
             break;
         }
 
@@ -2785,12 +2689,15 @@ GenTree* Lowering::LowerHWIntrinsic(GenTreeHWIntrinsic* node)
 //
 GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cmpOp)
 {
-    NamedIntrinsic intrinsicId  = node->GetHWIntrinsicId();
-    var_types      simdBaseType = node->GetSimdBaseType();
-    unsigned       simdSize     = node->GetSimdSize();
-    var_types      simdType     = Compiler::getSIMDTypeForSize(simdSize);
+    NamedIntrinsic intrinsicId     = node->GetHWIntrinsicId();
+    CorInfoType    simdBaseJitType = node->GetSimdBaseJitType();
+    var_types      simdBaseType    = node->GetSimdBaseType();
+    unsigned       simdSize        = node->GetSimdSize();
+    var_types      simdType        = Compiler::getSIMDTypeForSize(simdSize);
 
-    assert((intrinsicId == NI_Vector_op_Equality) || (intrinsicId == NI_Vector_op_Inequality));
+    assert((intrinsicId == NI_Vector128_op_Equality) || (intrinsicId == NI_Vector128_op_Inequality) ||
+           (intrinsicId == NI_Vector256_op_Equality) || (intrinsicId == NI_Vector256_op_Inequality) ||
+           (intrinsicId == NI_Vector512_op_Equality) || (intrinsicId == NI_Vector512_op_Inequality));
 
     assert(varTypeIsSIMD(simdType));
     assert(varTypeIsArithmetic(simdBaseType));
@@ -2814,7 +2721,8 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
     // Changing the size is fine in some scenarios, such as comparison against Zero or
     // AllBitsSet, but not in other scenarios such as against an arbitrary mask.
 
-    var_types maskBaseType = simdBaseType;
+    CorInfoType maskBaseJitType = simdBaseJitType;
+    var_types   maskBaseType    = simdBaseType;
 
     if (op1Msk->OperIsConvertMaskToVector())
     {
@@ -2823,16 +2731,18 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
         op1Msk = cvtMaskToVector->Op(1);
         assert(varTypeIsMask(op1Msk));
 
-        maskBaseType = cvtMaskToVector->GetSimdBaseType();
+        maskBaseJitType = cvtMaskToVector->GetSimdBaseJitType();
+        maskBaseType    = cvtMaskToVector->GetSimdBaseType();
     }
 
     if (!varTypeIsFloating(simdBaseType) && (simdSize != 64) && !varTypeIsMask(op1Msk))
     {
         bool isOp2VectorZero = op2->IsVectorZero();
 
-        if (isOp2VectorZero || op2->IsVectorAllBitsSet())
+        if ((isOp2VectorZero || op2->IsVectorAllBitsSet()) &&
+            comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
         {
-            // We can optimize comparisons against Zero or AllBitsSet to
+            // On SSE4.2 or higher we can optimize comparisons against Zero or AllBitsSet to
             // just use PTEST. We can't support it for floating-point, however, as it has
             // both +0.0 and -0.0 where +0.0 == -0.0
 
@@ -2885,10 +2795,6 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
                             node->Op(1) = nestedOp1;
                             node->Op(2) = nestedOp2;
 
-                            // nestedOp2 may have been contained by the AND, which doesn't imply it is safe
-                            // to contain by the PTEST (it's now evaluated later). Let PTEST decide again.
-                            nestedOp2->ClearContained();
-
                             BlockRange().Remove(op1);
                             BlockRange().Remove(op2);
 
@@ -2910,7 +2816,6 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
 
                             node->Op(1) = nestedOp1;
                             node->Op(2) = nestedOp2;
-                            nestedOp2->ClearContained();
 
                             BlockRange().Remove(op1);
                             BlockRange().Remove(op2);
@@ -2939,7 +2844,7 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
                 ReplaceWithLclVar(op1Use);
                 op1 = node->Op(1);
 
-                op2 = m_compiler->gtClone(op1);
+                op2 = comp->gtClone(op1);
                 BlockRange().InsertAfter(op1, op2);
                 node->Op(2) = op2;
             }
@@ -2951,13 +2856,16 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
             else
             {
                 assert(simdSize == 16);
-                LowerHWIntrinsicCC(node, NI_X86Base_PTEST, cmpCnd);
+                LowerHWIntrinsicCC(node, NI_SSE42_PTEST, cmpCnd);
             }
             return LowerNode(node);
         }
     }
 
-    if (m_compiler->canUseEvexEncoding())
+    // TODO-XARCH-AVX512: We should handle TYP_SIMD12 here under the EVEX path, but doing
+    // so will require us to account for the unused 4th element.
+
+    if ((simdType != TYP_SIMD12) && comp->canUseEvexEncoding())
     {
         // The EVEX encoded versions of the comparison instructions all return a kmask
         //
@@ -3031,7 +2939,7 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
         // This works since the upper bits are implicitly zero and so by inverting matches also become
         // zero, which in turn means that `AllBitsSet` will become `Zero` and other cases become non-zero
 
-        if (varTypeIsMask(op1Msk) && (op2->IsVectorZero() || op2->IsVectorAllBitsSet()))
+        if (varTypeIsMask(op1Msk) && op2->IsCnsVec())
         {
             // We want to specially handle the common cases of `mask op Zero` and `mask op AllBitsSet`
             //
@@ -3078,15 +2986,143 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
                 {
                     assert((count == 1) || (count == 2) || (count == 4));
 
-                    if (!TryInvertMask(maskNode, simdSize, maskBaseType))
-                    {
-                        // We weren't able to invert the mask, so we need to do it here.
-                        // The upper 8 - N bits are zeroed during codegen
+                    maskIntrinsicId = NI_Illegal;
 
-                        maskNode = m_compiler->gtNewSimdHWIntrinsicNode(TYP_MASK, maskNode, NI_AVX512_NotMask,
-                                                                        maskBaseType, simdSize);
-                        BlockRange().InsertBefore(node, maskNode);
+                    if (maskNode->OperIsHWIntrinsic())
+                    {
+                        GenTreeHWIntrinsic* mskIntrin = maskNode->AsHWIntrinsic();
+
+                        bool       mskIsScalar = false;
+                        genTreeOps mskOper =
+                            mskIntrin->GetOperForHWIntrinsicId(&mskIsScalar, /* getEffectiveOp */ true);
+
+                        if (GenTree::OperIsCompare(mskOper))
+                        {
+                            var_types mskSimdBaseType = mskIntrin->GetSimdBaseType();
+                            unsigned  mskSimdSize     = mskIntrin->GetSimdSize();
+
+                            GenTree* cmpOp1 = mskIntrin->Op(1);
+                            GenTree* cmpOp2 = mskIntrin->Op(2);
+
+                            maskIntrinsicId =
+                                GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(comp, mskOper, TYP_MASK, cmpOp1, cmpOp2,
+                                                                             mskSimdBaseType, mskSimdSize, mskIsScalar,
+                                                                             /* reverseCond */ true);
+                        }
+                        else
+                        {
+                            // We have some other comparison intrinsics that don't map to the simple forms
+                            NamedIntrinsic mskIntrinsic = mskIntrin->GetHWIntrinsicId();
+
+                            switch (mskIntrinsic)
+                            {
+                                case NI_AVX_Compare:
+                                case NI_AVX_CompareScalar:
+                                case NI_AVX512_CompareMask:
+                                {
+                                    assert(mskIntrin->GetOperandCount() == 3);
+
+                                    GenTree* cmpOp3 = mskIntrin->Op(3);
+
+                                    if (!cmpOp3->IsCnsIntOrI())
+                                    {
+                                        break;
+                                    }
+
+                                    FloatComparisonMode mode =
+                                        static_cast<FloatComparisonMode>(cmpOp3->AsIntConCommon()->IntegralValue());
+
+                                    FloatComparisonMode newMode = mode;
+
+                                    switch (mode)
+                                    {
+                                        case FloatComparisonMode::UnorderedEqualNonSignaling:
+                                        case FloatComparisonMode::UnorderedEqualSignaling:
+                                        {
+                                            newMode = FloatComparisonMode::OrderedNotEqualNonSignaling;
+                                            break;
+                                        }
+
+                                        case FloatComparisonMode::OrderedFalseNonSignaling:
+                                        case FloatComparisonMode::OrderedFalseSignaling:
+                                        {
+                                            newMode = FloatComparisonMode::UnorderedTrueNonSignaling;
+                                            break;
+                                        }
+
+                                        case FloatComparisonMode::OrderedNotEqualNonSignaling:
+                                        case FloatComparisonMode::OrderedNotEqualSignaling:
+                                        {
+                                            newMode = FloatComparisonMode::UnorderedEqualNonSignaling;
+                                            break;
+                                        }
+
+                                        case FloatComparisonMode::UnorderedTrueNonSignaling:
+                                        case FloatComparisonMode::UnorderedTrueSignaling:
+                                        {
+                                            newMode = FloatComparisonMode::OrderedFalseNonSignaling;
+                                            break;
+                                        }
+
+                                        default:
+                                        {
+                                            // Other modes should either have been normalized or
+                                            // will be out of range values and can't be handled
+                                            break;
+                                        }
+                                    }
+
+                                    if (newMode != mode)
+                                    {
+                                        cmpOp3->AsIntConCommon()->SetIntegralValue(static_cast<uint8_t>(mode));
+                                        maskIntrinsicId = mskIntrinsic;
+                                    }
+                                    break;
+                                }
+
+                                default:
+                                {
+                                    break;
+                                }
+                            }
+                        }
                     }
+
+                    if (maskIntrinsicId == NI_Illegal)
+                    {
+                        // We don't have a well known intrinsic, so we need to inverse the mask keeping the upper
+                        // n-bits clear. If we have 1 element, then the upper 7-bits need to be cleared. If we have
+                        // 2, then the upper 6-bits, and if we have 4, then the upper 4-bits.
+                        //
+                        // There isn't necessarily a trivial way to do this outside not, shift-left by n,
+                        // shift-right by n. This preserves count bits, while clearing the upper n-bits
+
+                        GenTree* cnsNode;
+
+                        maskNode = comp->gtNewSimdHWIntrinsicNode(TYP_MASK, maskNode, NI_AVX512_NotMask,
+                                                                  maskBaseJitType, simdSize);
+                        BlockRange().InsertBefore(node, maskNode);
+
+                        cnsNode = comp->gtNewIconNode(8 - count);
+                        BlockRange().InsertAfter(maskNode, cnsNode);
+
+                        maskNode = comp->gtNewSimdHWIntrinsicNode(TYP_MASK, maskNode, cnsNode, NI_AVX512_ShiftLeftMask,
+                                                                  maskBaseJitType, simdSize);
+                        BlockRange().InsertAfter(cnsNode, maskNode);
+                        LowerNode(maskNode);
+
+                        cnsNode = comp->gtNewIconNode(8 - count);
+                        BlockRange().InsertAfter(maskNode, cnsNode);
+
+                        maskNode = comp->gtNewSimdHWIntrinsicNode(TYP_MASK, maskNode, cnsNode, NI_AVX512_ShiftRightMask,
+                                                                  maskBaseJitType, simdSize);
+                        BlockRange().InsertAfter(cnsNode, maskNode);
+
+                        maskIntrinsicId = NI_AVX512_ShiftRightMask;
+                    }
+
+                    maskNode->AsHWIntrinsic()->ChangeHWIntrinsicId(maskIntrinsicId);
+                    LowerNode(maskNode);
                 }
                 else if (cmpOp == GT_EQ)
                 {
@@ -3168,42 +3204,35 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
                             GenTreeHWIntrinsic* nestedIntrin   = nestedOp2->AsHWIntrinsic();
                             NamedIntrinsic      nestedIntrinId = nestedIntrin->GetHWIntrinsicId();
 
-                            if ((nestedIntrinId == NI_X86Base_MoveAndDuplicate) ||
+                            if ((nestedIntrinId == NI_SSE42_MoveAndDuplicate) ||
                                 (nestedIntrinId == NI_AVX2_BroadcastScalarToVector128) ||
                                 (nestedIntrinId == NI_AVX2_BroadcastScalarToVector256) ||
                                 (nestedIntrinId == NI_AVX512_BroadcastScalarToVector512))
                             {
-                                // Restore constant broadcasts so ptestm can choose its own broadcast
-                                // granularity. Runtime broadcasts must retain their original load size.
+                                // We need to rewrite the embedded broadcast back to a regular constant
+                                // so that the subsequent containment check for ptestm can determine
+                                // if the embedded broadcast is still relevant
 
                                 GenTree* broadcastOp = nestedIntrin->Op(1);
-                                GenTree* scalarOp    = broadcastOp;
 
-                                if (broadcastOp->OperIsHWIntrinsic(NI_Vector_CreateScalarUnsafe) &&
-                                    broadcastOp->TypeIs(TYP_SIMD16))
+                                if (broadcastOp->OperIsHWIntrinsic(NI_Vector128_CreateScalarUnsafe))
                                 {
-                                    scalarOp = broadcastOp->AsHWIntrinsic()->Op(1);
+                                    BlockRange().Remove(broadcastOp);
+                                    broadcastOp = broadcastOp->AsHWIntrinsic()->Op(1);
                                 }
 
-                                if (!nestedIntrin->OperIsMemoryLoad() && scalarOp->OperIsConst())
-                                {
-                                    GenTree* vecCns =
-                                        m_compiler->gtNewSimdCreateBroadcastNode(simdType, scalarOp,
-                                                                                 nestedIntrin->GetSimdBaseType(),
-                                                                                 simdSize);
+                                assert(broadcastOp->OperIsConst());
 
-                                    assert(vecCns->IsCnsVec());
-                                    BlockRange().InsertAfter(scalarOp, vecCns);
-                                    nestedOp2 = vecCns;
+                                GenTree* vecCns =
+                                    comp->gtNewSimdCreateBroadcastNode(simdType, broadcastOp,
+                                                                       op1Intrinsic->GetSimdBaseJitType(), simdSize);
 
-                                    if (scalarOp != broadcastOp)
-                                    {
-                                        BlockRange().Remove(broadcastOp);
-                                    }
+                                assert(vecCns->IsCnsVec());
+                                BlockRange().InsertAfter(broadcastOp, vecCns);
+                                nestedOp2 = vecCns;
 
-                                    BlockRange().Remove(scalarOp);
-                                    BlockRange().Remove(nestedIntrin);
-                                }
+                                BlockRange().Remove(broadcastOp);
+                                BlockRange().Remove(nestedIntrin);
                             }
                         }
 
@@ -3219,15 +3248,18 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
 
                             if (varTypeIsUnsigned(simdBaseType))
                             {
-                                simdBaseType = TYP_UINT;
+                                simdBaseJitType = CORINFO_TYPE_UINT;
+                                simdBaseType    = TYP_UINT;
                             }
                             else
                             {
-                                simdBaseType = TYP_INT;
+                                simdBaseJitType = CORINFO_TYPE_INT;
+                                simdBaseType    = TYP_INT;
                             }
-                            node->SetSimdBaseType(simdBaseType);
+                            node->SetSimdBaseJitType(simdBaseJitType);
 
-                            maskBaseType = simdBaseType;
+                            maskBaseJitType = simdBaseJitType;
+                            maskBaseType    = simdBaseType;
                         }
 
                         BlockRange().Remove(op1);
@@ -3254,7 +3286,7 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
                 ReplaceWithLclVar(op1Use);
                 op1 = node->Op(1);
 
-                op2 = m_compiler->gtClone(op1);
+                op2 = comp->gtClone(op1);
                 BlockRange().InsertAfter(op1, op2);
                 node->Op(2) = op2;
             }
@@ -3273,8 +3305,7 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
             // We're not consuming the underlying mask directly, even if one exists,
             // so ensure that we track the base type as the one we'll be producing
             // via the vector comparison introduced here.
-            maskBaseType = simdBaseType;
-            count        = simdSize / genTypeSize(maskBaseType);
+            maskBaseJitType = simdBaseJitType;
 
             // We have `x == y` or `x != y` both of which where we want to find `AllBitsSet` in the mask since
             // we can directly do the relevant comparison. Given the above tables then when we have a full mask
@@ -3315,7 +3346,7 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
         {
             GenTreeHWIntrinsic* cc;
 
-            cc = m_compiler->gtNewSimdHWIntrinsicNode(simdType, maskNode, NI_AVX512_KORTEST, maskBaseType, simdSize);
+            cc = comp->gtNewSimdHWIntrinsicNode(simdType, maskNode, NI_AVX512_KORTEST, maskBaseJitType, simdSize);
             BlockRange().InsertBefore(nextNode, cc);
 
             use.ReplaceWith(cc);
@@ -3329,9 +3360,9 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
     assert(simdSize != 64);
 
     NamedIntrinsic cmpIntrinsic;
-    var_types      cmpType;
+    CorInfoType    cmpJitType;
     NamedIntrinsic mskIntrinsic;
-    var_types      mskType;
+    CorInfoType    mskJitType;
     int            mskConstant;
 
     switch (simdBaseType)
@@ -3342,11 +3373,9 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
         case TYP_USHORT:
         case TYP_INT:
         case TYP_UINT:
-        case TYP_LONG:
-        case TYP_ULONG:
         {
-            cmpType = simdBaseType;
-            mskType = TYP_UBYTE;
+            cmpJitType = simdBaseJitType;
+            mskJitType = CORINFO_TYPE_UBYTE;
 
             if (simdSize == 32)
             {
@@ -3365,10 +3394,41 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
             break;
         }
 
+        case TYP_LONG:
+        case TYP_ULONG:
+        {
+            mskJitType = CORINFO_TYPE_UBYTE;
+            cmpJitType = simdBaseJitType;
+
+            if (simdSize == 32)
+            {
+                cmpIntrinsic = NI_AVX2_CompareEqual;
+                mskIntrinsic = NI_AVX2_MoveMask;
+                mskConstant  = -1;
+            }
+            else
+            {
+                assert(simdSize == 16);
+
+                if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                {
+                    cmpIntrinsic = NI_SSE42_CompareEqual;
+                }
+                else
+                {
+                    cmpIntrinsic = NI_X86Base_CompareEqual;
+                    cmpJitType   = CORINFO_TYPE_UINT;
+                }
+                mskIntrinsic = NI_X86Base_MoveMask;
+                mskConstant  = 0xFFFF;
+            }
+            break;
+        }
+
         case TYP_FLOAT:
         {
-            cmpType = simdBaseType;
-            mskType = simdBaseType;
+            cmpJitType = simdBaseJitType;
+            mskJitType = simdBaseJitType;
 
             if (simdSize == 32)
             {
@@ -3378,19 +3438,30 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
             }
             else
             {
-                assert(simdSize == 16);
-
                 cmpIntrinsic = NI_X86Base_CompareEqual;
                 mskIntrinsic = NI_X86Base_MoveMask;
-                mskConstant  = 0xF;
+
+                if (simdSize == 16)
+                {
+                    mskConstant = 0xF;
+                }
+                else if (simdSize == 12)
+                {
+                    mskConstant = 0x7;
+                }
+                else
+                {
+                    assert(simdSize == 8);
+                    mskConstant = 0x3;
+                }
             }
             break;
         }
 
         case TYP_DOUBLE:
         {
-            cmpType = simdBaseType;
-            mskType = simdBaseType;
+            cmpJitType = simdBaseJitType;
+            mskJitType = simdBaseJitType;
 
             if (simdSize == 32)
             {
@@ -3415,16 +3486,30 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
         }
     }
 
-    GenTree* cmp = m_compiler->gtNewSimdHWIntrinsicNode(simdType, op1, op2, cmpIntrinsic, cmpType, simdSize);
+    GenTree* cmp = comp->gtNewSimdHWIntrinsicNode(simdType, op1, op2, cmpIntrinsic, cmpJitType, simdSize);
     BlockRange().InsertBefore(node, cmp);
     LowerNode(cmp);
 
-    GenTree* msk = m_compiler->gtNewSimdHWIntrinsicNode(TYP_INT, cmp, mskIntrinsic, mskType, simdSize);
+    GenTree* msk = comp->gtNewSimdHWIntrinsicNode(TYP_INT, cmp, mskIntrinsic, mskJitType, simdSize);
     BlockRange().InsertAfter(cmp, msk);
     LowerNode(msk);
 
-    GenTree* mskCns = m_compiler->gtNewIconNode(mskConstant, TYP_INT);
+    GenTree* mskCns = comp->gtNewIconNode(mskConstant, TYP_INT);
     BlockRange().InsertAfter(msk, mskCns);
+
+    if ((simdBaseType == TYP_FLOAT) && (simdSize < 16))
+    {
+        // For TYP_SIMD8 and TYP_SIMD12 we need to clear the upper bits and can't assume their value
+
+        GenTree* tmp = comp->gtNewOperNode(GT_AND, TYP_INT, msk, mskCns);
+        BlockRange().InsertAfter(mskCns, tmp);
+        LowerNode(tmp);
+
+        msk = tmp;
+
+        mskCns = comp->gtNewIconNode(mskConstant, TYP_INT);
+        BlockRange().InsertAfter(msk, mskCns);
+    }
 
     node->ChangeOper(cmpOp);
     node->ChangeType(TYP_INT);
@@ -3440,108 +3525,105 @@ GenTree* Lowering::LowerHWIntrinsicCmpOp(GenTreeHWIntrinsic* node, genTreeOps cm
 }
 
 //----------------------------------------------------------------------------------------------
-// Lowering::LowerHWIntrinsicCndSel: Lowers a Vector### ConditionalSelect call
+// Lowering::LowerHWIntrinsicCndSel: Lowers a Vector128 or Vector256 Conditional Select call
 //
 //  Arguments:
 //     node - The hardware intrinsic node.
 //
 GenTree* Lowering::LowerHWIntrinsicCndSel(GenTreeHWIntrinsic* node)
 {
-    var_types simdType     = node->gtType;
-    var_types simdBaseType = node->GetSimdBaseType();
-    unsigned  simdSize     = node->GetSimdSize();
+    var_types   simdType        = node->gtType;
+    CorInfoType simdBaseJitType = node->GetSimdBaseJitType();
+    var_types   simdBaseType    = node->GetSimdBaseType();
+    unsigned    simdSize        = node->GetSimdSize();
 
     assert(varTypeIsSIMD(simdType));
     assert(varTypeIsArithmetic(simdBaseType));
     assert(simdSize != 0);
 
-    LIR::Range newNodes   = LIR::EmptyRange();
-    GenTree*   resultNode = nullptr;
-
     // Get the three arguments to ConditionalSelect we stored in node
     // op1: the condition vector
     // op2: the left vector
     // op3: the right vector
-
     GenTree* op1 = node->Op(1);
     GenTree* op2 = node->Op(2);
     GenTree* op3 = node->Op(3);
 
-    if (op1->OperIsConvertMaskToVector())
+    // If the condition vector comes from a hardware intrinsic that
+    // returns a per-element mask, we can optimize the entire
+    // conditional select to a single BlendVariable instruction
+    // (if supported by the architecture)
+
+    // First, determine if the condition is a per-element mask
+    if (op1->IsVectorPerElementMask(simdBaseType, simdSize))
     {
-        // If op1 was originally a mask, then we want to prioritize BlendVariableMask
-        // as it not only avoids the conversion from mask to vector, but also allows
-        // embedded masking and other optimizations to kick in, improving code density
-
-        NamedIntrinsic      blendVariableId = NI_AVX512_BlendVariableMask;
-        GenTreeHWIntrinsic* cvtMaskToVector = op1->AsHWIntrinsic();
-
-        GenTree* maskNode = cvtMaskToVector->Op(1);
-        BlockRange().Remove(op1);
-        op1 = maskNode;
-
-        // We need to change the base type to match the underlying mask size to ensure
-        // the right instruction variant is picked. If the CndSel was for TYP_INT but
-        // the mask was for TYP_DOUBLE then we'd generate vpblendmd when we really want
-        // vpblendmq. Changing the size is fine since CndSel itself is bitwise and the
-        // mask is just representing entire elements at a given size.
-
-        simdBaseType = cvtMaskToVector->GetSimdBaseType();
-
-        resultNode =
-            m_compiler->gtNewSimdHWIntrinsicNode(simdType, op3, op2, op1, blendVariableId, simdBaseType, simdSize);
-    }
-    else if (op3->IsVectorZero())
-    {
-        // The operation is (op2 & op1) | (zero & ~op1), so we can drop the second half
-        BlockRange().Remove(op3);
-        resultNode = m_compiler->gtNewSimdBinOpNode(GT_AND, simdType, op1, op2, simdBaseType, simdSize);
-    }
-    else if (op2->IsVectorZero())
-    {
-        // The operation is (zero & op1) | (op3 & ~op1), so we can drop the first half
-        BlockRange().Remove(op2);
-        resultNode = m_compiler->gtNewSimdBinOpNode(GT_AND_NOT, simdType, op3, op1, simdBaseType, simdSize);
-    }
-    else if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX512))
-    {
-        // TernaryLogic is always single cycle with a lot of ports available and while
-        // BlendVariable is often also a single cycle it can frequently be 2-3 instead.
-        //
-        // Additionally, for TYP_SIMD64 this avoids needing to convert from vector to mask
-        // which introduces 3-4 cycles of overhead on most hardware and would be strictly worse
-
-        GenTree* control = m_compiler->gtNewIconNode(0xCA); // (B & A) | (C & ~A)
-        newNodes.InsertAtEnd(control);
-
-        resultNode = m_compiler->gtNewSimdHWIntrinsicNode(simdType, op1, op2, op3, control, NI_AVX512_TernaryLogic,
-                                                          simdBaseType, simdSize);
-    }
-    else if (op1->IsVectorPerElementMask(m_compiler, TYP_BYTE, simdSize))
-    {
-        // If the condition vector comes from a hardware intrinsic that
-        // returns a per-element mask, we can optimize the entire
-        // conditional select to a single BlendVariable instruction
-        // (if supported by the architecture).
-        //
-        // We can check using `TYP_BYTE` as we can change the base type
-        // and still get correct codegen since the ConditionalSelect is
-        // itself bitwise.
-
         // Next, determine if the target architecture supports BlendVariable
         NamedIntrinsic blendVariableId = NI_Illegal;
 
-        if (varTypeIsFloating(simdBaseType) && !op1->IsVectorPerElementMask(m_compiler, simdBaseType, simdSize))
+        bool isOp1CvtMaskToVector = op1->OperIsConvertMaskToVector();
+
+        if ((simdSize == 64) || isOp1CvtMaskToVector)
         {
-            // For floating-point, we want to preserve the base type if the
-            // mask is also compatible with it, otherwise we need to fixup
-            // the base type to ensure the right instruction is selected for
-            // the mask.
+            GenTree* maskNode;
 
-            simdBaseType = TYP_BYTE;
+            if (isOp1CvtMaskToVector)
+            {
+                GenTreeHWIntrinsic* cvtMaskToVector = op1->AsHWIntrinsic();
+
+                maskNode = cvtMaskToVector->Op(1);
+                BlockRange().Remove(op1);
+
+                // We need to change the base type to match the underlying mask size to ensure
+                // the right instruction variant is picked. If the CndSel was for TYP_INT but
+                // the mask was for TYP_DOUBLE then we'd generate vpblendmd when we really want
+                // vpblendmq. Changing the size is fine since CndSel itself is bitwise and the
+                // the mask is just representing entire elements at a given size.
+
+                CorInfoType maskBaseJitType = cvtMaskToVector->GetSimdBaseJitType();
+                node->SetSimdBaseJitType(maskBaseJitType);
+            }
+            else
+            {
+                maskNode = comp->gtNewSimdCvtVectorToMaskNode(TYP_MASK, op1, simdBaseJitType, simdSize);
+                BlockRange().InsertBefore(node, maskNode);
+            }
+
+            assert(maskNode->TypeIs(TYP_MASK));
+            blendVariableId = NI_AVX512_BlendVariableMask;
+            op1             = maskNode;
         }
+        else if (op2->IsVectorZero() || op3->IsVectorZero())
+        {
+            // If either of the value operands is const zero, we can optimize down to AND or AND_NOT.
+            GenTree* binOp = nullptr;
 
-        if (simdSize == 32)
+            if (op3->IsVectorZero())
+            {
+                binOp = comp->gtNewSimdBinOpNode(GT_AND, simdType, op1, op2, simdBaseJitType, simdSize);
+                BlockRange().Remove(op3);
+            }
+            else
+            {
+                binOp = comp->gtNewSimdBinOpNode(GT_AND_NOT, simdType, op3, op1, simdBaseJitType, simdSize);
+                BlockRange().Remove(op2);
+            }
+
+            BlockRange().InsertAfter(node, binOp);
+
+            LIR::Use use;
+            if (BlockRange().TryGetUse(node, &use))
+            {
+                use.ReplaceWith(binOp);
+            }
+            else
+            {
+                binOp->SetUnusedValue();
+            }
+
+            BlockRange().Remove(node);
+            return LowerNode(binOp);
+        }
+        else if (simdSize == 32)
         {
             // For Vector256 (simdSize == 32), BlendVariable for floats/doubles
             // is available on AVX, whereas other types (integrals) require AVX2
@@ -3549,73 +3631,95 @@ GenTree* Lowering::LowerHWIntrinsicCndSel(GenTreeHWIntrinsic* node)
             if (varTypeIsFloating(simdBaseType))
             {
                 // This should have already been confirmed
-                assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX));
+                assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
                 blendVariableId = NI_AVX_BlendVariable;
             }
-            else if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+            else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
             {
                 blendVariableId = NI_AVX2_BlendVariable;
             }
         }
-        else
+        else if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
         {
             // For Vector128, BlendVariable is available on SSE41
-            blendVariableId = NI_X86Base_BlendVariable;
+            blendVariableId = NI_SSE42_BlendVariable;
         }
 
+        // If blendVariableId has been set, the architecture supports BlendVariable, so we can optimize
         if (blendVariableId != NI_Illegal)
         {
             // result = BlendVariable op3 (right) op2 (left) op1 (mask)
-            resultNode =
-                m_compiler->gtNewSimdHWIntrinsicNode(simdType, op3, op2, op1, blendVariableId, simdBaseType, simdSize);
+            node->ResetHWIntrinsicId(blendVariableId, comp, op3, op2, op1);
+            return LowerNode(node);
         }
     }
 
-    if (resultNode == nullptr)
+    if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX512))
     {
-        // We cannot optimize, so produce unoptimized instructions
-        assert(simdSize != 64);
+        // We can't use the mask, but we can emit a ternary logic node
+        NamedIntrinsic ternaryLogicId = NI_AVX512_TernaryLogic;
 
-        // We'll need the mask twice
-        if (!op1->OperIs(GT_LCL_VAR))
-        {
-            LIR::Use op1Use;
-            LIR::Use::MakeDummyUse(newNodes, op1, &op1Use);
-            op1Use.ReplaceWithLclVar(m_compiler);
-            op1 = op1Use.Def();
-        }
+        GenTree* control = comp->gtNewIconNode(0xCA); // (B & A) | (C & ~A)
+        BlockRange().InsertBefore(node, control);
 
-        GenTree* tmp1 = m_compiler->gtClone(op1);
-        GenTree* tmp2 = m_compiler->gtNewSimdBinOpNode(GT_AND, simdType, op1, op2, simdBaseType, simdSize);
-        GenTree* tmp3 = m_compiler->gtNewSimdBinOpNode(GT_AND_NOT, simdType, op3, tmp1, simdBaseType, simdSize);
-        resultNode    = m_compiler->gtNewSimdBinOpNode(GT_OR, simdType, tmp2, tmp3, simdBaseType, simdSize);
-
-        newNodes.InsertAtEnd(tmp1);
-        newNodes.InsertAtEnd(tmp2);
-        newNodes.InsertAtEnd(tmp3);
+        node->ResetHWIntrinsicId(ternaryLogicId, comp, op1, op2, op3, control);
+        return LowerNode(node);
     }
 
-    newNodes.InsertAtEnd(resultNode);
+    // We cannot optimize, so produce unoptimized instructions
+    assert(simdSize != 64);
 
-    LIR::ReadOnlyRange lowerRange(newNodes.FirstNode(), newNodes.LastNode());
-    BlockRange().InsertBefore(node, std::move(newNodes));
+    // We will be constructing the following parts:
+    //          /--*  op1 simd16
+    //          *  STORE_LCL_VAR simd16
+    //   op1  =    LCL_VAR       simd16
+    //   tmp1 =    LCL_VAR       simd16
+    //   ...
+
+    GenTree* tmp1;
+    GenTree* tmp2;
+    GenTree* tmp3;
+    GenTree* tmp4;
+
+    LIR::Use op1Use(BlockRange(), &node->Op(1), node);
+    ReplaceWithLclVar(op1Use);
+    op1 = node->Op(1);
+
+    tmp1 = comp->gtClone(op1);
+    BlockRange().InsertAfter(op1, tmp1);
+
+    // ...
+    // tmp2 = op1 & op2
+    // ...
+    tmp2 = comp->gtNewSimdBinOpNode(GT_AND, simdType, op1, op2, simdBaseJitType, simdSize);
+    BlockRange().InsertAfter(op2, tmp2);
+    LowerNode(tmp2);
+
+    // ...
+    // tmp3 = op3 & ~tmp1
+    // ...
+    tmp3 = comp->gtNewSimdBinOpNode(GT_AND_NOT, simdType, op3, tmp1, simdBaseJitType, simdSize);
+    BlockRange().InsertAfter(op3, tmp3);
+    LowerNode(tmp3);
+
+    // ...
+    // tmp4 = tmp2 | tmp3
+    // ...
+    tmp4 = comp->gtNewSimdBinOpNode(GT_OR, simdType, tmp2, tmp3, simdBaseJitType, simdSize);
+    BlockRange().InsertBefore(node, tmp4);
 
     LIR::Use use;
     if (BlockRange().TryGetUse(node, &use))
     {
-        use.ReplaceWith(resultNode);
+        use.ReplaceWith(tmp4);
     }
     else
     {
-        resultNode->SetUnusedValue();
+        tmp4->SetUnusedValue();
     }
 
     BlockRange().Remove(node);
-
-    GenTree* nextNode = resultNode->gtNext;
-    LowerRange(lowerRange);
-
-    return nextNode;
+    return LowerNode(tmp4);
 }
 
 //----------------------------------------------------------------------------------------------
@@ -3626,7 +3730,7 @@ GenTree* Lowering::LowerHWIntrinsicCndSel(GenTreeHWIntrinsic* node)
 //
 GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
 {
-    assert(m_compiler->canUseEvexEncodingDebugOnly());
+    assert(comp->canUseEvexEncodingDebugOnly());
 
     // These are the control bytes used for TernaryLogic
 
@@ -3634,9 +3738,10 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
     const uint8_t B = 0xCC;
     const uint8_t C = 0xAA;
 
-    var_types simdType     = node->gtType;
-    var_types simdBaseType = node->GetSimdBaseType();
-    unsigned  simdSize     = node->GetSimdSize();
+    var_types   simdType        = node->gtType;
+    CorInfoType simdBaseJitType = node->GetSimdBaseJitType();
+    var_types   simdBaseType    = node->GetSimdBaseType();
+    unsigned    simdSize        = node->GetSimdSize();
 
     assert(varTypeIsSIMD(simdType));
     assert(varTypeIsArithmetic(simdBaseType));
@@ -3770,6 +3875,7 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
                         }
 
                         case NI_X86Base_CompareEqual:
+                        case NI_SSE42_CompareEqual:
                         case NI_AVX_CompareEqual:
                         case NI_AVX2_CompareEqual:
                         {
@@ -3778,6 +3884,7 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
                         }
 
                         case NI_X86Base_CompareGreaterThan:
+                        case NI_SSE42_CompareGreaterThan:
                         case NI_AVX_CompareGreaterThan:
                         case NI_AVX2_CompareGreaterThan:
                         {
@@ -3793,6 +3900,7 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
                         }
 
                         case NI_X86Base_CompareLessThan:
+                        case NI_SSE42_CompareLessThan:
                         case NI_AVX_CompareLessThan:
                         case NI_AVX2_CompareLessThan:
                         {
@@ -3817,7 +3925,7 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
                         case NI_X86Base_CompareNotGreaterThan:
                         case NI_AVX_CompareNotGreaterThan:
                         {
-                            cndId = NI_AVX512_CompareNotGreaterThanMask;
+                            cndId = NI_AVX512_CompareGreaterThanMask;
                             break;
                         }
 
@@ -3885,9 +3993,9 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
                     break;
                 }
 
-                node->SetSimdBaseType(condition->AsHWIntrinsic()->GetSimdBaseType());
+                node->SetSimdBaseJitType(condition->AsHWIntrinsic()->GetSimdBaseJitType());
 
-                node->ResetHWIntrinsicId(NI_AVX512_BlendVariableMask, m_compiler, selectFalse, selectTrue, condition);
+                node->ResetHWIntrinsicId(NI_AVX512_BlendVariableMask, comp, selectFalse, selectTrue, condition);
                 BlockRange().Remove(op4);
                 break;
             }
@@ -3978,12 +4086,12 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
 
                         if (control == 0x00)
                         {
-                            replacementNode = m_compiler->gtNewZeroConNode(simdType);
+                            replacementNode = comp->gtNewZeroConNode(simdType);
                         }
                         else
                         {
                             assert(control == 0xFF);
-                            replacementNode = m_compiler->gtNewAllBitsSetConNode(simdType);
+                            replacementNode = comp->gtNewAllBitsSetConNode(simdType);
                         }
 
                         BlockRange().InsertBefore(node, replacementNode);
@@ -4011,7 +4119,7 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
                         if (!op1->IsCnsVec())
                         {
                             op1->SetUnusedValue();
-                            op1 = m_compiler->gtNewZeroConNode(simdType);
+                            op1 = comp->gtNewZeroConNode(simdType);
 
                             BlockRange().InsertBefore(node, op1);
                             node->Op(1) = op1;
@@ -4020,7 +4128,7 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
                         if (!op2->IsCnsVec())
                         {
                             op2->SetUnusedValue();
-                            op2 = m_compiler->gtNewZeroConNode(simdType);
+                            op2 = comp->gtNewZeroConNode(simdType);
 
                             BlockRange().InsertBefore(node, op2);
                             node->Op(2) = op2;
@@ -4033,7 +4141,7 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
                         if (!op1->IsCnsVec())
                         {
                             op1->SetUnusedValue();
-                            op1 = m_compiler->gtNewZeroConNode(simdType);
+                            op1 = comp->gtNewZeroConNode(simdType);
 
                             BlockRange().InsertBefore(node, op1);
                             node->Op(1) = op1;
@@ -4085,11 +4193,12 @@ GenTree* Lowering::LowerHWIntrinsicTernaryLogic(GenTreeHWIntrinsic* node)
 //
 GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
 {
-    NamedIntrinsic intrinsicId  = node->GetHWIntrinsicId();
-    var_types      simdType     = node->gtType;
-    var_types      simdBaseType = node->GetSimdBaseType();
-    unsigned       simdSize     = node->GetSimdSize();
-    simd_t         simdVal      = {};
+    NamedIntrinsic intrinsicId     = node->GetHWIntrinsicId();
+    var_types      simdType        = node->gtType;
+    CorInfoType    simdBaseJitType = node->GetSimdBaseJitType();
+    var_types      simdBaseType    = node->GetSimdBaseType();
+    unsigned       simdSize        = node->GetSimdSize();
+    simd_t         simdVal         = {};
 
     if ((simdSize == 8) && (simdType == TYP_DOUBLE))
     {
@@ -4111,14 +4220,13 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
     GenTree* tmp2 = nullptr;
     GenTree* tmp3 = nullptr;
 
-    simdmask_t cnsMask        = {};
-    bool       isConstant     = GenTreeVecCon::IsHWIntrinsicCreateConstant<simd_t>(node, simdVal, &cnsMask);
-    bool       isCreateScalar = HWIntrinsicInfo::IsVectorCreateScalar(intrinsicId);
-    size_t     argCnt         = node->GetOperandCount();
+    bool   isConstant     = GenTreeVecCon::IsHWIntrinsicCreateConstant<simd_t>(node, simdVal);
+    bool   isCreateScalar = HWIntrinsicInfo::IsVectorCreateScalar(intrinsicId);
+    size_t argCnt         = node->GetOperandCount();
 
     if (isConstant)
     {
-        assert((simdSize == 16) || (simdSize == 32) || (simdSize == 64));
+        assert((simdSize == 8) || (simdSize == 12) || (simdSize == 16) || (simdSize == 32) || (simdSize == 64));
 
         for (GenTree* arg : node->Operands())
         {
@@ -4132,7 +4240,7 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
             BlockRange().Remove(arg);
         }
 
-        GenTreeVecCon* vecCon = m_compiler->gtNewVconNode(simdType);
+        GenTreeVecCon* vecCon = comp->gtNewVconNode(simdType);
         memcpy(&vecCon->gtSimdVal, &simdVal, simdSize);
         BlockRange().InsertBefore(node, vecCon);
 
@@ -4177,7 +4285,7 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                     // If we can't safely retype one of the above patterns and don't already have a cast to the
                     // correct unsigned type, we will insert our own cast.
 
-                    node->SetSimdBaseType(TYP_INT);
+                    node->SetSimdBaseJitType(CORINFO_TYPE_INT);
 
                     var_types unsignedType = varTypeToUnsigned(simdBaseType);
 
@@ -4192,7 +4300,7 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                     }
                     else if (!op1->OperIs(GT_CAST) || (op1->AsCast()->CastToType() != unsignedType))
                     {
-                        tmp1        = m_compiler->gtNewCastNode(TYP_INT, op1, /* fromUnsigned */ false, unsignedType);
+                        tmp1        = comp->gtNewCastNode(TYP_INT, op1, /* fromUnsigned */ false, unsignedType);
                         node->Op(1) = tmp1;
                         BlockRange().InsertAfter(op1, tmp1);
                         LowerNode(tmp1);
@@ -4211,15 +4319,13 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
             return node->gtNext;
         }
 
-        assert(intrinsicId == NI_Vector_Create);
-
         // We have the following (where simd is simd16, simd32 or simd64):
         //          /--*  op1  T
         //   node = *  HWINTRINSIC   simd   T Create
 
-        if (simdType == TYP_SIMD64)
+        if (intrinsicId == NI_Vector512_Create)
         {
-            assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX512));
+            assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX512));
             // We will be constructing the following parts:
             //          /--*  op1  T
             //   tmp1 = *  HWINTRINSIC   simd32 T CreateScalarUnsafe
@@ -4230,7 +4336,8 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
             //   var tmp1 = Vector256.CreateScalarUnsafe(op1);
             //   return Avx512.BroadcastScalarToVector512(tmp1);
 
-            tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op1, simdBaseType, 16);
+            tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op1, simdBaseJitType, 16);
+            LowerNode(tmp1);
             node->ResetHWIntrinsicId(NI_AVX512_BroadcastScalarToVector512, tmp1);
             return LowerNode(node);
         }
@@ -4239,9 +4346,9 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
         //          /--*  op1  T
         //   node = *  HWINTRINSIC   simd   T Create
 
-        if (simdType == TYP_SIMD32)
+        if (intrinsicId == NI_Vector256_Create)
         {
-            if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+            if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
             {
                 // We will be constructing the following parts:
                 //          /--*  op1  T
@@ -4253,13 +4360,14 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                 //   var tmp1 = Vector128.CreateScalarUnsafe(op1);
                 //   return Avx2.BroadcastScalarToVector256(tmp1);
 
-                tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op1, simdBaseType, 16);
+                tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op1, simdBaseJitType, 16);
+                LowerNode(tmp1);
 
                 node->ResetHWIntrinsicId(NI_AVX2_BroadcastScalarToVector256, tmp1);
                 return LowerNode(node);
             }
 
-            assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX));
+            assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
 
             // We will be constructing the following parts:
             //          /--*  op1  T
@@ -4281,7 +4389,7 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
             //   var tmp3 = tmp2.ToVector256Unsafe();
             //   return tmp3.WithUpper(tmp1);
 
-            tmp1 = m_compiler->gtNewSimdCreateBroadcastNode(TYP_SIMD16, op1, simdBaseType, 16);
+            tmp1 = comp->gtNewSimdCreateBroadcastNode(TYP_SIMD16, op1, simdBaseJitType, 16);
             BlockRange().InsertAfter(op1, tmp1);
 
             node->Op(1) = tmp1;
@@ -4291,20 +4399,20 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
             ReplaceWithLclVar(tmp1Use);
             tmp1 = node->Op(1);
 
-            tmp2 = m_compiler->gtClone(tmp1);
+            tmp2 = comp->gtClone(tmp1);
             BlockRange().InsertAfter(tmp1, tmp2);
 
             tmp3 =
-                m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD32, tmp2, NI_Vector_ToVector256Unsafe, simdBaseType, 16);
+                comp->gtNewSimdHWIntrinsicNode(TYP_SIMD32, tmp2, NI_Vector128_ToVector256Unsafe, simdBaseJitType, 16);
             BlockRange().InsertAfter(tmp2, tmp3);
 
-            node->ResetHWIntrinsicId(NI_Vector_WithUpper, m_compiler, tmp3, tmp1);
+            node->ResetHWIntrinsicId(NI_Vector256_WithUpper, comp, tmp3, tmp1);
             LowerNode(tmp3);
 
             return LowerNode(node);
         }
 
-        assert(simdType == TYP_SIMD16);
+        assert(intrinsicId == NI_Vector128_Create);
 
         // We will be constructing the following parts:
         //          /--*  op1  T
@@ -4315,9 +4423,10 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
         //   var tmp1 = Vector128.CreateScalarUnsafe(op1);
         //   ...
 
-        tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op1, simdBaseType, 16);
+        tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op1, simdBaseJitType, 16);
+        LowerNode(tmp1);
 
-        if ((simdBaseType != TYP_DOUBLE) && m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+        if ((simdBaseJitType != CORINFO_TYPE_DOUBLE) && comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
         {
             // We will be constructing the following parts:
             //   ...
@@ -4337,24 +4446,59 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
             case TYP_BYTE:
             case TYP_UBYTE:
             {
+                if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                {
+                    // We will be constructing the following parts:
+                    //   ...
+                    //   tmp2 =    CNS_VEC   simd16 0
+                    //         /--*  tmp1 simd16
+                    //         +--*  tmp2 simd16
+                    //   node = *  HWINTRINSIC   simd16 ubyte Shuffle
+
+                    // This is roughly the following managed code:
+                    //   ...
+                    //   var tmp2 = Vector128<byte>.Zero;
+                    //   return Ssse3.Shuffle(tmp1, tmp2);
+
+                    tmp2 = comp->gtNewZeroConNode(simdType);
+                    BlockRange().InsertAfter(tmp1, tmp2);
+                    LowerNode(tmp2);
+
+                    node->ResetHWIntrinsicId(NI_SSE42_Shuffle, tmp1, tmp2);
+                    break;
+                }
+
                 // We will be constructing the following parts:
                 //   ...
-                //   tmp2 =    CNS_VEC   simd16 0
-                //         /--*  tmp1 simd16
-                //         +--*  tmp2 simd16
-                //   node = *  HWINTRINSIC   simd16 ubyte Shuffle
+                //          /--*  tmp1 simd16
+                //          *  STORE_LCL_VAR simd16
+                //   tmp1 =    LCL_VAR       simd16
+                //   tmp2 =    LCL_VAR       simd16
+                //          /--*  tmp1 simd16
+                //          +--*  tmp2 simd16
+                //   tmp1 = *  HWINTRINSIC   simd16 ubyte UnpackLow
+                //   ...
 
                 // This is roughly the following managed code:
                 //   ...
-                //   var tmp2 = Vector128<byte>.Zero;
-                //   return Ssse3.Shuffle(tmp1, tmp2);
+                //   var tmp2 = tmp1;
+                //   tmp1 = Sse2.UnpackLow(tmp1, tmp2);
+                //   ...
 
-                tmp2 = m_compiler->gtNewZeroConNode(simdType);
+                node->Op(1) = tmp1;
+                LIR::Use tmp1Use(BlockRange(), &node->Op(1), node);
+                ReplaceWithLclVar(tmp1Use);
+                tmp1 = node->Op(1);
+
+                tmp2 = comp->gtClone(tmp1);
                 BlockRange().InsertAfter(tmp1, tmp2);
-                LowerNode(tmp2);
 
-                node->ResetHWIntrinsicId(NI_X86Base_Shuffle, tmp1, tmp2);
-                break;
+                tmp1 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp1, tmp2, NI_X86Base_UnpackLow, CORINFO_TYPE_UBYTE,
+                                                      simdSize);
+                BlockRange().InsertAfter(tmp2, tmp1);
+                LowerNode(tmp1);
+
+                FALLTHROUGH;
             }
 
             case TYP_SHORT:
@@ -4382,11 +4526,11 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                 ReplaceWithLclVar(tmp1Use);
                 tmp1 = node->Op(1);
 
-                tmp2 = m_compiler->gtClone(tmp1);
+                tmp2 = comp->gtClone(tmp1);
                 BlockRange().InsertAfter(tmp1, tmp2);
 
-                tmp1 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp1, tmp2, NI_X86Base_UnpackLow, TYP_USHORT,
-                                                            simdSize);
+                tmp1 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp1, tmp2, NI_X86Base_UnpackLow, CORINFO_TYPE_USHORT,
+                                                      simdSize);
                 BlockRange().InsertAfter(tmp2, tmp1);
                 LowerNode(tmp1);
 
@@ -4407,17 +4551,17 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                 //   ...
                 //   return Sse2.Shuffle(tmp1, 0x00);
 
-                idx = m_compiler->gtNewIconNode(0x00, TYP_INT);
+                idx = comp->gtNewIconNode(0x00, TYP_INT);
                 BlockRange().InsertAfter(tmp1, idx);
 
                 node->ResetHWIntrinsicId(NI_X86Base_Shuffle, tmp1, idx);
-                node->SetSimdBaseType(TYP_UINT);
+                node->SetSimdBaseJitType(CORINFO_TYPE_UINT);
                 break;
             }
 
             case TYP_FLOAT:
             {
-                if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX))
+                if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX))
                 {
                     // We will be constructing the following parts:
                     //   ...
@@ -4430,7 +4574,7 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                     //   ...
                     //   return Avx.Permute(tmp1, 0x00);
 
-                    idx = m_compiler->gtNewIconNode(0x00, TYP_INT);
+                    idx = comp->gtNewIconNode(0x00, TYP_INT);
                     BlockRange().InsertAfter(tmp1, idx);
 
                     node->ResetHWIntrinsicId(NI_AVX_Permute, tmp1, idx);
@@ -4459,13 +4603,13 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                 ReplaceWithLclVar(tmp1Use);
                 tmp1 = node->Op(1);
 
-                tmp2 = m_compiler->gtClone(tmp1);
+                tmp2 = comp->gtClone(tmp1);
                 BlockRange().InsertAfter(tmp1, tmp2);
 
-                idx = m_compiler->gtNewIconNode(0x00, TYP_INT);
+                idx = comp->gtNewIconNode(0x00, TYP_INT);
                 BlockRange().InsertAfter(tmp2, idx);
 
-                node->ResetHWIntrinsicId(NI_X86Base_Shuffle, m_compiler, tmp1, tmp2, idx);
+                node->ResetHWIntrinsicId(NI_X86Base_Shuffle, comp, tmp1, tmp2, idx);
                 break;
             }
 
@@ -4473,7 +4617,8 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
             case TYP_ULONG:
             case TYP_DOUBLE:
             {
-                if (IsContainableMemoryOp(op1) || (simdBaseType == TYP_DOUBLE))
+                if ((IsContainableMemoryOp(op1) || simdBaseType == TYP_DOUBLE) &&
+                    comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
                 {
                     // We will be constructing the following parts:
                     //   ...
@@ -4484,8 +4629,8 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                     //   ...
                     //   return Sse3.MoveAndDuplicate(tmp1);
 
-                    node->ChangeHWIntrinsicId(NI_X86Base_MoveAndDuplicate, tmp1);
-                    node->SetSimdBaseType(TYP_DOUBLE);
+                    node->ChangeHWIntrinsicId(NI_SSE42_MoveAndDuplicate, tmp1);
+                    node->SetSimdBaseJitType(CORINFO_TYPE_DOUBLE);
                     break;
                 }
 
@@ -4509,7 +4654,7 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                 ReplaceWithLclVar(tmp1Use);
                 tmp1 = node->Op(1);
 
-                tmp2 = m_compiler->gtClone(tmp1);
+                tmp2 = comp->gtClone(tmp1);
                 BlockRange().InsertAfter(tmp1, tmp2);
 
                 node->ResetHWIntrinsicId(NI_X86Base_UnpackLow, tmp1, tmp2);
@@ -4525,13 +4670,11 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
         return LowerNode(node);
     }
 
-    assert(intrinsicId == NI_Vector_Create);
-
-    if ((simdType == TYP_SIMD32) || (simdType == TYP_SIMD64))
+    if (intrinsicId == NI_Vector512_Create || intrinsicId == NI_Vector256_Create)
     {
         assert(argCnt >= (simdSize / genTypeSize(TYP_LONG)));
-        assert(((simdSize == 64) && m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX512)) ||
-               ((simdSize == 32) && m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX)));
+        assert(((simdSize == 64) && comp->compIsaSupportedDebugOnly(InstructionSet_AVX512)) ||
+               ((simdSize == 32) && comp->compIsaSupportedDebugOnly(InstructionSet_AVX)));
 
         // The larger vector implementation is simplified by splitting the
         // job in half and delegating to the next smaller vector size.
@@ -4566,7 +4709,9 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
         //   lo = Vector256.Create(op1,  ..., op16);
         //   hi = Vector256.Create(op17, ..., op32);
 
-        var_types halfType = m_compiler->getSIMDTypeForSize(simdSize / 2);
+        var_types      halfType   = comp->getSIMDTypeForSize(simdSize / 2);
+        NamedIntrinsic halfCreate = (simdSize == 64) ? NI_Vector256_Create : NI_Vector128_Create;
+        NamedIntrinsic withUpper  = (simdSize == 64) ? NI_Vector512_WithUpper : NI_Vector256_WithUpper;
 
         size_t halfArgCnt = argCnt / 2;
         assert((halfArgCnt * 2) == argCnt);
@@ -4574,13 +4719,13 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
         GenTree* loInsertionPoint = LIR::LastNode(node->GetOperandArray(), halfArgCnt);
         GenTree* hiInsertionPoint = LIR::LastNode(node->GetOperandArray(halfArgCnt), halfArgCnt);
 
-        GenTree* lo = m_compiler->gtNewSimdHWIntrinsicNode(halfType, node->GetOperandArray(), halfArgCnt,
-                                                           NI_Vector_Create, simdBaseType, simdSize / 2);
+        GenTree* lo = comp->gtNewSimdHWIntrinsicNode(halfType, node->GetOperandArray(), halfArgCnt, halfCreate,
+                                                     simdBaseJitType, simdSize / 2);
 
-        GenTree* hi = m_compiler->gtNewSimdHWIntrinsicNode(halfType, node->GetOperandArray(halfArgCnt), halfArgCnt,
-                                                           NI_Vector_Create, simdBaseType, simdSize / 2);
+        GenTree* hi = comp->gtNewSimdHWIntrinsicNode(halfType, node->GetOperandArray(halfArgCnt), halfArgCnt,
+                                                     halfCreate, simdBaseJitType, simdSize / 2);
 
-        node->ResetHWIntrinsicId(NI_Vector_WithUpper, m_compiler, lo, hi);
+        node->ResetHWIntrinsicId(withUpper, comp, lo, hi);
 
         BlockRange().InsertAfter(loInsertionPoint, lo);
         BlockRange().InsertAfter(hiInsertionPoint, hi);
@@ -4591,18 +4736,7 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
         return LowerNode(node);
     }
 
-    assert(simdType == TYP_SIMD16);
-
-    // If two or more of the operands are constants that are not all-bits-zero, we can materialize
-    // them as a vector constant and insert the remaining non-constant operands into it. This is both
-    // fewer nodes and typically cheaper than a chain of inserts starting from CreateScalarUnsafe. We
-    // only consider such constants because all-bits-zero lanes are effectively free to produce (for
-    // example, insertps can zero lanes as part of another insert), so materializing them into a
-    // constant can regress.
-    if (NonZeroConstantElementCount(&simdVal, cnsMask, simdBaseType) >= 2)
-    {
-        return LowerHWIntrinsicCreateWithInserts(node, &simdVal, cnsMask);
-    }
+    assert(intrinsicId == NI_Vector128_Create);
 
     // We will be constructing the following parts:
     //          /--*  op1  T
@@ -4613,7 +4747,8 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
     //   var tmp1 = Vector128.CreateScalarUnsafe(op1);
     //   ...
 
-    tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op1, simdBaseType, 16);
+    tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op1, simdBaseJitType, 16);
+    LowerNode(tmp1);
 
     switch (simdBaseType)
     {
@@ -4624,54 +4759,178 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
         case TYP_INT:
         case TYP_UINT:
         {
-            NamedIntrinsic insIntrinsic = NI_X86Base_Insert;
+            NamedIntrinsic insIntrinsic = NI_Illegal;
 
-            for (size_t N = 1; N < argCnt - 1; N++)
+            if ((simdBaseType == TYP_SHORT) || (simdBaseType == TYP_USHORT))
             {
+                insIntrinsic = NI_X86Base_Insert;
+            }
+            else if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+            {
+                insIntrinsic = NI_SSE42_Insert;
+            }
+
+            if (insIntrinsic != NI_Illegal)
+            {
+                for (size_t N = 1; N < argCnt - 1; N++)
+                {
+                    // We will be constructing the following parts:
+                    //   ...
+                    //   idx  =    CNS_INT       int    N
+                    //          /--*  tmp1 simd16
+                    //          +--*  opN  T
+                    //          +--*  idx  int
+                    //   tmp1 = *  HWINTRINSIC   simd16 T Insert
+                    //   ...
+
+                    // This is roughly the following managed code:
+                    //   ...
+                    //   tmp1 = Sse?.Insert(tmp1, opN, N);
+                    //   ...
+
+                    GenTree* opN = node->Op(N + 1);
+
+                    idx = comp->gtNewIconNode(N, TYP_INT);
+                    // Place the insert as early as possible to avoid creating a lot of long lifetimes.
+                    GenTree* insertionPoint = LIR::LastNode(tmp1, opN);
+
+                    tmp1 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp1, opN, idx, insIntrinsic, simdBaseJitType,
+                                                          simdSize);
+                    BlockRange().InsertAfter(insertionPoint, idx, tmp1);
+                    LowerNode(tmp1);
+                }
+
                 // We will be constructing the following parts:
-                //   ...
-                //   idx  =    CNS_INT       int    N
-                //          /--*  tmp1 simd16
-                //          +--*  opN  T
-                //          +--*  idx  int
-                //   tmp1 = *  HWINTRINSIC   simd16 T Insert
-                //   ...
+                //   idx  =    CNS_INT       int    (argCnt - 1)
+                //          /--*  tmp1   simd16
+                //          +--*  lastOp T
+                //          +--*  idx    int
+                //   node = *  HWINTRINSIC   simd16 T Insert
 
                 // This is roughly the following managed code:
                 //   ...
-                //   tmp1 = Sse?.Insert(tmp1, opN, N);
+                //   tmp1 = Sse?.Insert(tmp1, lastOp, (argCnt - 1));
                 //   ...
 
+                GenTree* lastOp = node->Op(argCnt);
+
+                idx = comp->gtNewIconNode((argCnt - 1), TYP_INT);
+                BlockRange().InsertAfter(lastOp, idx);
+
+                node->ResetHWIntrinsicId(insIntrinsic, comp, tmp1, lastOp, idx);
+                break;
+            }
+
+            assert((simdBaseType != TYP_SHORT) && (simdBaseType != TYP_USHORT));
+
+            GenTree* op[16];
+            op[0] = tmp1;
+
+            for (size_t N = 1; N < argCnt; N++)
+            {
                 GenTree* opN = node->Op(N + 1);
 
-                idx = m_compiler->gtNewIconNode(N, TYP_INT);
-                // Place the insert as early as possible to avoid creating a lot of long lifetimes.
-                GenTree* insertionPoint = LIR::LastNode(tmp1, opN);
+                op[N] = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, opN, simdBaseJitType, 16);
+                LowerNode(op[N]);
+            }
 
-                tmp1 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp1, opN, idx, insIntrinsic, simdBaseType,
-                                                            simdSize);
-                BlockRange().InsertAfter(insertionPoint, idx, tmp1);
-                LowerNode(tmp1);
+            if ((simdBaseType == TYP_BYTE) || (simdBaseType == TYP_UBYTE))
+            {
+                for (size_t N = 0; N < argCnt; N += 4)
+                {
+                    // We will be constructing the following parts:
+                    //   ...
+                    //          /--*  opN  T
+                    //   opN  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+                    //          /--*  opO  T
+                    //   opO  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+                    //          /--*  opN  simd16
+                    //          +--*  opO  simd16
+                    //   tmp1 = *  HWINTRINSIC   simd16 T UnpackLow
+                    //          /--*  opP  T
+                    //   opP  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+                    //          /--*  opQ  T
+                    //   opQ  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+                    //          /--*  opP  simd16
+                    //          +--*  opQ  simd16
+                    //   tmp2 = *  HWINTRINSIC   simd16 T UnpackLow
+                    //          /--*  tmp1 simd16
+                    //          +--*  tmp2 simd16
+                    //   tmp3  = *  HWINTRINSIC   simd16 T UnpackLow
+                    //   ...
+
+                    // This is roughly the following managed code:
+                    //   ...
+                    //   tmp1 = Sse2.UnpackLow(opN, opO);
+                    //   tmp2 = Sse2.UnpackLow(opP, opQ);
+                    //   tmp3 = Sse2.UnpackLow(tmp1, tmp2);
+                    //   ...
+
+                    size_t O = N + 1;
+                    size_t P = N + 2;
+                    size_t Q = N + 3;
+
+                    tmp1 = comp->gtNewSimdHWIntrinsicNode(simdType, op[N], op[O], NI_X86Base_UnpackLow,
+                                                          CORINFO_TYPE_UBYTE, simdSize);
+                    BlockRange().InsertAfter(LIR::LastNode(op[N], op[O]), tmp1);
+                    LowerNode(tmp1);
+
+                    tmp2 = comp->gtNewSimdHWIntrinsicNode(simdType, op[P], op[Q], NI_X86Base_UnpackLow,
+                                                          CORINFO_TYPE_UBYTE, simdSize);
+                    BlockRange().InsertAfter(LIR::LastNode(op[P], op[Q]), tmp2);
+                    LowerNode(tmp2);
+
+                    tmp3 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp1, tmp2, NI_X86Base_UnpackLow,
+                                                          CORINFO_TYPE_USHORT, simdSize);
+                    BlockRange().InsertAfter(LIR::LastNode(tmp1, tmp2), tmp3);
+                    LowerNode(tmp3);
+
+                    // This caches the result in index 0 through 3, depending on which
+                    // loop iteration this is and allows the rest of the logic to be
+                    // shared with the TYP_INT and TYP_UINT path.
+
+                    op[N / 4] = tmp3;
+                }
             }
 
             // We will be constructing the following parts:
-            //   idx  =    CNS_INT       int    (argCnt - 1)
-            //          /--*  tmp1   simd16
-            //          +--*  lastOp T
-            //          +--*  idx    int
-            //   node = *  HWINTRINSIC   simd16 T Insert
+            //   ...
+            //          /--*  opN  T
+            //   opN  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+            //          /--*  opO  T
+            //   opO  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+            //          /--*  opN  simd16
+            //          +--*  opO  simd16
+            //   tmp1 = *  HWINTRINSIC   simd16 T UnpackLow
+            //          /--*  opP  T
+            //   opP  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+            //          /--*  opQ  T
+            //   opQ  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+            //          /--*  opP  simd16
+            //          +--*  opQ  simd16
+            //   tmp2 = *  HWINTRINSIC   simd16 T UnpackLow
+            //          /--*  tmp1 simd16
+            //          +--*  tmp2 simd16
+            //   node = *  HWINTRINSIC   simd16 T UnpackLow
 
             // This is roughly the following managed code:
             //   ...
-            //   tmp1 = Sse?.Insert(tmp1, lastOp, (argCnt - 1));
-            //   ...
+            //   tmp1 = Sse2.UnpackLow(opN, opO);
+            //   tmp2 = Sse2.UnpackLow(opP, opQ);
+            //   return Sse2.UnpackLow(tmp1, tmp2);
 
-            GenTree* lastOp = node->Op(argCnt);
+            tmp1 = comp->gtNewSimdHWIntrinsicNode(simdType, op[0], op[1], NI_X86Base_UnpackLow, CORINFO_TYPE_UINT,
+                                                  simdSize);
+            BlockRange().InsertAfter(LIR::LastNode(op[0], op[1]), tmp1);
+            LowerNode(tmp1);
 
-            idx = m_compiler->gtNewIconNode((argCnt - 1), TYP_INT);
-            BlockRange().InsertAfter(lastOp, idx);
+            tmp2 = comp->gtNewSimdHWIntrinsicNode(simdType, op[2], op[3], NI_X86Base_UnpackLow, CORINFO_TYPE_UINT,
+                                                  simdSize);
+            BlockRange().InsertAfter(LIR::LastNode(op[2], op[3]), tmp2);
+            LowerNode(tmp2);
 
-            node->ResetHWIntrinsicId(insIntrinsic, m_compiler, tmp1, lastOp, idx);
+            node->ResetHWIntrinsicId(NI_X86Base_UnpackLow, tmp1, tmp2);
+            node->SetSimdBaseJitType(CORINFO_TYPE_ULONG);
             break;
         }
 
@@ -4680,11 +4939,49 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
             unsigned N   = 0;
             GenTree* opN = nullptr;
 
-            assert(argCnt <= 4);
-            GenTree* insertedNodes[4];
-
-            for (N = 1; N < argCnt - 1; N++)
+            if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
             {
+                assert(argCnt <= 4);
+                GenTree* insertedNodes[4];
+
+                for (N = 1; N < argCnt - 1; N++)
+                {
+                    // We will be constructing the following parts:
+                    //   ...
+                    //
+                    //          /--*  opN  T
+                    //   tmp2 = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+                    //   idx  =    CNS_INT       int    N
+                    //          /--*  tmp1 simd16
+                    //          +--*  opN  T
+                    //          +--*  idx  int
+                    //   tmp1 = *  HWINTRINSIC   simd16 T Insert
+                    //   ...
+
+                    // This is roughly the following managed code:
+                    //   ...
+                    //   tmp2 = Vector128.CreateScalarUnsafe(opN);
+                    //   tmp1 = Sse41.Insert(tmp1, tmp2, N << 4);
+                    //   ...
+
+                    opN = node->Op(N + 1);
+
+                    tmp2 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, opN, simdBaseJitType, 16);
+                    LowerNode(tmp2);
+
+                    idx = comp->gtNewIconNode(N << 4, TYP_INT);
+
+                    // Place the insert as early as possible to avoid creating a lot of long lifetimes.
+                    GenTree* insertionPoint = LIR::LastNode(tmp1, tmp2);
+
+                    tmp3 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp1, tmp2, idx, NI_SSE42_Insert, simdBaseJitType,
+                                                          simdSize);
+                    BlockRange().InsertAfter(insertionPoint, idx, tmp3);
+
+                    insertedNodes[N] = tmp3;
+                    tmp1             = tmp3;
+                }
+
                 // We will be constructing the following parts:
                 //   ...
                 //
@@ -4694,68 +4991,85 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                 //          /--*  tmp1 simd16
                 //          +--*  opN  T
                 //          +--*  idx  int
-                //   tmp1 = *  HWINTRINSIC   simd16 T Insert
-                //   ...
+                //   node = *  HWINTRINSIC   simd16 T Insert
 
                 // This is roughly the following managed code:
                 //   ...
                 //   tmp2 = Vector128.CreateScalarUnsafe(opN);
-                //   tmp1 = Sse41.Insert(tmp1, tmp2, N << 4);
-                //   ...
+                //   return Sse41.Insert(tmp1, tmp2, N << 4);
 
-                opN = node->Op(N + 1);
+                opN = node->Op(argCnt);
 
-                tmp2 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, opN, simdBaseType, 16);
+                tmp2 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, opN, simdBaseJitType, 16);
+                LowerNode(tmp2);
 
-                idx = m_compiler->gtNewIconNode(N << 4, TYP_INT);
+                idx = comp->gtNewIconNode((argCnt - 1) << 4, TYP_INT);
+                BlockRange().InsertAfter(tmp2, idx);
 
-                // Place the insert as early as possible to avoid creating a lot of long lifetimes.
-                GenTree* insertionPoint = LIR::LastNode(tmp1, tmp2);
+                node->ResetHWIntrinsicId(NI_SSE42_Insert, comp, tmp1, tmp2, idx);
 
-                tmp3 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp1, tmp2, idx, NI_X86Base_Insert, simdBaseType,
-                                                            simdSize);
-                BlockRange().InsertAfter(insertionPoint, idx, tmp3);
+                for (N = 1; N < argCnt - 1; N++)
+                {
+                    // LowerNode for NI_SSE42_Insert specially handles zeros, constants, and certain mask values
+                    // to do the minimal number of operations and may merge together two neighboring inserts that
+                    // don't have any side effects between them. Because of this and because of the interdependence
+                    // of the inserts we've created above, we need to wait to lower the generated inserts until after
+                    // we've completed the chain.
 
-                insertedNodes[N] = tmp3;
-                tmp1             = tmp3;
+                    GenTree* insertedNode = insertedNodes[N];
+                    LowerNode(insertedNode);
+                }
+                break;
             }
 
             // We will be constructing the following parts:
             //   ...
-            //
             //          /--*  opN  T
-            //   tmp2 = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
-            //   idx  =    CNS_INT       int    N
+            //   opN  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+            //          /--*  opO  T
+            //   opO  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+            //          /--*  opN  simd16
+            //          +--*  opO  simd16
+            //   tmp1 = *  HWINTRINSIC   simd16 T UnpackLow
+            //          /--*  opP  T
+            //   opP  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+            //          /--*  opQ  T
+            //   opQ  = *  HWINTRINSIC   simd16 T CreateScalarUnsafe
+            //          /--*  opP  simd16
+            //          +--*  opQ  simd16
+            //   tmp2 = *  HWINTRINSIC   simd16 T UnpackLow
             //          /--*  tmp1 simd16
-            //          +--*  opN  T
-            //          +--*  idx  int
-            //   node = *  HWINTRINSIC   simd16 T Insert
+            //          +--*  tmp2 simd16
+            //   node = *  HWINTRINSIC   simd16 T MoveLowToHigh
 
             // This is roughly the following managed code:
             //   ...
-            //   tmp2 = Vector128.CreateScalarUnsafe(opN);
-            //   return Sse41.Insert(tmp1, tmp2, N << 4);
+            //   tmp1 = Sse.UnpackLow(opN, opO);
+            //   tmp2 = Sse.UnpackLow(opP, opQ);
+            //   return Sse.MoveLowToHigh(tmp1, tmp2);
 
-            opN = node->Op(argCnt);
+            GenTree* op[4];
+            op[0] = tmp1;
 
-            tmp2 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, opN, simdBaseType, 16);
-
-            idx = m_compiler->gtNewIconNode((argCnt - 1) << 4, TYP_INT);
-            BlockRange().InsertAfter(tmp2, idx);
-
-            node->ResetHWIntrinsicId(NI_X86Base_Insert, m_compiler, tmp1, tmp2, idx);
-
-            for (N = 1; N < argCnt - 1; N++)
+            for (N = 1; N < argCnt; N++)
             {
-                // LowerNode for NI_X86Base_Insert specially handles zeros, constants, and certain mask values
-                // to do the minimal number of operations and may merge together two neighboring inserts that
-                // don't have any side effects between them. Because of this and because of the interdependence
-                // of the inserts we've created above, we need to wait to lower the generated inserts until after
-                // we've completed the chain.
+                opN = node->Op(N + 1);
 
-                GenTree* insertedNode = insertedNodes[N];
-                LowerNode(insertedNode);
+                op[N] = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, opN, simdBaseJitType, 16);
+                LowerNode(op[N]);
             }
+
+            tmp1 =
+                comp->gtNewSimdHWIntrinsicNode(simdType, op[0], op[1], NI_X86Base_UnpackLow, simdBaseJitType, simdSize);
+            BlockRange().InsertAfter(LIR::LastNode(op[0], op[1]), tmp1);
+            LowerNode(tmp1);
+
+            tmp2 =
+                comp->gtNewSimdHWIntrinsicNode(simdType, op[2], op[3], NI_X86Base_UnpackLow, simdBaseJitType, simdSize);
+            BlockRange().InsertAfter(LIR::LastNode(op[2], op[3]), tmp2);
+            LowerNode(tmp2);
+
+            node->ResetHWIntrinsicId(NI_X86Base_MoveLowToHigh, tmp1, tmp2);
             break;
         }
 
@@ -4765,7 +5079,7 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
         {
             GenTree* op2 = node->Op(2);
 
-            if (varTypeIsLong(simdBaseType) && m_compiler->compOpportunisticallyDependsOn(InstructionSet_X86Base_X64))
+            if (varTypeIsLong(simdBaseType) && comp->compOpportunisticallyDependsOn(InstructionSet_SSE42_X64))
             {
                 // We will be constructing the following parts:
                 //   ...
@@ -4779,10 +5093,10 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
                 //   ...
                 //   return Sse41.X64.Insert(tmp1, op2, 0x01);
 
-                idx = m_compiler->gtNewIconNode(0x01, TYP_INT);
+                idx = comp->gtNewIconNode(0x01, TYP_INT);
                 BlockRange().InsertBefore(node, idx);
 
-                node->ResetHWIntrinsicId(NI_X86Base_X64_Insert, m_compiler, tmp1, op2, idx);
+                node->ResetHWIntrinsicId(NI_SSE42_X64_Insert, comp, tmp1, op2, idx);
                 break;
             }
 
@@ -4799,7 +5113,8 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
             //   var tmp2 = Vector128.CreateScalarUnsafe(op2);
             //   return Sse.UnpackLow(tmp1, tmp2);
 
-            tmp2 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op2, simdBaseType, 16);
+            tmp2 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op2, simdBaseJitType, 16);
+            LowerNode(tmp2);
 
             node->ResetHWIntrinsicId(NI_X86Base_UnpackLow, tmp1, tmp2);
             break;
@@ -4822,10 +5137,11 @@ GenTree* Lowering::LowerHWIntrinsicCreate(GenTreeHWIntrinsic* node)
 //
 GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
 {
-    NamedIntrinsic intrinsicId  = node->GetHWIntrinsicId();
-    var_types      simdType     = node->gtType;
-    var_types      simdBaseType = node->GetSimdBaseType();
-    unsigned       simdSize     = node->GetSimdSize();
+    NamedIntrinsic intrinsicId     = node->GetHWIntrinsicId();
+    var_types      simdType        = node->gtType;
+    CorInfoType    simdBaseJitType = node->GetSimdBaseJitType();
+    var_types      simdBaseType    = node->GetSimdBaseType();
+    unsigned       simdSize        = node->GetSimdSize();
 
     assert(HWIntrinsicInfo::IsVectorGetElement(intrinsicId));
     assert(!varTypeIsSIMD(simdType));
@@ -4840,7 +5156,20 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
         // Specially handle as ToScalar
         BlockRange().Remove(op2);
 
-        node->ResetHWIntrinsicId(NI_Vector_ToScalar, op1);
+        if (simdSize == 64)
+        {
+            intrinsicId = NI_Vector512_ToScalar;
+        }
+        else if (simdSize == 32)
+        {
+            intrinsicId = NI_Vector256_ToScalar;
+        }
+        else
+        {
+            intrinsicId = NI_Vector128_ToScalar;
+        }
+
+        node->ResetHWIntrinsicId(intrinsicId, op1);
         return LowerNode(node);
     }
 
@@ -4877,16 +5206,16 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
             {
                 addr->ClearContained();
                 LIR::Use addrUse(BlockRange(), &indir->Addr(), indir);
-                addrUse.ReplaceWithLclVar(m_compiler);
+                addrUse.ReplaceWithLclVar(comp);
                 addr = indir->Addr();
             }
 
             // If the indir can fault, do a null check.
             //
-            if (indir->OperMayThrow(m_compiler))
+            if (indir->OperMayThrow(comp))
             {
-                GenTree* addrClone = m_compiler->gtCloneExpr(addr);
-                GenTree* nullcheck = m_compiler->gtNewNullCheck(addrClone);
+                GenTree* addrClone = comp->gtCloneExpr(addr);
+                GenTree* nullcheck = comp->gtNewNullCheck(addrClone);
                 BlockRange().InsertBefore(indir, addrClone, nullcheck);
                 LowerNode(nullcheck);
 
@@ -4939,7 +5268,7 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
 
                 BlockRange().Remove(addrMode);
 
-                newIndex = m_compiler->gtNewOperNode(GT_ADD, TYP_I_IMPL, newIndex, op2);
+                newIndex = comp->gtNewOperNode(GT_ADD, TYP_I_IMPL, newIndex, op2);
                 BlockRange().InsertBefore(node, newIndex);
 
                 LowerNode(newIndex);
@@ -4990,11 +5319,11 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
         }
 
         GenTreeAddrMode* newAddr =
-            new (m_compiler, GT_LEA) GenTreeAddrMode(addr->TypeGet(), newBase, newIndex, newScale, newOffset);
+            new (comp, GT_LEA) GenTreeAddrMode(addr->TypeGet(), newBase, newIndex, newScale, newOffset);
         BlockRange().InsertBefore(node, newAddr);
 
         GenTreeIndir* newIndir =
-            m_compiler->gtNewIndir(node->GetSimdBaseTypeAsVarType(), newAddr, (indir->gtFlags & GTF_IND_FLAGS));
+            comp->gtNewIndir(JITtype2varType(simdBaseJitType), newAddr, (indir->gtFlags & GTF_IND_FLAGS));
         BlockRange().InsertBefore(node, newIndir);
 
         LIR::Use use;
@@ -5041,12 +5370,12 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
 
             GenTreeLclVarCommon* lclVar  = op1->AsLclVarCommon();
             uint32_t             lclOffs = lclVar->GetLclOffs() + (imm8 * elemSize);
-            LclVarDsc*           lclDsc  = m_compiler->lvaGetDesc(lclVar);
+            LclVarDsc*           lclDsc  = comp->lvaGetDesc(lclVar);
 
             if (lclDsc->lvDoNotEnregister && (lclOffs <= 0xFFFF) && ((lclOffs + elemSize) <= lclDsc->lvExactSize()))
             {
-                GenTree* lclFld = m_compiler->gtNewLclFldNode(lclVar->GetLclNum(), node->GetSimdBaseTypeAsVarType(),
-                                                              static_cast<uint16_t>(lclOffs));
+                GenTree* lclFld = comp->gtNewLclFldNode(lclVar->GetLclNum(), JITtype2varType(simdBaseJitType),
+                                                        static_cast<uint16_t>(lclOffs));
                 BlockRange().InsertBefore(node, lclFld);
 
                 LIR::Use use;
@@ -5087,9 +5416,9 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
     GenTree* tmp1 = nullptr;
     GenTree* tmp2 = nullptr;
 
-    if (simdSize == 64)
+    if (intrinsicId == NI_Vector512_GetElement)
     {
-        assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX512));
+        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX512));
 
         if (simd16Idx == 0)
         {
@@ -5102,7 +5431,7 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
             //   ...
             //   op1 = op1.GetLower().GetLower();
 
-            tmp1 = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector_GetLower128, simdBaseType, simdSize);
+            tmp1 = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector512_GetLower128, simdBaseJitType, simdSize);
             BlockRange().InsertBefore(node, tmp1);
             LowerNode(tmp1);
         }
@@ -5123,23 +5452,22 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
 
             imm8 -= (simd16Idx * simd16Cnt);
 
-            idx = m_compiler->gtNewIconNode(simd16Idx);
+            idx = comp->gtNewIconNode(simd16Idx);
             BlockRange().InsertBefore(node, idx);
             LowerNode(idx);
 
             NamedIntrinsic extractIntrinsicId = NI_AVX512_ExtractVector128;
 
-            tmp1 =
-                m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, idx, extractIntrinsicId, simdBaseType, simdSize);
+            tmp1 = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, idx, extractIntrinsicId, simdBaseJitType, simdSize);
             BlockRange().InsertBefore(node, tmp1);
             LowerNode(tmp1);
         }
 
         op1 = tmp1;
     }
-    else if (simdSize == 32)
+    else if (intrinsicId == NI_Vector256_GetElement)
     {
-        assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX));
+        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
 
         if (simd16Idx == 0)
         {
@@ -5152,7 +5480,7 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
             //   ...
             //   op1 = op1.GetLower();
 
-            tmp1 = m_compiler->gtNewSimdGetLowerNode(TYP_SIMD16, op1, simdBaseType, simdSize);
+            tmp1 = comp->gtNewSimdGetLowerNode(TYP_SIMD16, op1, simdBaseJitType, simdSize);
             BlockRange().InsertBefore(node, tmp1);
             LowerNode(tmp1);
         }
@@ -5172,7 +5500,7 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
 
             imm8 -= count / 2;
 
-            tmp1 = m_compiler->gtNewSimdGetUpperNode(TYP_SIMD16, op1, simdBaseType, simdSize);
+            tmp1 = comp->gtNewSimdGetUpperNode(TYP_SIMD16, op1, simdBaseJitType, simdSize);
             BlockRange().InsertBefore(node, tmp1);
             LowerNode(tmp1);
         }
@@ -5187,13 +5515,13 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
         // Specially handle as ToScalar
 
         node->SetSimdSize(16);
-        node->ResetHWIntrinsicId(NI_Vector_ToScalar, op1);
+        node->ResetHWIntrinsicId(NI_Vector128_ToScalar, op1);
 
         return LowerNode(node);
     }
     else
     {
-        op2 = m_compiler->gtNewIconNode(imm8);
+        op2 = comp->gtNewIconNode(imm8);
         BlockRange().InsertBefore(node, op2);
 
         switch (simdBaseType)
@@ -5201,7 +5529,7 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
             case TYP_LONG:
             case TYP_ULONG:
             {
-                resIntrinsic = NI_X86Base_X64_Extract;
+                resIntrinsic = NI_SSE42_X64_Extract;
                 break;
             }
 
@@ -5209,7 +5537,7 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
             case TYP_DOUBLE:
             {
                 // We specially handle float and double for more efficient codegen
-                resIntrinsic = NI_Vector_GetElement;
+                resIntrinsic = NI_Vector128_GetElement;
                 // GetElement takes a native sized index after lowering, so change
                 // the type of the constant we inserted above.
                 // (This is generally only for the non constant index case,
@@ -5223,6 +5551,11 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
             case TYP_UBYTE:
             case TYP_INT:
             case TYP_UINT:
+            {
+                resIntrinsic = NI_SSE42_Extract;
+                break;
+            }
+
             case TYP_SHORT:
             case TYP_USHORT:
             {
@@ -5259,7 +5592,7 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
         bool foundUse     = BlockRange().TryGetUse(node, &use);
         bool fromUnsigned = false;
 
-        GenTreeCast* cast = m_compiler->gtNewCastNode(TYP_INT, node, fromUnsigned, simdBaseType);
+        GenTreeCast* cast = comp->gtNewCastNode(TYP_INT, node, fromUnsigned, simdBaseType);
         BlockRange().InsertAfter(node, cast);
 
         if (foundUse)
@@ -5285,10 +5618,11 @@ GenTree* Lowering::LowerHWIntrinsicGetElement(GenTreeHWIntrinsic* node)
 //
 GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
 {
-    NamedIntrinsic intrinsicId  = node->GetHWIntrinsicId();
-    var_types      simdType     = node->TypeGet();
-    var_types      simdBaseType = node->GetSimdBaseType();
-    unsigned       simdSize     = node->GetSimdSize();
+    NamedIntrinsic intrinsicId     = node->GetHWIntrinsicId();
+    var_types      simdType        = node->TypeGet();
+    CorInfoType    simdBaseJitType = node->GetSimdBaseJitType();
+    var_types      simdBaseType    = node->GetSimdBaseType();
+    unsigned       simdSize        = node->GetSimdSize();
 
     assert(varTypeIsSIMD(simdType));
     assert(varTypeIsArithmetic(simdBaseType));
@@ -5329,17 +5663,17 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
     GenTree*            tmp2   = nullptr;
     GenTreeHWIntrinsic* result = node;
 
-    if (simdType == TYP_SIMD64)
+    if (intrinsicId == NI_Vector512_WithElement)
     {
         // If we have a simd64 WithElement, we will spill the original
         // simd64 source into a local, extract the relevant simd16 from
         // it and then operate on that. At the end, we will insert the simd16
         // result back into the simd64 local, producing our final value.
 
-        assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX512));
+        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX512));
 
         // This copy of "node" will have the simd16 value we need.
-        result = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, op2, op3, intrinsicId, simdBaseType, 16);
+        result = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, op2, op3, intrinsicId, simdBaseJitType, 16);
         BlockRange().InsertBefore(node, result);
 
         // We will be constructing the following parts:
@@ -5354,7 +5688,7 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
         ReplaceWithLclVar(op1Use);
         GenTree* tmp64 = node->Op(1);
 
-        op1 = m_compiler->gtClone(tmp64);
+        op1 = comp->gtClone(tmp64);
         BlockRange().InsertBefore(op3, op1);
 
         if (simd16Idx == 0)
@@ -5368,7 +5702,7 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
             //   ...
             //   op1 = op1.GetLower().GetLower();
 
-            tmp1 = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector_GetLower128, simdBaseType, simdSize);
+            tmp1 = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector512_GetLower128, simdBaseJitType, simdSize);
             BlockRange().InsertAfter(op1, tmp1);
             LowerNode(tmp1);
         }
@@ -5389,14 +5723,13 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
 
             imm8 -= (simd16Idx * simd16Cnt);
 
-            idx = m_compiler->gtNewIconNode(simd16Idx);
+            idx = comp->gtNewIconNode(simd16Idx);
             BlockRange().InsertAfter(op1, idx);
             LowerNode(idx);
 
             NamedIntrinsic extractIntrinsicId = NI_AVX512_ExtractVector128;
 
-            tmp1 =
-                m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, idx, extractIntrinsicId, simdBaseType, simdSize);
+            tmp1 = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, idx, extractIntrinsicId, simdBaseJitType, simdSize);
             BlockRange().InsertAfter(idx, tmp1);
             LowerNode(tmp1);
         }
@@ -5405,25 +5738,25 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
 
         // Now we will insert our "result" into our simd64 temporary.
 
-        idx = m_compiler->gtNewIconNode(simd16Idx);
+        idx = comp->gtNewIconNode(simd16Idx);
         BlockRange().InsertBefore(node, idx);
         LowerNode(idx);
 
         NamedIntrinsic insertIntrinsicId = NI_AVX512_InsertVector128;
 
-        node->ResetHWIntrinsicId(insertIntrinsicId, m_compiler, tmp64, result, idx);
+        node->ResetHWIntrinsicId(insertIntrinsicId, comp, tmp64, result, idx);
     }
-    else if (simdType == TYP_SIMD32)
+    else if (intrinsicId == NI_Vector256_WithElement)
     {
         // If we have a simd32 WithElement, we will spill the original
         // simd32 source into a local, extract the lower/upper half from
         // it and then operate on that. At the end, we will insert the simd16
         // result back into the simd32 local, producing our final value.
 
-        assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX));
+        assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
 
         // This copy of "node" will have the simd16 value we need.
-        result = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, op2, op3, intrinsicId, simdBaseType, 16);
+        result = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, op2, op3, intrinsicId, simdBaseJitType, 16);
         BlockRange().InsertBefore(node, result);
 
         // We will be constructing the following parts:
@@ -5438,7 +5771,7 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
         ReplaceWithLclVar(op1Use);
         GenTree* tmp32 = node->Op(1);
 
-        op1 = m_compiler->gtClone(tmp32);
+        op1 = comp->gtClone(tmp32);
         BlockRange().InsertBefore(op3, op1);
 
         if (simd16Idx == 0)
@@ -5452,7 +5785,7 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
             //   ...
             //   op1 = op1.GetLower();
 
-            tmp1 = m_compiler->gtNewSimdGetLowerNode(TYP_SIMD16, op1, simdBaseType, simdSize);
+            tmp1 = comp->gtNewSimdGetLowerNode(TYP_SIMD16, op1, simdBaseJitType, simdSize);
             BlockRange().InsertAfter(op1, tmp1);
             LowerNode(tmp1);
         }
@@ -5472,7 +5805,7 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
 
             imm8 -= count / 2;
 
-            tmp1 = m_compiler->gtNewSimdGetUpperNode(TYP_SIMD16, op1, simdBaseType, simdSize);
+            tmp1 = comp->gtNewSimdGetUpperNode(TYP_SIMD16, op1, simdBaseJitType, simdSize);
             BlockRange().InsertAfter(op1, tmp1);
             LowerNode(tmp1);
         }
@@ -5482,11 +5815,11 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
         // Now we will insert our "result" into our simd32 temporary.
         if (simd16Idx == 0)
         {
-            node->ResetHWIntrinsicId(NI_Vector_WithLower, m_compiler, tmp32, result);
+            node->ResetHWIntrinsicId(NI_Vector256_WithLower, comp, tmp32, result);
         }
         else
         {
-            node->ResetHWIntrinsicId(NI_Vector_WithUpper, m_compiler, tmp32, result);
+            node->ResetHWIntrinsicId(NI_Vector256_WithUpper, comp, tmp32, result);
         }
     }
     else
@@ -5499,11 +5832,11 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
         case TYP_LONG:
         case TYP_ULONG:
         {
-            assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_X86Base_X64));
+            assert(comp->compIsaSupportedDebugOnly(InstructionSet_SSE42_X64));
 
-            idx = m_compiler->gtNewIconNode(imm8);
+            idx = comp->gtNewIconNode(imm8);
             BlockRange().InsertBefore(result, idx);
-            result->ChangeHWIntrinsicId(NI_X86Base_X64_Insert, op1, op3, idx);
+            result->ChangeHWIntrinsicId(NI_SSE42_X64_Insert, op1, op3, idx);
             break;
         }
 
@@ -5518,21 +5851,147 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
             //   ...
             //   tmp1 = Vector128.CreateScalarUnsafe(op3);
 
-            tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op3, TYP_FLOAT, 16);
+            tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op3, CORINFO_TYPE_FLOAT, 16);
+            LowerNode(tmp1);
 
-            imm8 = imm8 * 16;
-            op3  = tmp1;
-            FALLTHROUGH;
+            if (!comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+            {
+                if (imm8 == 0)
+                {
+                    // We will be constructing the following parts:
+                    //   ...
+                    //          /--*  op1   simd16
+                    //          +--*  op2   simd16
+                    //   node = *  HWINTRINSIC   simd16 T MoveScalar
+
+                    // This is roughly the following managed code:
+                    //   ...
+                    //   node  = Sse.MoveScalar(op1, op2);
+
+                    result->ResetHWIntrinsicId(NI_X86Base_MoveScalar, op1, tmp1);
+                }
+                else
+                {
+                    // We will be constructing the following parts:
+                    //   ...
+                    //          /--*  op1 simd16
+                    //          *  STORE_LCL_VAR simd16
+                    //   op2  =    LCL_VAR       simd16
+                    //   tmp2 =    LCL_VAR       simd16
+                    //   idx  =    CNS_INT       int    0
+                    //          /--*  tmp1   simd16
+                    //          +--*  tmp2   simd16
+                    //          +--*  idx    int
+                    //   op1  = *  HWINTRINSIC   simd16 T Shuffle
+                    //   idx  =    CNS_INT       int    226
+                    //          /--*  op1   simd16
+                    //          +--*  tmp2   simd16
+                    //          +--*  idx    int
+                    //   op1  = *  HWINTRINSIC   simd16 T Shuffle
+
+                    // This is roughly the following managed code:
+                    //   ...
+                    //   tmp2  = Sse.Shuffle(tmp1, op1,   0 or  48 or 32);
+                    //   node  = Sse.Shuffle(tmp2, op1, 226 or 132 or 36);
+
+                    result->Op(1) = op1;
+                    LIR::Use op1Use(BlockRange(), &result->Op(1), result);
+                    ReplaceWithLclVar(op1Use);
+                    op2 = result->Op(1);
+
+                    tmp2 = comp->gtClone(op2);
+                    BlockRange().InsertAfter(tmp1, tmp2);
+
+                    ssize_t controlBits1;
+                    ssize_t controlBits2;
+
+                    // The comments beside the control bits below are listed using the managed API operands
+                    //
+                    // In practice, for the first step the value being inserted (op3) is in tmp1
+                    // while the other elements of the result (op1) are in tmp2. The result ends
+                    // up containing the value being inserted and its immediate neighbor.
+                    //
+                    // The second step takes that result (which is in op1) plus the other elements
+                    // from op2 (a clone of op1/tmp2 from the previous step) and combines them to
+                    // create the final result.
+
+                    switch (imm8)
+                    {
+                        case 1:
+                        {
+                            controlBits1 = 0;   // 00 00 00 00;  op1 = { X = op3,   Y = op3,   Z = op1.X, W = op1.X }
+                            controlBits2 = 226; // 11 10 00 10; node = { X = op1.X, Y = op3,   Z = op1.Z, W = op1.W }
+                            break;
+                        }
+
+                        case 2:
+                        {
+                            controlBits1 = 15; // 00 00 11 11;  op1 = { X = op1.W, Y = op1.W, Z = op3, W = op3 }
+                            controlBits2 = 36; // 00 10 01 00; node = { X = op1.X, Y = op1.Y, Z = op3, W = op1.W }
+                            break;
+                        }
+
+                        case 3:
+                        {
+                            controlBits1 = 10;  // 00 00 10 10;  op1 = { X = op1.Z, Y = op1.Z, Z = op3,   W = op3 }
+                            controlBits2 = 132; // 10 00 01 00; node = { X = op1.X, Y = op1.Y, Z = op1.Z, W = op3 }
+                            break;
+                        }
+
+                        default:
+                            unreached();
+                    }
+
+                    idx = comp->gtNewIconNode(controlBits1);
+                    BlockRange().InsertAfter(tmp2, idx);
+
+                    if (imm8 != 1)
+                    {
+                        std::swap(tmp1, tmp2);
+                    }
+
+                    op1 = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, tmp1, tmp2, idx, NI_X86Base_Shuffle,
+                                                         CORINFO_TYPE_FLOAT, 16);
+                    BlockRange().InsertAfter(idx, op1);
+                    LowerNode(op1);
+
+                    idx = comp->gtNewIconNode(controlBits2);
+                    BlockRange().InsertAfter(op1, idx);
+
+                    if (imm8 != 1)
+                    {
+                        std::swap(op1, op2);
+                    }
+
+                    result->ChangeHWIntrinsicId(NI_X86Base_Shuffle, op1, op2, idx);
+                }
+                break;
+            }
+            else
+            {
+                imm8 = imm8 * 16;
+                op3  = tmp1;
+                FALLTHROUGH;
+            }
         }
 
         case TYP_BYTE:
         case TYP_UBYTE:
         case TYP_INT:
         case TYP_UINT:
+        {
+            assert(comp->compIsaSupportedDebugOnly(InstructionSet_SSE42));
+
+            idx = comp->gtNewIconNode(imm8);
+            BlockRange().InsertBefore(result, idx);
+            result->ChangeHWIntrinsicId(NI_SSE42_Insert, op1, op3, idx);
+            break;
+        }
+
         case TYP_SHORT:
         case TYP_USHORT:
         {
-            idx = m_compiler->gtNewIconNode(imm8);
+            idx = comp->gtNewIconNode(imm8);
             BlockRange().InsertBefore(result, idx);
             result->ChangeHWIntrinsicId(NI_X86Base_Insert, op1, op3, idx);
             break;
@@ -5549,7 +6008,8 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
             //   ...
             //   tmp1 = Vector128.CreateScalarUnsafe(op3);
 
-            tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op3, TYP_DOUBLE, 16);
+            tmp1 = InsertNewSimdCreateScalarUnsafeNode(TYP_SIMD16, op3, CORINFO_TYPE_DOUBLE, 16);
+            LowerNode(tmp1);
 
             result->ResetHWIntrinsicId((imm8 == 0) ? NI_X86Base_MoveScalar : NI_X86Base_UnpackLow, op1, tmp1);
             break;
@@ -5562,7 +6022,7 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
     assert(result->GetHWIntrinsicId() != intrinsicId);
     GenTree* nextNode = LowerNode(result);
 
-    if (simdType == TYP_SIMD64)
+    if (intrinsicId == NI_Vector512_WithElement)
     {
         // Now that we have finalized the shape of the tree, lower the insertion node as well.
 
@@ -5571,11 +6031,12 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
 
         nextNode = LowerNode(node);
     }
-    else if (simdType == TYP_SIMD32)
+    else if (intrinsicId == NI_Vector256_WithElement)
     {
         // Now that we have finalized the shape of the tree, lower the insertion node as well.
 
-        assert((node->GetHWIntrinsicId() == NI_Vector_WithLower) || (node->GetHWIntrinsicId() == NI_Vector_WithUpper));
+        assert((node->GetHWIntrinsicId() == NI_Vector256_WithLower) ||
+               (node->GetHWIntrinsicId() == NI_Vector256_WithUpper));
         assert(node != result);
 
         nextNode = LowerNode(node);
@@ -5588,207 +6049,6 @@ GenTree* Lowering::LowerHWIntrinsicWithElement(GenTreeHWIntrinsic* node)
     return nextNode;
 }
 
-// Lowering::LowerHWIntrinsicDotInnerMulSum: Helper function to Lowering::LowerHWIntrinsicDot. Performs the MUL+SUM
-// sequence, ensuring that the inner SIMD sum result is present in every lane.
-//
-//   Arguments:
-//      node - DotProduct intrinsic node
-//
-//   Returns:
-//     Lowered node with the SIMD SUM(MUL(node->op1, node->op2)) sequence.
-//
-GenTree* Lowering::LowerHWIntrinsicDotInnerMulSum(GenTreeHWIntrinsic* node)
-{
-    NamedIntrinsic intrinsicId  = node->GetHWIntrinsicId();
-    var_types      simdBaseType = node->GetSimdBaseType();
-    unsigned       simdSize     = node->GetSimdSize();
-    var_types      simdType     = Compiler::getSIMDTypeForSize(simdSize);
-
-    assert(intrinsicId == NI_Vector_Dot);
-    assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX));
-    assert(varTypeIsSIMD(simdType));
-    assert(varTypeIsFloating(simdBaseType));
-    assert(simdSize == 16 || simdSize == 32);
-
-    GenTree* op1 = node->Op(1);
-    GenTree* op2 = node->Op(2);
-
-    GenTree* idx  = nullptr;
-    GenTree* tmp1 = nullptr;
-    GenTree* tmp2 = nullptr;
-    GenTree* tmp3 = nullptr;
-
-    // CreateScalarUnsafe elision can leave scalar-typed operands here, but Dot still needs a
-    // vector multiply. Avoid the scalar-broadcast semantics of gtNewSimdBinOpNode.
-    NamedIntrinsic multiply = GenTreeHWIntrinsic::GetHWIntrinsicIdForBinOp(m_compiler, GT_MUL, op1, op2, simdBaseType,
-                                                                           simdSize, /* isScalar */ false);
-    tmp1 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, op1, op2, multiply, simdBaseType, simdSize);
-    BlockRange().InsertBefore(node, tmp1);
-    LowerNode(tmp1);
-
-    switch (simdBaseType)
-    {
-        case TYP_FLOAT:
-        {
-            // For TYP_FLOAT, this is roughly the following managed code:
-            // Vector128:
-            //   var tmp1 = op1 * op2;
-            //   var tmp3 = tmp1;
-            //   var tmp2 = Avx.Permute(tmp1, 0xB1);
-            //   tmp1 = tmp2 + tmp3;
-            //   tmp3 = tmp1;
-            //   tmp2 = Avx.Permute(tmp1, 0x4E);
-            //   tmp1 = tmp2 + tmp3;
-            //   return tmp1;
-            //
-            // Vector256:
-            //   var tmp1 = op1 * op2;
-            //   var tmp3 = tmp1;
-            //   var tmp2 = Avx.Permute(tmp1, 0xB1);
-            //   tmp1 = tmp2 + tmp3;
-            //   tmp3 = tmp1;
-            //   tmp2 = Avx.Permute(tmp1, 0x4E);
-            //   tmp1 = tmp2 + tmp3;
-            //   tmp3 = tmp2 = tmp1;
-            //   tmp2 = Avx.Permute2x128(tmp2, tmp3, 0x1);
-            //   tmp1 = tmp1 + tmp2;
-            //   return tmp1;
-            node->Op(1) = tmp1;
-            LIR::Use tmp1Use(BlockRange(), &node->Op(1), node);
-            ReplaceWithLclVar(tmp1Use);
-            tmp1 = node->Op(1);
-
-            tmp3 = m_compiler->gtClone(tmp1);
-            BlockRange().InsertAfter(tmp1, tmp3);
-
-            idx = m_compiler->gtNewIconNode(0xB1, TYP_INT);
-            BlockRange().InsertAfter(tmp3, idx);
-
-            tmp2 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp1, idx, NI_AVX_Permute, simdBaseType, simdSize);
-            BlockRange().InsertAfter(idx, tmp2);
-            LowerNode(tmp2);
-
-            tmp1 = m_compiler->gtNewSimdBinOpNode(GT_ADD, simdType, tmp2, tmp3, simdBaseType, simdSize);
-            BlockRange().InsertAfter(tmp2, tmp1);
-            LowerNode(tmp1);
-
-            node->Op(1) = tmp1;
-            LIR::Use tmp1Use2(BlockRange(), &node->Op(1), node);
-            ReplaceWithLclVar(tmp1Use2);
-            tmp1 = node->Op(1);
-
-            tmp3 = m_compiler->gtClone(tmp1);
-            BlockRange().InsertAfter(tmp1, tmp3);
-
-            idx = m_compiler->gtNewIconNode(0x4E, TYP_INT);
-            BlockRange().InsertAfter(tmp3, idx);
-
-            tmp2 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp1, idx, NI_AVX_Permute, simdBaseType, simdSize);
-            BlockRange().InsertAfter(idx, tmp2);
-            LowerNode(tmp2);
-
-            tmp1 = m_compiler->gtNewSimdBinOpNode(GT_ADD, simdType, tmp3, tmp2, simdBaseType, simdSize);
-            BlockRange().InsertAfter(tmp2, tmp1);
-
-            break;
-        }
-
-        case TYP_DOUBLE:
-        {
-            // For TYP_DOUBLE, this is roughly the following managed code:
-            // Vector128:
-            //   var tmp1 = op1 * op2;
-            //   var tmp2 = tmp1;
-            //   tmp1 = Avx.Permute(tmp1, 0x5);
-            //   tmp1 = tmp1 + tmp2;
-            //   return tmp1;
-            //
-            // Vector256:
-            //   var tmp1 = op1 * op2;
-            //   var tmp2 = tmp1;
-            //   tmp1 = Avx.Permute(tmp1, 0x5);
-            //   tmp1 = tmp1 + tmp2;
-            //   tmp3 = tmp2 = tmp1;
-            //   tmp2 = Avx.Permute2x128(tmp2, tmp3, 0x1);
-            //   tmp1 = tmp1 + tmp2;
-            //   return tmp1;
-            idx = m_compiler->gtNewIconNode(simdSize == 32 ? 0x5 : 0x1, TYP_INT);
-            BlockRange().InsertAfter(tmp1, idx);
-
-            node->Op(1) = tmp1;
-            LIR::Use tmp1Use(BlockRange(), &node->Op(1), node);
-            ReplaceWithLclVar(tmp1Use);
-            tmp1 = node->Op(1);
-
-            tmp2 = m_compiler->gtClone(tmp1);
-            BlockRange().InsertAfter(idx, tmp2);
-
-            tmp1 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp1, idx, NI_AVX_Permute, simdBaseType, simdSize);
-            BlockRange().InsertAfter(tmp2, tmp1);
-            LowerNode(tmp1);
-
-            tmp3 = m_compiler->gtNewSimdBinOpNode(GT_ADD, simdType, tmp1, tmp2, simdBaseType, simdSize);
-            BlockRange().InsertAfter(tmp1, tmp3);
-
-            tmp1 = tmp3;
-
-            break;
-        }
-
-        default:
-        {
-            unreached();
-        }
-    }
-
-    if (simdSize == 32)
-    {
-        node->Op(1) = tmp1;
-        LIR::Use tmp1Use(BlockRange(), &node->Op(1), node);
-        ReplaceWithLclVar(tmp1Use);
-        tmp1 = node->Op(1);
-
-        tmp2 = m_compiler->gtClone(tmp1);
-        BlockRange().InsertAfter(tmp1, tmp2);
-
-        tmp3 = m_compiler->gtClone(tmp2);
-        BlockRange().InsertAfter(tmp2, tmp3);
-
-        idx = m_compiler->gtNewIconNode(0x01, TYP_INT);
-        BlockRange().InsertAfter(tmp3, idx);
-
-        tmp2 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp2, tmp3, idx, NI_AVX_Permute2x128, simdBaseType,
-                                                    simdSize);
-        BlockRange().InsertAfter(idx, tmp2);
-        LowerNode(tmp2);
-
-        tmp1 = m_compiler->gtNewSimdBinOpNode(GT_ADD, simdType, tmp1, tmp2, simdBaseType, simdSize);
-        BlockRange().InsertAfter(tmp2, tmp1);
-    }
-
-    if (!varTypeIsSIMD(node->gtType))
-    {
-        // We're producing a scalar result, so we only need the result in element 0
-        //
-        // However, doing that would break/limit CSE and requires a partial write so
-        // it's better to just broadcast the value to the entire vector
-
-        LowerNode(tmp1);
-
-        tmp2 = m_compiler->gtNewSimdHWIntrinsicNode(node->gtType, tmp1, NI_Vector_ToScalar, simdBaseType, simdSize);
-        BlockRange().InsertAfter(tmp1, tmp2);
-        tmp1 = tmp2;
-    }
-
-    LIR::Use use;
-    bool     foundUse = BlockRange().TryGetUse(node, &use);
-    assert(foundUse);
-
-    use.ReplaceWith(tmp1);
-    BlockRange().Remove(node);
-    return LowerNode(tmp1);
-}
-
 //----------------------------------------------------------------------------------------------
 // Lowering::LowerHWIntrinsicDot: Lowers a Vector128 or Vector256 Dot call
 //
@@ -5797,13 +6057,14 @@ GenTree* Lowering::LowerHWIntrinsicDotInnerMulSum(GenTreeHWIntrinsic* node)
 //
 GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
 {
-    NamedIntrinsic intrinsicId  = node->GetHWIntrinsicId();
-    var_types      simdBaseType = node->GetSimdBaseType();
-    unsigned       simdSize     = node->GetSimdSize();
-    var_types      simdType     = Compiler::getSIMDTypeForSize(simdSize);
-    unsigned       simd16Count  = m_compiler->getSIMDVectorLength(16, simdBaseType);
+    NamedIntrinsic intrinsicId     = node->GetHWIntrinsicId();
+    CorInfoType    simdBaseJitType = node->GetSimdBaseJitType();
+    var_types      simdBaseType    = node->GetSimdBaseType();
+    unsigned       simdSize        = node->GetSimdSize();
+    var_types      simdType        = Compiler::getSIMDTypeForSize(simdSize);
+    unsigned       simd16Count     = comp->getSIMDVectorLength(16, simdBaseType);
 
-    assert(intrinsicId == NI_Vector_Dot);
+    assert((intrinsicId == NI_Vector128_Dot) || (intrinsicId == NI_Vector256_Dot));
     assert(varTypeIsSIMD(simdType));
     assert(varTypeIsArithmetic(simdBaseType));
     assert(simdSize != 0);
@@ -5821,17 +6082,6 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
 
     NamedIntrinsic horizontalAdd = NI_Illegal;
     NamedIntrinsic shuffle       = NI_Illegal;
-    LIR::Use       use;
-
-    if (varTypeIsFloating(simdBaseType) && (simdSize == 16 || simdSize == 32) &&
-        m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX))
-    {
-        if (BlockRange().TryGetUse(node, &use))
-        {
-            return LowerHWIntrinsicDotInnerMulSum(node);
-        }
-        return node->gtNext;
-    }
 
     if (simdSize == 32)
     {
@@ -5842,8 +6092,89 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
             case TYP_INT:
             case TYP_UINT:
             {
-                assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX2));
+                assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX2));
                 horizontalAdd = NI_AVX2_HorizontalAdd;
+                break;
+            }
+
+            case TYP_FLOAT:
+            {
+                assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
+
+                // We will be constructing the following parts:
+                //   idx  =    CNS_INT       int    0xFF
+                //          /--*  op1  simd16
+                //          +--*  op2  simd16
+                //          +--*  idx  int
+                //   tmp1 = *  HWINTRINSIC   simd32 T DotProduct
+                //          /--*  tmp1 simd32
+                //          *  STORE_LCL_VAR simd32
+                //   tmp1 =    LCL_VAR       simd32
+                //   tmp2 =    LCL_VAR       simd32
+                //   tmp3 =    LCL_VAR       simd32
+                //          /--*  tmp2 simd32
+                //          +--*  tmp3 simd32
+                //          +--*  CNS_INT    int    0x01
+                //   tmp2 = *  HWINTRINSIC   simd32 T Permute
+                //          /--*  tmp1 simd32
+                //          +--*  tmp2 simd32
+                //   node = *  HWINTRINSIC   simd32 T Add
+
+                // This is roughly the following managed code:
+                //   var tmp1 = Avx.DotProduct(op1, op2, 0xFF);
+                //   var tmp2 = Avx.Permute2x128(tmp1, tmp1, 0x4E);
+                //   return Avx.Add(tmp1, tmp2);
+
+                idx = comp->gtNewIconNode(0xFF, TYP_INT);
+                BlockRange().InsertBefore(node, idx);
+
+                tmp1 = comp->gtNewSimdHWIntrinsicNode(simdType, op1, op2, idx, NI_AVX_DotProduct, simdBaseJitType,
+                                                      simdSize);
+                BlockRange().InsertAfter(idx, tmp1);
+                LowerNode(tmp1);
+
+                node->Op(1) = tmp1;
+                LIR::Use tmp1Use(BlockRange(), &node->Op(1), node);
+                ReplaceWithLclVar(tmp1Use);
+                tmp1 = node->Op(1);
+
+                tmp2 = comp->gtClone(tmp1);
+                BlockRange().InsertAfter(tmp1, tmp2);
+
+                tmp3 = comp->gtClone(tmp2);
+                BlockRange().InsertAfter(tmp2, tmp3);
+
+                idx = comp->gtNewIconNode(0x01, TYP_INT);
+                BlockRange().InsertAfter(tmp3, idx);
+
+                tmp2 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp2, tmp3, idx, NI_AVX_Permute2x128, simdBaseJitType,
+                                                      simdSize);
+                BlockRange().InsertAfter(idx, tmp2);
+                LowerNode(tmp2);
+
+                tmp1 = comp->gtNewSimdBinOpNode(GT_ADD, simdType, tmp1, tmp2, simdBaseJitType, simdSize);
+                BlockRange().InsertAfter(tmp2, tmp1);
+
+                // We're producing a vector result, so just return the result directly
+                LIR::Use use;
+
+                if (BlockRange().TryGetUse(node, &use))
+                {
+                    use.ReplaceWith(tmp1);
+                }
+                else
+                {
+                    tmp1->SetUnusedValue();
+                }
+
+                BlockRange().Remove(node);
+                return LowerNode(tmp1);
+            }
+
+            case TYP_DOUBLE:
+            {
+                assert(comp->compIsaSupportedDebugOnly(InstructionSet_AVX));
+                horizontalAdd = NI_AVX_HorizontalAdd;
                 break;
             }
 
@@ -5859,101 +6190,228 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
         {
             case TYP_SHORT:
             case TYP_USHORT:
+            {
+                horizontalAdd = NI_SSE42_HorizontalAdd;
+
+                if (!comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                {
+                    shuffle = NI_X86Base_ShuffleLow;
+                }
+                break;
+            }
+
             case TYP_INT:
             case TYP_UINT:
             {
-                horizontalAdd = NI_X86Base_HorizontalAdd;
+                assert(comp->compIsaSupportedDebugOnly(InstructionSet_SSE42));
+                horizontalAdd = NI_SSE42_HorizontalAdd;
                 break;
             }
 
             case TYP_FLOAT:
             {
-                // We will be constructing the following parts:
-                //   idx  =    CNS_INT       int    0xFF
-                //          /--*  op1  simd16
-                //          +--*  op2  simd16
-                //          +--*  idx  int
-                //   tmp3 = *  HWINTRINSIC   simd16 T DotProduct
-                //          /--*  tmp3 simd16
-                //   node = *  HWINTRINSIC   simd16 T ToScalar
-
-                // This is roughly the following managed code:
-                //   var tmp3 = Avx.DotProduct(op1, op2, 0xFF);
-                //   return tmp3.ToScalar();
-
-                assert(simdSize == 16);
-
-                idx = m_compiler->gtNewIconNode(0xFF, TYP_INT);
-                BlockRange().InsertBefore(node, idx);
-
-                if (varTypeIsSIMD(node->gtType))
+                if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
                 {
-                    // We're producing a vector result, so just emit DotProduct directly
-                    node->ResetHWIntrinsicId(NI_X86Base_DotProduct, m_compiler, op1, op2, idx);
+                    // We will be constructing the following parts:
+                    //   idx  =    CNS_INT       int    0xFF
+                    //          /--*  op1  simd16
+                    //          +--*  op2  simd16
+                    //          +--*  idx  int
+                    //   tmp3 = *  HWINTRINSIC   simd16 T DotProduct
+                    //          /--*  tmp3 simd16
+                    //   node = *  HWINTRINSIC   simd16 T ToScalar
+
+                    // This is roughly the following managed code:
+                    //   var tmp3 = Avx.DotProduct(op1, op2, 0xFF);
+                    //   return tmp3.ToScalar();
+
+                    if (simdSize == 8)
+                    {
+                        idx = comp->gtNewIconNode(0x3F, TYP_INT);
+                    }
+                    else if (simdSize == 12)
+                    {
+                        idx = comp->gtNewIconNode(0x7F, TYP_INT);
+                    }
+                    else
+                    {
+                        assert(simdSize == 16);
+                        idx = comp->gtNewIconNode(0xFF, TYP_INT);
+                    }
+                    BlockRange().InsertBefore(node, idx);
+
+                    if (varTypeIsSIMD(node->gtType))
+                    {
+                        // We're producing a vector result, so just emit DotProduct directly
+                        node->ResetHWIntrinsicId(NI_SSE42_DotProduct, comp, op1, op2, idx);
+                    }
+                    else
+                    {
+                        // We're producing a scalar result, so we only need the result in element 0
+                        //
+                        // However, doing that would break/limit CSE and requires a partial write so
+                        // it's better to just broadcast the value to the entire vector
+
+                        tmp3 = comp->gtNewSimdHWIntrinsicNode(simdType, op1, op2, idx, NI_SSE42_DotProduct,
+                                                              simdBaseJitType, simdSize);
+                        BlockRange().InsertAfter(idx, tmp3);
+                        LowerNode(tmp3);
+
+                        node->ResetHWIntrinsicId(NI_Vector128_ToScalar, tmp3);
+                    }
+
+                    return LowerNode(node);
                 }
-                else
+
+                horizontalAdd = NI_SSE42_HorizontalAdd;
+
+                if ((simdSize == 8) || !comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
                 {
-                    // We're producing a scalar result, so we only need the result in element 0
-                    //
-                    // However, doing that would break/limit CSE and requires a partial write so
-                    // it's better to just broadcast the value to the entire vector
-
-                    tmp3 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, op1, op2, idx, NI_X86Base_DotProduct,
-                                                                simdBaseType, simdSize);
-                    BlockRange().InsertAfter(idx, tmp3);
-                    LowerNode(tmp3);
-
-                    node->ResetHWIntrinsicId(NI_Vector_ToScalar, tmp3);
+                    // We also do this for simdSize == 8 to ensure we broadcast the result as expected
+                    shuffle = NI_X86Base_Shuffle;
                 }
-
-                return LowerNode(node);
+                break;
             }
 
             case TYP_DOUBLE:
             {
-                // We will be constructing the following parts:
-                //   idx  =    CNS_INT       int    0x33
-                //          /--*  op1  simd16
-                //          +--*  op2  simd16
-                //          +--*  idx  int
-                //   tmp3 = *  HWINTRINSIC   simd16 T DotProduct
-                //          /--*  tmp3 simd16
-                //   node = *  HWINTRINSIC   simd16 T ToScalar
-
-                // This is roughly the following managed code:
-                //   var tmp3 = Avx.DotProduct(op1, op2, 0x33);
-                //   return tmp3.ToScalar();
-
-                idx = m_compiler->gtNewIconNode(0x33, TYP_INT);
-                BlockRange().InsertBefore(node, idx);
-
-                if (varTypeIsSIMD(node->gtType))
+                if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
                 {
-                    // We're producing a vector result, so just emit DotProduct directly
-                    node->ResetHWIntrinsicId(NI_X86Base_DotProduct, m_compiler, op1, op2, idx);
+                    // We will be constructing the following parts:
+                    //   idx  =    CNS_INT       int    0x31
+                    //          /--*  op1  simd16
+                    //          +--*  op2  simd16
+                    //          +--*  idx  int
+                    //   tmp3 = *  HWINTRINSIC   simd16 T DotProduct
+                    //          /--*  tmp3 simd16
+                    //   node = *  HWINTRINSIC   simd16 T ToScalar
+
+                    // This is roughly the following managed code:
+                    //   var tmp3 = Avx.DotProduct(op1, op2, 0x31);
+                    //   return tmp3.ToScalar();
+
+                    idx = comp->gtNewIconNode(0x33, TYP_INT);
+                    BlockRange().InsertBefore(node, idx);
+
+                    if (varTypeIsSIMD(node->gtType))
+                    {
+                        // We're producing a vector result, so just emit DotProduct directly
+                        node->ResetHWIntrinsicId(NI_SSE42_DotProduct, comp, op1, op2, idx);
+                    }
+                    else
+                    {
+                        // We're producing a scalar result, so we only need the result in element 0
+                        //
+                        // However, doing that would break/limit CSE and requires a partial write so
+                        // it's better to just broadcast the value to the entire vector
+
+                        tmp3 = comp->gtNewSimdHWIntrinsicNode(simdType, op1, op2, idx, NI_SSE42_DotProduct,
+                                                              simdBaseJitType, simdSize);
+                        BlockRange().InsertAfter(idx, tmp3);
+                        LowerNode(tmp3);
+
+                        node->ResetHWIntrinsicId(NI_Vector128_ToScalar, tmp3);
+                    }
+
+                    return LowerNode(node);
                 }
-                else
-                {
-                    // We're producing a scalar result, so we only need the result in element 0
-                    //
-                    // However, doing that would break/limit CSE and requires a partial write so
-                    // it's better to just broadcast the value to the entire vector
 
-                    tmp3 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, op1, op2, idx, NI_X86Base_DotProduct,
-                                                                simdBaseType, simdSize);
-                    BlockRange().InsertAfter(idx, tmp3);
-                    LowerNode(tmp3);
+                horizontalAdd = NI_SSE42_HorizontalAdd;
 
-                    node->ResetHWIntrinsicId(NI_Vector_ToScalar, tmp3);
-                }
-
-                return LowerNode(node);
+                // We need to ensure we broadcast the result as expected
+                shuffle = NI_X86Base_Shuffle;
+                break;
             }
 
             default:
             {
                 unreached();
             }
+        }
+
+        if (simdSize == 8)
+        {
+            assert(simdBaseType == TYP_FLOAT);
+
+            // If simdSize == 8 then we have only two elements, not the 4 that we got from getSIMDVectorLength,
+            // which we gave a simdSize of 16. So, we set the simd16Count to 2 so that only 1 hadd will
+            // be emitted rather than 2, so that the upper two elements will be ignored.
+
+            simd16Count = 2;
+        }
+        else if (simdSize == 12)
+        {
+            assert(simdBaseType == TYP_FLOAT);
+
+            // We need to mask off the most significant element to avoid the shuffle + add
+            // from including it in the computed result. We need to do this for both op1 and
+            // op2 in case one of them is `NaN` (because Zero * NaN == NaN)
+
+            simd16_t simd16Val = {};
+
+            simd16Val.i32[0] = -1;
+            simd16Val.i32[1] = -1;
+            simd16Val.i32[2] = -1;
+            simd16Val.i32[3] = +0;
+
+            simdType = TYP_SIMD16;
+            simdSize = 16;
+
+            // We will be constructing the following parts:
+            //   ...
+            //          +--*  CNS_INT    int    -1
+            //          +--*  CNS_INT    int    -1
+            //          +--*  CNS_INT    int    -1
+            //          +--*  CNS_INT    int    0
+            //   tmp1 = *  HWINTRINSIC   simd16 T Create
+            //          /--*  op1 simd16
+            //          +--*  tmp1 simd16
+            //   op1  = *  HWINTRINSIC   simd16 T And
+            //   ...
+
+            // This is roughly the following managed code:
+            //   ...
+            //   tmp1 = Vector128.Create(-1, -1, -1, 0);
+            //   op1  = Sse.And(op1, tmp1);
+            //   ...
+
+            GenTreeVecCon* vecCon1 = comp->gtNewVconNode(simdType);
+            memcpy(&vecCon1->gtSimdVal, &simd16Val, sizeof(simd16_t));
+            BlockRange().InsertAfter(op1, vecCon1);
+
+            op1 = comp->gtNewSimdBinOpNode(GT_AND, simdType, op1, vecCon1, simdBaseJitType, simdSize);
+            BlockRange().InsertAfter(vecCon1, op1);
+
+            LowerNode(vecCon1);
+            LowerNode(op1);
+
+            // We will be constructing the following parts:
+            //   ...
+            //          +--*  CNS_INT    int    -1
+            //          +--*  CNS_INT    int    -1
+            //          +--*  CNS_INT    int    -1
+            //          +--*  CNS_INT    int    0
+            //   tmp2 = *  HWINTRINSIC   simd16 T Create
+            //          /--*  op2 simd16
+            //          +--*  tmp2 simd16
+            //   op2  = *  HWINTRINSIC   simd16 T And
+            //   ...
+
+            // This is roughly the following managed code:
+            //   ...
+            //   tmp2 = Vector128.Create(-1, -1, -1, 0);
+            //   op2  = Sse.And(op2, tmp2);
+            //   ...
+
+            GenTreeVecCon* vecCon2 = comp->gtNewVconNode(simdType);
+            memcpy(&vecCon2->gtSimdVal, &simd16Val, sizeof(simd16_t));
+            BlockRange().InsertAfter(op2, vecCon2);
+
+            op2 = comp->gtNewSimdBinOpNode(GT_AND, simdType, op2, vecCon2, simdBaseJitType, simdSize);
+            BlockRange().InsertAfter(vecCon2, op2);
+
+            LowerNode(vecCon2);
+            LowerNode(op2);
         }
     }
 
@@ -5967,7 +6425,7 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
     //   var tmp1 = Isa.Multiply(op1, op2);
     //   ...
 
-    tmp1 = m_compiler->gtNewSimdBinOpNode(GT_MUL, simdType, op1, op2, simdBaseType, simdSize);
+    tmp1 = comp->gtNewSimdBinOpNode(GT_MUL, simdType, op1, op2, simdBaseJitType, simdSize);
     BlockRange().InsertBefore(node, tmp1);
     LowerNode(tmp1);
 
@@ -5994,7 +6452,7 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
         ReplaceWithLclVar(tmp1Use);
         tmp1 = node->Op(1);
 
-        tmp2 = m_compiler->gtClone(tmp1);
+        tmp2 = comp->gtClone(tmp1);
         BlockRange().InsertAfter(tmp1, tmp2);
 
         if (shuffle == NI_Illegal)
@@ -6011,7 +6469,7 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
             //   tmp1 = Isa.HorizontalAdd(tmp1, tmp2);
             //   ...
 
-            tmp1 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp1, tmp2, horizontalAdd, simdBaseType, simdSize);
+            tmp1 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp1, tmp2, horizontalAdd, simdBaseJitType, simdSize);
         }
         else
         {
@@ -6067,7 +6525,7 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
                 }
             }
 
-            idx = m_compiler->gtNewIconNode(shuffleConst, TYP_INT);
+            idx = comp->gtNewIconNode(shuffleConst, TYP_INT);
             BlockRange().InsertAfter(tmp2, idx);
 
             if (varTypeIsFloating(simdBaseType))
@@ -6096,10 +6554,10 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
                 ReplaceWithLclVar(tmp2Use);
                 tmp2 = node->Op(1);
 
-                tmp3 = m_compiler->gtClone(tmp2);
+                tmp3 = comp->gtClone(tmp2);
                 BlockRange().InsertAfter(tmp2, tmp3);
 
-                tmp2 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp2, tmp3, idx, shuffle, simdBaseType, simdSize);
+                tmp2 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp2, tmp3, idx, shuffle, simdBaseJitType, simdSize);
             }
             else
             {
@@ -6124,16 +6582,16 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
                     //   tmp2 = Isa.Shuffle(tmp1, shuffleConst);
                     //   ...
 
-                    tmp2 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp2, idx, NI_X86Base_ShuffleLow,
-                                                                simdBaseType, simdSize);
+                    tmp2 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp2, idx, NI_X86Base_ShuffleLow, simdBaseJitType,
+                                                          simdSize);
                     BlockRange().InsertAfter(idx, tmp2);
                     LowerNode(tmp2);
 
-                    idx = m_compiler->gtNewIconNode(shuffleConst, TYP_INT);
+                    idx = comp->gtNewIconNode(shuffleConst, TYP_INT);
                     BlockRange().InsertAfter(tmp2, idx);
 
-                    tmp2 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp2, idx, NI_X86Base_ShuffleHigh,
-                                                                simdBaseType, simdSize);
+                    tmp2 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp2, idx, NI_X86Base_ShuffleHigh, simdBaseJitType,
+                                                          simdSize);
                 }
                 else
                 {
@@ -6152,8 +6610,8 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
                     //   tmp2 = Isa.Shuffle(tmp1, shuffleConst);
                     //   ...
 
-                    tmp2 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp2, idx, NI_X86Base_Shuffle, TYP_INT,
-                                                                simdSize);
+                    tmp2 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp2, idx, NI_X86Base_Shuffle, CORINFO_TYPE_INT,
+                                                          simdSize);
                 }
             }
 
@@ -6172,7 +6630,7 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
             //   tmp1 = Isa.Add(tmp1, tmp2);
             //   ...
 
-            tmp1 = m_compiler->gtNewSimdBinOpNode(GT_ADD, simdType, tmp1, tmp2, simdBaseType, simdSize);
+            tmp1 = comp->gtNewSimdBinOpNode(GT_ADD, simdType, tmp1, tmp2, simdBaseJitType, simdSize);
         }
 
         BlockRange().InsertAfter(tmp2, tmp1);
@@ -6208,27 +6666,29 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
         ReplaceWithLclVar(tmp1Use);
         tmp1 = node->Op(1);
 
-        tmp2 = m_compiler->gtClone(tmp1);
+        tmp2 = comp->gtClone(tmp1);
         BlockRange().InsertAfter(tmp1, tmp2);
 
-        tmp3 = m_compiler->gtClone(tmp2);
+        tmp3 = comp->gtClone(tmp2);
         BlockRange().InsertAfter(tmp2, tmp3);
 
-        idx = m_compiler->gtNewIconNode(0x01, TYP_INT);
+        idx = comp->gtNewIconNode(0x01, TYP_INT);
         BlockRange().InsertAfter(tmp3, idx);
 
         NamedIntrinsic permute2x128 = (simdBaseType == TYP_DOUBLE) ? NI_AVX_Permute2x128 : NI_AVX2_Permute2x128;
 
-        tmp2 = m_compiler->gtNewSimdHWIntrinsicNode(simdType, tmp2, tmp3, idx, permute2x128, simdBaseType, simdSize);
+        tmp2 = comp->gtNewSimdHWIntrinsicNode(simdType, tmp2, tmp3, idx, permute2x128, simdBaseJitType, simdSize);
         BlockRange().InsertAfter(idx, tmp2);
         LowerNode(tmp2);
 
-        tmp1 = m_compiler->gtNewSimdBinOpNode(GT_ADD, simdType, tmp1, tmp2, simdBaseType, simdSize);
+        tmp1 = comp->gtNewSimdBinOpNode(GT_ADD, simdType, tmp1, tmp2, simdBaseJitType, simdSize);
         BlockRange().InsertAfter(tmp2, tmp1);
         LowerNode(tmp1);
     }
 
     // We're producing a vector result, so just return the result directly
+    LIR::Use use;
+
     if (BlockRange().TryGetUse(node, &use))
     {
         use.ReplaceWith(tmp1);
@@ -6250,10 +6710,11 @@ GenTree* Lowering::LowerHWIntrinsicDot(GenTreeHWIntrinsic* node)
 //
 GenTree* Lowering::LowerHWIntrinsicToScalar(GenTreeHWIntrinsic* node)
 {
-    NamedIntrinsic intrinsicId  = node->GetHWIntrinsicId();
-    var_types      simdBaseType = node->GetSimdBaseType();
-    unsigned       simdSize     = node->GetSimdSize();
-    var_types      simdType     = Compiler::getSIMDTypeForSize(simdSize);
+    NamedIntrinsic intrinsicId     = node->GetHWIntrinsicId();
+    CorInfoType    simdBaseJitType = node->GetSimdBaseJitType();
+    var_types      simdBaseType    = node->GetSimdBaseType();
+    unsigned       simdSize        = node->GetSimdSize();
+    var_types      simdType        = Compiler::getSIMDTypeForSize(simdSize);
 
     assert(HWIntrinsicInfo::IsVectorToScalar(intrinsicId));
     assert(varTypeIsSIMD(simdType));
@@ -6276,9 +6737,8 @@ GenTree* Lowering::LowerHWIntrinsicToScalar(GenTreeHWIntrinsic* node)
         {
             GenTreeIndir* indir = op1->AsIndir();
 
-            // todo-xarc-simd-vartypes: this used jittype2vartype
-            GenTreeIndir* newIndir = m_compiler->gtNewIndir(node->GetSimdBaseTypeAsVarType(), indir->Addr(),
-                                                            (indir->gtFlags & GTF_IND_FLAGS));
+            GenTreeIndir* newIndir =
+                comp->gtNewIndir(JITtype2varType(simdBaseJitType), indir->Addr(), (indir->gtFlags & GTF_IND_FLAGS));
             BlockRange().InsertBefore(node, newIndir);
 
             LIR::Use use;
@@ -6302,13 +6762,13 @@ GenTree* Lowering::LowerHWIntrinsicToScalar(GenTreeHWIntrinsic* node)
             uint32_t elemSize = genTypeSize(simdBaseType);
 
             GenTreeLclVarCommon* lclVar  = op1->AsLclVarCommon();
-            uint32_t             lclOffs = lclVar->GetLclOffs();
-            LclVarDsc*           lclDsc  = m_compiler->lvaGetDesc(lclVar);
+            uint32_t             lclOffs = lclVar->GetLclOffs() + (0 * elemSize);
+            LclVarDsc*           lclDsc  = comp->lvaGetDesc(lclVar);
 
             if (lclDsc->lvDoNotEnregister && (lclOffs <= 0xFFFF) && ((lclOffs + elemSize) <= lclDsc->lvExactSize()))
             {
-                GenTree* lclFld = m_compiler->gtNewLclFldNode(lclVar->GetLclNum(), node->GetSimdBaseTypeAsVarType(),
-                                                              lclVar->GetLclOffs());
+                GenTree* lclFld =
+                    comp->gtNewLclFldNode(lclVar->GetLclNum(), JITtype2varType(simdBaseJitType), lclVar->GetLclOffs());
                 BlockRange().InsertBefore(node, lclFld);
 
                 LIR::Use use;
@@ -6334,111 +6794,7 @@ GenTree* Lowering::LowerHWIntrinsicToScalar(GenTreeHWIntrinsic* node)
 }
 
 //----------------------------------------------------------------------------------------------
-// Lowering::TryInvertMask:
-//    Attempts to modify a TYP_MASK node to invert the mask bits
-//
-// Arguments:
-//    node         - The mask node to invert
-//    simdSize     - The simdSize of the consuming intrinsic
-//    simdBaseType - The simdBaseType of the consuming intrinsic
-//
-// Return Value:
-//    true if the mask was successfully inverted, otherwise false
-//
-bool Lowering::TryInvertMask(GenTree* node, unsigned simdSize, var_types simdBaseType)
-{
-    assert(node->TypeIs(TYP_MASK));
-
-    if (node->IsCnsMsk())
-    {
-        GenTreeMskCon* cnsMask     = node->AsMskCon();
-        uint64_t       inverseMask = ~cnsMask->gtSimdMaskVal.GetRawBits();
-        uint32_t       elemCount   = simdSize / genTypeSize(simdBaseType);
-
-        cnsMask->gtSimdMaskVal.u64[0] = inverseMask & simdmask_t::GetBitMask(elemCount);
-        return true;
-    }
-
-    if (node->OperIsHWIntrinsic())
-    {
-        GenTreeHWIntrinsic* mskIntrin = node->AsHWIntrinsic();
-
-        if (mskIntrin->GetHWIntrinsicId() == NI_AVX512_OrMask)
-        {
-            // Transform ~(a | ~b) into ~a & b, to enable AndNotMask.
-            // Also has the nice effect of not having to fixup knotb during emit.
-
-            unsigned simdBaseTypeSize = genTypeSize(mskIntrin->GetSimdBaseType());
-
-            GenTree* op1 = mskIntrin->Op(1);
-            GenTree* op2 = mskIntrin->Op(2);
-
-            bool transform = false;
-
-            if (op2->OperIsHWIntrinsic(NI_AVX512_NotMask))
-            {
-                GenTreeHWIntrinsic* opIntrin = op2->AsHWIntrinsic();
-
-                if (genTypeSize(opIntrin->GetSimdBaseType()) == simdBaseTypeSize)
-                {
-                    transform = true;
-
-                    op2 = opIntrin->Op(1);
-                    BlockRange().Remove(opIntrin);
-                }
-            }
-            else if (op1->OperIsHWIntrinsic(NI_AVX512_NotMask))
-            {
-                GenTreeHWIntrinsic* opIntrin = op1->AsHWIntrinsic();
-
-                if (genTypeSize(opIntrin->GetSimdBaseType()) == simdBaseTypeSize)
-                {
-                    transform = true;
-
-                    op1 = opIntrin->Op(1);
-                    BlockRange().Remove(opIntrin);
-
-                    std::swap(op1, op2);
-                }
-            }
-
-            if (transform)
-            {
-                mskIntrin->ChangeHWIntrinsicId(NI_AVX512_AndNotMask, op1, op2);
-                return true;
-            }
-        }
-
-        bool       mskIsScalar = false;
-        genTreeOps mskOper     = mskIntrin->GetOperForHWIntrinsicId(&mskIsScalar, /* getEffectiveOp */ true);
-
-        if (GenTree::OperIsCompare(mskOper))
-        {
-            var_types mskSimdBaseType = mskIntrin->GetSimdBaseType();
-            unsigned  mskSimdSize     = mskIntrin->GetSimdSize();
-
-            GenTree* cmpOp1 = mskIntrin->Op(1);
-            GenTree* cmpOp2 = mskIntrin->Op(2);
-
-            NamedIntrinsic newIntrinsicID =
-                GenTreeHWIntrinsic::GetHWIntrinsicIdForCmpOp(m_compiler, mskOper, TYP_MASK, cmpOp1, cmpOp2,
-                                                             mskSimdBaseType, mskSimdSize, mskIsScalar,
-                                                             /* reverseCond */ true);
-
-            if (newIntrinsicID != NI_Illegal)
-            {
-                mskIntrin->ChangeHWIntrinsicId(newIntrinsicID);
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
-//----------------------------------------------------------------------------------------------
-// Lowering::TryLowerAndOpToResetLowestSetBit: Lowers a tree AND(X, ADD(X, -1)) (or the equivalent
-// AND(X, SUB(X, 1))) to HWIntrinsic::ResetLowestSetBit
+// Lowering::TryLowerAndOpToResetLowestSetBit: Lowers a tree AND(X, ADD(X, -1)) to HWIntrinsic::ResetLowestSetBit
 //
 // Arguments:
 //    andNode - GT_AND node of integral type
@@ -6453,37 +6809,19 @@ GenTree* Lowering::TryLowerAndOpToResetLowestSetBit(GenTreeOp* andNode)
     assert(andNode->OperIs(GT_AND) && varTypeIsIntegral(andNode));
 
     GenTree* op1 = andNode->gtGetOp1();
-    if (!op1->OperIs(GT_LCL_VAR) || m_compiler->lvaGetDesc(op1->AsLclVar())->IsAddressExposed())
+    if (!op1->OperIs(GT_LCL_VAR) || comp->lvaGetDesc(op1->AsLclVar())->IsAddressExposed())
     {
         return nullptr;
     }
 
     GenTree* op2 = andNode->gtGetOp2();
-
-    // op2 must be ADD(X, -1), or the equivalent, un-canonicalized SUB(X, 1). Global morph normally
-    // rewrites the subtraction into the addition form, but that only happens during global morph so
-    // a SUB introduced afterwards can still reach here.
-    ssize_t expectedConst;
-    if (op2->OperIs(GT_ADD))
-    {
-        expectedConst = -1;
-    }
-    else if (op2->OperIs(GT_SUB))
-    {
-        expectedConst = 1;
-    }
-    else
-    {
-        return nullptr;
-    }
-
-    if (op2->gtOverflow())
+    if (!op2->OperIs(GT_ADD))
     {
         return nullptr;
     }
 
     GenTree* addOp2 = op2->gtGetOp2();
-    if (!addOp2->IsIntegralConst(expectedConst))
+    if (!addOp2->IsIntegralConst(-1))
     {
         return nullptr;
     }
@@ -6501,23 +6839,18 @@ GenTree* Lowering::TryLowerAndOpToResetLowestSetBit(GenTreeOp* andNode)
         return nullptr;
     }
 
-    if (!m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
-    {
-        return nullptr;
-    }
-
     NamedIntrinsic intrinsic;
-#if defined(TARGET_AMD64)
-    if (andNode->TypeIs(TYP_LONG))
+    if (op1->TypeIs(TYP_LONG) && comp->compOpportunisticallyDependsOn(InstructionSet_AVX2_X64))
     {
         intrinsic = NamedIntrinsic::NI_AVX2_X64_ResetLowestSetBit;
     }
-    else
-#endif // TARGET_AMD64
+    else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
     {
-        // On x86 longs are decomposed before lowering, so only the 32-bit form is reachable here.
-        assert(andNode->TypeIs(TYP_INT));
         intrinsic = NamedIntrinsic::NI_AVX2_ResetLowestSetBit;
+    }
+    else
+    {
+        return nullptr;
     }
 
     LIR::Use use;
@@ -6526,7 +6859,7 @@ GenTree* Lowering::TryLowerAndOpToResetLowestSetBit(GenTreeOp* andNode)
         return nullptr;
     }
 
-    GenTreeHWIntrinsic* blsrNode = m_compiler->gtNewScalarHWIntrinsicNode(andNode->TypeGet(), op1, intrinsic);
+    GenTreeHWIntrinsic* blsrNode = comp->gtNewScalarHWIntrinsicNode(andNode->TypeGet(), op1, intrinsic);
 
     JITDUMP("Lower: optimize AND(X, ADD(X, -1))\n");
     DISPNODE(andNode);
@@ -6586,28 +6919,23 @@ GenTree* Lowering::TryLowerAndOpToExtractLowestSetBit(GenTreeOp* andNode)
     }
 
     // Subsequent nodes may rely on CPU flags set by these nodes in which case we cannot remove them
-    if (((andNode->gtFlags & GTF_SET_FLAGS) != 0) || ((negNode->gtFlags & GTF_SET_FLAGS) != 0))
-    {
-        return nullptr;
-    }
-
-    if (!m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+    if (((opNode->gtFlags & GTF_SET_FLAGS) != 0) || ((negNode->gtFlags & GTF_SET_FLAGS) != 0))
     {
         return nullptr;
     }
 
     NamedIntrinsic intrinsic;
-#if defined(TARGET_AMD64)
-    if (andNode->TypeIs(TYP_LONG))
+    if (andNode->TypeIs(TYP_LONG) && comp->compOpportunisticallyDependsOn(InstructionSet_AVX2_X64))
     {
         intrinsic = NamedIntrinsic::NI_AVX2_X64_ExtractLowestSetBit;
     }
-    else
-#endif // TARGET_AMD64
+    else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
     {
-        // On x86 longs are decomposed before lowering, so only the 32-bit form is reachable here.
-        assert(andNode->TypeIs(TYP_INT));
         intrinsic = NamedIntrinsic::NI_AVX2_ExtractLowestSetBit;
+    }
+    else
+    {
+        return nullptr;
     }
 
     LIR::Use use;
@@ -6616,7 +6944,7 @@ GenTree* Lowering::TryLowerAndOpToExtractLowestSetBit(GenTreeOp* andNode)
         return nullptr;
     }
 
-    GenTreeHWIntrinsic* blsiNode = m_compiler->gtNewScalarHWIntrinsicNode(andNode->TypeGet(), opNode, intrinsic);
+    GenTreeHWIntrinsic* blsiNode = comp->gtNewScalarHWIntrinsicNode(andNode->TypeGet(), opNode, intrinsic);
 
     JITDUMP("Lower: optimize AND(X, NEG(X)))\n");
     DISPNODE(andNode);
@@ -6633,169 +6961,6 @@ GenTree* Lowering::TryLowerAndOpToExtractLowestSetBit(GenTreeOp* andNode)
     ContainCheckHWIntrinsic(blsiNode);
 
     return blsiNode;
-}
-
-//----------------------------------------------------------------------------------------------
-// Lowering::TryLowerAndOpToZeroHighBits: Lowers a tree AND(X, ADD(LSH(1, Y), -1)) (or the
-// equivalent AND(X, SUB(LSH(1, Y), 1))) to HWIntrinsic::ZeroHighBits (the BMI2 `bzhi` instruction),
-// which zeroes the bits of X starting at bit position Y.
-//
-// Arguments:
-//    andNode - GT_AND node of integral type
-//
-// Return Value:
-//    Returns the replacement node if one is created else nullptr indicating no replacement
-//
-// Notes:
-//    Performs containment checks on the replacement node if one is created.
-//
-//    The bit index is masked to the operand width (`y & 31` for `int`, `y & 63` for `long`) before
-//    being handed to `bzhi`. C#'s `<<` masks the shift count modulo the operand width, so the mask
-//    `(1 << y) - 1` is well-defined for any `y` and this JIT already models `shl`/`shr` as masked
-//    (see `LowerShift`, which drops redundant `& 31`/`& 63`). `bzhi`, in contrast, leaves the source
-//    unchanged when the index is `>= width`, so without masking the index it would diverge from the
-//    source pattern for those inputs. Masking the index makes `bzhi` reproduce the result exactly.
-GenTree* Lowering::TryLowerAndOpToZeroHighBits(GenTreeOp* andNode)
-{
-    assert(andNode->OperIs(GT_AND) && varTypeIsIntegral(andNode));
-
-    if (!andNode->TypeIs(TYP_INT, TYP_LONG))
-    {
-        return nullptr;
-    }
-
-    // The mask `(1 << y) - 1` may be on either side of the AND. Global morph normally canonicalizes
-    // the subtraction to ADD(LSH(1, y), -1), but that only happens during global morph, so a SUB
-    // introduced afterwards (or by a later phase) can still reach here; recognize both forms.
-    GenTree* srcNode  = nullptr;
-    GenTree* maskNode = nullptr;
-    if (andNode->gtGetOp2()->OperIs(GT_ADD, GT_SUB))
-    {
-        maskNode = andNode->gtGetOp2();
-        srcNode  = andNode->gtGetOp1();
-    }
-    else if (andNode->gtGetOp1()->OperIs(GT_ADD, GT_SUB))
-    {
-        maskNode = andNode->gtGetOp1();
-        srcNode  = andNode->gtGetOp2();
-    }
-    else
-    {
-        return nullptr;
-    }
-
-    // maskNode must be ADD(LSH(1, y), -1) or the equivalent, un-canonicalized SUB(LSH(1, y), 1).
-    GenTree* lshNode   = nullptr;
-    GenTree* constNode = nullptr;
-    if (maskNode->OperIs(GT_ADD) && maskNode->gtGetOp2()->IsIntegralConst(-1) && maskNode->gtGetOp1()->OperIs(GT_LSH))
-    {
-        lshNode   = maskNode->gtGetOp1();
-        constNode = maskNode->gtGetOp2();
-    }
-    else if (maskNode->OperIs(GT_ADD) && maskNode->gtGetOp1()->IsIntegralConst(-1) &&
-             maskNode->gtGetOp2()->OperIs(GT_LSH))
-    {
-        lshNode   = maskNode->gtGetOp2();
-        constNode = maskNode->gtGetOp1();
-    }
-    else if (maskNode->OperIs(GT_SUB) && maskNode->gtGetOp2()->IsIntegralConst(1) &&
-             maskNode->gtGetOp1()->OperIs(GT_LSH))
-    {
-        // Only SUB(LSH(1, y), 1) matches; SUB(1, LSH(1, y)) computes a different value.
-        lshNode   = maskNode->gtGetOp1();
-        constNode = maskNode->gtGetOp2();
-    }
-    else
-    {
-        return nullptr;
-    }
-
-    if (maskNode->gtOverflow())
-    {
-        return nullptr;
-    }
-
-    if (!lshNode->gtGetOp1()->IsIntegralConst(1))
-    {
-        return nullptr;
-    }
-    GenTree* indexNode = lshNode->gtGetOp2();
-
-    // A constant shift count folds `(1 << Y) - 1` to a constant mask during morph, so a constant
-    // index should never reach here. Enforce that variable-index contract explicitly: `bzhi` takes
-    // its index in a register (there is no immediate form), so lowering a constant index would
-    // regress the optimal `and reg, imm` into `mov reg, imm` + `bzhi`. Bail and let the plain `and`
-    // stand -- this mirrors how the SUB form above guards against post-morph shapes.
-    if (indexNode->IsIntegralConst())
-    {
-        return nullptr;
-    }
-
-    // Subsequent nodes may rely on CPU flags set by these nodes in which case we cannot remove them
-    if (((andNode->gtFlags & GTF_SET_FLAGS) != 0) || ((maskNode->gtFlags & GTF_SET_FLAGS) != 0) ||
-        ((lshNode->gtFlags & GTF_SET_FLAGS) != 0))
-    {
-        return nullptr;
-    }
-
-    if (!m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
-    {
-        return nullptr;
-    }
-
-    NamedIntrinsic intrinsic;
-#if defined(TARGET_AMD64)
-    if (andNode->TypeIs(TYP_LONG))
-    {
-        intrinsic = NamedIntrinsic::NI_AVX2_X64_ZeroHighBits;
-    }
-    else
-#endif // TARGET_AMD64
-    {
-        // On x86 longs are decomposed before lowering, so only the 32-bit form is reachable here.
-        assert(andNode->TypeIs(TYP_INT));
-        intrinsic = NamedIntrinsic::NI_AVX2_ZeroHighBits;
-    }
-
-    LIR::Use use;
-    if (!BlockRange().TryGetUse(andNode, &use))
-    {
-        return nullptr;
-    }
-
-    // The backend expects op1 to be the index (encoded in VEX.vvvv) and op2 to be the value
-    // (which may be a memory operand), matching the import order for `ZeroHighBits`.
-    //
-    // Mask the index modulo the operand width so `bzhi` reproduces the C# masked-shift semantics of
-    // `1 << Y` even when `Y >= width` (where `bzhi` would otherwise leave the source unchanged). The
-    // index is guaranteed non-constant here (enforced by the bail above), so the mask is always
-    // applied to a variable and cannot be folded away.
-    GenTree* maskCns   = m_compiler->gtNewIconNode(andNode->TypeIs(TYP_LONG) ? 63 : 31, genActualType(indexNode));
-    GenTree* indexMask = m_compiler->gtNewOperNode(GT_AND, genActualType(indexNode), indexNode, maskCns);
-
-    GenTreeHWIntrinsic* bzhiNode =
-        m_compiler->gtNewScalarHWIntrinsicNode(andNode->TypeGet(), indexMask, srcNode, intrinsic);
-
-    JITDUMP("Lower: optimize AND(X, ADD(LSH(1, Y), -1))\n");
-    DISPNODE(andNode);
-    JITDUMP("to:\n");
-    DISPNODE(bzhiNode);
-
-    BlockRange().InsertBefore(andNode, maskCns);
-    BlockRange().InsertBefore(andNode, indexMask);
-    BlockRange().InsertBefore(andNode, bzhiNode);
-    use.ReplaceWith(bzhiNode);
-
-    BlockRange().Remove(andNode);
-    BlockRange().Remove(maskNode);
-    BlockRange().Remove(lshNode);
-    BlockRange().Remove(lshNode->gtGetOp1());
-    BlockRange().Remove(constNode);
-
-    ContainCheckBinary(indexMask->AsOp());
-    ContainCheckHWIntrinsic(bzhiNode);
-
-    return bzhiNode;
 }
 
 //----------------------------------------------------------------------------------------------
@@ -6845,11 +7010,11 @@ GenTree* Lowering::TryLowerAndOpToAndNot(GenTreeOp* andNode)
     }
 
     NamedIntrinsic intrinsic;
-    if (andNode->TypeIs(TYP_LONG) && m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2_X64))
+    if (andNode->TypeIs(TYP_LONG) && comp->compOpportunisticallyDependsOn(InstructionSet_AVX2_X64))
     {
         intrinsic = NamedIntrinsic::NI_AVX2_X64_AndNot;
     }
-    else if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+    else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
     {
         intrinsic = NamedIntrinsic::NI_AVX2_AndNotScalar;
     }
@@ -6866,7 +7031,7 @@ GenTree* Lowering::TryLowerAndOpToAndNot(GenTreeOp* andNode)
 
     // note that parameter order for andn is ~y, x so these are purposefully reversed when creating the node
     GenTreeHWIntrinsic* andnNode =
-        m_compiler->gtNewScalarHWIntrinsicNode(andNode->TypeGet(), notNode->AsUnOp()->gtGetOp1(), opNode, intrinsic);
+        comp->gtNewScalarHWIntrinsicNode(andNode->TypeGet(), notNode->AsUnOp()->gtGetOp1(), opNode, intrinsic);
 
     JITDUMP("Lower: optimize AND(X, NOT(Y)))\n");
     DISPNODE(andNode);
@@ -6885,8 +7050,8 @@ GenTree* Lowering::TryLowerAndOpToAndNot(GenTreeOp* andNode)
 }
 
 //----------------------------------------------------------------------------------------------
-// Lowering::TryLowerXorOpToGetMaskUpToLowestSetBit: Lowers a tree XOR(X, ADD(X, -1)) (or the
-// equivalent XOR(X, SUB(X, 1))) to HWIntrinsic::GetMaskUpToLowestSetBit
+// Lowering::TryLowerXorOpToGetMaskUpToLowestSetBit: Lowers a tree XOR(X, ADD(X, -1)) to
+// HWIntrinsic::GetMaskUpToLowestSetBit
 //
 // Arguments:
 //    xorNode - GT_XOR node of integral type
@@ -6901,37 +7066,19 @@ GenTree* Lowering::TryLowerXorOpToGetMaskUpToLowestSetBit(GenTreeOp* xorNode)
     assert(xorNode->OperIs(GT_XOR) && varTypeIsIntegral(xorNode));
 
     GenTree* op1 = xorNode->gtGetOp1();
-    if (!op1->OperIs(GT_LCL_VAR) || m_compiler->lvaGetDesc(op1->AsLclVar())->IsAddressExposed())
+    if (!op1->OperIs(GT_LCL_VAR) || comp->lvaGetDesc(op1->AsLclVar())->IsAddressExposed())
     {
         return nullptr;
     }
 
     GenTree* op2 = xorNode->gtGetOp2();
-
-    // op2 must be ADD(X, -1), or the equivalent, un-canonicalized SUB(X, 1). Global morph normally
-    // rewrites the subtraction into the addition form, but that only happens during global morph so
-    // a SUB introduced afterwards can still reach here.
-    ssize_t expectedConst;
-    if (op2->OperIs(GT_ADD))
-    {
-        expectedConst = -1;
-    }
-    else if (op2->OperIs(GT_SUB))
-    {
-        expectedConst = 1;
-    }
-    else
-    {
-        return nullptr;
-    }
-
-    if (op2->gtOverflow())
+    if (!op2->OperIs(GT_ADD))
     {
         return nullptr;
     }
 
     GenTree* addOp2 = op2->gtGetOp2();
-    if (!addOp2->IsIntegralConst(expectedConst))
+    if (!addOp2->IsIntegralConst(-1))
     {
         return nullptr;
     }
@@ -6949,23 +7096,18 @@ GenTree* Lowering::TryLowerXorOpToGetMaskUpToLowestSetBit(GenTreeOp* xorNode)
         return nullptr;
     }
 
-    if (!m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
-    {
-        return nullptr;
-    }
-
     NamedIntrinsic intrinsic;
-#if defined(TARGET_AMD64)
-    if (xorNode->TypeIs(TYP_LONG))
+    if (xorNode->TypeIs(TYP_LONG) && comp->compOpportunisticallyDependsOn(InstructionSet_AVX2_X64))
     {
         intrinsic = NamedIntrinsic::NI_AVX2_X64_GetMaskUpToLowestSetBit;
     }
-    else
-#endif // TARGET_AMD64
+    else if (comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
     {
-        // On x86 longs are decomposed before lowering, so only the 32-bit form is reachable here.
-        assert(xorNode->TypeIs(TYP_INT));
         intrinsic = NamedIntrinsic::NI_AVX2_GetMaskUpToLowestSetBit;
+    }
+    else
+    {
+        return nullptr;
     }
 
     LIR::Use use;
@@ -6974,7 +7116,7 @@ GenTree* Lowering::TryLowerXorOpToGetMaskUpToLowestSetBit(GenTreeOp* xorNode)
         return nullptr;
     }
 
-    GenTreeHWIntrinsic* blsmskNode = m_compiler->gtNewScalarHWIntrinsicNode(xorNode->TypeGet(), op1, intrinsic);
+    GenTreeHWIntrinsic* blsmskNode = comp->gtNewScalarHWIntrinsicNode(xorNode->TypeGet(), op1, intrinsic);
 
     JITDUMP("Lower: optimize XOR(X, ADD(X, -1)))\n");
     DISPNODE(xorNode);
@@ -7008,7 +7150,7 @@ void Lowering::LowerBswapOp(GenTreeOp* node)
 {
     assert(node->OperIs(GT_BSWAP, GT_BSWAP16));
 
-    if (!m_compiler->opts.OptimizationEnabled() || !m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+    if (!comp->opts.OptimizationEnabled() || !comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
     {
         return;
     }
@@ -7066,16 +7208,16 @@ bool Lowering::IsRMWIndirCandidate(GenTree* operand, GenTree* storeInd)
 
         if ((node->gtLIRFlags & LIR::Flags::Mark) == 0)
         {
-            m_scratchSideEffects.AddNode(m_compiler, node);
+            m_scratchSideEffects.AddNode(comp, node);
         }
         else
         {
             node->gtLIRFlags &= ~LIR::Flags::Mark;
             markCount--;
 
-            if (m_scratchSideEffects.InterferesWith(m_compiler, node, false))
+            if (m_scratchSideEffects.InterferesWith(comp, node, false))
             {
-                // The indirection's tree contains some node that can't be moved to the storeIndir. The indirection is
+                // The indirection's tree contains some node that can't be moved to the storeInder. The indirection is
                 // not a candidate. Clear any leftover mark bits and return.
                 for (; markCount > 0; node = node->gtPrev)
                 {
@@ -7181,7 +7323,7 @@ bool Lowering::IsBinOpInRMWStoreInd(GenTree* tree)
 //  Parameters:
 //     tree               -  GT_STOREIND node
 //     outIndirCandidate  -  out param set to indirCandidate as described above
-//     outIndirOpSource  -  out param set to indirOpSource as described above
+//     ouutIndirOpSource  -  out param set to indirOpSource as described above
 //
 //  Return value
 //     True if there is a RMW memory operation rooted at a GT_STOREIND tree
@@ -7385,7 +7527,7 @@ bool Lowering::IsContainableImmed(GenTree* parentNode, GenTree* childNode) const
 
     // At this point we know that it is an int const fits within 4-bytes and hence can safely cast to IntConCommon.
     // Icons that need relocation should never be marked as contained immed
-    if (childNode->AsIntConCommon()->ImmedValNeedsReloc(m_compiler))
+    if (childNode->AsIntConCommon()->ImmedValNeedsReloc(comp))
     {
         return false;
     }
@@ -7469,8 +7611,8 @@ GenTree* Lowering::PreferredRegOptionalOperand(GenTree* op1, GenTree* op2)
     {
         if (op2->OperIs(GT_LCL_VAR))
         {
-            LclVarDsc* v1 = m_compiler->lvaGetDesc(op1->AsLclVarCommon());
-            LclVarDsc* v2 = m_compiler->lvaGetDesc(op2->AsLclVarCommon());
+            LclVarDsc* v1 = comp->lvaGetDesc(op1->AsLclVarCommon());
+            LclVarDsc* v2 = comp->lvaGetDesc(op2->AsLclVarCommon());
 
             bool v1IsRegCandidate = !v1->lvDoNotEnregister;
             bool v2IsRegCandidate = !v2->lvDoNotEnregister;
@@ -7520,6 +7662,12 @@ void Lowering::ContainCheckCallOperands(GenTreeCall* call)
     GenTree* ctrlExpr = call->gtControlExpr;
     if (call->gtCallType == CT_INDIRECT)
     {
+        // either gtControlExpr != null or gtCallAddr != null.
+        // Both cannot be non-null at the same time.
+        assert(ctrlExpr == nullptr);
+        assert(call->gtCallAddr != nullptr);
+        ctrlExpr = call->gtCallAddr;
+
 #ifdef TARGET_X86
         // Fast tail calls aren't currently supported on x86, but if they ever are, the code
         // below that handles indirect VSD calls will need to be fixed.
@@ -7541,8 +7689,7 @@ void Lowering::ContainCheckCallOperands(GenTreeCall* call)
         //
         // Where EAX is also used as an argument to the stub dispatch helper. Make
         // sure that the call target address is computed into EAX in this case.
-        if (call->IsVirtualStub() && (call->gtCallType == CT_INDIRECT) &&
-            !m_compiler->IsTargetAbi(CORINFO_NATIVEAOT_ABI))
+        if (call->IsVirtualStub() && (call->gtCallType == CT_INDIRECT) && !comp->IsTargetAbi(CORINFO_NATIVEAOT_ABI))
         {
             assert(ctrlExpr->isIndir());
             MakeSrcContained(call, ctrlExpr);
@@ -7587,12 +7734,10 @@ void Lowering::ContainCheckIndir(GenTreeIndir* node)
         // The address of an indirection that requires its address in a reg.
         // Skip any further processing that might otherwise make it contained.
     }
-    else if (addr->OperIs(GT_LCL_ADDR) && !node->IsVolatile() &&
-             IsContainableLclAddr(addr->AsLclFld(), node->ValueSize()))
+    else if (addr->OperIs(GT_LCL_ADDR) && IsContainableLclAddr(addr->AsLclFld(), node->Size()))
     {
         // These nodes go into an addr mode:
         // - GT_LCL_ADDR is a stack addr mode.
-        // Volatile accesses are not contained so that the emitter's stack move peephole cannot remove them.
         MakeSrcContained(node, addr);
     }
     else if (addr->IsCnsIntOrI())
@@ -7600,9 +7745,9 @@ void Lowering::ContainCheckIndir(GenTreeIndir* node)
         GenTreeIntConCommon* icon = addr->AsIntConCommon();
 
 #if defined(FEATURE_SIMD)
-        if ((!node->TypeIs(TYP_SIMD12) || !icon->ImmedValNeedsReloc(m_compiler)) && icon->FitsInAddrBase(m_compiler))
+        if ((!addr->TypeIs(TYP_SIMD12) || !icon->ImmedValNeedsReloc(comp)) && icon->FitsInAddrBase(comp))
 #else
-        if (icon->FitsInAddrBase(m_compiler))
+        if (icon->FitsInAddrBase(comp))
 #endif
         {
             // On x86, direct VSD is done via a relative branch, and in fact it MUST be contained.
@@ -7617,26 +7762,6 @@ void Lowering::ContainCheckIndir(GenTreeIndir* node)
     else if (addr->OperIs(GT_LEA) && IsInvariantInRange(addr, node))
     {
         MakeSrcContained(node, addr);
-    }
-}
-
-//------------------------------------------------------------------------
-// ContainCheckNonLocalJmp:
-//   Check if we can contain the memory operand of a GT_NONLOCAL_JMP.
-//
-// Arguments:
-//    node - The GT_NONLOCAL_JMP node.
-//
-void Lowering::ContainCheckNonLocalJmp(GenTreeUnOp* node)
-{
-    GenTree* addr = node->gtGetOp1();
-    if (IsContainableMemoryOp(addr) && IsSafeToContainMem(node, addr))
-    {
-        MakeSrcContained(node, addr);
-    }
-    else if (IsSafeToMarkRegOptional(node, addr))
-    {
-        MakeSrcRegOptional(node, addr);
     }
 }
 
@@ -7659,9 +7784,9 @@ void Lowering::ContainCheckStoreIndir(GenTreeStoreInd* node)
     }
 
     // If the source is a BSWAP, contain it on supported hardware to generate a MOVBE.
-    if (m_compiler->opts.Tier0OptimizationEnabled())
+    if (comp->opts.Tier0OptimizationEnabled())
     {
-        if (src->OperIs(GT_BSWAP, GT_BSWAP16) && m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+        if (src->OperIs(GT_BSWAP, GT_BSWAP16) && comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
         {
             unsigned swapSize = src->OperIs(GT_BSWAP16) ? 2 : genTypeSize(src);
 
@@ -7679,13 +7804,14 @@ void Lowering::ContainCheckStoreIndir(GenTreeStoreInd* node)
             GenTreeHWIntrinsic* hwintrinsic        = src->AsHWIntrinsic();
             NamedIntrinsic      intrinsicId        = hwintrinsic->GetHWIntrinsicId();
             var_types           simdBaseType       = hwintrinsic->GetSimdBaseType();
-            unsigned            simdSize           = hwintrinsic->GetSimdSize();
             bool                isContainable      = false;
             GenTree*            clearContainedNode = nullptr;
 
             switch (intrinsicId)
             {
-                case NI_Vector_ToScalar:
+                case NI_Vector128_ToScalar:
+                case NI_Vector256_ToScalar:
+                case NI_Vector512_ToScalar:
                 {
                     // These intrinsics are "ins reg/mem, xmm" or "ins xmm, reg/mem"
                     //
@@ -7704,32 +7830,34 @@ void Lowering::ContainCheckStoreIndir(GenTreeStoreInd* node)
 
                     if (isContainable && varTypeIsIntegral(simdBaseType))
                     {
-                        isContainable = (genTypeSize(simdBaseType) == genTypeSize(node));
+                        isContainable = (genTypeSize(simdBaseType) == genTypeSize(node)) &&
+                                        (!varTypeIsSmall(simdBaseType) ||
+                                         comp->compOpportunisticallyDependsOn(InstructionSet_SSE42));
 
                         if (isContainable && varTypeIsSmall(simdBaseType))
                         {
-                            var_types baseType = varTypeIsByte(node) ? TYP_UBYTE : TYP_USHORT;
+                            CorInfoType baseJitType = varTypeIsByte(node) ? CORINFO_TYPE_UBYTE : CORINFO_TYPE_USHORT;
 
-                            if (simdSize == 64)
+                            if (intrinsicId == NI_Vector512_ToScalar)
                             {
-                                op1 = m_compiler->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector_GetLower128,
-                                                                           baseType, 64);
+                                op1 = comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, op1, NI_Vector512_GetLower128,
+                                                                     baseJitType, 64);
                                 BlockRange().InsertBefore(hwintrinsic, op1);
                                 LowerNode(op1);
                             }
-                            else if (simdSize == 32)
+                            else if (intrinsicId == NI_Vector256_ToScalar)
                             {
-                                op1 = m_compiler->gtNewSimdGetLowerNode(TYP_SIMD16, op1, baseType, 32);
+                                op1 = comp->gtNewSimdGetLowerNode(TYP_SIMD16, op1, baseJitType, 32);
                                 BlockRange().InsertBefore(hwintrinsic, op1);
                                 LowerNode(op1);
                             }
 
-                            intrinsicId = NI_X86Base_Extract;
+                            intrinsicId = varTypeIsByte(node) ? NI_SSE42_Extract : NI_X86Base_Extract;
 
-                            GenTree* zero = m_compiler->gtNewZeroConNode(TYP_INT);
+                            GenTree* zero = comp->gtNewZeroConNode(TYP_INT);
                             BlockRange().InsertBefore(hwintrinsic, zero);
 
-                            hwintrinsic->SetSimdBaseType(baseType);
+                            hwintrinsic->SetSimdBaseJitType(baseJitType);
                             hwintrinsic->SetSimdSize(16);
                             hwintrinsic->ResetHWIntrinsicId(intrinsicId, op1, zero);
                             zero->SetContained();
@@ -7750,13 +7878,8 @@ void Lowering::ContainCheckStoreIndir(GenTreeStoreInd* node)
                     break;
                 }
 
-                case NI_Vector_GetElement:
+                case NI_Vector128_GetElement:
                 {
-                    if (simdSize != 16)
-                    {
-                        break;
-                    }
-
                     // GetElement for floating-point is specially handled since double
                     // doesn't have a direct "extract" instruction and float cannot extract
                     // to a SIMD register.
@@ -7784,8 +7907,11 @@ void Lowering::ContainCheckStoreIndir(GenTreeStoreInd* node)
                             // However, we want to prefer containing the store over allowing the
                             // input to be regOptional, so track and clear containment if required.
 
-                            clearContainedNode = hwintrinsic->Op(1);
-                            isContainable      = !clearContainedNode->isContained();
+                            if (comp->compOpportunisticallyDependsOn(InstructionSet_SSE42))
+                            {
+                                clearContainedNode = hwintrinsic->Op(1);
+                                isContainable      = !clearContainedNode->isContained();
+                            }
                         }
                         else
                         {
@@ -7798,7 +7924,8 @@ void Lowering::ContainCheckStoreIndir(GenTreeStoreInd* node)
                 }
 
                 case NI_X86Base_Extract:
-                case NI_X86Base_X64_Extract:
+                case NI_SSE42_Extract:
+                case NI_SSE42_X64_Extract:
                 case NI_AVX_ExtractVector128:
                 case NI_AVX2_ExtractVector128:
                 case NI_AVX512_ExtractVector128:
@@ -7811,6 +7938,12 @@ void Lowering::ContainCheckStoreIndir(GenTreeStoreInd* node)
 
                     isContainable = HWIntrinsicInfo::isImmOp(intrinsicId, lastOp) && lastOp->IsCnsIntOrI() &&
                                     (genTypeSize(simdBaseType) == genTypeSize(node));
+
+                    if (isContainable && (intrinsicId == NI_X86Base_Extract))
+                    {
+                        // Validate the pextrw encoding supports containment
+                        isContainable = comp->compOpportunisticallyDependsOn(InstructionSet_SSE42);
+                    }
                     break;
                 }
 
@@ -7848,7 +7981,7 @@ void Lowering::ContainCheckStoreIndir(GenTreeStoreInd* node)
                 case NI_AVX512_ConvertToVector256UInt32WithSaturation:
                 {
                     // These intrinsics are "ins reg/mem, xmm"
-                    instruction  ins       = HWIntrinsicInfo::lookupIns(intrinsicId, simdBaseType, m_compiler);
+                    instruction  ins       = HWIntrinsicInfo::lookupIns(intrinsicId, simdBaseType, comp);
                     insTupleType tupleType = emitter::insTupleTypeInfo(ins);
                     unsigned     simdSize  = hwintrinsic->GetSimdSize();
                     unsigned     memSize   = 0;
@@ -7856,14 +7989,12 @@ void Lowering::ContainCheckStoreIndir(GenTreeStoreInd* node)
                     switch (tupleType)
                     {
                         case INS_TT_HALF_MEM:
-                        case INS_TT_HALF:
                         {
                             memSize = simdSize / 2;
                             break;
                         }
 
                         case INS_TT_QUARTER_MEM:
-                        case INS_TT_QUARTER:
                         {
                             memSize = simdSize / 4;
                             break;
@@ -7885,22 +8016,6 @@ void Lowering::ContainCheckStoreIndir(GenTreeStoreInd* node)
                     {
                         isContainable = true;
                     }
-                    break;
-                }
-
-                case NI_AVX2_ConvertToVector128Half:
-                case NI_AVX2_ConvertToVector256Half:
-                {
-                    // These intrinsics are "ins xmm/mem, xmm, imm8"
-                    // and store half the width of the input vector
-
-                    size_t   numArgs  = hwintrinsic->GetOperandCount();
-                    GenTree* lastOp   = hwintrinsic->Op(numArgs);
-                    unsigned simdSize = hwintrinsic->GetSimdSize();
-                    unsigned memSize  = (simdSize / 2);
-
-                    isContainable = HWIntrinsicInfo::isImmOp(intrinsicId, lastOp) && lastOp->IsCnsIntOrI() &&
-                                    (genTypeSize(node) == memSize);
                     break;
                 }
 
@@ -7982,7 +8097,7 @@ void Lowering::ContainCheckMul(GenTreeOp* node)
     else if (node->OperIs(GT_MUL_LONG))
     {
         hasImpliedFirstOperand = true;
-        // GT_MUL_LONG has node type LONG but work on INT
+        // GT_MUL_LONG hsa node type LONG but work on INT
         nodeType = TYP_INT;
     }
 #endif
@@ -8168,7 +8283,7 @@ void Lowering::ContainCheckShiftRotate(GenTreeOp* node)
     // BMI2 rotate and shift instructions take memory operands but do not set flags.
     // rorx takes imm8 for the rotate amount; shlx/shrx/sarx take r32/64 for shift amount.
     if (canContainSource && !node->gtSetFlags() && (shiftBy->isContained() != node->OperIsShift()) &&
-        m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX2))
+        comp->compOpportunisticallyDependsOn(InstructionSet_AVX2))
     {
         if (IsContainableMemoryOp(source) && IsSafeToContainMem(node, source))
         {
@@ -8192,8 +8307,7 @@ void Lowering::ContainCheckStoreLoc(GenTreeLclVarCommon* storeLoc) const
     assert(storeLoc->OperIsLocalStore());
     GenTree* op1 = storeLoc->gtGetOp1();
 
-    // A small store implicitly truncates its source, so it cannot store directly from the other type.
-    if (op1->OperIs(GT_BITCAST) && !varTypeIsSmall(storeLoc))
+    if (op1->OperIs(GT_BITCAST))
     {
         // If we know that the source of the bitcast will be in a register, then we can make
         // the bitcast itself contained. This will allow us to store directly from the other
@@ -8206,7 +8320,7 @@ void Lowering::ContainCheckStoreLoc(GenTreeLclVarCommon* storeLoc) const
         }
     }
 
-    const LclVarDsc* varDsc = m_compiler->lvaGetDesc(storeLoc);
+    const LclVarDsc* varDsc = comp->lvaGetDesc(storeLoc);
 
 #ifdef FEATURE_SIMD
     if (varTypeIsSIMD(storeLoc))
@@ -8245,7 +8359,7 @@ void Lowering::ContainCheckCast(GenTreeCast* node)
     var_types srcType    = castOp->TypeGet();
 
     // force the srcType to unsigned if GT_UNSIGNED flag is set
-    if (node->IsUnsigned())
+    if (node->gtFlags & GTF_UNSIGNED)
     {
         srcType = varTypeToUnsigned(srcType);
     }
@@ -8264,12 +8378,10 @@ void Lowering::ContainCheckCast(GenTreeCast* node)
             else
             {
                 // The ulong->floating SSE2 fallback requires the source to be in register
-                srcIsContainable =
-                    !varTypeIsSmall(srcType) && ((srcType != TYP_ULONG) || m_compiler->canUseEvexEncoding());
+                srcIsContainable = !varTypeIsSmall(srcType) && ((srcType != TYP_ULONG) || comp->canUseEvexEncoding());
             }
         }
-        else if (m_compiler->opts.Tier0OptimizationEnabled() && varTypeIsIntegral(castOp) &&
-                 varTypeIsIntegral(castToType))
+        else if (comp->opts.Tier0OptimizationEnabled() && varTypeIsIntegral(castOp) && varTypeIsIntegral(castToType))
         {
             // Most integral casts can be re-expressed as loads, except those that would be changing the sign.
             if (!varTypeIsSmall(castOp) || (varTypeIsUnsigned(castOp) == node->IsZeroExtending()))
@@ -8362,27 +8474,6 @@ void Lowering::ContainCheckCompare(GenTreeOp* cmp)
     // TODO-XArch-CQ: factor out cmp optimization in 'genCondSetFlags' to be used here
     // or in other backend.
 
-    auto canCompareAtMemoryWidth = [this, cmp](GenTree* memoryOp, GenTree* otherOp) {
-        if (memoryOp->TypeGet() == otherOp->TypeGet())
-        {
-            return true;
-        }
-
-        if (!cmp->OperIsCmpCompare() || !m_compiler->opts.OptimizationEnabled() || !varTypeIsSmall(memoryOp) ||
-            !varTypeIsIntegral(otherOp))
-        {
-            return false;
-        }
-
-        IntegralRange range = IntegralRange::ForType(memoryOp->TypeGet());
-        if (otherOp->IsIntegralConst())
-        {
-            return range.Contains(otherOp->AsIntConCommon()->IntegralValue());
-        }
-
-        return range.Contains(IntegralRange::ForNode(otherOp, m_compiler));
-    };
-
     if (CheckImmedAndMakeContained(cmp, op2))
     {
         // If the types are the same, or if the constant is of the correct size,
@@ -8391,12 +8482,8 @@ void Lowering::ContainCheckCompare(GenTreeOp* cmp)
         {
             TryMakeSrcContainedOrRegOptional(cmp, op1);
         }
-        else if (IsContainableMemoryOp(op1) && canCompareAtMemoryWidth(op1, op2) && IsSafeToContainMem(cmp, op1))
-        {
-            MakeSrcContained(cmp, op1);
-        }
     }
-    else
+    else if (op1Type == op2Type)
     {
         // Note that TEST does not have a r,rm encoding like CMP has but we can still
         // contain the second operand because the emitter maps both r,rm and rm,r to
@@ -8405,7 +8492,7 @@ void Lowering::ContainCheckCompare(GenTreeOp* cmp)
         bool isSafeToContainOp1 = true;
         bool isSafeToContainOp2 = true;
 
-        if (IsContainableMemoryOp(op2) && canCompareAtMemoryWidth(op2, op1))
+        if (IsContainableMemoryOp(op2))
         {
             isSafeToContainOp2 = IsSafeToContainMem(cmp, op2);
             if (isSafeToContainOp2)
@@ -8414,7 +8501,7 @@ void Lowering::ContainCheckCompare(GenTreeOp* cmp)
             }
         }
 
-        if (!op2->isContained() && IsContainableMemoryOp(op1) && canCompareAtMemoryWidth(op1, op2))
+        if (!op2->isContained() && IsContainableMemoryOp(op1))
         {
             isSafeToContainOp1 = IsSafeToContainMem(cmp, op1);
             if (isSafeToContainOp1)
@@ -8423,7 +8510,7 @@ void Lowering::ContainCheckCompare(GenTreeOp* cmp)
             }
         }
 
-        if ((op1Type == op2Type) && !op1->isContained() && !op2->isContained())
+        if (!op1->isContained() && !op2->isContained())
         {
             // One of op1 or op2 could be marked as reg optional
             // to indicate that codegen can still generate code
@@ -8437,17 +8524,6 @@ void Lowering::ContainCheckCompare(GenTreeOp* cmp)
                 MakeSrcRegOptional(cmp, regOptionalCandidate);
             }
         }
-    }
-
-    // A contained memory operand bounds both values; otherwise small compares
-    // have matching operand types.
-    GenTree* rangeSource = (op2->isContained() && !op2->IsCnsIntOrI()) ? op2 : op1;
-    if (cmp->OperIsCompare() && (cmp->GetCompareSize() < genTypeSize(TYP_INT)) && varTypeIsUnsigned(rangeSource))
-    {
-        // A small compare uses a lower-numbered sign bit. Use unsigned conditions
-        // when zero extension would have made the wider sign bit zero.
-        // For example, byte 200 < 100 is false, but signed byte -56 < 100 is true.
-        cmp->SetUnsigned();
     }
 }
 
@@ -8631,12 +8707,11 @@ bool Lowering::LowerRMWMemOp(GenTreeIndir* storeInd)
         // If it is a GT_LCL_VAR, it still needs the reg to hold the address.
         // We would still need a reg for GT_CNS_INT if it doesn't fit within addressing mode base.
         if (indirCandidateChild->OperIs(GT_LCL_ADDR) &&
-            IsContainableLclAddr(indirCandidateChild->AsLclFld(), storeInd->ValueSize()))
+            IsContainableLclAddr(indirCandidateChild->AsLclFld(), storeInd->Size()))
         {
             indirDst->SetContained();
         }
-        else if (indirCandidateChild->IsCnsIntOrI() &&
-                 indirCandidateChild->AsIntConCommon()->FitsInAddrBase(m_compiler))
+        else if (indirCandidateChild->IsCnsIntOrI() && indirCandidateChild->AsIntConCommon()->FitsInAddrBase(comp))
         {
             indirDst->SetContained();
         }
@@ -8822,14 +8897,6 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
     // We shouldn't have called in here if parentNode doesn't support containment
     assert(HWIntrinsicInfo::SupportsContainment(parentIntrinsicId));
 
-    if ((parentIntrinsicId == NI_AVX512_BlendVariableMask) && childNode->NodeOrContainedOperandsMayThrow(m_compiler))
-    {
-        // The blend itself suppresses faults from unselected memory lanes, even
-        // when we are not embedding another operation under its mask.
-        *supportsRegOptional = false;
-        return false;
-    }
-
     // In general, we can mark the child regOptional as long as it is at least as large as the parent instruction's
     // memory operand size.
     //
@@ -8855,14 +8922,14 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
         case HW_Category_SimpleSIMD:
         case HW_Category_IMM:
         {
-            instruction  ins       = HWIntrinsicInfo::lookupIns(parentIntrinsicId, parentBaseType, m_compiler);
+            instruction  ins       = HWIntrinsicInfo::lookupIns(parentIntrinsicId, parentBaseType, comp);
             insTupleType tupleType = emitter::insTupleTypeInfo(ins);
 
             switch (parentIntrinsicId)
             {
-                case NI_X86Base_ConvertToVector128Int16:
-                case NI_X86Base_ConvertToVector128Int32:
-                case NI_X86Base_ConvertToVector128Int64:
+                case NI_SSE42_ConvertToVector128Int16:
+                case NI_SSE42_ConvertToVector128Int32:
+                case NI_SSE42_ConvertToVector128Int64:
                 case NI_AVX2_ConvertToVector256Int16:
                 case NI_AVX2_ConvertToVector256Int32:
                 case NI_AVX2_ConvertToVector256Int64:
@@ -8883,7 +8950,7 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
                 case NI_AVX2_ShiftLeftLogical128BitLane:
                 case NI_AVX2_ShiftRightLogical128BitLane:
                 {
-                    if (!m_compiler->canUseEvexEncoding())
+                    if (!comp->canUseEvexEncoding())
                     {
                         supportsMemoryOp = false;
                         break;
@@ -8919,7 +8986,7 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
                     {
                         tupleType = static_cast<insTupleType>(tupleType & ~INS_TT_MEM128);
 
-                        if (!m_compiler->canUseEvexEncoding())
+                        if (!comp->canUseEvexEncoding())
                         {
                             supportsMemoryOp = false;
                             break;
@@ -8930,7 +8997,8 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
                 }
 
                 case NI_X86Base_Insert:
-                case NI_X86Base_X64_Insert:
+                case NI_SSE42_Insert:
+                case NI_SSE42_X64_Insert:
                 {
                     // insertps op2 is xmm/m32. If xmm, the upper 2 bits of op3 (imm8) are used to select the element
                     // position from the source vector; if m32, the source element selection bits in the imm8 are
@@ -8983,7 +9051,6 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
                             break;
                         }
 
-                        case INS_TT_QUARTER:
                         case INS_TT_QUARTER_MEM:
                         {
                             expectedSize /= 4;
@@ -9047,8 +9114,12 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
 
             switch (parentIntrinsicId)
             {
-                case NI_Vector_CreateScalar:
-                case NI_Vector_CreateScalarUnsafe:
+                case NI_Vector128_CreateScalar:
+                case NI_Vector256_CreateScalar:
+                case NI_Vector512_CreateScalar:
+                case NI_Vector128_CreateScalarUnsafe:
+                case NI_Vector256_CreateScalarUnsafe:
+                case NI_Vector512_CreateScalarUnsafe:
                 {
                     // Integral scalar loads to vector use movd/movq, so small types must be sized up.
                     // They may also use a GR reg, so disable SIMD operand containment.
@@ -9096,7 +9167,7 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
 
             // CRC32 codegen depends on its second operand's type.
             // Currently, we are using SIMDBaseType to store the op2Type info.
-            if (parentIntrinsicId == NI_X86Base_Crc32)
+            if (parentIntrinsicId == NI_SSE42_Crc32)
             {
                 expectedSize = genTypeSize(parentBaseType);
             }
@@ -9114,7 +9185,7 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
     supportsSIMDLoad = supportsSIMDLoad && supportsMemoryOp;
 
     // SIMD16 loads are containable on non-VEX hardware only if the address is aligned.
-    bool supportsUnalignedLoad = (expectedSize < genTypeSize(TYP_SIMD16)) || m_compiler->canUseVexEncoding();
+    bool supportsUnalignedLoad = (expectedSize < genTypeSize(TYP_SIMD16)) || comp->canUseVexEncoding();
     *supportsRegOptional = supportsMemoryOp && supportsUnalignedLoad && IsSafeToMarkRegOptional(parentNode, childNode);
 
     if (!childNode->OperIsHWIntrinsic())
@@ -9149,8 +9220,12 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
 
     switch (intrinsicId)
     {
-        case NI_Vector_CreateScalar:
-        case NI_Vector_CreateScalarUnsafe:
+        case NI_Vector128_CreateScalar:
+        case NI_Vector256_CreateScalar:
+        case NI_Vector512_CreateScalar:
+        case NI_Vector128_CreateScalarUnsafe:
+        case NI_Vector256_CreateScalarUnsafe:
+        case NI_Vector512_CreateScalarUnsafe:
         {
             if (!supportsSIMDScalarLoad)
             {
@@ -9198,9 +9273,8 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
             // When optimizations are enabled, we want to contain any aligned load that is large enough for the parent's
             // requirement.
 
-            return (supportsSIMDLoad &&
-                    (m_compiler->opts.OptimizationEnabled() ||
-                     (!m_compiler->canUseVexEncoding() && expectedSize == genTypeSize(TYP_SIMD16))));
+            return (supportsSIMDLoad && (comp->opts.OptimizationEnabled() ||
+                                         (!comp->canUseVexEncoding() && expectedSize == genTypeSize(TYP_SIMD16))));
         }
 
         case NI_X86Base_LoadScalarVector128:
@@ -9211,12 +9285,12 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
             return supportsSIMDScalarLoad;
         }
 
-        case NI_X86Base_MoveAndDuplicate:
+        case NI_SSE42_MoveAndDuplicate:
         case NI_AVX2_BroadcastScalarToVector128:
         case NI_AVX2_BroadcastScalarToVector256:
         case NI_AVX512_BroadcastScalarToVector512:
         {
-            if (!m_compiler->opts.Tier0OptimizationEnabled() || !m_compiler->canUseEmbeddedBroadcast())
+            if (!comp->opts.Tier0OptimizationEnabled() || !comp->canUseEmbeddedBroadcast())
             {
                 return false;
             }
@@ -9228,13 +9302,13 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
             }
 
             // make the broadcast node containable when embedded broadcast can be enabled.
-            if (intrinsicId == NI_X86Base_MoveAndDuplicate)
+            if (intrinsicId == NI_SSE42_MoveAndDuplicate)
             {
-                // NI_X86Base_MoveAndDuplicate is for Vector128<double> only.
+                // NI_SSE42_MoveAndDuplicate is for Vector128<double> only.
                 assert(childBaseType == TYP_DOUBLE);
             }
 
-            if (parentNode->isEmbeddedBroadcastCompatibleHWIntrinsic(m_compiler))
+            if (parentNode->isEmbeddedBroadcastCompatibleHWIntrinsic(comp))
             {
                 GenTree* broadcastOperand = hwintrinsic->Op(1);
 
@@ -9263,11 +9337,11 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
             return false;
         }
 
-        case NI_X86Base_LoadAndDuplicateToVector128:
+        case NI_SSE42_LoadAndDuplicateToVector128:
         case NI_AVX_BroadcastScalarToVector128:
         case NI_AVX_BroadcastScalarToVector256:
         {
-            if (!m_compiler->canUseEmbeddedBroadcast())
+            if (!comp->canUseEmbeddedBroadcast())
             {
                 return false;
             }
@@ -9276,8 +9350,7 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
             assert(hwintrinsic->OperIsMemoryLoad());
             assert(varTypeIsFloating(childBaseType));
 
-            return (parentBaseType == childBaseType) &&
-                   parentNode->isEmbeddedBroadcastCompatibleHWIntrinsic(m_compiler);
+            return (parentBaseType == childBaseType) && parentNode->isEmbeddedBroadcastCompatibleHWIntrinsic(comp);
         }
 
         default:
@@ -9294,234 +9367,125 @@ bool Lowering::IsContainableHWIntrinsicOp(GenTreeHWIntrinsic* parentNode, GenTre
 //
 //  Arguments:
 //     parentNode - The hardware intrinsic node
-//     cnsVec     - The constant vector to contain
+//     childNode  - The operand node to try contain
 //
-void Lowering::TryFoldCnsVecForEmbeddedBroadcast(GenTreeHWIntrinsic* parentNode, GenTreeVecCon* cnsVec)
+void Lowering::TryFoldCnsVecForEmbeddedBroadcast(GenTreeHWIntrinsic* parentNode, GenTreeVecCon* childNode)
 {
-    assert(!cnsVec->IsAllBitsSet());
-    assert(!cnsVec->IsZero());
+    assert(!childNode->IsAllBitsSet());
+    assert(!childNode->IsZero());
 
-    if (!m_compiler->canUseEmbeddedBroadcast())
+    if (!comp->canUseEmbeddedBroadcast())
     {
-        MakeSrcContained(parentNode, cnsVec);
+        MakeSrcContained(parentNode, childNode);
         return;
     }
 
-    // Regardless of how the constant vector was created, we can convert it to an embedded broadcast if it
-    // repeats correctly for the instruction's broadcast element size.
+    // We use the child node's size for the broadcast node, because the parent may consume more than its own size.
+    // The containment check has already validated that the child is sufficiently large.
     //
-    // Likewise, we do not have to match the intrinsic's base type as long as the broadcast size is correct.
+    // We use the parent node's base type, because we must ensure that the constant repeats correctly for that size,
+    // regardless of how the constant vector was created.
 
-    var_types   simdBaseType  = parentNode->GetSimdBaseType();
-    instruction ins           = HWIntrinsicInfo::lookupIns(parentNode->GetHWIntrinsicId(), simdBaseType, m_compiler);
-    unsigned    broadcastSize = CodeGenInterface::instInputSize(ins);
-    var_types   broadcastType = parentNode->GetSimdBaseTypeAsVarType();
+    var_types   simdType            = childNode->TypeGet();
+    var_types   simdBaseType        = parentNode->GetSimdBaseType();
+    CorInfoType simdBaseJitType     = parentNode->GetSimdBaseJitType();
+    bool        isCreatedFromScalar = true;
 
-    if (broadcastSize != genTypeSize(simdBaseType))
+    if (varTypeIsSmall(simdBaseType))
     {
-        if (broadcastSize == 4)
-        {
-            broadcastType = varTypeIsFloating(simdBaseType) ? TYP_FLOAT : TYP_INT;
-        }
-        else
-        {
-            assert(broadcastSize == 8);
-            broadcastType = varTypeIsFloating(simdBaseType) ? TYP_DOUBLE : TYP_LONG;
-        }
-    }
-
-    if (!cnsVec->IsBroadcast(broadcastType))
-    {
-        // Some bit-wise instructions have both 4-byte and 8-byte broadcast forms.
-        // If the constant wasn't a match at 4 bytes, it might be at 8.
-
-        bool canUse8ByteBroadcast = false;
-
-        if (broadcastSize == 4)
-        {
-            switch (ins)
-            {
-                case INS_andps:
-                case INS_andnps:
-                case INS_orps:
-                case INS_xorps:
-                case INS_pandd:
-                case INS_pandnd:
-                case INS_pord:
-                case INS_pxord:
-                case INS_vpternlogd:
-                case INS_vshuff32x4:
-                case INS_vshufi32x4:
-                {
-                    canUse8ByteBroadcast = cnsVec->IsBroadcast(TYP_LONG);
-                    break;
-                }
-
-                default:
-                {
-                    break;
-                }
-            }
-        }
-
-        if (canUse8ByteBroadcast)
-        {
-            broadcastType = varTypeIsFloating(simdBaseType) ? TYP_DOUBLE : TYP_LONG;
-            parentNode->SetSimdBaseType(broadcastType);
-        }
-        else
-        {
-            MakeSrcContained(parentNode, cnsVec);
-            return;
-        }
-    }
-    else if (broadcastSize == 8)
-    {
-        // If the constant was originally a match at 8 bytes, it might also be at 4.
-        // We prefer the smaller broadcast when possible, because it shrinks the data section.
-
-        switch (ins)
-        {
-            case INS_andpd:
-            case INS_andnpd:
-            case INS_orpd:
-            case INS_xorpd:
-            case INS_vpandq:
-            case INS_vpandnq:
-            case INS_vporq:
-            case INS_vpxorq:
-            case INS_vpternlogq:
-            case INS_vshuff64x2:
-            case INS_vshufi64x2:
-            {
-                if (cnsVec->IsBroadcast(TYP_INT))
-                {
-                    broadcastType = varTypeIsFloating(simdBaseType) ? TYP_FLOAT : TYP_INT;
-                    parentNode->SetSimdBaseType(broadcastType);
-                }
-                break;
-            }
-
-            default:
-            {
-                break;
-            }
-        }
-    }
-
-    // We use the original constant vector's size for the broadcast node, because the parent node may consume
-    // more than its own size. The containment check has already validated that the constant is sufficiently
-    // large, but that check will be asserted again at codegen, so the replacement must also satisfy.
-
-    var_types      simdType      = cnsVec->TypeGet();
-    NamedIntrinsic broadcastName = NI_AVX2_BroadcastScalarToVector128;
-    GenTree*       constScalar   = nullptr;
-
-    if (simdType == TYP_SIMD32)
-    {
-        broadcastName = NI_AVX2_BroadcastScalarToVector256;
-    }
-    else if (simdType == TYP_SIMD64)
-    {
-        broadcastName = NI_AVX512_BroadcastScalarToVector512;
+        isCreatedFromScalar = false;
     }
     else
     {
-        assert(simdType == TYP_SIMD16);
+        isCreatedFromScalar = childNode->IsBroadcast(simdBaseType);
     }
 
-    switch (broadcastType)
+    if (isCreatedFromScalar)
     {
-        case TYP_FLOAT:
+        NamedIntrinsic broadcastName = NI_AVX2_BroadcastScalarToVector128;
+        if (simdType == TYP_SIMD32)
         {
-            float scalar = cnsVec->gtSimdVal.f32[0];
-            constScalar  = m_compiler->gtNewDconNodeF(scalar);
-            break;
+            broadcastName = NI_AVX2_BroadcastScalarToVector256;
+        }
+        else if (simdType == TYP_SIMD64)
+        {
+            broadcastName = NI_AVX512_BroadcastScalarToVector512;
+        }
+        else
+        {
+            assert(simdType == TYP_SIMD16);
         }
 
-        case TYP_DOUBLE:
+        GenTree* constScalar = nullptr;
+        switch (simdBaseType)
         {
-            double scalar = cnsVec->gtSimdVal.f64[0];
-            constScalar   = m_compiler->gtNewDconNodeD(scalar);
-            break;
-        }
-
-        case TYP_INT:
-        {
-            int32_t scalar = cnsVec->gtSimdVal.i32[0];
-            constScalar    = m_compiler->gtNewIconNode(scalar);
-            break;
-        }
-
-        case TYP_LONG:
-        {
-            int64_t scalar = cnsVec->gtSimdVal.i64[0];
-            constScalar    = m_compiler->gtNewLconNode(scalar);
-            break;
-        }
-
-        default:
-        {
-            unreached();
-        }
-    }
-
-    GenTreeHWIntrinsic* broadcastNode = m_compiler->gtNewSimdHWIntrinsicNode(simdType, constScalar, broadcastName,
-                                                                             broadcastType, genTypeSize(simdType));
-
-    BlockRange().InsertBefore(parentNode, constScalar, broadcastNode);
-    BlockRange().Remove(cnsVec);
-
-    GenTree** use      = nullptr;
-    bool      useFound = parentNode->TryGetUse(cnsVec, &use);
-    assert(useFound);
-
-    parentNode->ReplaceOperand(use, broadcastNode);
-
-    MakeSrcContained(broadcastNode, constScalar);
-    MakeSrcContained(parentNode, broadcastNode);
-}
-
-//------------------------------------------------------------------------
-// ContainHWIntrinsicOperand: Contains an operand of a hardware intrinsic node.
-//
-//  Arguments:
-//     parentNode - The hardware intrinsic node which is the parent of 'childNode'
-//     childNode  - The operand to contain; must already have been validated by
-//                  IsContainableHWIntrinsicOp
-//
-// Notes:
-//     CreateScalar/CreateScalarUnsafe are not themselves memory operations - they were only
-//     selected as containable so codegen could look through them to the underlying scalar. Rather
-//     than contain such a node (which produces a second level of containment and requires special
-//     handling in LSRA and codegen), we remove it here and let the parent consume the scalar
-//     directly. The scalar keeps whatever contained/regOptional state it was already given.
-//
-void Lowering::ContainHWIntrinsicOperand(GenTreeHWIntrinsic* parentNode, GenTree* childNode)
-{
-    if (childNode->OperIsHWIntrinsic())
-    {
-        NamedIntrinsic childId = childNode->AsHWIntrinsic()->GetHWIntrinsicId();
-
-        if (HWIntrinsicInfo::IsVectorCreateScalar(childId) || HWIntrinsicInfo::IsVectorCreateScalarUnsafe(childId))
-        {
-            GenTree* scalar = childNode->AsHWIntrinsic()->Op(1);
-
-            // A decomposed long requires a real movd/movq to move the value into a SIMD register, so
-            // it must keep the CreateScalar/CreateScalarUnsafe node and be contained normally.
-            if (!scalar->OperIsLong())
+            case TYP_FLOAT:
             {
-                LIR::Use use;
-                bool     foundUse = BlockRange().TryGetUse(childNode, &use);
-                assert(foundUse);
-
-                use.ReplaceWith(scalar);
-                BlockRange().Remove(childNode);
-                return;
+                float scalar = childNode->gtSimdVal.f32[0];
+                constScalar  = comp->gtNewDconNodeF(scalar);
+                break;
             }
+            case TYP_DOUBLE:
+            {
+                double scalar = childNode->gtSimdVal.f64[0];
+                constScalar   = comp->gtNewDconNodeD(scalar);
+                break;
+            }
+            case TYP_INT:
+            {
+                int32_t scalar = childNode->gtSimdVal.i32[0];
+                constScalar    = comp->gtNewIconNode(scalar, simdBaseType);
+                break;
+            }
+            case TYP_UINT:
+            {
+                uint32_t scalar = childNode->gtSimdVal.u32[0];
+                constScalar     = comp->gtNewIconNode(scalar, TYP_INT);
+                break;
+            }
+            case TYP_LONG:
+            case TYP_ULONG:
+            {
+                int64_t scalar = childNode->gtSimdVal.i64[0];
+                constScalar    = comp->gtNewLconNode(scalar);
+                break;
+            }
+            default:
+                unreached();
         }
-    }
 
+        GenTreeHWIntrinsic* createScalar =
+            comp->gtNewSimdHWIntrinsicNode(TYP_SIMD16, constScalar, NI_Vector128_CreateScalarUnsafe, simdBaseJitType,
+                                           16);
+        GenTreeHWIntrinsic* broadcastNode = comp->gtNewSimdHWIntrinsicNode(simdType, createScalar, broadcastName,
+                                                                           simdBaseJitType, genTypeSize(simdType));
+        BlockRange().InsertBefore(childNode, broadcastNode);
+        BlockRange().InsertBefore(broadcastNode, createScalar);
+        BlockRange().InsertBefore(createScalar, constScalar);
+        LIR::Use use;
+        if (BlockRange().TryGetUse(childNode, &use))
+        {
+            use.ReplaceWith(broadcastNode);
+        }
+        else
+        {
+            broadcastNode->SetUnusedValue();
+        }
+
+        BlockRange().Remove(childNode);
+        LowerNode(createScalar);
+        LowerNode(broadcastNode);
+        if (varTypeIsFloating(simdBaseType))
+        {
+            MakeSrcContained(broadcastNode, createScalar);
+        }
+        else if (constScalar->TypeIs(TYP_INT, TYP_UINT, TYP_LONG, TYP_ULONG))
+        {
+            MakeSrcContained(broadcastNode, constScalar);
+        }
+        MakeSrcContained(parentNode, broadcastNode);
+        return;
+    }
     MakeSrcContained(parentNode, childNode);
 }
 
@@ -9538,13 +9502,13 @@ void Lowering::TryMakeSrcContainedOrRegOptional(GenTreeHWIntrinsic* parentNode, 
 
     if (IsContainableHWIntrinsicOp(parentNode, childNode, &supportsRegOptional))
     {
-        if (childNode->IsCnsVec() && parentNode->isEmbeddedBroadcastCompatibleHWIntrinsic(m_compiler))
+        if (childNode->IsCnsVec() && parentNode->isEmbeddedBroadcastCompatibleHWIntrinsic(comp))
         {
             TryFoldCnsVecForEmbeddedBroadcast(parentNode, childNode->AsVecCon());
         }
         else
         {
-            ContainHWIntrinsicOperand(parentNode, childNode);
+            MakeSrcContained(parentNode, childNode);
         }
     }
     else if (supportsRegOptional)
@@ -9565,8 +9529,8 @@ void Lowering::TryMakeSrcContainedOrRegOptional(GenTreeHWIntrinsic* parentNode, 
 void Lowering::ContainCheckHWIntrinsicAddr(GenTreeHWIntrinsic* node, GenTree* addr, unsigned size)
 {
     assert((genActualType(addr) == TYP_I_IMPL) || addr->TypeIs(TYP_BYREF));
-    if ((addr->OperIs(GT_LCL_ADDR) && IsContainableLclAddr(addr->AsLclFld(), ValueSize(size))) ||
-        (addr->IsCnsIntOrI() && addr->AsIntConCommon()->FitsInAddrBase(m_compiler)))
+    if ((addr->OperIs(GT_LCL_ADDR) && IsContainableLclAddr(addr->AsLclFld(), size)) ||
+        (addr->IsCnsIntOrI() && addr->AsIntConCommon()->FitsInAddrBase(comp)))
     {
         MakeSrcContained(node, addr);
     }
@@ -9588,11 +9552,12 @@ void Lowering::ContainCheckHWIntrinsicAddr(GenTreeHWIntrinsic* node, GenTree* ad
 //
 void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
 {
-    NamedIntrinsic      intrinsicId  = node->GetHWIntrinsicId();
-    HWIntrinsicCategory category     = HWIntrinsicInfo::lookupCategory(intrinsicId);
-    size_t              numArgs      = node->GetOperandCount();
-    var_types           simdBaseType = node->GetSimdBaseType();
-    uint32_t            simdSize     = node->GetSimdSize();
+    NamedIntrinsic      intrinsicId     = node->GetHWIntrinsicId();
+    HWIntrinsicCategory category        = HWIntrinsicInfo::lookupCategory(intrinsicId);
+    size_t              numArgs         = node->GetOperandCount();
+    CorInfoType         simdBaseJitType = node->GetSimdBaseJitType();
+    var_types           simdBaseType    = node->GetSimdBaseType();
+    uint32_t            simdSize        = node->GetSimdSize();
 
     if (!HWIntrinsicInfo::SupportsContainment(intrinsicId))
     {
@@ -9616,6 +9581,17 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
         {
             MakeSrcContained(node, lastOp);
             isContainedImm = true;
+        }
+    }
+
+    if ((simdSize == 8) || (simdSize == 12))
+    {
+        // We want to handle GetElement/ToScalar still for Vector2/3
+        if (!HWIntrinsicInfo::IsVectorToScalar(intrinsicId) && !HWIntrinsicInfo::IsVectorGetElement(intrinsicId))
+        {
+            // TODO-XArch-CQ: Ideally we would key this off of the size the containing node
+            // expects vs the size node actually is or would be if spilled to the stack
+            return;
         }
     }
 
@@ -9647,16 +9623,16 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
             {
                 switch (intrinsicId)
                 {
-                    case NI_X86Base_CeilingScalar:
-                    case NI_X86Base_FloorScalar:
                     case NI_X86Base_ReciprocalScalar:
                     case NI_X86Base_ReciprocalSqrtScalar:
-                    case NI_X86Base_RoundCurrentDirectionScalar:
-                    case NI_X86Base_RoundToNearestIntegerScalar:
-                    case NI_X86Base_RoundToNegativeInfinityScalar:
-                    case NI_X86Base_RoundToPositiveInfinityScalar:
-                    case NI_X86Base_RoundToZeroScalar:
                     case NI_X86Base_SqrtScalar:
+                    case NI_SSE42_CeilingScalar:
+                    case NI_SSE42_FloorScalar:
+                    case NI_SSE42_RoundCurrentDirectionScalar:
+                    case NI_SSE42_RoundToNearestIntegerScalar:
+                    case NI_SSE42_RoundToNegativeInfinityScalar:
+                    case NI_SSE42_RoundToPositiveInfinityScalar:
+                    case NI_SSE42_RoundToZeroScalar:
                     case NI_AVX512_GetExponentScalar:
                     case NI_AVX512_Reciprocal14Scalar:
                     case NI_AVX512_ReciprocalSqrt14Scalar:
@@ -9686,9 +9662,9 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                         break;
                     }
 
-                    case NI_X86Base_ConvertToVector128Int16:
-                    case NI_X86Base_ConvertToVector128Int32:
-                    case NI_X86Base_ConvertToVector128Int64:
+                    case NI_SSE42_ConvertToVector128Int16:
+                    case NI_SSE42_ConvertToVector128Int32:
+                    case NI_SSE42_ConvertToVector128Int64:
                     case NI_AVX2_ConvertToVector256Int16:
                     case NI_AVX2_ConvertToVector256Int32:
                     case NI_AVX2_ConvertToVector256Int64:
@@ -9742,8 +9718,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                                 op1->ClearContained();
 
                                 // Drop GT_CAST if it doesn't change the op1's bits we're about to broadcast
-                                if (op1->OperIs(GT_CAST) && !op1->gtOverflow() &&
-                                    m_compiler->opts.Tier0OptimizationEnabled())
+                                if (op1->OperIs(GT_CAST) && !op1->gtOverflow() && comp->opts.Tier0OptimizationEnabled())
                                 {
                                     GenTreeCast* cast = op1->AsCast();
                                     if (!varTypeIsFloating(cast->CastToType()) &&
@@ -9803,8 +9778,12 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                     }
 
 #ifdef TARGET_X86
-                    case NI_Vector_CreateScalar:
-                    case NI_Vector_CreateScalarUnsafe:
+                    case NI_Vector128_CreateScalar:
+                    case NI_Vector256_CreateScalar:
+                    case NI_Vector512_CreateScalar:
+                    case NI_Vector128_CreateScalarUnsafe:
+                    case NI_Vector256_CreateScalarUnsafe:
+                    case NI_Vector512_CreateScalarUnsafe:
                     {
                         if (op1->OperIsLong())
                         {
@@ -9832,7 +9811,9 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                         break;
                     }
 
-                    case NI_Vector_ToScalar:
+                    case NI_Vector128_ToScalar:
+                    case NI_Vector256_ToScalar:
+                    case NI_Vector512_ToScalar:
                     {
                         // These will be contained by a STOREIND
                         if (varTypeIsLong(simdBaseType))
@@ -9927,7 +9908,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                     if (containedOperand != nullptr)
                     {
                         bool isEmbeddedBroadcastCompatible =
-                            containedOperand->IsCnsVec() && node->isEmbeddedBroadcastCompatibleHWIntrinsic(m_compiler);
+                            containedOperand->IsCnsVec() && node->isEmbeddedBroadcastCompatibleHWIntrinsic(comp);
 
                         bool       isScalarArg = false;
                         genTreeOps oper        = node->GetOperForHWIntrinsicId(&isScalarArg);
@@ -9954,9 +9935,12 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                                 GenTreeHWIntrinsic* userHw = use.User()->AsHWIntrinsic();
                                 NamedIntrinsic      userId = userHw->GetHWIntrinsicId();
 
-                                bool isEQ = (userId == NI_Vector_op_Equality);
-                                bool isNE = (userId == NI_Vector_op_Inequality);
-
+                                bool isEQ = (userId == NI_Vector128_op_Equality) ||
+                                            (userId == NI_Vector256_op_Equality) ||
+                                            (userId == NI_Vector512_op_Equality);
+                                bool isNE = (userId == NI_Vector128_op_Inequality) ||
+                                            (userId == NI_Vector256_op_Inequality) ||
+                                            (userId == NI_Vector512_op_Inequality);
                                 if ((isEQ || isNE) && (userHw->Op(1)->IsVectorZero() || userHw->Op(2)->IsVectorZero()))
                                 {
                                     isEmbeddedBroadcastCompatible = false;
@@ -9970,7 +9954,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                         }
                         else
                         {
-                            ContainHWIntrinsicOperand(node, containedOperand);
+                            MakeSrcContained(node, containedOperand);
                         }
                     }
                     else if (regOptionalOperand != nullptr)
@@ -9994,7 +9978,6 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                     switch (intrinsicId)
                     {
                         case NI_X86Base_Extract:
-                        case NI_X86Base_X64_Extract:
                         case NI_AVX_ExtractVector128:
                         case NI_AVX2_ExtractVector128:
                         case NI_AVX512_ExtractVector128:
@@ -10020,15 +10003,6 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                         }
 
                         case NI_X86Base_Shuffle:
-                        {
-                            if (varTypeIsByte(simdBaseType))
-                            {
-                                TryMakeSrcContainedOrRegOptional(node, op2);
-                                break;
-                            }
-                            FALLTHROUGH;
-                        }
-
                         case NI_X86Base_ShuffleHigh:
                         case NI_X86Base_ShuffleLow:
                         case NI_AVX2_Permute4x64:
@@ -10053,6 +10027,16 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                             }
 
                             TryMakeSrcContainedOrRegOptional(node, op1);
+                            break;
+                        }
+
+                        case NI_SSE42_Extract:
+                        case NI_SSE42_X64_Extract:
+                        {
+                            // These intrinsics are "ins reg/mem, xmm" and get
+                            // contained by the relevant store operation instead.
+
+                            assert(!varTypeIsFloating(simdBaseType));
                             break;
                         }
 
@@ -10124,7 +10108,6 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                         case NI_AVX512_GetMantissaScalar:
                         case NI_AVX512_RoundScaleScalar:
                         case NI_AVX512_ReduceScalar:
-                        case NI_AVX10v1_RoundScaleScalar:
                         {
                             // These intrinsics have both 2 and 3-operand overloads.
                             //
@@ -10145,14 +10128,6 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                             return;
                         }
 
-                        case NI_AVX2_ConvertToVector128Half:
-                        case NI_AVX2_ConvertToVector256Half:
-                        {
-                            // These intrinsics are "ins xmm/mem, xmm, imm8" and get
-                            // contained by the relevant store operation instead.
-                            break;
-                        }
-
                         default:
                         {
                             assert(!"Unhandled containment for binary hardware intrinsic with immediate operand");
@@ -10170,7 +10145,9 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
 
                     switch (intrinsicId)
                     {
-                        case NI_Vector_GetElement:
+                        case NI_Vector128_GetElement:
+                        case NI_Vector256_GetElement:
+                        case NI_Vector512_GetElement:
                         {
                             if (op2->OperIsConst())
                             {
@@ -10184,7 +10161,8 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                             break;
                         }
 
-                        case NI_Vector_op_Division:
+                        case NI_Vector128_op_Division:
+                        case NI_Vector256_op_Division:
                         {
                             break;
                         }
@@ -10308,14 +10286,13 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
 
                         if (containedOperand != nullptr)
                         {
-                            if (containedOperand->IsCnsVec() &&
-                                node->isEmbeddedBroadcastCompatibleHWIntrinsic(m_compiler))
+                            if (containedOperand->IsCnsVec() && node->isEmbeddedBroadcastCompatibleHWIntrinsic(comp))
                             {
                                 TryFoldCnsVecForEmbeddedBroadcast(node, containedOperand->AsVecCon());
                             }
                             else
                             {
-                                ContainHWIntrinsicOperand(node, containedOperand);
+                                MakeSrcContained(node, containedOperand);
                             }
                         }
                         else if (regOptionalOperand != nullptr)
@@ -10325,7 +10302,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                     }
                     else if (HWIntrinsicInfo::IsPermuteVar2x(intrinsicId))
                     {
-                        assert(m_compiler->canUseEvexEncodingDebugOnly());
+                        assert(comp->canUseEvexEncodingDebugOnly());
 
                         // PermuteVar2x is similarly special in that op1 and op3
                         // are commutative and op1 or op2 can be the RMW operand.
@@ -10392,14 +10369,13 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
 
                         if (containedOperand != nullptr)
                         {
-                            if (containedOperand->IsCnsVec() &&
-                                node->isEmbeddedBroadcastCompatibleHWIntrinsic(m_compiler))
+                            if (containedOperand->IsCnsVec() && node->isEmbeddedBroadcastCompatibleHWIntrinsic(comp))
                             {
                                 TryFoldCnsVecForEmbeddedBroadcast(node, containedOperand->AsVecCon());
                             }
                             else
                             {
-                                ContainHWIntrinsicOperand(node, containedOperand);
+                                MakeSrcContained(node, containedOperand);
                             }
                         }
                         else if (regOptionalOperand != nullptr)
@@ -10525,7 +10501,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                     {
                         switch (intrinsicId)
                         {
-                            case NI_X86Base_BlendVariable:
+                            case NI_SSE42_BlendVariable:
                             case NI_AVX_BlendVariable:
                             case NI_AVX2_BlendVariable:
                             {
@@ -10573,53 +10549,14 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
 
                                 if (IsInvariantInRange(op2, node))
                                 {
-                                    unsigned  tgtMaskSize      = simdSize / genTypeSize(simdBaseType);
-                                    var_types tgtSimdBaseType  = TYP_UNDEF;
-                                    size_t    broadcastOpIndex = 0;
+                                    unsigned    tgtMaskSize        = simdSize / genTypeSize(simdBaseType);
+                                    CorInfoType tgtSimdBaseJitType = CORINFO_TYPE_UNDEF;
 
-                                    if (op2->isEmbeddedMaskingCompatible(m_compiler, tgtMaskSize, tgtSimdBaseType,
-                                                                         &broadcastOpIndex))
+                                    if (op2->isEmbeddedMaskingCompatible(comp, tgtMaskSize, tgtSimdBaseJitType))
                                     {
-                                        if (tgtSimdBaseType != TYP_UNDEF)
+                                        if (tgtSimdBaseJitType != CORINFO_TYPE_UNDEF)
                                         {
-                                            op2->AsHWIntrinsic()->SetSimdBaseType(tgtSimdBaseType);
-
-                                            if (broadcastOpIndex != 0)
-                                            {
-                                                // We have already contained a broadcast, and we are choosing a wider
-                                                // instruction to support masking. We need to rewrite the broadcast
-                                                // constant to the larger size.
-
-                                                GenTreeHWIntrinsic* broadcastNode =
-                                                    op2->AsHWIntrinsic()->Op(broadcastOpIndex)->AsHWIntrinsic();
-                                                GenTree* constNode = broadcastNode->Op(1);
-                                                uint64_t lval      = 0;
-
-                                                assert(genTypeSize(constNode) == 4);
-                                                assert(tgtMaskSize == (simdSize / 8));
-
-                                                if (constNode->IsCnsFltOrDbl())
-                                                {
-                                                    float fval = FloatingPointUtils::convertToSingle(
-                                                        constNode->AsDblCon()->DconValue());
-                                                    lval = BitOperations::SingleToUInt32Bits(fval);
-                                                }
-                                                else
-                                                {
-                                                    assert(constNode->OperIs(GT_CNS_INT));
-                                                    lval = static_cast<uint32_t>(constNode->AsIntCon()->IconValue());
-                                                }
-
-                                                GenTree* lconNode = m_compiler->gtNewLconNode((lval << 32) | lval);
-
-                                                broadcastNode->SetSimdBaseType(TYP_LONG);
-                                                broadcastNode->Op(1) = lconNode;
-
-                                                BlockRange().InsertBefore(broadcastNode, lconNode);
-                                                BlockRange().Remove(constNode);
-
-                                                MakeSrcContained(broadcastNode, lconNode);
-                                            }
+                                            op2->AsHWIntrinsic()->SetSimdBaseJitType(tgtSimdBaseJitType);
                                         }
 
                                         MakeSrcContained(node, op2);
@@ -10644,7 +10581,6 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                                 break;
                             }
 
-                            case NI_X86Base_X64_BigMul:
                             case NI_AVX2_MultiplyNoFlags:
                             case NI_AVX2_X64_MultiplyNoFlags:
                             {
@@ -10684,7 +10620,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
 
                                 if (containedOperand != nullptr)
                                 {
-                                    ContainHWIntrinsicOperand(node, containedOperand);
+                                    MakeSrcContained(node, containedOperand);
                                 }
                                 else if (regOptionalOperand != nullptr)
                                 {
@@ -10700,70 +10636,9 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                                 break;
                             }
 
-                            case NI_AVX512BMM_BitMultiplyMatrix16x16WithOrReduction:
-                            case NI_AVX512BMM_BitMultiplyMatrix16x16WithXorReduction:
-                            {
-                                // op1 is addend
-                                // op2 (left) and op3 (right) are commutative, so the order doesn't matter
-                                // If op2 is containable and op3 is not containable, swap op2 and op3 so the
-                                // containable op is in op3.
-                                bool supportsOp2RegOptional = false;
-                                bool supportsOp3RegOptional = false;
-
-                                GenTree* containedOperand   = nullptr;
-                                GenTree* regOptionalOperand = nullptr;
-                                bool     swapOperands       = false;
-
-                                if (IsContainableHWIntrinsicOp(node, op3, &supportsOp3RegOptional))
-                                {
-                                    containedOperand = op3;
-                                }
-                                else if (IsContainableHWIntrinsicOp(node, op2, &supportsOp2RegOptional))
-                                {
-                                    containedOperand = op2;
-                                    swapOperands     = true;
-                                }
-                                else
-                                {
-                                    if (supportsOp2RegOptional)
-                                    {
-                                        regOptionalOperand = PreferredRegOptionalOperand(regOptionalOperand, op2);
-                                    }
-
-                                    if (supportsOp3RegOptional)
-                                    {
-                                        regOptionalOperand = PreferredRegOptionalOperand(regOptionalOperand, op3);
-                                    }
-
-                                    if (regOptionalOperand == op2)
-                                    {
-                                        swapOperands = true;
-                                    }
-                                }
-
-                                if (containedOperand != nullptr)
-                                {
-                                    ContainHWIntrinsicOperand(node, containedOperand);
-                                }
-                                else if (regOptionalOperand != nullptr)
-                                {
-                                    MakeSrcRegOptional(node, regOptionalOperand);
-                                }
-
-                                if (swapOperands)
-                                {
-                                    // Swap the operands here to make the containment checks in codegen significantly
-                                    // simpler
-                                    std::swap(node->Op(2), node->Op(3));
-                                }
-                                break;
-                            }
-
                             default:
                             {
                                 assert((intrinsicId == NI_X86Base_DivRem) || (intrinsicId == NI_X86Base_X64_DivRem) ||
-                                       (intrinsicId == NI_AVX512v3_MultiplyWideningAndAdd) ||
-                                       (intrinsicId == NI_AVX512v3_MultiplyWideningAndAddSaturate) ||
                                        (intrinsicId >= FIRST_NI_AVXVNNI && intrinsicId <= LAST_NI_AVXVNNIINT_V512));
                                 TryMakeSrcContainedOrRegOptional(node, op3);
                                 break;
@@ -10777,12 +10652,13 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                 {
                     switch (intrinsicId)
                     {
-                        case NI_X86Base_AlignRight:
-                        case NI_X86Base_Blend:
-                        case NI_X86Base_DotProduct:
-                        case NI_X86Base_MultipleSumAbsoluteDifferences:
                         case NI_X86Base_Shuffle:
-                        case NI_X86Base_X64_Insert:
+                        case NI_X86Base_Insert:
+                        case NI_SSE42_AlignRight:
+                        case NI_SSE42_Blend:
+                        case NI_SSE42_DotProduct:
+                        case NI_SSE42_X64_Insert:
+                        case NI_SSE42_MultipleSumAbsoluteDifferences:
                         case NI_AVX_Blend:
                         case NI_AVX_Compare:
                         case NI_AVX_CompareScalar:
@@ -10810,11 +10686,9 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                         case NI_AVX512_Shuffle:
                         case NI_AVX512_SumAbsoluteDifferencesInBlock32:
                         case NI_AVX512_CompareMask:
-                        case NI_AVX512_CompareScalarMask:
                         case NI_AES_CarrylessMultiply:
                         case NI_AES_V256_CarrylessMultiply:
                         case NI_AES_V512_CarrylessMultiply:
-                        case NI_AVX10v1_RoundScaleScalar:
                         case NI_AVX10v2_MinMax:
                         case NI_AVX10v2_MinMaxScalar:
                         case NI_AVX10v2_MultipleSumAbsoluteDifferences:
@@ -10835,7 +10709,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                             break;
                         }
 
-                        case NI_X86Base_Insert:
+                        case NI_SSE42_Insert:
                         {
                             GenTree* lastOp = node->Op(numArgs);
 
@@ -10902,10 +10776,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                                 }
                             }
 
-                            if (!op2->isContained())
-                            {
-                                TryMakeSrcContainedOrRegOptional(node, op2);
-                            }
+                            TryMakeSrcContainedOrRegOptional(node, op2);
                             break;
                         }
 
@@ -10953,7 +10824,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
 
                             TryMakeSrcContainedOrRegOptional(node, op3);
 
-                            if (!node->isRMWHWIntrinsic(m_compiler))
+                            if (!node->isRMWHWIntrinsic(comp))
                             {
                                 // op1 is never selected by the table so
                                 // we should've replaced it with a containable
@@ -10968,7 +10839,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
 
                         case NI_AVX512_TernaryLogic:
                         {
-                            assert(m_compiler->canUseEvexEncodingDebugOnly());
+                            assert(comp->canUseEvexEncodingDebugOnly());
 
                             // These are the control bytes used for TernaryLogic
 
@@ -10982,7 +10853,7 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                                 break;
                             }
 
-                            uint8_t                 control  = static_cast<uint8_t>(op4->AsIntCon()->IconValue());
+                            uint8_t                 control  = static_cast<uint8_t>(op4->AsIntCon()->gtIconVal);
                             const TernaryLogicInfo* info     = &TernaryLogicInfo::lookup(control);
                             TernaryLogicUseFlags    useFlags = info->GetAllUseFlags();
 
@@ -11166,13 +11037,13 @@ void Lowering::ContainCheckHWIntrinsic(GenTreeHWIntrinsic* node)
                             if (containedOperand != nullptr)
                             {
                                 if (containedOperand->IsCnsVec() &&
-                                    node->isEmbeddedBroadcastCompatibleHWIntrinsic(m_compiler))
+                                    node->isEmbeddedBroadcastCompatibleHWIntrinsic(comp))
                                 {
                                     TryFoldCnsVecForEmbeddedBroadcast(node, containedOperand->AsVecCon());
                                 }
                                 else
                                 {
-                                    ContainHWIntrinsicOperand(node, containedOperand);
+                                    MakeSrcContained(node, containedOperand);
                                 }
                             }
                             else if (regOptionalOperand != nullptr)

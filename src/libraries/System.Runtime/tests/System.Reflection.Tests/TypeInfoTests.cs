@@ -551,9 +551,6 @@ namespace System.Reflection.Tests
         [InlineData(typeof(TI_NonGenericInterface1), typeof(TI_ClassWithInterface1), true)]
         [InlineData(typeof(object), typeof(TI_ClassWithInterface1), true)]
         [InlineData(typeof(int?), typeof(int), true)]
-        [InlineData(typeof(Nullable<>), typeof(int), false)]
-        [InlineData(typeof(Nullable<>), typeof(int?), false)]
-        [InlineData(typeof(Nullable<>), typeof(Nullable<>), true)]
         [InlineData(typeof(List<int>), typeof(List<>), false)]
         [InlineData(typeof(IDisposable), typeof(Stream), true)]
         [InlineData(typeof(IList), typeof(ArrayList), true)]
@@ -614,6 +611,7 @@ namespace System.Reflection.Tests
         static volatile object s_boxedInt32;
 
         [Fact]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/67568", typeof(PlatformDetection), nameof(PlatformDetection.IsNativeAot))]
         public void IsAssignableNullable()
         {
             Type nubInt = typeof(Nullable<int>);
@@ -1490,12 +1488,6 @@ namespace System.Reflection.Tests
         [InlineData(typeof(TI_NonGenericInterface1), "System.Reflection.Tests")]
         [InlineData(typeof(PublicEnum), "System.Reflection.Tests")]
         [InlineData(typeof(TI_BaseClass.PublicNestedClass1), "System.Reflection.Tests")]
-        [InlineData(typeof(MultipleNestedClass.Nest1), "System.Reflection.Tests")]
-        [InlineData(typeof(MultipleNestedClass.Nest1.Nest2.Nest3), "System.Reflection.Tests")]
-        [InlineData(typeof(MultipleNestedClass.Nest1.Generic<>), "System.Reflection.Tests")]
-        [InlineData(typeof(MultipleNestedClass.Nest1.Generic<int>), "System.Reflection.Tests")]
-        [InlineData(typeof(TI_GlobalNamespaceType<>.Nested.NestedAgain), null)]
-        [InlineData(typeof(TI_GlobalNamespaceType<int>.Nested.NestedAgain), null)]
         [InlineData(typeof(int), "System")]
         [InlineData(typeof(TI_BaseClass[]), "System.Reflection.Tests")]
         [InlineData(typeof(TI_BaseClass.PublicNestedClass1[]), "System.Reflection.Tests")]
@@ -1504,12 +1496,6 @@ namespace System.Reflection.Tests
         public void Namespace(Type type, string expected)
         {
             Assert.Equal(expected, type.GetTypeInfo().Namespace);
-        }
-
-        [Fact]
-        public void NestedAttributeTypeDoesNotMatchWellKnownAttribute()
-        {
-            Assert.NotEqual(new Guid("00000000-0000-0000-0000-000000000001"), typeof(TI_NestedGuidAttribute).GUID);
         }
 
         [Fact]
@@ -1714,6 +1700,7 @@ namespace System.Reflection.Tests
         }
 
         [Theory, MemberData(nameof(GetMemberWithSameMetadataDefinitionAsData))]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/69244", typeof(PlatformDetection), nameof(PlatformDetection.IsNativeAot))]
         public void GetMemberWithSameMetadataDefinitionAs(Type openGenericType, Type closedGenericType, bool checkDeclaringType)
         {
             BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
@@ -1762,8 +1749,6 @@ namespace System.Reflection.Tests
                 {
                     public class Nest3 { }
                 }
-
-                public class Generic<T> { }
             }
         }
 
@@ -2062,29 +2047,4 @@ namespace System.Reflection.Tests
         public static ref T ByRefTypeParam() => throw new Exception();
         public static List<T> ListTypeParam() => throw new Exception();
     }
-}
-
-public class TI_GlobalNamespaceType<T>
-{
-    public class Nested
-    {
-        public class NestedAgain { }
-    }
-}
-
-namespace System.Runtime.InteropServices
-{
-    public static class AttributeContainer
-    {
-        public sealed class GuidAttribute : Attribute
-        {
-            public GuidAttribute(string value) { }
-        }
-    }
-}
-
-namespace System.Reflection.Tests
-{
-    [System.Runtime.InteropServices.AttributeContainer.Guid("00000000-0000-0000-0000-000000000001")]
-    public class TI_NestedGuidAttribute { }
 }

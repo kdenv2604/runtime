@@ -6,7 +6,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
-using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 
 namespace System.Reflection.Emit
@@ -445,8 +444,7 @@ namespace System.Reflection.Emit
                 TypeAttributes typeAttributes = TypeAttributes.Public | TypeAttributes.ExplicitLayout | TypeAttributes.Class | TypeAttributes.Sealed | TypeAttributes.AnsiClass;
 
                 // Define the backing value class
-                PackingSize packing = size % 8 == 0 ? PackingSize.Size8 : PackingSize.Size4;
-                valueClassType = (TypeBuilderImpl)_module.DefineType(strValueClassName, typeAttributes, _module.GetTypeFromCoreAssembly(CoreTypeId.ValueType), packing, size);
+                valueClassType = (TypeBuilderImpl)_module.DefineType(strValueClassName, typeAttributes, _module.GetTypeFromCoreAssembly(CoreTypeId.ValueType), PackingSize.Size1, size);
                 valueClassType.CreateType();
             }
 
@@ -505,7 +503,6 @@ namespace System.Reflection.Emit
                 LayoutKind.Auto => TypeAttributes.AutoLayout,
                 LayoutKind.Explicit => TypeAttributes.ExplicitLayout,
                 LayoutKind.Sequential => TypeAttributes.SequentialLayout,
-                LayoutKind.Extended => TypeAttributes.ExtendedLayout,
                 _ => TypeAttributes.AutoLayout,
             };
 
@@ -624,7 +621,6 @@ namespace System.Reflection.Emit
                 throw new ArgumentException(SR.Argument_MustBeEnum);
             }
         }
-        public override bool IsByRefLike => false;
         public override bool IsSZArray => false;
         public override Guid GUID => throw new NotSupportedException();
         public override Type? BaseType => _typeParent;

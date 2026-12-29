@@ -214,9 +214,11 @@ namespace System.IO.Packaging
             ThrowIfObjectDisposed();
             ThrowIfReadOnly();
 
-            ArgumentNullException.ThrowIfNull(partUri);
+            if (partUri == null)
+                throw new ArgumentNullException(nameof(partUri));
 
-            ArgumentNullException.ThrowIfNull(contentType);
+            if (contentType == null)
+                throw new ArgumentNullException(nameof(contentType));
 
             ThrowIfCompressionOptionInvalid(compressionOption);
 
@@ -281,7 +283,8 @@ namespace System.IO.Packaging
         {
             ThrowIfObjectDisposed();
 
-            ArgumentNullException.ThrowIfNull(partUri);
+            if (partUri == null)
+                throw new ArgumentNullException(nameof(partUri));
 
             PackUriHelper.ValidatedPartUri validatePartUri = PackUriHelper.ValidatePartUri(partUri);
 
@@ -306,7 +309,8 @@ namespace System.IO.Packaging
             ThrowIfObjectDisposed();
             ThrowIfReadOnly();
 
-            ArgumentNullException.ThrowIfNull(partUri);
+            if (partUri == null)
+                throw new ArgumentNullException(nameof(partUri));
 
             PackUriHelper.ValidatedPartUri validatedPartUri = (PackUriHelper.ValidatedPartUri)PackUriHelper.ValidatePartUri(partUri);
 
@@ -619,7 +623,8 @@ namespace System.IO.Packaging
             ThrowIfObjectDisposed();
             ThrowIfReadOnly();
 
-            ArgumentNullException.ThrowIfNull(id);
+            if (id == null)
+                throw new ArgumentNullException(nameof(id));
 
             InternalRelationshipCollection.ThrowIfInvalidXsdId(id);
 
@@ -659,7 +664,8 @@ namespace System.IO.Packaging
             ThrowIfObjectDisposed();
             ThrowIfWriteOnly();
 
-            ArgumentNullException.ThrowIfNull(relationshipType);
+            if (relationshipType == null)
+                throw new ArgumentNullException(nameof(relationshipType));
 
             InternalRelationshipCollection.ThrowIfInvalidRelationshipType(relationshipType);
 
@@ -1130,7 +1136,8 @@ namespace System.IO.Packaging
             ThrowIfObjectDisposed();
             ThrowIfWriteOnly();
 
-            ArgumentNullException.ThrowIfNull(partUri);
+            if (partUri == null)
+                throw new ArgumentNullException(nameof(partUri));
 
             PackUriHelper.ValidatedPartUri validatePartUri = PackUriHelper.ValidatePartUri(partUri);
 
@@ -1168,7 +1175,8 @@ namespace System.IO.Packaging
             ThrowIfObjectDisposed();
             ThrowIfWriteOnly();
 
-            ArgumentNullException.ThrowIfNull(id);
+            if (id == null)
+                throw new ArgumentNullException(nameof(id));
 
             InternalRelationshipCollection.ThrowIfInvalidXsdId(id);
 

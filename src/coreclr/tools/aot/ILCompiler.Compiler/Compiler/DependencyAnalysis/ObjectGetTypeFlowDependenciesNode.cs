@@ -30,40 +30,36 @@ namespace ILCompiler.DependencyAnalysis
             return $"Object.GetType dependencies for {_type}";
         }
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-#if ILTRIM
-            FlowAnnotations flowAnnotations = factory.FlowAnnotations;
-            Logger logger = factory.Logger;
-#else
             var mdManager = (UsageBasedMetadataManager)factory.MetadataManager;
             FlowAnnotations flowAnnotations = mdManager.FlowAnnotations;
-            Logger logger = mdManager.Logger;
-#endif
 
-            Dataflow.ReflectionMethodBodyScanner.AddTypeGetTypeDataflowDependencies(sink, factory, flowAnnotations, logger, _type);
+            DependencyList result = Dataflow.ReflectionMethodBodyScanner.ProcessTypeGetTypeDataflow(factory, mdManager.FlowAnnotations, mdManager.Logger, _type);
 
-            MetadataType baseType = _type.BaseType;
+            MetadataType baseType = _type.MetadataBaseType;
             if (baseType != null && flowAnnotations.GetTypeAnnotation(baseType) != default)
             {
-                sink.Add(factory.ObjectGetTypeFlowDependencies(baseType), "Apply annotations to bases");
+                result.Add(factory.ObjectGetTypeFlowDependencies(baseType), "Apply annotations to bases");
             }
 
             foreach (DefType interfaceType in _type.RuntimeInterfaces)
             {
                 if (flowAnnotations.GetTypeAnnotation(interfaceType) != default)
                 {
-                    sink.Add(factory.ObjectGetTypeFlowDependencies((MetadataType)interfaceType), "Apply annotations to interfaces");
+                    result.Add(factory.ObjectGetTypeFlowDependencies((MetadataType)interfaceType), "Apply annotations to interfaces");
                 }
             }
+
+            return result;
         }
 
         public override bool InterestingForDynamicDependencyAnalysis => false;
         public override bool HasDynamicDependencies => false;
         public override bool HasConditionalStaticDependencies => false;
         public override bool StaticDependenciesAreComputed => true;
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory) { }
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory factory) { }
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory) => null;
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory factory) => null;
 
     }
 }

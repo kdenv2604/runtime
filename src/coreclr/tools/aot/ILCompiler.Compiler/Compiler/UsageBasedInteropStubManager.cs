@@ -1,8 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
-
 using Internal.IL;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Interop;
@@ -10,9 +8,6 @@ using ILCompiler.DependencyAnalysis;
 
 using Debug = System.Diagnostics.Debug;
 using DependencyList = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.DependencyList;
-using DependencySink = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.DependencySink;
-using IDependencySink = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.IDependencySink;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler
 {
@@ -29,21 +24,23 @@ namespace ILCompiler
             _logger = logger;
         }
 
-        public override void AddDependenciesDueToMethodCodePresence(IDependencySink dependencies, NodeFactory factory, MethodDesc method)
+        public override void AddDependenciesDueToMethodCodePresence(ref DependencyList dependencies, NodeFactory factory, MethodDesc method)
         {
             if (method.HasInstantiation)
             {
-                AddMarshalAPIsGenericDependencies(dependencies, factory, method);
+                dependencies ??= new DependencyList();
+                AddMarshalAPIsGenericDependencies(ref dependencies, factory, method);
             }
         }
 
-        public override void AddInterestingInteropConstructedTypeDependencies(DependencySink dependencies, NodeFactory factory, TypeDesc type)
+        public override void AddInterestingInteropConstructedTypeDependencies(ref DependencyList dependencies, NodeFactory factory, TypeDesc type)
         {
             if (type.IsDelegate)
             {
                 var delegateType = (MetadataType)type;
                 if (delegateType.HasCustomAttribute("System.Runtime.InteropServices", "UnmanagedFunctionPointerAttribute"))
                 {
+                    dependencies ??= new DependencyList();
                     dependencies.Add(factory.DelegateMarshallingData(delegateType), "Delegate marshalling");
                 }
             }
@@ -53,7 +50,7 @@ namespace ILCompiler
         /// For Marshal generic APIs(eg. Marshal.StructureToPtr<T>, GetFunctionPointerForDelegate) we add
         /// the generic parameter as dependencies so that we can generate runtime data for them
         /// </summary>
-        public override void AddMarshalAPIsGenericDependencies(IDependencySink dependencies, NodeFactory factory, MethodDesc method)
+        public override void AddMarshalAPIsGenericDependencies(ref DependencyList dependencies, NodeFactory factory, MethodDesc method)
         {
             Debug.Assert(method.HasInstantiation);
 
@@ -61,9 +58,9 @@ namespace ILCompiler
             MetadataType metadataType = owningType as MetadataType;
             if (metadataType != null && metadataType.Module == factory.TypeSystemContext.SystemModule)
             {
-                if (metadataType.Name == "Marshal"u8 && metadataType.Namespace == "System.Runtime.InteropServices"u8)
+                if (metadataType.Name == "Marshal" && metadataType.Namespace == "System.Runtime.InteropServices")
                 {
-                    string methodName = method.GetName();
+                    string methodName = method.Name;
                     if (methodName == "GetFunctionPointerForDelegate" ||
                         methodName == "GetDelegateForFunctionPointer" ||
                         methodName == "PtrToStructure" ||
@@ -73,6 +70,7 @@ namespace ILCompiler
                     {
                         foreach (TypeDesc type in method.Instantiation)
                         {
+                            dependencies ??= new DependencyList();
                             if (type.IsDelegate)
                             {
                                 dependencies.Add(factory.DelegateMarshallingData((DefType)type), "Delegate marshlling");

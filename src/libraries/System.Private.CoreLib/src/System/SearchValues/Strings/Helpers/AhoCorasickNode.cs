@@ -155,7 +155,8 @@ namespace System.Buffers
                     return false;
                 }
 
-                table = Array.CreateFilled(maxValue + 1, -1);
+                table = new int[maxValue + 1];
+                Array.Fill(table, -1);
 
                 foreach ((char childChar, int childIndex) in children)
                 {

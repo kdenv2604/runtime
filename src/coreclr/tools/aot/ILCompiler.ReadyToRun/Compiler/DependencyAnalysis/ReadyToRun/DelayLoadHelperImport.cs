@@ -7,7 +7,6 @@ using System.Diagnostics;
 using Internal.Text;
 using Internal.TypeSystem;
 using Internal.ReadyToRunConstants;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
@@ -21,18 +20,14 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
         private readonly bool _useVirtualCall;
         private readonly bool _useJumpableStub;
 
-        private readonly ISymbolNode _delayLoadHelper;
-
-        public bool UseVirtualCall => _useVirtualCall;
-        public bool UseJumpableStub => _useJumpableStub;
-        public ReadyToRunHelper HelperId => _helper;
+        private readonly ImportThunk _delayLoadHelper;
 
         public DelayLoadHelperImport(
-            NodeFactory factory,
-            ImportSectionNode importSectionNode,
-            ReadyToRunHelper helper,
-            Signature instanceSignature,
-            bool useVirtualCall = false,
+            NodeFactory factory, 
+            ImportSectionNode importSectionNode, 
+            ReadyToRunHelper helper, 
+            Signature instanceSignature, 
+            bool useVirtualCall = false, 
             bool useJumpableStub = false,
             MethodDesc callingMethod = null)
             : base(importSectionNode, instanceSignature, callingMethod)
@@ -40,14 +35,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             _helper = helper;
             _useVirtualCall = useVirtualCall;
             _useJumpableStub = useJumpableStub;
-            if (factory.Target.Architecture == TargetArchitecture.Wasm32)
-            {
-                _delayLoadHelper = factory.WasmImportThunkPortableEntrypoint(this);
-            }
-            else
-            {
-                _delayLoadHelper = factory.ImportThunk(helper, importSectionNode, useVirtualCall, useJumpableStub);
-            }
+            _delayLoadHelper = factory.ImportThunk(helper, importSectionNode, useVirtualCall, useJumpableStub);
         }
 
         public override void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
@@ -71,22 +59,14 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             }
         }
 
-        public override int ClassCode => 667823011;
+        public override int ClassCode => 667823013;
 
         public override void EncodeData(ref ObjectDataBuilder dataBuilder, NodeFactory factory, bool relocsOnly)
         {
-            if (_delayLoadHelper is not null)
-            {
-                // This needs to be an empty target pointer since it will be filled in with Module*
-                // when loaded by CoreCLR
-                dataBuilder.EmitReloc(_delayLoadHelper,
-                    factory.Target.PointerSize == 4 ? RelocType.IMAGE_REL_BASED_HIGHLOW : RelocType.IMAGE_REL_BASED_DIR64);
-            }
-            else
-            {
-                // Eager fixups don't need a delay load helper thunk — emit a zero pointer
-                dataBuilder.EmitNaturalInt(0);
-            }
+            // This needs to be an empty target pointer since it will be filled in with Module*
+            // when loaded by CoreCLR
+            dataBuilder.EmitReloc(_delayLoadHelper,
+                factory.Target.PointerSize == 4 ? RelocType.IMAGE_REL_BASED_HIGHLOW : RelocType.IMAGE_REL_BASED_DIR64, factory.Target.CodeDelta);
 
             if (Table.EntrySize == (factory.Target.PointerSize * 2))
             {
@@ -98,17 +78,13 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             }
         }
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            if (_delayLoadHelper is not null)
+            return new DependencyListEntry[] 
             {
-                sink.AddRange(
-                    new DependencyListEntry(_delayLoadHelper, "Delay load helper thunk for ready-to-run fixup import"),
-                    new DependencyListEntry(ImportSignature, "Signature for ready-to-run fixup import"));
-                return;
-            }
-
-            sink.Add(ImportSignature, "Signature for ready-to-run fixup import");
+                new DependencyListEntry(_delayLoadHelper, "Delay load helper thunk for ready-to-run fixup import"),
+                new DependencyListEntry(ImportSignature, "Signature for ready-to-run fixup import"),
+            };
         }
 
         public override int CompareToImpl(ISortableNode other, CompilerComparer comparer)

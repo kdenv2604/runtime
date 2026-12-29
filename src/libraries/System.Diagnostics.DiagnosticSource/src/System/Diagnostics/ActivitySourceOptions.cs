@@ -18,8 +18,7 @@ namespace System.Diagnostics
         /// <param name="name">The name of the <see cref="ActivitySourceOptions"/> object</param>
         public ActivitySourceOptions(string name)
         {
-            ArgumentNullException.ThrowIfNull(name);
-            _name = name;
+            _name = name ?? throw new ArgumentNullException(nameof(name));
         }
 
         /// <summary>
@@ -28,11 +27,7 @@ namespace System.Diagnostics
         public string Name
         {
             get => _name;
-            set
-            {
-                ArgumentNullException.ThrowIfNull(value);
-                _name = value;
-            }
+            set => _name = value ?? throw new ArgumentNullException(nameof(value));
         }
 
         /// <summary>
@@ -44,12 +39,6 @@ namespace System.Diagnostics
         /// The optional list of key-value pair tags associated with the <see cref="ActivitySourceOptions"/>.
         /// </summary>
         public IEnumerable<KeyValuePair<string, object?>>? Tags { get; set; }
-
-        /// <summary>
-        /// The optional opaque object to attach to the <see cref="ActivitySource"/>. The scope object can be attached
-        /// to multiple activity sources for scoping purposes.
-        /// </summary>
-        public object? Scope { get; set; }
 
         /// <summary>
         /// The optional schema URL specifies a location of a <see href="https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/schemas/file_format_v1.1.0.md">Schema File</see> that

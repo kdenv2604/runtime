@@ -1,31 +1,28 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
   <PropertyGroup>
     <TargetFramework>$(NetCoreAppToolCurrent)</TargetFramework>
+    <OutputType>Library</OutputType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn),CA1050,CA1850</NoWarn>
-    <DefaultExcludesInProjectFolder>$(DefaultExcludesInProjectFolder);Templates\*.*</DefaultExcludesInProjectFolder>
-    <!-- Emit into stable, version-independent folder names instead of the TFM so the package layout and its
-         consumers don't need updating whenever the .NET Core TFM bumps. -->
-    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <OutputPath>$(OutputPath)net\</OutputPath>
-    <IntermediateOutputPath>$(IntermediateOutputPath)net\</IntermediateOutputPath>
   </PropertyGroup>
-
   <ItemGroup>
     <EmbeddedResource Include="Templates\*.*" />
   </ItemGroup>
-
   <ItemGroup>
-    <ProjectReference Include="..\MobileBuildTasks\MobileBuildTasks.csproj" />
+      <ProjectReference Include="$(RepoRoot)src\tasks\MobileBuildTasks\MobileBuildTasks.csproj" />
   </ItemGroup>
-
   <ItemGroup>
+    <Compile Include="ApkBuilder.cs" />
+    <Compile Include="AndroidAppBuilder.cs" />
+    <Compile Include="AndroidApkFileReplacerTask.cs" />
+    <Compile Include="AndroidLibBuilderTask.cs" />
     <Compile Include="..\Common\AndroidSdkHelper.cs" />
     <Compile Include="..\Common\DexBuilder.cs" />
     <Compile Include="..\Common\JarBuilder.cs" />
     <Compile Include="..\Common\JavaCompiler.cs" />
-    <Compile Include="..\Common\RuntimeConfigProperties.cs" />
     <Compile Include="..\Common\Utils.cs" />
   </ItemGroup>
 
@@ -35,7 +32,9 @@
 
   <Target Name="GetFilesToPackage" Returns="@(FilesToPackage)">
     <ItemGroup>
-      <FilesToPackage Include="$(OutputPath)$(MSBuildProjectName)*" TargetPath="tasks\net" />
+      <!-- non-net4* -->
+      <FilesToPackage Include="$(OutputPath)$(MSBuildProjectName)*"
+                      TargetPath="tasks\$(NetCoreAppToolCurrent)" />
     </ItemGroup>
   </Target>
 

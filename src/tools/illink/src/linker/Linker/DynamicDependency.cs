@@ -105,7 +105,8 @@ namespace Mono.Linker
                 _ => null,
             };
 
-            result?.OriginalAttribute = ca;
+            if (result != null)
+                result.OriginalAttribute = ca;
 
             return result;
         }

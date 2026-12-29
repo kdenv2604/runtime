@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Runtime.ExceptionServices;
@@ -78,6 +79,11 @@ namespace System.Text.Json
         public Task? PendingTask;
 
         /// <summary>
+        /// List of completed IAsyncDisposables that have been scheduled for disposal by converters.
+        /// </summary>
+        public List<IAsyncDisposable>? CompletedAsyncDisposables;
+
+        /// <summary>
         /// The amount of bytes to write before the underlying Stream should be flushed and the
         /// current buffer adjusted to remove the processed bytes.
         /// </summary>
@@ -121,7 +127,7 @@ namespace System.Text.Json
         /// <summary>
         /// Whether the current frame needs to write out any metadata.
         /// </summary>
-        public readonly bool CurrentContainsMetadata => NewReferenceId is not null || PolymorphicTypeDiscriminator is not null;
+        public readonly bool CurrentContainsMetadata => NewReferenceId != null || PolymorphicTypeDiscriminator != null;
 
         private void EnsurePushCapacity()
         {
@@ -154,7 +160,7 @@ namespace System.Text.Json
             JsonSerializerOptions options = jsonTypeInfo.Options;
             if (options.ReferenceHandlingStrategy != JsonKnownReferenceHandler.Unspecified)
             {
-                Debug.Assert(options.ReferenceHandler is not null);
+                Debug.Assert(options.ReferenceHandler != null);
                 ReferenceResolver = options.ReferenceHandler.CreateResolver(writing: true);
 
                 if (options.ReferenceHandlingStrategy == JsonKnownReferenceHandler.IgnoreCycles &&
@@ -177,8 +183,6 @@ namespace System.Text.Json
 
         public void Push()
         {
-            Debug.Assert(_continuationCount == 0 || _count < _continuationCount);
-
             if (_continuationCount == 0)
             {
                 Debug.Assert(Current.PolymorphicSerializationState != PolymorphicSerializationState.PolymorphicReEntrySuspended);
@@ -230,7 +234,6 @@ namespace System.Text.Json
         public void Pop(bool success)
         {
             Debug.Assert(_count > 0);
-            Debug.Assert(_continuationCount == 0 || _count < _continuationCount);
 
             if (!success)
             {
@@ -271,6 +274,35 @@ namespace System.Text.Json
             }
         }
 
+        public void AddCompletedAsyncDisposable(IAsyncDisposable asyncDisposable)
+            => (CompletedAsyncDisposables ??= new List<IAsyncDisposable>()).Add(asyncDisposable);
+
+        // Asynchronously dispose of any AsyncDisposables that have been scheduled for disposal
+        public readonly async ValueTask DisposeCompletedAsyncDisposables()
+        {
+            Debug.Assert(CompletedAsyncDisposables?.Count > 0);
+            Exception? exception = null;
+
+            foreach (IAsyncDisposable asyncDisposable in CompletedAsyncDisposables)
+            {
+                try
+                {
+                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    exception = e;
+                }
+            }
+
+            if (exception is not null)
+            {
+                ExceptionDispatchInfo.Capture(exception).Throw();
+            }
+
+            CompletedAsyncDisposables.Clear();
+        }
+
         /// <summary>
         /// Walks the stack cleaning up any leftover IDisposables
         /// in the event of an exception on serialization
@@ -279,26 +311,14 @@ namespace System.Text.Json
         {
             Exception? exception = null;
 
-            Debug.Assert(Current.AsyncEnumerator is null);
+            Debug.Assert(Current.AsyncDisposable is null);
             DisposeFrame(Current.CollectionEnumerator, ref exception);
 
-            if (_stack is not null)
+            int stackSize = Math.Max(_count, _continuationCount);
+            for (int i = 0; i < stackSize - 1; i++)
             {
-                int currentIndex = _count - _indexOffset;
-                int stackSize = Math.Max(currentIndex, _continuationCount);
-                for (int i = 0; i < stackSize; i++)
-                {
-                    Debug.Assert(_stack[i].AsyncEnumerator is null);
-
-                    if (i == currentIndex)
-                    {
-                        // Matches the entry in Current, skip to avoid double disposal.
-                        Debug.Assert(_stack[i].CollectionEnumerator is null || ReferenceEquals(Current.CollectionEnumerator, _stack[i].CollectionEnumerator));
-                        continue;
-                    }
-
-                    DisposeFrame(_stack[i].CollectionEnumerator, ref exception);
-                }
+                Debug.Assert(_stack[i].AsyncDisposable is null);
+                DisposeFrame(_stack[i].CollectionEnumerator, ref exception);
             }
 
             if (exception is not null)
@@ -330,25 +350,12 @@ namespace System.Text.Json
         {
             Exception? exception = null;
 
-            exception = await DisposeFrame(Current.CollectionEnumerator, Current.AsyncEnumerator, exception).ConfigureAwait(false);
+            exception = await DisposeFrame(Current.CollectionEnumerator, Current.AsyncDisposable, exception).ConfigureAwait(false);
 
-            if (_stack is not null)
+            int stackSize = Math.Max(_count, _continuationCount);
+            for (int i = 0; i < stackSize - 1; i++)
             {
-                Debug.Assert(_continuationCount == 0 || _count < _continuationCount);
-                int currentIndex = _count - _indexOffset;
-                int stackSize = Math.Max(currentIndex, _continuationCount);
-                for (int i = 0; i < stackSize; i++)
-                {
-                    if (i == currentIndex)
-                    {
-                        // Matches the entry in Current, skip to avoid double disposal.
-                        Debug.Assert(_stack[i].CollectionEnumerator is null || ReferenceEquals(Current.CollectionEnumerator, _stack[i].CollectionEnumerator));
-                        Debug.Assert(_stack[i].AsyncEnumerator is null || ReferenceEquals(Current.AsyncEnumerator, _stack[i].AsyncEnumerator));
-                        continue;
-                    }
-
-                    exception = await DisposeFrame(_stack[i].CollectionEnumerator, _stack[i].AsyncEnumerator, exception).ConfigureAwait(false);
-                }
+                exception = await DisposeFrame(_stack[i].CollectionEnumerator, _stack[i].AsyncDisposable, exception).ConfigureAwait(false);
             }
 
             if (exception is not null)
@@ -356,9 +363,9 @@ namespace System.Text.Json
                 ExceptionDispatchInfo.Capture(exception).Throw();
             }
 
-            static async ValueTask<Exception?> DisposeFrame(IEnumerator? collectionEnumerator, object? asyncEnumerator, Exception? exception)
+            static async ValueTask<Exception?> DisposeFrame(IEnumerator? collectionEnumerator, IAsyncDisposable? asyncDisposable, Exception? exception)
             {
-                Debug.Assert(!(collectionEnumerator is not null && asyncEnumerator is not null));
+                Debug.Assert(!(collectionEnumerator is not null && asyncDisposable is not null));
 
                 try
                 {
@@ -366,7 +373,7 @@ namespace System.Text.Json
                     {
                         disposable.Dispose();
                     }
-                    else if (asyncEnumerator is IAsyncDisposable asyncDisposable)
+                    else if (asyncDisposable is not null)
                     {
                         await asyncDisposable.DisposeAsync().ConfigureAwait(false);
                     }
@@ -418,12 +425,12 @@ namespace System.Text.Json
 
             static void AppendPropertyName(StringBuilder sb, string? propertyName)
             {
-                if (propertyName is not null)
+                if (propertyName != null)
                 {
                     if (propertyName.AsSpan().ContainsSpecialCharacters())
                     {
                         sb.Append(@"['");
-                        sb.AppendEscapedPropertyName(propertyName);
+                        sb.Append(propertyName);
                         sb.Append(@"']");
                     }
                     else

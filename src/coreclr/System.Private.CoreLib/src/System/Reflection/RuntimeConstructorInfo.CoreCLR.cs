@@ -66,12 +66,7 @@ namespace System.Reflection
         #endregion
 
         #region NonPublic Methods
-        internal unsafe object InvokeDirectByRef(IntPtr* arguments) =>
-            Invoker.InvokeDirectByRef(obj: null, arguments)!;
-
-        [StackTraceHidden]
-        [DebuggerHidden]
-        internal InvokerEmitUtil.InvokeFunc_Debugger GetDebuggerInvokeDelegate() => Invoker.GetDebuggerInvokeDelegate();
+        RuntimeMethodHandleInternal IRuntimeMethodInfo.Value => new RuntimeMethodHandleInternal(m_handle);
 
         internal override bool CacheEquals(object? o) =>
             o is RuntimeConstructorInfo m && m.m_handle == m_handle &&
@@ -127,13 +122,13 @@ namespace System.Reflection
             (MetadataUpdater.IsSupported && CacheEquals(obj));
 
         public override int GetHashCode() =>
-            HashCode.Combine(m_handle, m_declaringType.GetUnderlyingNativeHandle());
+            HashCode.Combine(m_handle.GetHashCode(), m_declaringType.GetUnderlyingNativeHandle().GetHashCode());
         #endregion
 
         #region ICustomAttributeProvider
         public override object[] GetCustomAttributes(bool inherit)
         {
-            return RuntimeCustomAttribute.GetCustomAttributes(this, (typeof(object) as RuntimeType)!);
+            return CustomAttribute.GetCustomAttributes(this, (typeof(object) as RuntimeType)!);
         }
 
         public override object[] GetCustomAttributes(Type attributeType, bool inherit)
@@ -143,7 +138,7 @@ namespace System.Reflection
             if (attributeType.UnderlyingSystemType is not RuntimeType attributeRuntimeType)
                 throw new ArgumentException(SR.Arg_MustBeType, nameof(attributeType));
 
-            return RuntimeCustomAttribute.GetCustomAttributes(this, attributeRuntimeType);
+            return CustomAttribute.GetCustomAttributes(this, attributeRuntimeType);
         }
 
         public override bool IsDefined(Type attributeType, bool inherit)
@@ -153,7 +148,7 @@ namespace System.Reflection
             if (attributeType.UnderlyingSystemType is not RuntimeType attributeRuntimeType)
                 throw new ArgumentException(SR.Arg_MustBeType, nameof(attributeType));
 
-            return RuntimeCustomAttribute.IsDefined(this, attributeRuntimeType);
+            return CustomAttribute.IsDefined(this, attributeRuntimeType);
         }
 
         public override IList<CustomAttributeData> GetCustomAttributesData()
@@ -164,6 +159,7 @@ namespace System.Reflection
 
         #region MemberInfo Overrides
         public override string Name => RuntimeMethodHandle.GetName(this);
+        public override MemberTypes MemberType => MemberTypes.Constructor;
 
         public override Type? DeclaringType => m_reflectedTypeCache.IsGlobal ? null : m_declaringType;
 
@@ -225,7 +221,8 @@ namespace System.Reflection
         public override MethodBody? GetMethodBody()
         {
             RuntimeMethodBody? mb = RuntimeMethodHandle.GetMethodBody(this, ReflectedTypeInternal);
-            mb?._methodBase = this;
+            if (mb != null)
+                mb._methodBase = this;
             return mb;
         }
 

@@ -12,6 +12,7 @@
 from __future__ import print_function
 
 import os
+import sys
 import xml.dom.minidom as DOM
 from utilities import open_for_update, parseInclusionList
 
@@ -19,12 +20,19 @@ class RuntimeFlavor:
     def __init__(self, runtime):
         if runtime.lower() == "coreclr":
             self.coreclr = True
+            self.mono = False
+            self.nativeaot = False
+        elif runtime.lower() == "mono":
+            self.coreclr = False
+            self.mono = True
             self.nativeaot = False
         elif runtime.lower() == "nativeaot":
             self.coreclr = False
+            self.mono = False
             self.nativeaot = True
         else:
             self.coreclr = True
+            self.mono = False
             self.nativeaot = False
 
 stdprolog="""
@@ -73,6 +81,70 @@ coreCLREventPipeDataTypeMapping={
     "BYTE"              : "BYTE",
 }
 
+coreCLRUserEventDataTypeMapping={
+    "win:UInt8" : "TraceLoggingUInt8",
+    "win:UInt16" : "TraceLoggingUInt16",
+    "win:Int32" : "TraceLoggingInt32",
+    "win:UInt32" : "TraceLoggingUInt32",
+    "win:HexInt32" : "TraceLoggingHexInt32",
+    "win:UInt64" : "TraceLoggingUInt64",
+    "win:Int64" : "TraceLoggingInt64",
+    "win:HexInt64" : "TraceLoggingHexInt64",
+    "win:Pointer" : "TraceLoggingPointer",
+    "win:Boolean" : "TraceLoggingBoolean",
+    "win:UnicodeString" : "TraceLoggingString16",
+    "win:GUID" : "TraceLoggingGuid",
+    "win:Binary" : "TraceLoggingBinary",
+    "win:Double" : "TraceLoggingFloat64",
+    "win:AnsiString" : "TraceLoggingString",
+}
+
+coreCLRUserEventLogLevelMapping={
+    "win:LogAlways" : "0",
+    "win:Critical" : "1",
+    "win:Error" : "2",
+    "win:Warning" : "3",
+    "win:Informational" : "4",
+    "win:Verbose" : "5",
+}
+
+coreCLRUserEventArrayTypeMapping={
+    "win:UInt32" : "TraceLoggingUInt32Array",
+    "win:Binary" : "TraceLoggingUInt8Array",
+    "win:UInt64" : "TraceLoggingUInt64Array",
+}
+monoPalDataTypeMapping={
+    #constructed types
+    "win:null"          :" ",
+    "win:Int64"         :"const int64_t",
+    "win:ULong"         :"const uint32_t",
+    "win:count"         :"*",
+    "win:Struct"        :"const void",
+    #actual spec
+    "win:GUID"          :"const uint8_t",
+    "win:AnsiString"    :"const char*",
+    "win:UnicodeString" :"const ep_char8_t*",
+    "win:Double"        :"const double",
+    "win:Int32"         :"const int32_t",
+    "win:Boolean"       :"const bool",
+    "win:UInt64"        :"const uint64_t",
+    "win:UInt32"        :"const uint32_t",
+    "win:UInt16"        :"const uint16_t",
+    "win:UInt8"         :"const uint8_t",
+    "win:Pointer"       :"const void*",
+    "win:Binary"        :"const uint8_t",
+}
+
+monoEventPipeDataTypeMapping={
+    "BOOL"              : "bool",
+    "LPCGUID"           : "const uint8_t*",
+    "UCHAR"             : "uint8_t",
+    "ULONG"             : "uint32_t",
+    "ULONGLONG"         : "uint64_t",
+    "WCHAR"             : "wchar_t",
+    "BYTE"              : "uint8_t",
+}
+
 aotPalDataTypeMapping={
     #constructed types
     "win:null"          :" ",
@@ -104,21 +176,51 @@ aotEventPipeDataTypeMapping={
     "WCHAR"             : "WCHAR",
     "BYTE"              : "BYTE",
 }
+def getUserEventDataTypeMapping(runtimeFlavor):
+    if runtimeFlavor.coreclr:
+        return coreCLRUserEventDataTypeMapping
+    # elif runtimeFlavor.mono:
+    #     return monoUserEventDataTypeMapping
+    # elif runtimeFlavor.nativeaot:
+    #     return aotUserEventDataTypeMapping
+
+def getUserEventLogLevelMapping(runtimeFlavor):
+    if runtimeFlavor.coreclr:
+        return coreCLRUserEventLogLevelMapping
+    # elif runtimeFlavor.mono:
+    #     return monoUserEventLogLevelMapping
+    # elif runtimeFlavor.nativeaot:
+    #     return aotUserEventLogLevelMapping
+
+def getArrayDataTypeMapping(runtimeFlavor):
+    if runtimeFlavor.coreclr:
+        return coreCLRUserEventArrayTypeMapping
+    # elif runtimeFlavor.mono:
+    #     return monoUserEventArrayTypeMapping
+    # elif runtimeFlavor.nativeaot:
+    #     return aotUserEventArrayTypeMapping
 
 def getEventPipeDataTypeMapping(runtimeFlavor):
     if runtimeFlavor.coreclr:
         return coreCLREventPipeDataTypeMapping
+    elif runtimeFlavor.mono:
+        return monoEventPipeDataTypeMapping
     elif runtimeFlavor.nativeaot:
         return aotEventPipeDataTypeMapping
 
 def getPalDataTypeMapping(runtimeFlavor):
     if runtimeFlavor.coreclr:
         return coreCLRPalDataTypeMapping
+    elif runtimeFlavor.mono:
+        return monoPalDataTypeMapping
     elif runtimeFlavor.nativeaot:
         return aotPalDataTypeMapping
 
+
 def includeProvider(providerName, runtimeFlavor):
-    if runtimeFlavor.nativeaot and providerName == "Microsoft-Windows-DotNETRuntimeStress":
+    if (runtimeFlavor.coreclr or runtimeFlavor.nativeaot) and providerName == "Microsoft-DotNETRuntimeMonoProfiler":
+        return False
+    elif runtimeFlavor.nativeaot and providerName == "Microsoft-Windows-DotNETRuntimeStress":
         return False
     else:
         return True
@@ -137,7 +239,7 @@ def includeEvent(inclusionList, providerName, eventName):
     else:
         return False
 
-def getCoreCLRNativeAotTypeAdaptionDefines():
+def getCoreCLRMonoNativeAotTypeAdaptionDefines():
     return """
 #ifndef W
 #define W(str) L##str
@@ -365,7 +467,7 @@ def parseTemplateNodes(templateNodes):
 
     return allTemplates
 
-def generateClrallEvents(eventNodes, allTemplates, target_cpp, runtimeFlavor, is_host_windows, write_xplatheader, providerName, inclusionList, generatedFileType):
+def generateClrallEvents(eventNodes, allTemplates, target_cpp, runtimeFlavor, is_host_windows, write_xplatheader, providerName, inclusionList, generatedFileType, user_events):
     clrallEvents = []
     for eventNode in eventNodes:
         eventName = eventNode.getAttribute('symbol')
@@ -394,15 +496,14 @@ def generateClrallEvents(eventNodes, allTemplates, target_cpp, runtimeFlavor, is
 
                 if runtimeFlavor.coreclr or write_xplatheader or runtimeFlavor.nativeaot:
                     if not is_host_windows:
-                        # native AOT and browser/wasi do not support non-windows eventing other than via event pipe
+                        if user_events and runtimeFlavor.coreclr:
+                            clrallEvents.append(" || UserEventsEventEnabled" + eventName + "()")
+                        # native AOT does not support non-windows eventing other than via event pipe
                         if not runtimeFlavor.nativeaot:
-                            clrallEvents.append("\n#if defined(FEATURE_EVENTSOURCE_XPLAT)\n")
-                            clrallEvents.append("    || (XplatEventLogger" +
+                            clrallEvents.append(" || (XplatEventLogger" +
                             ("::" if target_cpp else "_") +
                             "IsEventLoggingEnabled() && EventXplatEnabled" +
-                            eventName + "())\n")
-                            clrallEvents.append("#endif // FEATURE_EVENTSOURCE_XPLAT\n")
-                            clrallEvents.append(";}\n\n")
+                            eventName + "());}\n\n")
                         else:
                             clrallEvents.append(";}\n\n")
                     else:
@@ -491,13 +592,16 @@ def generateClrallEvents(eventNodes, allTemplates, target_cpp, runtimeFlavor, is
 
             fnbody.append("ActivityId,RelatedActivityId);\n")
 
+            if user_events and runtimeFlavor.coreclr:
+                fnbody.append(lindent)
+                fnbody.append("status &= UserEventsWriteEvent" + eventName + "(" + ''.join(line))
+                if len(line) > 0:
+                    fnbody.append(",")
+                fnbody.append("ActivityId,RelatedActivityId);\n")
+
             if runtimeFlavor.coreclr or write_xplatheader:
-                if not is_host_windows:
-                    fnbody.append("#if defined(FEATURE_EVENTSOURCE_XPLAT)\n")
                 fnbody.append(lindent)
                 fnbody.append("status &= FireEtXplat" + eventName + "(" + ''.join(line) + ");\n")
-                if not is_host_windows:
-                    fnbody.append("#endif // FEATURE_EVENTSOURCE_XPLAT\n")
 
             if runtimeFlavor.nativeaot:
                 if providerName == "Microsoft-Windows-DotNETRuntime" or providerName == "Microsoft-Windows-DotNETRuntimePrivate" or providerName == "Microsoft-Windows-DotNETRuntimeRundown":
@@ -629,6 +733,63 @@ def generateClrEventPipeWriteEvents(eventNodes, allTemplates, extern, target_cpp
 
     return ''.join(clrallEvents)
 
+def generateClrUserEventsWriteEvents(eventNodes, allTemplates, extern, target_cpp, runtimeFlavor, providerName, inclusion_list):
+    clrallEvents = []
+    for eventNode in eventNodes:
+        eventName    = eventNode.getAttribute('symbol')
+        if not includeEvent(inclusion_list, providerName, eventName):
+            continue
+
+        templateName = eventNode.getAttribute('template')
+
+        #generate UserEventsEventEnabled and UserEventsWriteEvent functions
+        eventenabled = []
+        writeevent   = []
+        fnptypeline  = []
+
+        if extern:eventenabled.append('extern "C" ')
+        eventenabled.append("%s UserEventsEventEnabled" % (getEventPipeDataTypeMapping(runtimeFlavor)["BOOL"]))
+        eventenabled.append(eventName)
+        eventenabled.append("(void);\n")
+
+        if extern: writeevent.append('extern "C" ')
+        writeevent.append("%s UserEventsWriteEvent" % (getEventPipeDataTypeMapping(runtimeFlavor)["ULONG"]))
+        writeevent.append(eventName)
+        writeevent.append("(\n")
+
+        if templateName:
+            template = allTemplates[templateName]
+            fnSig    = template.signature
+
+            for params in fnSig.paramlist:
+                fnparam     = fnSig.getParam(params)
+                wintypeName = fnparam.winType
+                typewName   = getPalDataTypeMapping(runtimeFlavor)[wintypeName]
+                winCount    = fnparam.count
+                countw      = getPalDataTypeMapping(runtimeFlavor)[winCount]
+
+                if params in template.structs:
+                    fnptypeline.append("%sint %s_ElementSize,\n" % (lindent, params))
+
+                fnptypeline.append(lindent)
+                fnptypeline.append(typewName)
+                fnptypeline.append(countw)
+                fnptypeline.append(" ")
+                fnptypeline.append(fnparam.name)
+                fnptypeline.append(",\n")
+
+        fnptypeline.append(lindent)
+        fnptypeline.append("%s ActivityId%s\n" % (getEventPipeDataTypeMapping(runtimeFlavor)["LPCGUID"], " = nullptr," if target_cpp else ","))
+        fnptypeline.append(lindent)
+        fnptypeline.append("%s RelatedActivityId%s" % (getEventPipeDataTypeMapping(runtimeFlavor)["LPCGUID"], " = nullptr" if target_cpp else ""))
+
+        writeevent.extend(fnptypeline)
+        writeevent.append("\n);\n")
+        clrallEvents.extend(eventenabled)
+        clrallEvents.extend(writeevent)
+
+    return ''.join(clrallEvents)
+
 #generates the dummy header file which is used by the VM as entry point to the logging Functions
 def generateclrEtwDummy(eventNodes,allTemplates):
     clretmEvents = []
@@ -711,14 +872,18 @@ def getKeywordsMaskCombined(keywords, keywordsToMask):
 
     return mask
 
-def updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, eventpipe_trace_context_typedef, dotnet_trace_context_typedef_windows, tree, clrallevents, inclusion_list, generatedFileType):
+def updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, eventpipe_trace_context_typedef, dotnet_trace_context_typedef_windows, user_events_trace_context_typedef, tree, clrallevents, inclusion_list, generatedFileType, user_events):
     with open_for_update(clrallevents) as Clrallevents:
         Clrallevents.write(stdprolog)
         Clrallevents.write('#include <minipal/guid.h>\n\n')
         if generatedFileType=="header-impl":
+            if runtimeFlavor.mono:
+                Clrallevents.write(getCoreCLRMonoNativeAotTypeAdaptionDefines() + "\n")
             if runtimeFlavor.coreclr or write_xplatheader:
                 Clrallevents.write('#include "clrxplatevents.h"\n')
             Clrallevents.write('#include "clreventpipewriteevents.h"\n')
+            if user_events and runtimeFlavor.coreclr:
+                Clrallevents.write('#include "clrusereventswriteevents.h"\n')
         elif generatedFileType == "header":
             Clrallevents.write('#ifndef CLR_ETW_ALL_MAIN_H\n')
             Clrallevents.write('#define CLR_ETW_ALL_MAIN_H\n\n')
@@ -727,6 +892,8 @@ def updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_wi
             Clrallevents.write('#include <Pal.h>\n')
             Clrallevents.write('#include "clretwallmain.h"\n')
             Clrallevents.write('#include "clreventpipewriteevents.h"\n')
+            if user_events and runtimeFlavor.coreclr:
+                Clrallevents.write('#include "clrusereventswriteevents.h"\n')
             Clrallevents.write('#ifdef FEATURE_ETW\n')
             Clrallevents.write('#include "ClrEtwAll.h"\n')
             Clrallevents.write('#endif\n')
@@ -747,6 +914,9 @@ def updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_wi
             else:
                 Clrallevents.write("\n")
 
+        if not is_host_windows and runtimeFlavor.coreclr:
+            Clrallevents.write(user_events_trace_context_typedef)
+
         if not is_host_windows and not write_xplatheader and not runtimeFlavor.nativeaot:
             Clrallevents.write(eventpipe_trace_context_typedef)  # define EVENTPIPE_TRACE_CONTEXT
             Clrallevents.write("\n")
@@ -759,7 +929,7 @@ def updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_wi
             eventNodes = providerNode.getElementsByTagName('event')
 
             #vm header:
-            Clrallevents.write(generateClrallEvents(eventNodes, allTemplates, target_cpp, runtimeFlavor, is_host_windows, write_xplatheader, providerName, inclusion_list, generatedFileType))
+            Clrallevents.write(generateClrallEvents(eventNodes, allTemplates, target_cpp, runtimeFlavor, is_host_windows, write_xplatheader, providerName, inclusion_list, generatedFileType, user_events))
 
             providerName = providerNode.getAttribute('name')
             providerSymbol = providerNode.getAttribute('symbol')
@@ -774,7 +944,7 @@ def updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_wi
         if generatedFileType == "header":
             Clrallevents.write("#endif // __CLR_ETW_ALL_MAIN_H__\n")
 
-def generatePlatformIndependentFiles(sClrEtwAllMan, incDir, etmDummyFile, extern, write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, inclusion_list):
+def generatePlatformIndependentFiles(sClrEtwAllMan, incDir, etmDummyFile, extern, write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, inclusion_list, user_events):
 
     generateEtmDummyHeader(sClrEtwAllMan,etmDummyFile)
     tree           = DOM.parse(sClrEtwAllMan)
@@ -797,6 +967,16 @@ typedef struct _EVENTPIPE_TRACE_CONTEXT
 } EVENTPIPE_TRACE_CONTEXT, *PEVENTPIPE_TRACE_CONTEXT;
 #endif // EVENTPIPE_TRACE_CONTEXT_DEF
 """ % (getEventPipeDataTypeMapping(runtimeFlavor)["WCHAR"], getEventPipeDataTypeMapping(runtimeFlavor)["UCHAR"], getEventPipeDataTypeMapping(runtimeFlavor)["ULONGLONG"])
+
+    user_events_trace_context_typedef = """
+#if !defined(USER_EVENTS_TRACE_CONTEXT_DEF)
+#define USER_EVENTS_TRACE_CONTEXT_DEF
+typedef struct _USER_EVENTS_TRACE_CONTEXT
+{
+    UCHAR id;
+} USER_EVENTS_TRACE_CONTEXT, *PUSER_EVENTS_TRACE_CONTEXT;
+#endif // USER_EVENTS_TRACE_CONTEXT_DEF
+"""
 
     lttng_trace_context_typedef = """
 #if !defined(LTTNG_TRACE_CONTEXT_DEF)
@@ -828,9 +1008,8 @@ typedef struct _DOTNET_TRACE_CONTEXT
 typedef struct _DOTNET_TRACE_CONTEXT
 {
     EVENTPIPE_TRACE_CONTEXT EventPipeProvider;
-#if defined(FEATURE_EVENTSOURCE_XPLAT)
     PLTTNG_TRACE_CONTEXT LttngProvider;
-#endif
+    USER_EVENTS_TRACE_CONTEXT UserEventsProvider;
 } DOTNET_TRACE_CONTEXT, *PDOTNET_TRACE_CONTEXT;
 #endif // DOTNET_TRACE_CONTEXT_DEF
 """
@@ -838,11 +1017,11 @@ typedef struct _DOTNET_TRACE_CONTEXT
     # Write the main source(s) for FireETW* functions
     # nativeaot requires header and source file to be separated as well as a noop implementation
     if runtimeFlavor.nativeaot:
-        updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, eventpipe_trace_context_typedef, dotnet_trace_context_typedef_windows, tree, os.path.join(incDir, "clretwallmain.cpp"), inclusion_list, "source-impl")
-        updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, eventpipe_trace_context_typedef, dotnet_trace_context_typedef_windows, tree, os.path.join(incDir, "clretwallmain.h"), inclusion_list, "header")
-        updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, eventpipe_trace_context_typedef, dotnet_trace_context_typedef_windows, tree, os.path.join(incDir, "disabledclretwallmain.cpp"), inclusion_list, "source-impl-noop")
+        updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, eventpipe_trace_context_typedef, dotnet_trace_context_typedef_windows, user_events_trace_context_typedef, tree, os.path.join(incDir, "clretwallmain.cpp"), inclusion_list, "source-impl", user_events)
+        updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, eventpipe_trace_context_typedef, dotnet_trace_context_typedef_windows, user_events_trace_context_typedef, tree, os.path.join(incDir, "clretwallmain.h"), inclusion_list, "header", user_events)
+        updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, eventpipe_trace_context_typedef, dotnet_trace_context_typedef_windows, user_events_trace_context_typedef, tree, os.path.join(incDir, "disabledclretwallmain.cpp"), inclusion_list, "source-impl-noop", user_events)
     else:
-        updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, eventpipe_trace_context_typedef, dotnet_trace_context_typedef_windows, tree, os.path.join(incDir, "clretwallmain.h"), inclusion_list, "header-impl")
+        updateclreventsfile(write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, eventpipe_trace_context_typedef, dotnet_trace_context_typedef_windows, user_events_trace_context_typedef, tree, os.path.join(incDir, "clretwallmain.h"), inclusion_list, "header-impl", user_events)
 
     if write_xplatheader:
         clrproviders = os.path.join(incDir, "clrproviders.h")
@@ -856,9 +1035,8 @@ typedef struct _EVENT_DESCRIPTOR
 """)
             if not is_host_windows and not runtimeFlavor.nativeaot:
                 Clrproviders.write(eventpipe_trace_context_typedef)  # define EVENTPIPE_TRACE_CONTEXT
-                Clrproviders.write("#if defined(FEATURE_EVENTSOURCE_XPLAT)\n")
                 Clrproviders.write(lttng_trace_context_typedef)  # define LTTNG_TRACE_CONTEXT
-                Clrproviders.write("#endif // FEATURE_EVENTSOURCE_XPLAT\n")
+                Clrproviders.write(user_events_trace_context_typedef)
                 Clrproviders.write(dotnet_trace_context_typedef_unix + "\n")
 
             allProviders = []
@@ -874,9 +1052,7 @@ typedef struct _EVENT_DESCRIPTOR
                     eventpipeProviderCtxName = providerSymbol + "_EVENTPIPE_Context"
                     Clrproviders.write('__attribute__((weak)) EVENTPIPE_TRACE_CONTEXT ' + eventpipeProviderCtxName + ' = { W("' + providerName + '"), 0, false, 0 };\n')
                     lttngProviderCtxName = providerSymbol + "_LTTNG_Context"
-                    Clrproviders.write('#if defined(FEATURE_EVENTSOURCE_XPLAT)\n')
                     Clrproviders.write('__attribute__((weak)) LTTNG_TRACE_CONTEXT ' + lttngProviderCtxName + ' = { W("' + providerName + '"), 0, false, 0 };\n')
-                    Clrproviders.write('#endif // FEATURE_EVENTSOURCE_XPLAT\n')
 
                 Clrproviders.write("// Keywords\n");
                 for keywordNode in providerNode.getElementsByTagName('keyword'):
@@ -900,12 +1076,10 @@ typedef struct _EVENT_DESCRIPTOR
 
             # define and initialize runtime providers' DOTNET_TRACE_CONTEXT depending on the platform
             if not is_host_windows and not runtimeFlavor.nativeaot:
-                Clrproviders.write('#if defined(FEATURE_EVENTSOURCE_XPLAT)\n')
                 Clrproviders.write('#define NB_PROVIDERS ' + str(nbProviders) + '\n')
                 Clrproviders.write(('constexpr ' if target_cpp else 'static const ') + 'LTTNG_TRACE_CONTEXT * ALL_LTTNG_PROVIDERS_CONTEXT[NB_PROVIDERS] = { ')
                 Clrproviders.write(', '.join(allProviders))
                 Clrproviders.write(' };\n')
-                Clrproviders.write('#endif // FEATURE_EVENTSOURCE_XPLAT\n')
 
 
     clreventpipewriteevents = os.path.join(incDir, "clreventpipewriteevents.h")
@@ -920,6 +1094,20 @@ typedef struct _EVENT_DESCRIPTOR
 
             #eventpipe: create clreventpipewriteevents.h
             Clreventpipewriteevents.write(generateClrEventPipeWriteEvents(eventNodes, allTemplates, extern, target_cpp, runtimeFlavor, providerName, inclusion_list) + "\n")
+
+    if user_events and runtimeFlavor.coreclr:
+        clrusereventswriteeventsPath = os.path.join(incDir, "clrusereventswriteevents.h")
+        with open_for_update(clrusereventswriteeventsPath) as clrusereventswriteevents:
+            clrusereventswriteevents.write(stdprolog + "\n")
+
+            for providerNode in tree.getElementsByTagName('provider'):
+                providerName = providerNode.getAttribute('name')
+                templateNodes = providerNode.getElementsByTagName('template')
+                allTemplates  = parseTemplateNodes(templateNodes)
+                eventNodes = providerNode.getElementsByTagName('event')
+
+                #user_events: create clrusereventswriteevents.h
+                clrusereventswriteevents.write(generateClrUserEventsWriteEvents(eventNodes, allTemplates, extern, target_cpp, runtimeFlavor, providerName, inclusion_list) + "\n")
 
     # Write secondary headers for FireEtXplat* and EventPipe* functions
     if write_xplatheader:
@@ -959,6 +1147,8 @@ def main(argv):
                                     help='if specified, will not generated extern function stub headers' )
     required.add_argument('--noxplatheader', action='store_true',
                                     help='if specified, will not write a generated cross-platform header' )
+    required.add_argument('--userevents', action='store_true',
+                                    help='if specified, will emit support for user_events' )
     args, unknown = parser.parse_known_args(argv)
     if unknown:
         print('Unknown argument(s): ', ', '.join(unknown))
@@ -971,6 +1161,7 @@ def main(argv):
     runtimeFlavor     = RuntimeFlavor(args.runtimeflavor)
     extern            = not args.nonextern
     write_xplatheader = not args.noxplatheader
+    user_events       = args.userevents
     targetOS          = args.targetos
 
     if targetOS is None:
@@ -979,10 +1170,14 @@ def main(argv):
 
     is_host_windows = targetOS == "windows"
     target_cpp = True
+    if runtimeFlavor.mono:
+        extern = False
+        target_cpp = False
+        write_xplatheader = False
 
     inclusion_list = parseInclusionList(inclusion_filename)
 
-    generatePlatformIndependentFiles(sClrEtwAllMan, incdir, etmDummyFile, extern, write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, inclusion_list)
+    generatePlatformIndependentFiles(sClrEtwAllMan, incdir, etmDummyFile, extern, write_xplatheader, target_cpp, runtimeFlavor, is_host_windows, inclusion_list, user_events)
 
 if __name__ == '__main__':
     return_code = main(sys.argv[1:])

@@ -7,21 +7,24 @@
 
 bool MethodContextIterator::Initialize(const char* fileName)
 {
-    m_hFile = fopen(fileName, "rb");
-    if (m_hFile == nullptr)
+    m_hFile = CreateFileA(fileName, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (m_hFile == INVALID_HANDLE_VALUE)
     {
-        LogError("Failed to open file '%s'. errno=%d", fileName, errno);
+        LogError("Failed to open file '%s'. GetLastError()=%u", fileName, GetLastError());
         return false;
     }
 
-    m_fileSize = fgetsize(m_hFile);
-    if (m_fileSize < 0)
+    LARGE_INTEGER DataTemp;
+    if (GetFileSizeEx(m_hFile, &DataTemp) == 0)
     {
-        LogError("fgetsize failed. errno=%d", errno);
-        fclose(m_hFile);
-        m_hFile = nullptr;
+        LogError("GetFileSizeEx failed. GetLastError()=%u", GetLastError());
+        CloseHandle(m_hFile);
+        m_hFile = INVALID_HANDLE_VALUE;
         return false;
     }
+
+    m_fileSize = DataTemp.QuadPart;
 
     if (m_progressReport)
     {
@@ -34,14 +37,14 @@ bool MethodContextIterator::Initialize(const char* fileName)
 bool MethodContextIterator::Destroy()
 {
     bool ret = true; // assume success
-    if (m_hFile != nullptr)
+    if (m_hFile != INVALID_HANDLE_VALUE)
     {
-        if (fclose(m_hFile) != 0)
+        if (!CloseHandle(m_hFile))
         {
-            LogError("fclose failed. errno=%d", errno);
+            LogError("CloseHandle failed. GetLastError()=%u", GetLastError());
             ret = false;
         }
-        m_hFile = nullptr;
+        m_hFile = INVALID_HANDLE_VALUE;
     }
     delete m_mc;
     m_mc = nullptr;
@@ -69,14 +72,15 @@ bool MethodContextIterator::MoveNext()
     while (true)
     {
         // Figure out where the pointer is currently.
-        m_pos = ftell_64(m_hFile);
-        if (m_pos < 0)
+        LARGE_INTEGER pos;
+        pos.QuadPart = 0;
+        if (SetFilePointerEx(m_hFile, pos, &m_pos, FILE_CURRENT) == 0)
         {
-            LogError("ftell_64 failed. errno=%d", errno);
+            LogError("SetFilePointerEx failed. GetLastError()=%u", GetLastError());
             return false; // any failure causes us to bail out.
         }
 
-        if (m_pos >= m_fileSize)
+        if (m_pos.QuadPart >= m_fileSize)
         {
             return false;
         }
@@ -95,7 +99,7 @@ bool MethodContextIterator::MoveNext()
             }
         }
 
-        if (!MethodContext::Initialize(m_methodContextNumber, m_hFile, /* readCompileResults */ true, &m_mc))
+        if (!MethodContext::Initialize(m_methodContextNumber, m_hFile, &m_mc))
             return false;
 
         // If we have an array of indexes, skip the loaded indexes that have not been specified.

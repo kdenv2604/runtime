@@ -17,9 +17,7 @@ namespace System.Diagnostics
     /// </summary>
     public static partial class Debug
     {
-        private static DebugProvider s_provider = new DebugProvider();
-
-        public static DebugProvider GetProvider() => s_provider;
+        private static volatile DebugProvider s_provider = new DebugProvider();
 
         public static DebugProvider SetProvider(DebugProvider provider)
         {
@@ -34,14 +32,15 @@ namespace System.Diagnostics
             set { }
         }
 
-        [field: ThreadStatic]
+        [ThreadStatic]
+        private static int t_indentLevel;
         public static int IndentLevel
         {
-            get => field;
+            get => t_indentLevel;
             set
             {
-                field = value < 0 ? 0 : value;
-                s_provider.OnIndentLevelChanged(field);
+                t_indentLevel = value < 0 ? 0 : value;
+                s_provider.OnIndentLevelChanged(t_indentLevel);
             }
         }
 

@@ -1,7 +1,3 @@
-# Manually run all WebAssembly library-test jobs, including the full trimmed
-# CoreCLR ReadyToRun lane, on a PR with:
-#   /azp run runtime-wasm-libtests
-
 trigger: none
 
 variables:
@@ -30,9 +26,9 @@ extends:
 
       - template: /eng/pipelines/extra-platforms/runtime-extra-platforms-wasm.yml
         parameters:
+          useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
           isExtraPlatformsBuild: ${{ variables.isExtraPlatformsBuild }}
           isWasmOnlyBuild: ${{ variables.isWasmOnlyBuild }}
-          useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
+          isRollingBuild: ${{ variables.isRollingBuild }}
           excludeNonLibTests: true
           excludeLibTests: false
-          runFullR2RLibraryTests: true

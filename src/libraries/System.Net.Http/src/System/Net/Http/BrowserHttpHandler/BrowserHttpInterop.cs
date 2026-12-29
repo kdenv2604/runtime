@@ -26,19 +26,19 @@ namespace System.Net.Http
             return _SupportsStreamingResponse.Value;
         }
 
-        [JSImport("INTERNAL.httpSupportsStreamingRequest")]
+        [JSImport("INTERNAL.http_wasm_supports_streaming_request")]
         public static partial bool SupportsStreamingRequestImpl();
 
-        [JSImport("INTERNAL.httpSupportsStreamingResponse")]
+        [JSImport("INTERNAL.http_wasm_supports_streaming_response")]
         public static partial bool SupportsStreamingResponseImpl();
 
-        [JSImport("INTERNAL.httpCreateController")]
+        [JSImport("INTERNAL.http_wasm_create_controller")]
         public static partial JSObject CreateController();
 
-        [JSImport("INTERNAL.httpAbort")]
+        [JSImport("INTERNAL.http_wasm_abort")]
         public static partial void Abort(JSObject httpController);
 
-        [JSImport("INTERNAL.httpTransformStreamWrite")]
+        [JSImport("INTERNAL.http_wasm_transform_stream_write")]
         public static partial Task TransformStreamWrite(
             JSObject httpController,
             IntPtr bufferPtr,
@@ -47,23 +47,23 @@ namespace System.Net.Http
         public static unsafe Task TransformStreamWriteUnsafe(JSObject httpController, ReadOnlyMemory<byte> buffer, Buffers.MemoryHandle handle)
             => TransformStreamWrite(httpController, (nint)handle.Pointer, buffer.Length);
 
-        [JSImport("INTERNAL.httpTransformStreamClose")]
+        [JSImport("INTERNAL.http_wasm_transform_stream_close")]
         public static partial Task TransformStreamClose(
             JSObject httpController);
 
-        [JSImport("INTERNAL.httpGetResponseHeaderNames")]
+        [JSImport("INTERNAL.http_wasm_get_response_header_names")]
         private static partial string[] _GetResponseHeaderNames(
             JSObject httpController);
 
-        [JSImport("INTERNAL.httpGetResponseHeaderValues")]
+        [JSImport("INTERNAL.http_wasm_get_response_header_values")]
         private static partial string[] _GetResponseHeaderValues(
             JSObject httpController);
 
-        [JSImport("INTERNAL.httpGetResponseStatus")]
+        [JSImport("INTERNAL.http_wasm_get_response_status")]
         public static partial int GetResponseStatus(
             JSObject httpController);
 
-        [JSImport("INTERNAL.httpGetResponseType")]
+        [JSImport("INTERNAL.http_wasm_get_response_type")]
         public static partial string GetResponseType(
             JSObject httpController);
 
@@ -83,7 +83,7 @@ namespace System.Net.Http
             }
         }
 
-        [JSImport("INTERNAL.httpFetch")]
+        [JSImport("INTERNAL.http_wasm_fetch")]
         public static partial Task Fetch(
             JSObject httpController,
             string uri,
@@ -92,7 +92,7 @@ namespace System.Net.Http
             string[] optionNames,
             [JSMarshalAs<JSType.Array<JSType.Any>>] object?[] optionValues);
 
-        [JSImport("INTERNAL.httpFetchStream")]
+        [JSImport("INTERNAL.http_wasm_fetch_stream")]
         public static partial Task FetchStream(
             JSObject httpController,
             string uri,
@@ -101,7 +101,7 @@ namespace System.Net.Http
             string[] optionNames,
             [JSMarshalAs<JSType.Array<JSType.Any>>] object?[] optionValues);
 
-        [JSImport("INTERNAL.httpFetchBytes")]
+        [JSImport("INTERNAL.http_wasm_fetch_bytes")]
         private static partial Task FetchBytes(
             JSObject httpController,
             string uri,
@@ -117,7 +117,7 @@ namespace System.Net.Http
             return FetchBytes(httpController, uri, headerNames, headerValues, optionNames, optionValues, (IntPtr)pinBuffer.Pointer, bodyLength);
         }
 
-        [JSImport("INTERNAL.httpGetStreamedResponseBytes")]
+        [JSImport("INTERNAL.http_wasm_get_streamed_response_bytes")]
         public static partial Task<int> GetStreamedResponseBytes(
             JSObject fetchResponse,
             IntPtr bufferPtr,
@@ -127,11 +127,11 @@ namespace System.Net.Http
             => GetStreamedResponseBytes(jsController, (IntPtr)handle.Pointer, buffer.Length);
 
 
-        [JSImport("INTERNAL.httpGetResponseLength")]
+        [JSImport("INTERNAL.http_wasm_get_response_length")]
         public static partial Task<int> GetResponseLength(
             JSObject fetchResponse);
 
-        [JSImport("INTERNAL.httpGetResponseBytes")]
+        [JSImport("INTERNAL.http_wasm_get_response_bytes")]
         public static partial int GetResponseBytes(
             JSObject fetchResponse,
             [JSMarshalAs<JSType.MemoryView>] Span<byte> buffer);
@@ -139,15 +139,14 @@ namespace System.Net.Http
 
         public static async Task CancellationHelper(Task promise, CancellationToken cancellationToken, JSObject jsController)
         {
+            Http.CancellationHelper.ThrowIfCancellationRequested(cancellationToken);
+
             if (promise.IsCompletedSuccessfully)
             {
-                Http.CancellationHelper.ThrowIfCancellationRequested(cancellationToken);
                 return;
             }
             try
             {
-                // the promise is already in flight, so it has to be awaited even when the token is
-                // already cancelled - otherwise its later rejection is never observed
                 using (var operationRegistration = cancellationToken.Register(static s =>
                 {
                     (Task _promise, JSObject _jsController) = ((Task, JSObject))s!;
@@ -160,7 +159,6 @@ namespace System.Net.Http
                 {
                     await promise.ConfigureAwait(false);
                 }
-                Http.CancellationHelper.ThrowIfCancellationRequested(cancellationToken);
             }
             catch (OperationCanceledException oce) when (cancellationToken.IsCancellationRequested)
             {
@@ -183,9 +181,9 @@ namespace System.Net.Http
 
         public static async Task<T> CancellationHelper<T>(Task<T> promise, CancellationToken cancellationToken, JSObject jsController)
         {
+            Http.CancellationHelper.ThrowIfCancellationRequested(cancellationToken);
             if (promise.IsCompletedSuccessfully)
             {
-                Http.CancellationHelper.ThrowIfCancellationRequested(cancellationToken);
                 return promise.Result;
             }
             await CancellationHelper((Task)promise, cancellationToken, jsController).ConfigureAwait(false);

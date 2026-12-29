@@ -66,7 +66,7 @@ namespace System.IO.IsolatedStorage
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsFileLockingEnabled))]
+        [Fact]
         public void OpenFile_PassesFileShare()
         {
             TestHelper.WipeStores();

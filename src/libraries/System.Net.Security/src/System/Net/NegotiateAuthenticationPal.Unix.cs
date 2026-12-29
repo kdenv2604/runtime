@@ -23,9 +23,16 @@ namespace System.Net
         private static readonly Lazy<bool> _hasSystemNetSecurityNative = new Lazy<bool>(CheckHasSystemNetSecurityNative);
         internal static bool HasSystemNetSecurityNative => _hasSystemNetSecurityNative.Value;
 
+        [FeatureSwitchDefinition("System.Net.Security.UseManagedNtlm")]
+        private static bool UseManagedNtlm { get; } =
+            AppContext.TryGetSwitch("System.Net.Security.UseManagedNtlm", out bool useManagedNtlm) ?
+            useManagedNtlm :
+            OperatingSystem.IsMacOS() || OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst() ||
+            (OperatingSystem.IsLinux() && RuntimeInformation.RuntimeIdentifier.StartsWith("linux-bionic-", StringComparison.OrdinalIgnoreCase));
+
         public static NegotiateAuthenticationPal Create(NegotiateAuthenticationClientOptions clientOptions)
         {
-            if (LocalAppContextSwitches.UseManagedNtlm)
+            if (UseManagedNtlm)
             {
                 switch (clientOptions.Package)
                 {
@@ -41,21 +48,20 @@ namespace System.Net
             {
                 return new UnixNegotiateAuthenticationPal(clientOptions);
             }
-            catch (Exception ex) when (ex is Interop.NetSecurityNative.GssApiException or TypeInitializationException)
+            catch (Interop.NetSecurityNative.GssApiException gex)
             {
-                if (NetEventSource.Log.IsEnabled()) NetEventSource.Error(null, ex);
-                NegotiateAuthenticationStatusCode statusCode = NegotiateAuthenticationStatusCode.Unsupported;
-
-                if (ex is Interop.NetSecurityNative.GssApiException gex)
+                if (NetEventSource.Log.IsEnabled()) NetEventSource.Error(null, gex);
+                NegotiateAuthenticationStatusCode statusCode = UnixNegotiateAuthenticationPal.GetErrorCode(gex);
+                if (statusCode <= NegotiateAuthenticationStatusCode.GenericFailure)
                 {
-                    statusCode = UnixNegotiateAuthenticationPal.GetErrorCode(gex);
-                    if (statusCode <= NegotiateAuthenticationStatusCode.GenericFailure)
-                    {
-                        statusCode = NegotiateAuthenticationStatusCode.Unsupported;
-                    }
+                    statusCode = NegotiateAuthenticationStatusCode.Unsupported;
                 }
-
                 return new UnsupportedNegotiateAuthenticationPal(clientOptions, statusCode);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // GSSAPI shim may not be available on some platforms (Linux Bionic)
+                return new UnsupportedNegotiateAuthenticationPal(clientOptions);
             }
         }
 
@@ -65,21 +71,20 @@ namespace System.Net
             {
                 return new UnixNegotiateAuthenticationPal(serverOptions);
             }
-            catch (Exception ex) when (ex is Interop.NetSecurityNative.GssApiException or TypeInitializationException)
+            catch (Interop.NetSecurityNative.GssApiException gex)
             {
-                if (NetEventSource.Log.IsEnabled()) NetEventSource.Error(null, ex);
-
-                NegotiateAuthenticationStatusCode statusCode = NegotiateAuthenticationStatusCode.Unsupported;
-
-                if (ex is Interop.NetSecurityNative.GssApiException gex)
+                if (NetEventSource.Log.IsEnabled()) NetEventSource.Error(null, gex);
+                NegotiateAuthenticationStatusCode statusCode = UnixNegotiateAuthenticationPal.GetErrorCode(gex);
+                if (statusCode <= NegotiateAuthenticationStatusCode.GenericFailure)
                 {
-                    statusCode = UnixNegotiateAuthenticationPal.GetErrorCode(gex);
-                    if (statusCode <= NegotiateAuthenticationStatusCode.GenericFailure)
-                    {
-                        statusCode = NegotiateAuthenticationStatusCode.Unsupported;
-                    }
+                    statusCode = NegotiateAuthenticationStatusCode.Unsupported;
                 }
                 return new UnsupportedNegotiateAuthenticationPal(serverOptions, statusCode);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // GSSAPI shim may not be available on some platforms (Linux Bionic)
+                return new UnsupportedNegotiateAuthenticationPal(serverOptions);
             }
         }
 
@@ -96,7 +101,6 @@ namespace System.Net
             private string _package;
             private string? _spn;
             private ChannelBinding? _channelBinding;
-            private readonly bool _requireChannelBinding;
             private readonly Interop.NetSecurityNative.PackageType _packageType;
             private IIdentity? _remoteIdentity;
 
@@ -317,13 +321,15 @@ namespace System.Net
                     _ => 0
                 };
 
+                // NOTE: Historically serverOptions.Policy was ignored on Unix without an exception
+                // or error message. We continue to do so for compatibility reasons and because there
+                // are no direct equivalents in GSSAPI.
+
                 _isServer = true;
                 _securityContext = null;
                 _requestedContextFlags = contextFlags;
                 _package = serverOptions.Package;
                 _channelBinding = serverOptions.Binding;
-                _requireChannelBinding = serverOptions.Binding is not null &&
-                    serverOptions.Policy?.PolicyEnforcement == PolicyEnforcement.Always;
                 _packageType = GetPackageType(_package);
 
                 if (NetEventSource.Log.IsEnabled()) NetEventSource.Info(this, $"Peer SPN-> '{_spn}'");
@@ -373,12 +379,13 @@ namespace System.Net
                 }
                 else
                 {
+                    // TODO: We don't currently check channel bindings.
+
                     // Server session.
                     statusCode = AcceptSecurityContext(
                         _credentialsHandle,
                         ref _securityContext,
                         incomingBlob,
-                        _channelBinding,
                         ref _tokenBuffer,
                         out resultBlobLength,
                         ref _contextFlags);
@@ -389,7 +396,7 @@ namespace System.Net
                 if (statusCode >= NegotiateAuthenticationStatusCode.GenericFailure)
                 {
                     Dispose();
-                    _isAuthenticated = false;
+                    _isAuthenticated = true;
                     _tokenBuffer = null;
                     return null;
                 }
@@ -669,7 +676,7 @@ namespace System.Net
                 }
             }
 
-            private NegotiateAuthenticationStatusCode InitializeSecurityContext(
+            private unsafe NegotiateAuthenticationStatusCode InitializeSecurityContext(
                 ref SafeGssCredHandle credentialsHandle,
                 ref SafeGssContextHandle? contextHandle,
                 ref SafeGssNameHandle? targetNameHandle,
@@ -711,11 +718,18 @@ namespace System.Net
 
                     if (channelBinding != null)
                     {
+                        // If a TLS channel binding token (cbt) is available then get the pointer
+                        // to the application specific data.
+                        int appDataOffset = sizeof(SecChannelBindings);
+                        Debug.Assert(appDataOffset < channelBinding.Size);
+                        IntPtr cbtAppData = channelBinding.DangerousGetHandle() + appDataOffset;
+                        int cbtAppDataSize = channelBinding.Size - appDataOffset;
                         status = Interop.NetSecurityNative.InitSecContext(out minorStatus,
                                                                         credentialsHandle,
                                                                         ref contextHandle,
                                                                         _packageType,
-                                                                        channelBinding,
+                                                                        cbtAppData,
+                                                                        cbtAppDataSize,
                                                                         targetNameHandle,
                                                                         (uint)requestedContextFlags,
                                                                         incomingBlob,
@@ -792,8 +806,9 @@ namespace System.Net
             private NegotiateAuthenticationStatusCode AcceptSecurityContext(
                 SafeGssCredHandle credentialsHandle,
                 ref SafeGssContextHandle? contextHandle,
+                //ContextFlagsPal requestedContextFlags,
                 ReadOnlySpan<byte> incomingBlob,
-                ChannelBinding? channelBinding,
+                //ChannelBinding? channelBinding,
                 ref byte[]? resultBlob,
                 out int resultBlobLength,
                 ref Interop.NetSecurityNative.GssFlags contextFlags)
@@ -805,11 +820,9 @@ namespace System.Net
                 {
                     Interop.NetSecurityNative.Status status;
                     Interop.NetSecurityNative.Status minorStatus;
-
                     status = Interop.NetSecurityNative.AcceptSecContext(out minorStatus,
                                                                         credentialsHandle,
                                                                         ref contextHandle,
-                                                                        channelBinding,
                                                                         incomingBlob,
                                                                         ref token,
                                                                         out uint outputFlags,
@@ -832,15 +845,6 @@ namespace System.Net
                         resultBlobLength = 0;
                         contextFlags = 0;
                         return NegotiateAuthenticationStatusCode.Unsupported;
-                    }
-
-                    if (status == Interop.NetSecurityNative.Status.GSS_S_COMPLETE &&
-                        _requireChannelBinding &&
-                        (outputFlags & (uint)Interop.NetSecurityNative.GssFlags.GSS_C_CHANNEL_BOUND_FLAG) == 0)
-                    {
-                        if (NetEventSource.Log.IsEnabled()) NetEventSource.Error(this, "The GSSAPI provider did not confirm matching channel bindings.");
-                        resultBlobLength = 0;
-                        return NegotiateAuthenticationStatusCode.BadBinding;
                     }
 
                     resultBlob = token.ToByteArray();
@@ -902,14 +906,6 @@ namespace System.Net
                     case Interop.NetSecurityNative.Status.GSS_S_BAD_MECH:
                     case Interop.NetSecurityNative.Status.GSS_S_UNAVAILABLE:
                         return NegotiateAuthenticationStatusCode.Unsupported;
-                    case Interop.NetSecurityNative.Status.GSS_S_FAILURE:
-                        // KRB5KDC_ERR_S_PRINCIPAL_UNKNOWN - server principal is unknown in the KDC
-                        // This is the same error code value in both MIT and Heimdal Kerberos (com_err base for "krb5" table)
-                        if ((uint)exception.MinorStatus == 0x96C73A07u)
-                        {
-                            return NegotiateAuthenticationStatusCode.TargetUnknown;
-                        }
-                        return NegotiateAuthenticationStatusCode.GenericFailure;
                     case Interop.NetSecurityNative.Status.GSS_S_NO_CONTEXT:
                     default:
                         return NegotiateAuthenticationStatusCode.GenericFailure;
@@ -921,8 +917,7 @@ namespace System.Net
         {
             try
             {
-                _ = Interop.NetSecurityNative.IsNtlmInstalled();
-                return true;
+                return Interop.NetSecurityNative.IsNtlmInstalled();
             }
             catch (Exception e) when (e is EntryPointNotFoundException || e is DllNotFoundException || e is TypeInitializationException)
             {

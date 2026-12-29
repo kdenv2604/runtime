@@ -3,7 +3,6 @@
 
 #include "common.h"
 #include "frozenobjectheap.h"
-#include <minipal.h>
 
 // Default size to reserve for a frozen segment
 #define FOH_SEGMENT_DEFAULT_SIZE (4 * 1024 * 1024)
@@ -31,6 +30,10 @@ Object* FrozenObjectHeapManager::TryAllocateObject(PTR_MethodTable type, size_t 
     }
     CONTRACTL_END
 
+#ifndef FEATURE_BASICFREEZE
+    // GC is required to support frozen segments
+    return nullptr;
+#else // FEATURE_BASICFREEZE
 
     Object* obj = nullptr;
     FrozenObjectSegment* curSeg = nullptr;
@@ -113,6 +116,7 @@ Object* FrozenObjectHeapManager::TryAllocateObject(PTR_MethodTable type, size_t 
     PublishFrozenObject(obj);
 
     return obj;
+#endif // !FEATURE_BASICFREEZE
 }
 
 // Reserve sizeHint bytes of memory for the given frozen segment.
@@ -128,8 +132,7 @@ FrozenObjectSegment::FrozenObjectSegment(size_t sizeHint) :
     _ASSERT(m_Size > FOH_COMMIT_SIZE);
     _ASSERT(m_Size % FOH_COMMIT_SIZE == 0);
 
-    void* alloc;
-    alloc = VMToOSInterface::ReserveMemory(m_Size);
+    void* alloc = ClrVirtualAlloc(nullptr, m_Size, MEM_RESERVE, PAGE_READWRITE);
     if (alloc == nullptr)
     {
         // Try again with the default FOH size
@@ -138,7 +141,7 @@ FrozenObjectSegment::FrozenObjectSegment(size_t sizeHint) :
             m_Size = FOH_SEGMENT_DEFAULT_SIZE;
             _ASSERT(m_Size > FOH_COMMIT_SIZE);
             _ASSERT(m_Size % FOH_COMMIT_SIZE == 0);
-            alloc = VMToOSInterface::ReserveMemory(m_Size);
+            alloc = ClrVirtualAlloc(nullptr, m_Size, MEM_RESERVE, PAGE_READWRITE);
         }
 
         if (alloc == nullptr)
@@ -148,10 +151,10 @@ FrozenObjectSegment::FrozenObjectSegment(size_t sizeHint) :
     }
 
     // Commit a chunk in advance
-    void* committedAlloc = VMToOSInterface::CommitReservedMemory(alloc, FOH_COMMIT_SIZE, VMToOSInterface::MemoryProtection::ReadWrite);
+    void* committedAlloc = ClrVirtualAlloc(alloc, FOH_COMMIT_SIZE, MEM_COMMIT, PAGE_READWRITE);
     if (committedAlloc == nullptr)
     {
-        VMToOSInterface::ReleaseMemoryReservation(alloc, m_Size);
+        ClrVirtualFree(alloc, 0, MEM_RELEASE);
         ThrowOutOfMemory();
     }
 
@@ -159,8 +162,8 @@ FrozenObjectSegment::FrozenObjectSegment(size_t sizeHint) :
     m_pCurrent = m_pStart + sizeof(ObjHeader);
     m_SizeCommitted = FOH_COMMIT_SIZE;
 
-    // Memory allocated by VMToOSInterface is expected to be PageSize-aligned,
-    // so we can expect DATA_ALIGNMENT alignment as well.
+    // ClrVirtualAlloc is expected to be PageSize-aligned so we can expect
+    // DATA_ALIGNMENT alignment as well
     _ASSERT(IS_ALIGNED(committedAlloc, DATA_ALIGNMENT));
 }
 
@@ -233,7 +236,7 @@ Object* FrozenObjectSegment::TryAllocateObject(PTR_MethodTable type, size_t obje
         // Make sure we don't go out of bounds during this commit
         _ASSERT(m_SizeCommitted + FOH_COMMIT_SIZE <= m_Size);
 
-        if (VMToOSInterface::CommitReservedMemory(m_pStart + m_SizeCommitted, FOH_COMMIT_SIZE, VMToOSInterface::MemoryProtection::ReadWrite) == nullptr)
+        if (ClrVirtualAlloc(m_pStart + m_SizeCommitted, FOH_COMMIT_SIZE, MEM_COMMIT, PAGE_READWRITE) == nullptr)
         {
             ThrowOutOfMemory();
         }

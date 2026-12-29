@@ -7,7 +7,6 @@ using Internal.JitInterface;
 using Internal.Text;
 using Internal.TypeSystem;
 using Internal.ReadyToRunConstants;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
@@ -46,11 +45,14 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             base.AppendMangledName(nameMangler, sb);
         }
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            base.AddStaticDependencies(sink, factory);
+            foreach (DependencyListEntry entry in base.GetStaticDependencies(factory))
+            {
+                yield return entry;
+            }
             if (_localMethod != null)
-                sink.Add(_localMethod, "Precode Method Import");
+                yield return new DependencyListEntry(_localMethod, "Precode Method Import");
         }
 
         public override int CompareToImpl(ISortableNode other, CompilerComparer comparer)

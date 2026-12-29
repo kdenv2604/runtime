@@ -1,8 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
-
 using Internal.TypeSystem;
 
 using Debug = System.Diagnostics.Debug;
@@ -20,10 +18,10 @@ namespace Internal.IL.Stubs
 #endif // READYTORUN
             MethodDesc method)
         {
-            Debug.Assert(((MetadataType)method.OwningType).Name == "Interlocked"u8);
+            Debug.Assert(((MetadataType)method.OwningType).Name == "Interlocked");
             Debug.Assert(!method.IsGenericMethodDefinition);
 
-            if (method.HasInstantiation && method.Name == "CompareExchange"u8)
+            if (method.HasInstantiation && method.Name == "CompareExchange")
             {
 #if READYTORUN
                 // Check to see if the tokens needed to describe the CompareExchange are naturally present within
@@ -56,7 +54,7 @@ namespace Internal.IL.Stubs
 
                     if (ceArgType is not null)
                     {
-                        MethodDesc compareExchangeNonGeneric = method.OwningType.GetKnownMethod("CompareExchange"u8,
+                        MethodDesc compareExchangeNonGeneric = method.OwningType.GetKnownMethod("CompareExchange",
                             new MethodSignature(
                                 MethodSignatureFlags.Static,
                                 genericParameterCount: 0,

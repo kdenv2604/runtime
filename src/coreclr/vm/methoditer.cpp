@@ -18,7 +18,7 @@
 // assembly might be without a reference and get deallocated (even the native part).
 //
 BOOL LoadedMethodDescIterator::Next(
-    CollectibleAssemblyHolder* pAssemblyHolder)
+    CollectibleAssemblyHolder<Assembly *> * pAssemblyHolder)
 {
     CONTRACTL
     {
@@ -136,9 +136,6 @@ ADVANCE_METHOD:
             goto ADVANCE_METHOD;
         if (m_methodIteratorEntry->GetMethod()->GetMemberDef() != m_md)
             goto ADVANCE_METHOD;
-        if (m_filterAsyncVariant &&
-            !m_methodIteratorEntry->GetMethod()->MatchesAsyncVariantLookup(m_asyncVariantLookup))
-            goto ADVANCE_METHOD;
     }
     else if (m_startedNonGenericMethod)
     {
@@ -198,9 +195,7 @@ MethodDesc *LoadedMethodDescIterator::Current()
 
     MethodTable *pMT = m_typeIteratorEntry->GetTypeHandle().GetMethodTable()->GetCanonicalMethodTable();
     _ASSERTE(pMT != NULL);
-    return m_filterAsyncVariant
-        ? pMT->GetParallelMethodDesc(m_mainMD, m_asyncVariantLookup)
-        : pMT->GetParallelMethodDesc(m_mainMD);
+    return pMT->GetParallelMethodDesc(m_mainMD);
 }
 
 void
@@ -225,8 +220,6 @@ LoadedMethodDescIterator::Start(
     m_md = md;
     m_pAppDomain = pAppDomain;
     m_fFirstTime = TRUE;
-    m_asyncVariantLookup = AsyncVariantLookup::Ordinary;
-    m_filterAsyncVariant = false;
 
     _ASSERTE(pAppDomain != NULL);
     _ASSERTE(TypeFromToken(m_md) == mdtMethodDef);
@@ -245,20 +238,6 @@ LoadedMethodDescIterator::Start(
     m_mainMD = pMethodDesc;
 }
 
-void
-LoadedMethodDescIterator::StartForAsyncVariant(
-    AppDomain     *pAppDomain,
-    Module          *pModule,
-    mdMethodDef     md,
-    MethodDesc      *pMethodDesc,
-    AssemblyIterationFlags assemblyIterationFlags)
-{
-    Start(pAppDomain, pModule, md, assemblyIterationFlags);
-    m_mainMD = pMethodDesc;
-    m_asyncVariantLookup = pMethodDesc->GetMatchingAsyncVariantLookup();
-    m_filterAsyncVariant = true;
-}
-
 LoadedMethodDescIterator::LoadedMethodDescIterator(void)
 {
     LIMITED_METHOD_CONTRACT;
@@ -266,6 +245,4 @@ LoadedMethodDescIterator::LoadedMethodDescIterator(void)
     m_module = NULL;
     m_md = mdTokenNil;
     m_pAppDomain = NULL;
-    m_asyncVariantLookup = AsyncVariantLookup::Ordinary;
-    m_filterAsyncVariant = false;
 }

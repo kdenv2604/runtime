@@ -7,8 +7,7 @@ using System.Collections.Generic;
 using Internal.Text;
 using Internal.TypeSystem;
 
-using CombinedDependencyList = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.CombinedDependencyList;
-using ILCompiler.DependencyAnalysisFramework;
+using CombinedDependencyList = System.Collections.Generic.List<ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.CombinedDependencyListEntry>;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -35,7 +34,6 @@ namespace ILCompiler.DependencyAnalysis
         {
             sb.Append(nameMangler.CompilationUnitPrefix).Append("__FrozenObj_"u8)
                 .Append(nameMangler.GetMangledTypeName(_owningType))
-                .Append('_')
                 .Append(_allocationSiteId.ToStringInvariant());
         }
 
@@ -60,9 +58,11 @@ namespace ILCompiler.DependencyAnalysis
 
         public override bool HasConditionalStaticDependencies => _data.HasConditionalDependencies;
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
-            _data.AddConditionalDependencies(sink, factory);
+            CombinedDependencyList result = null;
+            _data.GetConditionalDependencies(ref result, factory);
+            return result;
         }
 
         public override int ClassCode => 1789429316;

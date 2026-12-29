@@ -3,6 +3,7 @@
 
 using System.Collections;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Security.Cryptography.X509Certificates;
@@ -85,21 +86,8 @@ namespace System.Security.Cryptography.Xml
         private int _xmlDsigSearchDepthCounter;
         private int _xmlDsigSearchDepth;
 
-        private static readonly string[] s_defaultSafeTransformMethods =
-        {
-            // Built in canonicalization algorithms
-            SignedXml.XmlDsigC14NTransformUrl,
-            SignedXml.XmlDsigC14NWithCommentsTransformUrl,
-            SignedXml.XmlDsigExcC14NTransformUrl,
-            SignedXml.XmlDsigExcC14NWithCommentsTransformUrl,
-
-            // Other built in transform algorithms
-            SignedXml.XmlDsigBase64TransformUrl,
-            SignedXml.XmlLicenseTransformUrl,
-            // Keep this aligned with SignedXml's safe-transform allow-list. The decryption
-            // transform is further bounded by DangerousMaxRecursionDepth.
-            SignedXml.XmlDecryptionTransformUrl,
-        };
+        // Built in transform algorithm URIs
+        private static IList<string>? s_defaultSafeTransformMethods;
 
         //
         // public constructors
@@ -1050,8 +1038,8 @@ namespace System.Security.Cryptography.Xml
 
         private static bool ReferenceUsesSafeTransformMethods(CipherReference reference)
         {
-            // If the compatibility switch to allow dangerous encrypted XML transforms
-            // is enabled, skip the safe-transform allow-list check.
+            // If the app context switch to enforce safe transforms is not enabled,
+            // then we consider all transforms to be safe.
             if (LocalAppContextSwitches.AllowDangerousEncryptedXmlTransforms)
             {
                 return true;
@@ -1075,7 +1063,7 @@ namespace System.Security.Cryptography.Xml
 
         private static bool IsSafeTransform(string transformAlgorithm)
         {
-            foreach (string safeAlgorithm in s_defaultSafeTransformMethods)
+            foreach (string safeAlgorithm in DefaultSafeTransformMethods)
             {
                 if (string.Equals(safeAlgorithm, transformAlgorithm, StringComparison.OrdinalIgnoreCase))
                 {
@@ -1085,6 +1073,33 @@ namespace System.Security.Cryptography.Xml
 
             return false;
         }
+
+        private static IList<string> DefaultSafeTransformMethods
+        {
+            get
+            {
+                if (s_defaultSafeTransformMethods == null)
+                {
+                    List<string> safeAlgorithms = new List<string>();
+
+                    // Built in canonicalization algorithms
+                    safeAlgorithms.Add(SignedXml.XmlDsigC14NTransformUrl);
+                    safeAlgorithms.Add(SignedXml.XmlDsigC14NWithCommentsTransformUrl);
+                    safeAlgorithms.Add(SignedXml.XmlDsigExcC14NTransformUrl);
+                    safeAlgorithms.Add(SignedXml.XmlDsigExcC14NWithCommentsTransformUrl);
+
+                    // Other built in transform algorithms
+                    safeAlgorithms.Add(SignedXml.XmlDsigBase64TransformUrl);
+                    safeAlgorithms.Add(SignedXml.XmlLicenseTransformUrl);
+                    safeAlgorithms.Add(SignedXml.XmlDecryptionTransformUrl);
+
+                    s_defaultSafeTransformMethods = safeAlgorithms;
+                }
+
+                return s_defaultSafeTransformMethods;
+            }
+        }
+
         internal static void EnterDecryptionOperation()
         {
             Debug.Assert(t_decryptionScopeDepth >= 0);

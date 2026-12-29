@@ -25,6 +25,9 @@
 
 #include "palclr.h"
 
+#undef CreateSemaphore
+#define CreateSemaphore(_secattr, _count, _maxcount, _name) CreateSemaphoreExW((_secattr), (_count), (_maxcount), (_name), 0, MAXIMUM_ALLOWED | SYNCHRONIZE | SEMAPHORE_MODIFY_STATE)
+
 #undef GetFileVersionInfo
 #define GetFileVersionInfo(_filename, _handle, _len, _data) GetFileVersionInfoEx(0, (_filename), (_handle), (_len), (_data))
 #undef GetFileVersionInfoSize
@@ -39,15 +42,14 @@
 #ifdef HOST_WINDOWS
 #define WszLoadLibrary         LoadLibraryExWrapper
 #define WszCreateFile          CreateFileWrapper
-#define fopen_lp               u16_fopen_wrapper
-#define WszSearchPath          SearchPathWrapper
 #else // HOST_WINDOWS
 #define WszLoadLibrary         LoadLibraryExW
-#define fopen_lp               u16_fopen_s
+#define WszCreateFile          CreateFileW
 #endif // HOST_WINDOWS
 
 //APIS which have a buffer as an out parameter
 #define WszGetEnvironmentVariable GetEnvironmentVariableWrapper
+#define WszSearchPath          SearchPathWrapper
 #define WszGetModuleFileName   GetModuleFileNameWrapper
 
 #ifdef HOST_WINDOWS

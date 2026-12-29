@@ -19,11 +19,11 @@ namespace System
         public static bool IsOpenSUSE => IsDistroAndVersion("opensuse");
         public static bool IsOpenSUSE16 => IsDistroAndVersion("opensuse", 16) || IsDistroAndVersion("opensuse-leap", 16);
         public static bool IsUbuntu => IsDistroAndVersion("ubuntu");
-        public static bool IsUbuntu26 => IsDistroAndVersion("ubuntu", 26);
         public static bool IsUbuntu24 => IsDistroAndVersion("ubuntu", 24);
         public static bool IsUbuntu24OrHigher => IsDistroAndVersionOrHigher("ubuntu", 24);
         public static bool IsDebian => IsDistroAndVersion("debian");
         public static bool IsAlpine => IsDistroAndVersion("alpine");
+        public static bool IsMariner => IsDistroAndVersion("mariner");
         public static bool IsSLES => IsDistroAndVersion("sles");
         public static bool IsTizen => IsDistroAndVersion("tizen");
         public static bool IsFedora => IsDistroAndVersion("fedora");
@@ -123,7 +123,7 @@ namespace System
         {
             get
             {
-                if (IsWindows || IsAndroid || IsApplePlatform || IsWasm)
+                if (IsWindows || IsAndroid || IsApplePlatform || IsBrowser)
                 {
                     return false;
                 }
@@ -160,7 +160,7 @@ namespace System
         // as they are answering the question "is OpenSSL the primary crypto provider".
         private static bool IsOpenSslVersionAtLeast(Version minVersion)
         {
-            if (IsApplePlatform || IsWindows || IsAndroid || IsWasm)
+            if (IsApplePlatform || IsWindows || IsAndroid || IsBrowser)
             {
                 return false;
             }

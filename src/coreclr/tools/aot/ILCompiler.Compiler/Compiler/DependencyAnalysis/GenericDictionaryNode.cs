@@ -6,7 +6,6 @@ using System.Diagnostics;
 
 using Internal.Text;
 using Internal.TypeSystem;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -118,12 +117,14 @@ namespace ILCompiler.DependencyAnalysis
 
         public override bool ShouldSkipEmittingObjectNode(NodeFactory factory) => GetDictionaryLayout(factory).IsEmpty;
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
+            DependencyList result = new DependencyList();
+
             // Include the layout as a dependency if the canonical type isn't imported
             TypeDesc canonicalOwningType = _owningType.ConvertToCanonForm(CanonicalFormKind.Specific);
             if (factory.CompilationModuleGroup.ContainsType(canonicalOwningType) || !factory.CompilationModuleGroup.ShouldReferenceThroughImportTable(canonicalOwningType))
-                sink.Add(GetDictionaryLayout(factory), "Layout");
+                result.Add(GetDictionaryLayout(factory), "Layout");
 
             // Lazy generic use of the Activator.CreateInstance<T> heuristic requires tracking type parameters that are used in lazy generics.
             if (factory.LazyGenericsPolicy.UsesLazyGenerics(_owningType))
@@ -134,34 +135,33 @@ namespace ILCompiler.DependencyAnalysis
                     if (arg.IsValueType || arg.GetDefaultConstructor() == null || !ConstructedEETypeNode.CreationAllowed(arg))
                         continue;
 
-                    sink.Add(new DependencyListEntry(
+                    result.Add(new DependencyListEntry(
                         factory.ConstructedTypeSymbol(arg.ConvertToCanonForm(CanonicalFormKind.Specific)),
                         "Default constructor for lazy generics"));
                 }
             }
 
+            return result;
         }
 
-#nullable enable
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
             // The generic dictionary layout is shared between all the canonically equivalent
             // instantiations. We need to track the dependencies of all canonical method bodies
             // that use the same dictionary layout.
-            foreach (var method in _owningType.GetAllMethodsAndAsyncVariants())
+            foreach (var method in _owningType.GetAllMethods())
             {
                 if (!EETypeNode.MethodHasNonGenericILMethodBody(method))
                     continue;
 
                 // If a canonical method body was compiled, we need to track the dictionary
                 // dependencies in the context of the concrete type that owns this dictionary.
-                sink.AddConditional(
+                yield return new CombinedDependencyListEntry(
                     factory.ShadowConcreteMethod(method),
                     factory.MethodEntrypoint(method.GetCanonMethodTarget(CanonicalFormKind.Specific)),
                     "Generic dictionary dependency");
             }
         }
-#nullable restore
 
         public TypeGenericDictionaryNode(TypeDesc owningType, NodeFactory factory)
             : base(factory)
@@ -198,20 +198,22 @@ namespace ILCompiler.DependencyAnalysis
         public MethodDesc OwningMethod => _owningMethod;
         public override bool HasConditionalStaticDependencies => true;
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
-            factory.MetadataManager.AddConditionalDependenciesDueToGenericDictionary(sink, factory, _owningMethod);
+            return factory.MetadataManager.GetConditionalDependenciesDueToGenericDictionary(factory, _owningMethod);
         }
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
+            DependencyList dependencies = new DependencyList();
+
             MethodDesc canonicalTarget = _owningMethod.GetCanonMethodTarget(CanonicalFormKind.Specific);
             if (factory.CompilationModuleGroup.ContainsMethodBody(canonicalTarget, false))
-                sink.Add(GetDictionaryLayout(factory), "Layout");
+                dependencies.Add(GetDictionaryLayout(factory), "Layout");
 
-            factory.MetadataManager.GetDependenciesDueToGenericDictionary(sink, factory, _owningMethod);
+            factory.MetadataManager.GetDependenciesDueToGenericDictionary(ref dependencies, factory, _owningMethod);
 
-            factory.InteropStubManager.AddMarshalAPIsGenericDependencies(sink, factory, _owningMethod);
+            factory.InteropStubManager.AddMarshalAPIsGenericDependencies(ref dependencies, factory, _owningMethod);
 
             // Lazy generic use of the Activator.CreateInstance<T> heuristic requires tracking type parameters that are used in lazy generics.
             if (factory.LazyGenericsPolicy.UsesLazyGenerics(_owningMethod))
@@ -222,7 +224,7 @@ namespace ILCompiler.DependencyAnalysis
                     if (arg.IsValueType || arg.GetDefaultConstructor() == null || !ConstructedEETypeNode.CreationAllowed(arg))
                         continue;
 
-                    sink.Add(new DependencyListEntry(
+                    dependencies.Add(new DependencyListEntry(
                         factory.ConstructedTypeSymbol(arg.ConvertToCanonForm(CanonicalFormKind.Specific)),
                         "Default constructor for lazy generics"));
                 }
@@ -232,14 +234,16 @@ namespace ILCompiler.DependencyAnalysis
                     if (arg.IsValueType || arg.GetDefaultConstructor() == null || !ConstructedEETypeNode.CreationAllowed(arg))
                         continue;
 
-                    sink.Add(new DependencyListEntry(
+                    dependencies.Add(new DependencyListEntry(
                         factory.ConstructedTypeSymbol(arg.ConvertToCanonForm(CanonicalFormKind.Specific)),
                         "Default constructor for lazy generics"));
                 }
             }
 
             // Make sure the dictionary can also be populated
-            sink.Add(factory.ShadowConcreteMethod(_owningMethod), "Dictionary contents");
+            dependencies.Add(factory.ShadowConcreteMethod(_owningMethod), "Dictionary contents");
+
+            return dependencies;
         }
 
         public override DictionaryLayoutNode GetDictionaryLayout(NodeFactory factory)

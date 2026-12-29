@@ -459,20 +459,20 @@ namespace System.Runtime.Serialization
                     return;
                 default:
                     Type? dataNodeType = dataNode?.DataType;
-                    if (dataNodeType == typeof(ClassDataNode))
+                    if (dataNodeType == Globals.TypeOfClassDataNode)
                         MoveNextInClass((ClassDataNode)dataNode!);
-                    else if (dataNodeType == typeof(CollectionDataNode))
+                    else if (dataNodeType == Globals.TypeOfCollectionDataNode)
                         MoveNextInCollection((CollectionDataNode)dataNode!);
-                    else if (dataNodeType == typeof(ISerializableDataNode))
+                    else if (dataNodeType == Globals.TypeOfISerializableDataNode)
                         MoveNextInISerializable((ISerializableDataNode)dataNode!);
-                    else if (dataNodeType == typeof(XmlDataNode))
+                    else if (dataNodeType == Globals.TypeOfXmlDataNode)
                         MoveNextInXml((XmlDataNode)dataNode!);
                     else if (dataNode?.Value != null)
                         MoveToDeserializedObject(dataNode!);
                     else
                     {
                         Debug.Fail("Encountered invalid data node when deserializing unknown data");
-                        throw new SerializationException(SR.InvalidStateInExtensionDataReader);
+                        throw new SerializationException(SR.Format(SR.InvalidStateInExtensionDataReader));
                     }
                     break;
             }
@@ -630,10 +630,10 @@ namespace System.Runtime.Serialization
         {
             Type type = dataNode.DataType;
             bool isTypedNode = true;
-            if (type == typeof(object) && dataNode.Value != null)
+            if (type == Globals.TypeOfObject && dataNode.Value != null)
             {
                 type = dataNode.Value.GetType();
-                if (type == typeof(object))
+                if (type == Globals.TypeOfObject)
                 {
                     _internalNodeType = ExtensionDataNodeType.EndElement;
                     return;
@@ -709,19 +709,19 @@ namespace System.Runtime.Serialization
                     break;
                 case TypeCode.Object:
                 default:
-                    if (type == typeof(byte[]))
+                    if (type == Globals.TypeOfByteArray)
                     {
                         byte[]? bytes = isTypedNode ? ((DataNode<byte[]>)dataNode).GetValue() : (byte[])dataNode.Value;
                         _value = (bytes == null) ? string.Empty : Convert.ToBase64String(bytes);
                     }
-                    else if (type == typeof(TimeSpan))
+                    else if (type == Globals.TypeOfTimeSpan)
                         _value = XmlConvert.ToString(isTypedNode ? ((DataNode<TimeSpan>)dataNode).GetValue() : (TimeSpan)dataNode.Value);
-                    else if (type == typeof(Guid))
+                    else if (type == Globals.TypeOfGuid)
                     {
                         Guid guid = isTypedNode ? ((DataNode<Guid>)dataNode).GetValue() : (Guid)dataNode.Value;
                         _value = guid.ToString();
                     }
-                    else if (type == typeof(Uri))
+                    else if (type == Globals.TypeOfUri)
                     {
                         Uri uri = isTypedNode ? ((DataNode<Uri>)dataNode).GetValue() : (Uri)dataNode.Value;
                         _value = uri.GetComponents(UriComponents.SerializationInfoString, UriFormat.UriEscaped);

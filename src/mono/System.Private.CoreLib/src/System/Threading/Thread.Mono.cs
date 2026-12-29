@@ -130,8 +130,14 @@ namespace System.Threading
 
         public int ManagedThreadId => managed_id;
 
-        // Default from coreclr (src/utilcode/yieldprocessornormalized.cpp)
-        internal static int GetOptimalMaxSpinWaitsPerSpinIteration() => 7;
+        internal static int OptimalMaxSpinWaitsPerSpinIteration
+        {
+            get
+            {
+                // Default from coreclr (src/utilcode/yieldprocessornormalized.cpp)
+                return 7;
+            }
+        }
 #if TARGET_UNIX || TARGET_BROWSER || TARGET_WASI
         internal WaitSubsystem.ThreadWaitInfo WaitInfo
         {
@@ -286,6 +292,9 @@ namespace System.Threading
 #endif
         }
 
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        private static extern ulong GetCurrentOSThreadId();
+
         [MemberNotNull(nameof(self))]
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         private static extern void InitInternal(Thread thread);
@@ -355,11 +364,5 @@ namespace System.Threading
                 external_eventloop = value;
             }
         }
-
-#if TARGET_WINDOWS
-        internal static void CheckForPendingInterrupt()
-        {
-        }
-#endif
     }
 }

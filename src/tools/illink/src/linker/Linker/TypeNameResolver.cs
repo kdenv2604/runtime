@@ -31,7 +31,6 @@ namespace Mono.Linker
         public bool TryResolveTypeName(
             AssemblyDefinition assembly,
             string typeNameString,
-            bool fallbackToCoreLib,
             [NotNullWhen(true)] out TypeReference? typeReference,
             [NotNullWhen(true)] out List<TypeResolutionRecord>? typeResolutionRecords)
         {
@@ -41,15 +40,7 @@ namespace Mono.Linker
                 typeReference = null;
                 return false;
             }
-            // Assembly.GetType (signaled by !fallbackToCoreLib) rejects top-level assembly-qualified
-            // names at runtime (Argument_AssemblyGetTypeCannotSpecifyAssembly).
-            if (!fallbackToCoreLib && parsedTypeName.AssemblyName is not null)
-            {
-                typeReference = null;
-                typeResolutionRecords = null;
-                return false;
-            }
-            typeReference = ResolveTypeName(assembly, parsedTypeName, typeResolutionRecords, fallbackToCoreLib);
+            typeReference = ResolveTypeName(assembly, parsedTypeName, typeResolutionRecords);
 
             if (typeReference == null)
                 typeResolutionRecords = null;
@@ -57,7 +48,7 @@ namespace Mono.Linker
             return typeReference != null;
         }
 
-        TypeReference? ResolveTypeName(AssemblyDefinition originalAssembly, TypeName? typeName, List<TypeResolutionRecord> typeResolutionRecords, bool fallbackToCoreLib)
+        TypeReference? ResolveTypeName(AssemblyDefinition originalAssembly, TypeName? typeName, List<TypeResolutionRecord> typeResolutionRecords)
         {
             if (typeName == null)
                 return null;
@@ -72,7 +63,7 @@ namespace Mono.Linker
 
             if (typeName.IsConstructedGenericType)
             {
-                var genericTypeRef = ResolveTypeName(assembly, typeName.GetGenericTypeDefinition(), typeResolutionRecords, fallbackToCoreLib);
+                var genericTypeRef = ResolveTypeName(assembly, typeName.GetGenericTypeDefinition(), typeResolutionRecords);
                 if (genericTypeRef == null)
                     return null;
 
@@ -80,7 +71,7 @@ namespace Mono.Linker
                 var genericInstanceType = new GenericInstanceType(genericTypeRef);
                 foreach (var arg in typeName.GetGenericArguments())
                 {
-                    var genericArgument = ResolveTypeName(assembly, arg, typeResolutionRecords, fallbackToCoreLib);
+                    var genericArgument = ResolveTypeName(assembly, arg, typeResolutionRecords);
                     if (genericArgument == null)
                         return null;
 
@@ -91,7 +82,7 @@ namespace Mono.Linker
             }
             else if (typeName.IsArray || typeName.IsPointer || typeName.IsByRef)
             {
-                var elementType = ResolveTypeName(assembly, typeName.GetElementType(), typeResolutionRecords, fallbackToCoreLib);
+                var elementType = ResolveTypeName(assembly, typeName.GetElementType(), typeResolutionRecords);
                 if (elementType == null)
                     return null;
 
@@ -108,7 +99,7 @@ namespace Mono.Linker
             Debug.Assert(typeName.IsSimple);
             TypeName topLevelTypeName = typeName;
             while (topLevelTypeName.IsNested)
-                topLevelTypeName = topLevelTypeName.DeclaringType;
+                topLevelTypeName = topLevelTypeName.DeclaringType!;
             Debug.Assert(topLevelTypeName.AssemblyName == typeName.AssemblyName);
             TypeDefinition? resolvedType = GetSimpleTypeFromModule(typeName, assembly.MainModule);
 
@@ -116,11 +107,9 @@ namespace Mono.Linker
             // so only record type resolutions for types which are actually resolved.
             if (resolvedType != null)
             {
+                typeResolutionRecords.Add(new(assembly, resolvedType));
                 return resolvedType;
             }
-
-            if (!fallbackToCoreLib)
-                return null;
 
             // If it didn't resolve and wasn't assembly-qualified, we also try core library
             var coreLibrary = _metadataResolver.TryResolve(originalAssembly.MainModule.TypeSystem.Object)?.Module.Assembly;
@@ -132,6 +121,7 @@ namespace Mono.Linker
                 resolvedType = GetSimpleTypeFromModule(typeName, coreLibrary.MainModule);
                 if (resolvedType != null)
                 {
+                    typeResolutionRecords.Add(new(coreLibrary, resolvedType));
                     return resolvedType;
                 }
             }
@@ -140,31 +130,15 @@ namespace Mono.Linker
 
             TypeDefinition? GetSimpleTypeFromModule(TypeName typeName, ModuleDefinition module)
             {
-                int initialResolutionRecordCount = typeResolutionRecords.Count;
-                TypeDefinition? resolvedType;
                 if (typeName.IsNested)
                 {
-                    TypeDefinition? declaringType = GetSimpleTypeFromModule(typeName.DeclaringType, module);
-                    if (declaringType == null)
+                    TypeDefinition? type = GetSimpleTypeFromModule(typeName.DeclaringType!, module);
+                    if (type == null)
                         return null;
-
-                    resolvedType = GetNestedType(declaringType, TypeName.Unescape(typeName.Name));
-                }
-                else
-                {
-                    resolvedType = module.ResolveType(TypeName.Unescape(typeName.FullName), _metadataResolver);
+                    return GetNestedType(type, TypeName.Unescape(typeName.Name));
                 }
 
-                if (resolvedType != null)
-                {
-                    typeResolutionRecords.Add(new(module.Assembly, resolvedType));
-                }
-                else if (typeResolutionRecords.Count != initialResolutionRecordCount)
-                {
-                    typeResolutionRecords.RemoveRange(initialResolutionRecordCount, typeResolutionRecords.Count - initialResolutionRecordCount);
-                }
-
-                return resolvedType;
+                return module.ResolveType(TypeName.Unescape(typeName.FullName), _metadataResolver);
             }
 
             TypeDefinition? GetNestedType(TypeDefinition type, string nestedTypeName)

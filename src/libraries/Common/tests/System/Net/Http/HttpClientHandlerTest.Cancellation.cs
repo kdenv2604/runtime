@@ -86,16 +86,7 @@ namespace System.Net.Http.Functional.Tests
                 }
             }, async server =>
             {
-                Task serverTask = IgnoreExceptions(server.AcceptConnectionAsync(connection => serverRelease.Task));
-                if (IsWasiHttpHandler)
-                {
-                    // The wasi:http host may abandon the request before it connects to the server.
-                    await Task.WhenAny(serverTask, serverRelease.Task);
-                }
-                else
-                {
-                    await serverTask;
-                }
+                await IgnoreExceptions(server.AcceptConnectionAsync(connection => serverRelease.Task));
             });
         }
 
@@ -106,12 +97,6 @@ namespace System.Net.Http.Functional.Tests
             if (LoopbackServerFactory.Version >= HttpVersion20.Value && connectionClose)
             {
                 // There is no Connection header in HTTP/2 and later
-                return;
-            }
-
-            if (connectionClose && IsWasiHttpHandler)
-            {
-                // wasi:http rejects the Connection request header.
                 return;
             }
 
@@ -157,22 +142,14 @@ namespace System.Net.Http.Functional.Tests
             }
         }
 
-// There's no LoadIntoBufferAsync(CancellationToken) overload on Framework.
-// So no way to pass and propagate cancellation when buffering response content.
-#if !NETFRAMEWORK
         [Theory]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/25760")]
         [MemberData(nameof(TwoBoolsAndCancellationMode))]
         public async Task GetAsync_CancelDuringResponseBodyReceived_Buffered_TaskCanceledQuickly(bool chunkedTransfer, bool connectionClose, CancellationMode mode)
         {
             if (LoopbackServerFactory.Version >= HttpVersion20.Value && (chunkedTransfer || connectionClose))
             {
                 // There is no chunked encoding or connection header in HTTP/2 and later
-                return;
-            }
-
-            if (connectionClose && IsWasiHttpHandler)
-            {
-                // wasi:http rejects the Connection request header.
                 return;
             }
 
@@ -219,7 +196,6 @@ namespace System.Net.Http.Functional.Tests
                 });
             }
         }
-#endif
 
         [Theory]
         [MemberData(nameof(ThreeBools))]
@@ -229,12 +205,6 @@ namespace System.Net.Http.Functional.Tests
             if (LoopbackServerFactory.Version >= HttpVersion20.Value && (chunkedTransfer || connectionClose))
             {
                 // There is no chunked encoding or connection header in HTTP/2 and later
-                return;
-            }
-
-            if (connectionClose && IsWasiHttpHandler)
-            {
-                // wasi:http rejects the Connection request header.
                 return;
             }
 
@@ -303,12 +273,6 @@ namespace System.Net.Http.Functional.Tests
         {
             if (IsWinHttpHandler && UseVersion >= HttpVersion20.Value)
             {
-                return;
-            }
-
-            if (IsWasiHttpHandler)
-            {
-                // WasiHttpHandler's response stream doesn't support synchronous reads.
                 return;
             }
 
@@ -383,12 +347,6 @@ namespace System.Net.Http.Functional.Tests
             if (LoopbackServerFactory.Version >= HttpVersion20.Value)
             {
                 // HTTP/2 does not use connection limits.
-                return;
-            }
-
-            if (IsWasiHttpHandler)
-            {
-                // WasiHttpHandler doesn't support MaxConnectionsPerServer.
                 return;
             }
 
@@ -562,6 +520,8 @@ namespace System.Net.Http.Functional.Tests
         }
 
 #if !NETFRAMEWORK
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/41531")]
+        [OuterLoop("Uses Task.Delay")]
         [Theory]
         [MemberData(nameof(PostAsync_Cancel_CancellationTokenPassedToContent_MemberData))]
         public async Task PostAsync_Cancel_CancellationTokenPassedToContent(HttpContent content, CancellationTokenSource cancellationTokenSource)
@@ -570,15 +530,12 @@ namespace System.Net.Http.Functional.Tests
             {
                 return;
             }
-
             // Skipping test for a sync scenario because DelegateStream drops the original cancellationToken when it calls Read/Write methods.
             // As a result, ReadAsyncFunc receives default in cancellationToken, which will never get signaled through the cancellationTokenSource.
             if (!TestAsync)
             {
                 return;
             }
-
-            var clientFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             await LoopbackServerFactory.CreateClientAndServerAsync(
                 async uri =>
@@ -593,28 +550,15 @@ namespace System.Net.Http.Functional.Tests
                             }
                         }
                         catch (OperationCanceledException) { }
-                        finally
-                        {
-                            clientFinished.SetResult();
-                        }
                 },
                 async server =>
                 {
                     try
                     {
-                        Task serverTask = server.HandleRequestAsync(content: "Hello World");
-                        if (IsWasiHttpHandler)
-                        {
-                            // The wasi:http host may abandon the request before it connects to the server.
-                            await Task.WhenAny(serverTask, clientFinished.Task);
-                        }
-                        else
-                        {
-                            await serverTask;
-                        }
+                        await server.HandleRequestAsync(content: "Hello World");
                     }
                     catch (Exception) { }
-                }).WaitAsync(TestHelper.PassingTestTimeout);
+                });
         }
 #endif
 

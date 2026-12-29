@@ -9,6 +9,7 @@ using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -28,15 +29,9 @@ namespace ILCompiler.Reflection.ReadyToRun
         FreeBSD = 0xADC4,
         Linux = 0x7B79,
         NetBSD = 0x1993,
-        OpenBSD = 0xADC5,
         SunOS = 0x1992,
         Windows = 0,
         Unknown = -1
-    }
-
-    public static class WasmMachine
-    {
-        public const Machine Wasm32 = (Machine)0xFFFE;
     }
 
     public struct InstanceMethod
@@ -116,7 +111,6 @@ namespace ILCompiler.Reflection.ReadyToRun
 
         // ManifestReferences
         private MetadataReader _manifestReader;
-        private MetadataReaderProvider _manifestReaderProvider;
         private List<AssemblyReferenceHandle> _manifestReferences;
         private Dictionary<string, int> _manifestReferenceAssemblies;
         private IAssemblyMetadata _manifestAssemblyMetadata;
@@ -138,10 +132,10 @@ namespace ILCompiler.Reflection.ReadyToRun
         private string _compilerIdentifier;
 
         /// <summary>
-        /// Underlying binary image reader is used to access raw structures like headers
-        /// and sections. This can be either a PE or MachO image.
+        /// Underlying PE image reader is used to access raw PE structures like header
+        /// or section list.
         /// </summary>
-        public IBinaryImageReader CompositeReader { get; private set; }
+        public PEReader CompositeReader { get; private set; }
 
         /// <summary>
         /// Byte array containing the ReadyToRun image
@@ -241,20 +235,6 @@ namespace ILCompiler.Reflection.ReadyToRun
         }
 
         public int ComponentAssemblyIndexOffset => (ComponentAssemblyIndicesStartAtTwo ? 2 : 1);
-
-        /// <summary>
-        /// Starting with R2R version 27, READYTORUN_FIXUP_DeclaringTypeHandle is followed by a method
-        /// signature and resolves to the type declaring that method. In earlier versions (emitted only by
-        /// crossgen1) it was followed by the declaring type signature and then the type from the token.
-        /// </summary>
-        public bool DeclaringTypeHandleFixupUsesMethodSignature
-        {
-            get
-            {
-                EnsureHeader();
-                return _readyToRunHeader.MajorVersion >= 27;
-            }
-        }
 
         /// <summary>
         /// The preferred address of the first byte of image when loaded into memory;
@@ -414,7 +394,7 @@ namespace ILCompiler.Reflection.ReadyToRun
         public ReadyToRunReader(IAssemblyResolver assemblyResolver, IAssemblyMetadata metadata, PEReader peReader, string filename)
         {
             _assemblyResolver = assemblyResolver;
-            CompositeReader = new PEImageReader(peReader);
+            CompositeReader = peReader;
             Filename = filename;
             Initialize(metadata);
         }
@@ -430,7 +410,7 @@ namespace ILCompiler.Reflection.ReadyToRun
         public ReadyToRunReader(IAssemblyResolver assemblyResolver, IAssemblyMetadata metadata, PEReader peReader, string filename, ReadOnlyMemory<byte> content)
         {
             _assemblyResolver = assemblyResolver;
-            CompositeReader = new PEImageReader(peReader);
+            CompositeReader = peReader;
             Filename = filename;
             Image = ConvertToArray(content);
             ImageReader = new NativeReader(new MemoryStream(Image));
@@ -441,7 +421,7 @@ namespace ILCompiler.Reflection.ReadyToRun
         /// Minimally initializes the R2R reader.
         /// </summary>
         /// <param name="assemblyResolver">Assembly resolver</param>
-        /// <param name="filename">Binary image file name</param>
+        /// <param name="filename">PE file name</param>
         public unsafe ReadyToRunReader(IAssemblyResolver assemblyResolver, string filename)
         {
             _assemblyResolver = assemblyResolver;
@@ -453,8 +433,8 @@ namespace ILCompiler.Reflection.ReadyToRun
         /// Minimally initializes the R2R reader.
         /// </summary>
         /// <param name="assemblyResolver">Assembly resolver</param>
-        /// <param name="filename">Binary image file name</param>
-        /// <param name="content">Binary image content</param>
+        /// <param name="filename">PE file name</param>
+        /// <param name="content">PE image content</param>
         public unsafe ReadyToRunReader(IAssemblyResolver assemblyResolver, string filename, ReadOnlyMemory<byte> content)
         {
             _assemblyResolver = assemblyResolver;
@@ -517,41 +497,47 @@ namespace ILCompiler.Reflection.ReadyToRun
                     ImageReader = new NativeReader(new MemoryStream(Image));
                     byte[] image = Image;
                     ImagePin = new PinningReference(image);
-                    if (MachO.MachObjectFile.IsMachOImage(Filename))
-                    {
-                        CompositeReader = new MachO.MachOImageReader(image);
-                    }
-                    else if (WebcilImageReader.IsWebcilImage(image))
-                    {
-                        CompositeReader = new WebcilImageReader(image);
-                    }
-                    else
-                    {
-                        CompositeReader = new PEImageReader(new PEReader(ImmutableCollectionsMarshal.AsImmutableArray(image)));
-                    }
+                    CompositeReader = new PEReader(Unsafe.As<byte[], ImmutableArray<byte>>(ref image));
                 }
                 else
                 {
-                    ImmutableArray<byte> content = CompositeReader.GetEntireImage();
-                    Image = ImmutableCollectionsMarshal.AsArray(content);
+                    ImmutableArray<byte> content = CompositeReader.GetEntireImage().GetContent();
+                    Image = Unsafe.As<ImmutableArray<byte>, byte[]>(ref content);
                     ImageReader = new NativeReader(new MemoryStream(Image));
                     ImagePin = new PinningReference(Image);
                 }
 
-                if (metadata == null)
+                if (metadata == null && CompositeReader.HasMetadata)
                 {
-                    metadata = CompositeReader.GetStandaloneAssemblyMetadata();
+                    metadata = new StandaloneAssemblyMetadata(CompositeReader);
                 }
 
-                if (!CompositeReader.TryGetReadyToRunHeader(out _readyToRunHeaderRVA, out _composite))
+                if (metadata != null)
                 {
-                    throw new BadImageFormatException("The file is not a ReadyToRun image");
-                }
+                    if ((CompositeReader.PEHeaders.CorHeader.Flags & CorFlags.ILLibrary) == 0)
+                    {
+                        if (!TryLocateNativeReadyToRunHeader())
+                        {
+                            DumpImageInformation();
 
-                Debug.Assert(metadata != null || _composite);
-                if (metadata != null && !_composite)
+                            throw new BadImageFormatException("The file is not a ReadyToRun image");
+                        }
+
+                        Debug.Assert(Composite);
+                    }
+                    else
+                    {
+                        _assemblyCache.Add(metadata);
+
+                        DirectoryEntry r2rHeaderDirectory = CompositeReader.PEHeaders.CorHeader.ManagedNativeHeaderDirectory;
+                        _readyToRunHeaderRVA = r2rHeaderDirectory.RelativeVirtualAddress;
+                        Debug.Assert(!Composite);
+                    }
+
+                }
+                else if (!TryLocateNativeReadyToRunHeader())
                 {
-                    _assemblyCache.Add(metadata);
+                    throw new BadImageFormatException($"ECMA metadata / RTR_HEADER not found in file '{Filename}'");
                 }
             }
             catch (BadImageFormatException)
@@ -568,7 +554,26 @@ namespace ILCompiler.Reflection.ReadyToRun
             {
                 Console.Error.WriteLine($"Image file '{Filename}' information:");
                 Console.Error.WriteLine($"Size: {Image.Length} byte(s)");
-                CompositeReader.DumpImageInformation(Console.Error);
+                Console.Error.WriteLine($"MetadataSize: {CompositeReader.PEHeaders.MetadataSize} byte(s)");
+
+                if (CompositeReader.PEHeaders.PEHeader is PEHeader header)
+                {
+                    Console.Error.WriteLine($"SizeOfImage: {header.SizeOfImage} byte(s)");
+                    Console.Error.WriteLine($"ImageBase: 0x{header.ImageBase:X}");
+                    Console.Error.WriteLine($"FileAlignment: 0x{header.FileAlignment:X}");
+                    Console.Error.WriteLine($"SectionAlignment: 0x{header.SectionAlignment:X}");
+                }
+                else
+                    Console.Error.WriteLine("No PEHeader");
+
+                Console.Error.WriteLine($"CorHeader.Flags: {CompositeReader.PEHeaders.CorHeader?.Flags}");
+
+                Console.Error.WriteLine("Sections:");
+                foreach (var section in CompositeReader.PEHeaders.SectionHeaders)
+                    Console.Error.WriteLine($"  {section.Name} {section.VirtualAddress} - {(section.VirtualAddress + section.VirtualSize)}");
+
+                var exportTable = CompositeReader.GetExportTable();
+                exportTable.DumpToConsoleError();
             }
             catch (Exception exc)
             {
@@ -625,7 +630,6 @@ namespace ILCompiler.Reflection.ReadyToRun
                 //initialize R2RMethods
                 ParseMethodDefEntrypoints((section, reader) => ParseMethodDefEntrypointsSection(section, reader, isEntryPoint));
                 ParseInstanceMethodEntrypoints(isEntryPoint);
-                MarkResumptionStubEntryPoints(isEntryPoint, runtimeFunctionSection, nRuntimeFunctions);
                 CountRuntimeFunctions(isEntryPoint, dHotColdMap, firstColdRuntimeFunction);
             }
         }
@@ -661,7 +665,12 @@ namespace ILCompiler.Reflection.ReadyToRun
             return customMethods;
         }
 
+        private bool TryLocateNativeReadyToRunHeader()
+        {
+            _composite = CompositeReader.TryGetCompositeReadyToRunHeader(out _readyToRunHeaderRVA);
 
+            return _composite;
+        }
 
         private IAssemblyMetadata GetSystemModuleMetadataReader()
         {
@@ -693,9 +702,21 @@ namespace ILCompiler.Reflection.ReadyToRun
             {
                 return;
             }
-
-            _machine = CompositeReader.Machine;
-            _operatingSystem = CompositeReader.OperatingSystem;
+            uint machine = (uint)CompositeReader.PEHeaders.CoffHeader.Machine;
+            _operatingSystem = OperatingSystem.Unknown;
+            foreach (OperatingSystem os in Enum.GetValues(typeof(OperatingSystem)))
+            {
+                _machine = (Machine)(machine ^ (uint)os);
+                if (Enum.IsDefined(typeof(Machine), _machine))
+                {
+                    _operatingSystem = os;
+                    break;
+                }
+            }
+            if (_operatingSystem == OperatingSystem.Unknown)
+            {
+                throw new BadImageFormatException($"Invalid Machine: {machine}");
+            }
 
             switch (_machine)
             {
@@ -703,7 +724,6 @@ namespace ILCompiler.Reflection.ReadyToRun
                 case Machine.Arm:
                 case Machine.Thumb:
                 case Machine.ArmThumb2:
-                case WasmMachine.Wasm32:
                     _pointerSize = 4;
                     break;
 
@@ -718,7 +738,7 @@ namespace ILCompiler.Reflection.ReadyToRun
                     throw new NotImplementedException(Machine.ToString());
             }
 
-            _imageBase = CompositeReader.ImageBase;
+            _imageBase = CompositeReader.PEHeaders.PEHeader.ImageBase;
 
             // Initialize R2RHeader
             Debug.Assert(_readyToRunHeaderRVA != 0);
@@ -765,7 +785,7 @@ namespace ILCompiler.Reflection.ReadyToRun
             }
         }
 
-        private void EnsureManifestReferences()
+        private unsafe void EnsureManifestReferences()
         {
             if (_manifestReferences != null)
             {
@@ -774,17 +794,16 @@ namespace ILCompiler.Reflection.ReadyToRun
             _manifestReferences = new List<AssemblyReferenceHandle>();
             if (ReadyToRunHeader.Sections.TryGetValue(ReadyToRunSectionType.ManifestMetadata, out ReadyToRunSection manifestMetadata))
             {
-                int metadataOffset = GetOffset(manifestMetadata.RelativeVirtualAddress);
-                var metadataImage = ImmutableArray.Create(Image, metadataOffset, manifestMetadata.Size);
-                _manifestReaderProvider = MetadataReaderProvider.FromMetadataImage(metadataImage);
-                _manifestReader = _manifestReaderProvider.GetMetadataReader();
-                _manifestAssemblyMetadata = CompositeReader.GetManifestAssemblyMetadata(_manifestReader);
-
-                int assemblyRefCount = _manifestReader.GetTableRowCount(TableIndex.AssemblyRef);
-                for (int assemblyRefIndex = 1; assemblyRefIndex <= assemblyRefCount; assemblyRefIndex++)
+                fixed (byte* image = Image)
                 {
-                    AssemblyReferenceHandle asmRefHandle = MetadataTokens.AssemblyReferenceHandle(assemblyRefIndex);
-                    _manifestReferences.Add(asmRefHandle);
+                    _manifestReader = new MetadataReader(image + GetOffset(manifestMetadata.RelativeVirtualAddress), manifestMetadata.Size);
+                    _manifestAssemblyMetadata = new ManifestAssemblyMetadata(CompositeReader, _manifestReader);
+                    int assemblyRefCount = _manifestReader.GetTableRowCount(TableIndex.AssemblyRef);
+                    for (int assemblyRefIndex = 1; assemblyRefIndex <= assemblyRefCount; assemblyRefIndex++)
+                    {
+                        AssemblyReferenceHandle asmRefHandle = MetadataTokens.AssemblyReferenceHandle(assemblyRefIndex);
+                        _manifestReferences.Add(asmRefHandle);
+                    }
                 }
             }
         }
@@ -841,37 +860,6 @@ namespace ILCompiler.Reflection.ReadyToRun
             return 2 * sizeof(int);
         }
 
-        private uint? _wasmMinFunctionTableIndex;
-
-        /// <summary>
-        /// For WASM images, returns the minimum function table index stored after the
-        /// RuntimeFunctions sentinel. Returns 0 for non-WASM images or if not available.
-        /// </summary>
-        public uint WasmMinFunctionTableIndex
-        {
-            get
-            {
-                if (_wasmMinFunctionTableIndex is not null)
-                    return _wasmMinFunctionTableIndex.Value;
-
-                if (Machine != WasmMachine.Wasm32 ||
-                    !ReadyToRunHeader.Sections.TryGetValue(ReadyToRunSectionType.RuntimeFunctions, out ReadyToRunSection rtfSection))
-                {
-                    _wasmMinFunctionTableIndex = 0;
-                    return 0;
-                }
-
-                // The sentinel (0xFFFFFFFF) and min table index are located immediately
-                // after the section data (section.Size only covers the entries).
-                int sectionOffset = CompositeReader.GetOffset(rtfSection.RelativeVirtualAddress);
-                int afterSection = sectionOffset + rtfSection.Size;
-                // Skip the sentinel (4 bytes), then read the min function table index (4 bytes)
-                int minTableOffset = afterSection + 4;
-                _wasmMinFunctionTableIndex = ImageReader.ReadUInt32(ref minTableOffset);
-                return _wasmMinFunctionTableIndex.Value;
-            }
-        }
-
         /// <summary>
         /// Initialize non-generic R2RMethods with method signatures from MethodDefHandle, and runtime function indices from MethodDefEntryPoints
         /// </summary>
@@ -917,7 +905,7 @@ namespace ILCompiler.Reflection.ReadyToRun
                     int runtimeFunctionId;
                     int? fixupOffset;
                     GetRuntimeFunctionIndexFromOffset(offset, out runtimeFunctionId, out fixupOffset);
-                    ReadyToRunMethod method = new ReadyToRunMethod(this, componentReader, methodHandle, runtimeFunctionId, owningType: null, constrainedType: null, instanceArgs: null, signaturePrefixes: [], fixupOffset: fixupOffset);
+                    ReadyToRunMethod method = new ReadyToRunMethod(this, componentReader, methodHandle, runtimeFunctionId, owningType: null, constrainedType: null, instanceArgs: null, fixupOffset: fixupOffset);
 
                     if (method.EntryPointRuntimeFunctionId < 0 || method.EntryPointRuntimeFunctionId >= isEntryPoint.Length)
                     {
@@ -990,92 +978,6 @@ namespace ILCompiler.Reflection.ReadyToRun
             }
         }
 
-        private record struct DecodedMethodSignature(
-            string OwningType,
-            EntityHandle MethodHandle,
-            string[] MethodTypeArgs,
-            string ConstrainedType,
-            string[] SignaturePrefixes);
-
-        private DecodedMethodSignature DecodeMethodSignature(ref IAssemblyMetadata mdReader, ref SignatureDecoder decoder)
-        {
-            int startOffset = decoder.Offset;
-            uint methodFlags = decoder.ReadUInt();
-
-            if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_UpdateContext) != 0)
-            {
-                int moduleIndex = (int)decoder.ReadUInt();
-                mdReader = OpenReferenceAssembly(moduleIndex);
-
-                SignatureFormattingOptions dummyOptions = new SignatureFormattingOptions();
-                decoder = new SignatureDecoder(_assemblyResolver, dummyOptions, mdReader.MetadataReader, this, startOffset);
-
-                decoder.ReadUInt(); // Skip past methodFlags
-                decoder.ReadUInt(); // And moduleIndex
-            }
-
-            string owningType = null;
-            if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_OwnerType) != 0)
-            {
-                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_UpdateContext) == 0)
-                {
-                    mdReader = decoder.GetMetadataReaderFromModuleOverride() ?? mdReader;
-                    if ((_composite) && mdReader == null)
-                    {
-                        // The only types that don't have module overrides on them in composite images are primitive types within the system module
-                        mdReader = GetSystemModuleMetadataReader();
-                    }
-                }
-                owningType = decoder.ReadTypeSignatureNoEmit();
-            }
-            if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_SlotInsteadOfToken) != 0)
-            {
-                throw new NotImplementedException();
-            }
-            EntityHandle methodHandle;
-            int rid = (int)decoder.ReadUInt();
-            if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_MemberRefToken) != 0)
-            {
-                methodHandle = MetadataTokens.MemberReferenceHandle(rid);
-            }
-            else
-            {
-                methodHandle = MetadataTokens.MethodDefinitionHandle(rid);
-            }
-            string[] methodTypeArgs = null;
-            if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_MethodInstantiation) != 0)
-            {
-                uint typeArgCount = decoder.ReadUInt();
-                methodTypeArgs = new string[typeArgCount];
-                for (int typeArgIndex = 0; typeArgIndex < typeArgCount; typeArgIndex++)
-                {
-                    methodTypeArgs[typeArgIndex] = decoder.ReadTypeSignatureNoEmit();
-                }
-            }
-
-            string constrainedType = null;
-            if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_Constrained) != 0)
-            {
-                constrainedType = decoder.ReadTypeSignatureNoEmit();
-            }
-
-            List<string> signaturePrefixes = [];
-            if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_UnboxingStub) != 0)
-            {
-                signaturePrefixes.Add("[UNBOX]");
-            }
-            if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_InstantiatingStub) != 0)
-            {
-                signaturePrefixes.Add("[INST]");
-            }
-            if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_AsyncVariant) != 0)
-            {
-                signaturePrefixes.Add("[ASYNC]");
-            }
-
-            return new DecodedMethodSignature(owningType, methodHandle, methodTypeArgs, constrainedType, signaturePrefixes.ToArray());
-        }
-
         /// <summary>
         /// Initialize generic method instances with argument types and runtime function indices from InstanceMethodEntrypoints
         /// </summary>
@@ -1093,10 +995,69 @@ namespace ILCompiler.Reflection.ReadyToRun
             while (!curParser.IsNull())
             {
                 IAssemblyMetadata mdReader = GetGlobalMetadata();
+                bool updateMDReaderFromOwnerType = true;
                 SignatureFormattingOptions dummyOptions = new SignatureFormattingOptions();
                 SignatureDecoder decoder = new SignatureDecoder(_assemblyResolver, dummyOptions, mdReader?.MetadataReader, this, (int)curParser.Offset);
 
-                var sig = DecodeMethodSignature(ref mdReader, ref decoder);
+                string owningType = null;
+
+                uint methodFlags = decoder.ReadUInt();
+
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_UpdateContext) != 0)
+                {
+                    int moduleIndex = (int)decoder.ReadUInt();
+                    mdReader = OpenReferenceAssembly(moduleIndex);
+
+                    decoder = new SignatureDecoder(_assemblyResolver, dummyOptions, mdReader.MetadataReader, this, (int)curParser.Offset);
+
+                    decoder.ReadUInt(); // Skip past methodFlags
+                    decoder.ReadUInt(); // And moduleIndex
+                    updateMDReaderFromOwnerType = false;
+                }
+
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_OwnerType) != 0)
+                {
+                    if (updateMDReaderFromOwnerType)
+                    {
+                        mdReader = decoder.GetMetadataReaderFromModuleOverride() ?? mdReader;
+                        if ((_composite) && mdReader == null)
+                        {
+                            // The only types that don't have module overrides on them in composite images are primitive types within the system module
+                            mdReader = GetSystemModuleMetadataReader();
+                        }
+                    }
+                    owningType = decoder.ReadTypeSignatureNoEmit();
+                }
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_SlotInsteadOfToken) != 0)
+                {
+                    throw new NotImplementedException();
+                }
+                EntityHandle methodHandle;
+                int rid = (int)decoder.ReadUInt();
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_MemberRefToken) != 0)
+                {
+                    methodHandle = MetadataTokens.MemberReferenceHandle(rid);
+                }
+                else
+                {
+                    methodHandle = MetadataTokens.MethodDefinitionHandle(rid);
+                }
+                string[] methodTypeArgs = null;
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_MethodInstantiation) != 0)
+                {
+                    uint typeArgCount = decoder.ReadUInt();
+                    methodTypeArgs = new string[typeArgCount];
+                    for (int typeArgIndex = 0; typeArgIndex < typeArgCount; typeArgIndex++)
+                    {
+                        methodTypeArgs[typeArgIndex] = decoder.ReadTypeSignatureNoEmit();
+                    }
+                }
+
+                string constrainedType = null;
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_Constrained) != 0)
+                {
+                    constrainedType = decoder.ReadTypeSignatureNoEmit();
+                }
 
                 int runtimeFunctionId;
                 int? fixupOffset;
@@ -1104,12 +1065,11 @@ namespace ILCompiler.Reflection.ReadyToRun
                 ReadyToRunMethod method = new ReadyToRunMethod(
                     this,
                     mdReader,
-                    sig.MethodHandle,
+                    methodHandle,
                     runtimeFunctionId,
-                    sig.OwningType,
-                    sig.ConstrainedType,
-                    sig.MethodTypeArgs,
-                    sig.SignaturePrefixes,
+                    owningType,
+                    constrainedType,
+                    methodTypeArgs,
                     fixupOffset);
                 if (method.EntryPointRuntimeFunctionId >= 0 && method.EntryPointRuntimeFunctionId < isEntryPoint.Length)
                 {
@@ -1175,11 +1135,53 @@ namespace ILCompiler.Reflection.ReadyToRun
                 SignatureFormattingOptions dummyOptions = new SignatureFormattingOptions();
                 SignatureDecoder decoder = new SignatureDecoder(_assemblyResolver, dummyOptions, mdReader?.MetadataReader, this, (int)curParser.Offset);
 
-                var sig = DecodeMethodSignature(ref mdReader, ref decoder);
+                string owningType = null;
+
+                uint methodFlags = decoder.ReadUInt();
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_OwnerType) != 0)
+                {
+                    mdReader = decoder.GetMetadataReaderFromModuleOverride() ?? mdReader;
+                    if ((_composite) && mdReader == null)
+                    {
+                        // The only types that don't have module overrides on them in composite images are primitive types within the system module
+                        mdReader = GetSystemModuleMetadataReader();
+                    }
+                    owningType = decoder.ReadTypeSignatureNoEmit();
+                }
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_SlotInsteadOfToken) != 0)
+                {
+                    throw new NotImplementedException();
+                }
+                EntityHandle methodHandle;
+                int rid = (int)decoder.ReadUInt();
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_MemberRefToken) != 0)
+                {
+                    methodHandle = MetadataTokens.MemberReferenceHandle(rid);
+                }
+                else
+                {
+                    methodHandle = MetadataTokens.MethodDefinitionHandle(rid);
+                }
+                string[] methodTypeArgs = null;
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_MethodInstantiation) != 0)
+                {
+                    uint typeArgCount = decoder.ReadUInt();
+                    methodTypeArgs = new string[typeArgCount];
+                    for (int typeArgIndex = 0; typeArgIndex < typeArgCount; typeArgIndex++)
+                    {
+                        methodTypeArgs[typeArgIndex] = decoder.ReadTypeSignatureNoEmit();
+                    }
+                }
+
+                string constrainedType = null;
+                if ((methodFlags & (uint)ReadyToRunMethodSigFlags.READYTORUN_METHOD_SIG_Constrained) != 0)
+                {
+                    constrainedType = decoder.ReadTypeSignatureNoEmit();
+                }
 
                 GetPgoOffsetAndVersion(decoder.Offset, out int pgoFormatVersion, out int pgoOffset);
 
-                PgoInfoKey key = new PgoInfoKey(mdReader, sig.OwningType, sig.MethodHandle, sig.MethodTypeArgs, sig.SignaturePrefixes);
+                PgoInfoKey key = new PgoInfoKey(mdReader, owningType, methodHandle, methodTypeArgs);
                 PgoInfo info = new PgoInfo(key, this, pgoFormatVersion, Image, pgoOffset);
 
                 // Since we do non-assembly qualified name based matching for generic instantiations, we can have conflicts.
@@ -1216,65 +1218,6 @@ namespace ILCompiler.Reflection.ReadyToRun
 
                 version = (int)(versionAndFlags >> 2);
                 pgoDataOffset = offset;
-            }
-        }
-
-        /// <summary>
-        /// Scan method fixups for ResumptionStubEntryPoint entries, mark the corresponding
-        /// runtime functions as entry points, and create ReadyToRunMethod entries for them
-        /// using the parent async method's metadata with a [RESUME] prefix.
-        /// </summary>
-        private void MarkResumptionStubEntryPoints(bool[] isEntryPoint, ReadyToRunSection runtimeFunctionSection, int nRuntimeFunctions)
-        {
-            EnsureImportSections();
-
-            int runtimeFunctionSize = CalculateRuntimeFunctionSize();
-            int runtimeFunctionsOffset = GetOffset(runtimeFunctionSection.RelativeVirtualAddress);
-
-            Dictionary<uint, int> stubRvaToMethodIndexMap = new Dictionary<uint, int>(nRuntimeFunctions);
-            for (int i = 0; i < nRuntimeFunctions; i++)
-            {
-                int entryOffset = runtimeFunctionsOffset + i * runtimeFunctionSize;
-                uint beginAddress = BitConverter.ToUInt32(Image, entryOffset);
-                stubRvaToMethodIndexMap[beginAddress] = i;
-            }
-
-            foreach (ReadyToRunMethod method in Methods.ToList())
-            {
-                if (method.Fixups is null)
-                    continue;
-
-                foreach (FixupCell fixup in method.Fixups)
-                {
-                    ReadyToRunImportSection importSection = ImportSections[(int)fixup.TableIndex];
-                    ReadyToRunImportSection.ImportSectionEntry entry = importSection.Entries[(int)fixup.CellOffset];
-                    int sigOffset = entry.GetSignatureOffset(this);
-                    byte kind = Image[sigOffset];
-
-                    if (kind != (byte)ReadyToRunFixupKind.ResumptionStubEntryPoint)
-                        continue;
-
-                    // Signature format: [0x38] [4-byte RVA of resumption stub code]
-                    uint stubRVA = BitConverter.ToUInt32(Image, sigOffset + 1);
-                    if (stubRvaToMethodIndexMap.TryGetValue(stubRVA, out int index))
-                    {
-                        isEntryPoint[index] = true;
-                        ReadyToRunMethod stubMethod = new ReadyToRunMethod(
-                            this,
-                            method.ComponentReader,
-                            method.MethodHandle,
-                            index,
-                            owningType: null,
-                            constrainedType: null,
-                            instanceArgs: method.InstanceArgs,
-                            signaturePrefixes: ["[RESUME]"],
-                            fixupOffset: null)
-                        {
-                            RuntimeFunctionCount = 1,
-                        };
-                        _instanceMethods.Add(new InstanceMethod(0, stubMethod));
-                    }
-                }
             }
         }
 
@@ -1397,15 +1340,9 @@ namespace ILCompiler.Reflection.ReadyToRun
                 }
                 return new Guid(mvidBytes);
             }
-            else if (assemblyIndex != 0)
-            {
-                // It's possible to have an index for an assembly in a non-composite image in one case:
-                // If the assembly index is only used for a module fixup, then we won't have an MVID for it
-                // as we haven't taken a dependency on any image details, just existence of the assembly.
-                return default(Guid);
-            }
             else
             {
+                Debug.Assert(assemblyIndex == 0);
                 MetadataReader mdReader = GetGlobalMetadata().MetadataReader;
                 return mdReader.GetGuid(mdReader.GetModuleDefinition().Mvid);
             }
@@ -1584,7 +1521,6 @@ namespace ILCompiler.Reflection.ReadyToRun
                     {
                         case Machine.I386:
                         case Machine.ArmThumb2:
-                        case WasmMachine.Wasm32:
                             entrySize = 4;
                             break;
 
@@ -1615,26 +1551,11 @@ namespace ILCompiler.Reflection.ReadyToRun
                 for (int i = 0; i < entryCount; i++)
                 {
                     int entryOffset = sectionOffset - startOffset;
-                    long section = entrySize == 4
-                        ? ImageReader.ReadInt32(ref sectionOffset)
-                        : ImageReader.ReadInt64(ref sectionOffset);
+                    long section = ImageReader.ReadInt64(ref sectionOffset);
                     uint sigRva = ImageReader.ReadUInt32(ref signatureOffset);
                     int sigOffset = GetOffset((int)sigRva);
-                    GCRefMap gcRefMap = null;
-                    int gcRefMapSize = 0;
-                    if ((flags & ReadyToRunImportSectionFlags.GCRefMap) != 0)
-                    {
-                        GCRefMapDecoder decoder = new GCRefMapDecoder(this, sigOffset);
-                        gcRefMap = decoder.ReadMap();
-                        gcRefMapSize = decoder.GetOffset() - sigOffset;
-                        sigOffset = decoder.GetOffset();
-                    }
                     ReadyToRunSignature signature = MetadataNameFormatter.FormatSignature(_assemblyResolver, this, sigOffset);
-                    entries.Add(new ReadyToRunImportSection.ImportSectionEntry(entries.Count, entryOffset, entryOffset + rva, section, sigRva, signature)
-                    {
-                        GCRefMap = gcRefMap,
-                        GCRefMapSize = gcRefMapSize,
-                    });
+                    entries.Add(new ReadyToRunImportSection.ImportSectionEntry(entries.Count, entryOffset, entryOffset + rva, section, sigRva, signature));
                     _importSignatures.Add(rva + entrySize * i, signature);
                 }
 

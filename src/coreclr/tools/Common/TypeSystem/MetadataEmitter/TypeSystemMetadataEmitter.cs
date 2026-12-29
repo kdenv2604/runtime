@@ -213,8 +213,8 @@ namespace Internal.TypeSystem
             if (type.IsTypeDefinition && type is MetadataType metadataType)
             {
                 // Make a typeref
-                StringHandle typeName = _metadataBuilder.GetOrAddString(metadataType.GetName());
-                StringHandle typeNamespace = metadataType.Namespace.Length > 0 ? _metadataBuilder.GetOrAddString(metadataType.GetNamespace()) : default(StringHandle);
+                StringHandle typeName = _metadataBuilder.GetOrAddString(metadataType.Name);
+                StringHandle typeNamespace = metadataType.Namespace != null ? _metadataBuilder.GetOrAddString(metadataType.Namespace) : default(StringHandle);
                 EntityHandle resolutionScope;
 
                 if (metadataType.ContainingType == null)
@@ -225,7 +225,7 @@ namespace Internal.TypeSystem
                 else
                 {
                     // nested type
-                    resolutionScope = GetTypeRef(metadataType.ContainingType);
+                    resolutionScope = GetTypeRef((MetadataType)metadataType.ContainingType);
                 }
 
                 typeHandle = _metadataBuilder.AddTypeReference(resolutionScope, typeNamespace, typeName);
@@ -316,7 +316,7 @@ namespace Internal.TypeSystem
             else
             {
                 EntityHandle typeHandle = GetTypeRef(method.OwningType);
-                StringHandle methodName = _metadataBuilder.GetOrAddString(method.GetName());
+                StringHandle methodName = _metadataBuilder.GetOrAddString(method.Name);
                 var sig = method.GetTypicalMethodDefinition().Signature;
                 var sigBlob = GetMethodSignatureBlobHandle(sig);
 
@@ -336,8 +336,8 @@ namespace Internal.TypeSystem
 
             EntityHandle fieldHandle;
 
-            EntityHandle typeHandle = GetTypeRef(field.OwningType);
-            StringHandle fieldName = _metadataBuilder.GetOrAddString(field.GetName());
+            EntityHandle typeHandle = GetTypeRef((MetadataType)field.OwningType);
+            StringHandle fieldName = _metadataBuilder.GetOrAddString(field.Name);
 
             var sigBlob = GetFieldSignatureBlobHandle(field.GetTypicalFieldDefinition());
             fieldHandle = _metadataBuilder.AddMemberReference(typeHandle, fieldName, sigBlob);

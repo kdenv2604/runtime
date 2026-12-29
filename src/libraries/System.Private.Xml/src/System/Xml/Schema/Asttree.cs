@@ -421,7 +421,10 @@ namespace System.Xml.Schema
             this.next = null;
             this.Urn = axis.Urn;
             this.abbrAxis = axis.AbbrAxis;
-            inputaxis?.Next = this;
+            if (inputaxis != null)
+            {
+                inputaxis.Next = this;
+            }
         }
 
         // recursive here

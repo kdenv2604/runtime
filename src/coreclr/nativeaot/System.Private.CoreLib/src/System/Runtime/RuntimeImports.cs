@@ -26,25 +26,19 @@ namespace System.Runtime
     {
         internal const string RuntimeLibrary = "*";
 
-#if TARGET_X86 || TARGET_WASM
-        private const bool UseMathHelpers = true;
-#else
-        private const bool UseMathHelpers = false;
-#endif
-
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetThreadEntryPointAddress")]
-#if TARGET_WINDOWS
-        internal static extern unsafe delegate* unmanaged<nint, uint> RhGetThreadEntryPointAddress();
-#else
+#if TARGET_UNIX
         internal static extern unsafe delegate* unmanaged<nint, nint> RhGetThreadEntryPointAddress();
+#else
+        internal static extern unsafe delegate* unmanaged<nint, uint> RhGetThreadEntryPointAddress();
 #endif
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetCrashInfoBuffer")]
         internal static extern unsafe byte* RhGetCrashInfoBuffer(out int cbMaxSize);
 
-#if !TARGET_WINDOWS
+#if TARGET_UNIX
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhCreateCrashDumpIfEnabled")]
         internal static extern void RhCreateCrashDumpIfEnabled(IntPtr pExceptionRecord);
@@ -54,14 +48,26 @@ namespace System.Runtime
         [RuntimeImport(RuntimeLibrary, "RhGetRuntimeVersion")]
         internal static extern unsafe byte* RhGetRuntimeVersion(out int cbLength);
 
+        [LibraryImport(RuntimeLibrary)]
+        internal static partial IntPtr RhpGetCurrentThread();
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhpInitiateThreadAbort")]
+        internal static extern void RhpInitiateThreadAbort(IntPtr thread, Exception exception, bool doRudeAbort);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhpCancelThreadAbort")]
+        internal static extern void RhpCancelThreadAbort(IntPtr thread);
+
         //
         // calls to GC
         // These methods are needed to implement System.GC like functionality (optional)
         //
 
         // Force a garbage collection.
-        [LibraryImport(RuntimeLibrary)]
-        internal static partial void RhCollect(int generation, InternalGCCollectionMode mode, Interop.BOOL lowMemoryP = Interop.BOOL.FALSE);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhCollect")]
+        internal static extern void RhCollect(int generation, InternalGCCollectionMode mode, bool lowMemoryP = false);
 
         // Mark an object instance as already finalized.
         [MethodImpl(MethodImplOptions.InternalCall)]
@@ -80,7 +86,17 @@ namespace System.Runtime
 
         // Wait for all pending finalizers. This must be a p/invoke to avoid starving the GC.
         [LibraryImport(RuntimeLibrary)]
-        internal static partial void RhWaitForPendingFinalizers([MarshalAs(UnmanagedType.Bool)] bool allowReentrantWait);
+        private static partial void RhWaitForPendingFinalizers(int allowReentrantWait);
+
+        // Temporary workaround to unblock shareable assembly bring-up - without shared interop,
+        // we must prevent RhWaitForPendingFinalizers from using marshaling because it would
+        // rewrite System.Private.CoreLib to reference the non-shareable interop assembly. With shared interop,
+        // we will be able to remove this helper method and change the DllImport above
+        // to directly accept a boolean parameter.
+        internal static void RhWaitForPendingFinalizers(bool allowReentrantWait)
+        {
+            RhWaitForPendingFinalizers(allowReentrantWait ? 1 : 0);
+        }
 
         // Get maximum GC generation number.
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
@@ -98,7 +114,7 @@ namespace System.Runtime
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetGenerationSize")]
-        internal static extern ulong RhGetGenerationSize(int gen);
+        internal static extern int RhGetGenerationSize(int gen);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetLastGCPercentTimeInGC")]
@@ -120,8 +136,9 @@ namespace System.Runtime
         [RuntimeImport(RuntimeLibrary, "RhIsServerGc")]
         internal static extern bool RhIsServerGc();
 
-        [LibraryImport(RuntimeLibrary)]
-        internal static partial long RhGetGcTotalMemory();
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhGetGcTotalMemory")]
+        internal static extern long RhGetGcTotalMemory();
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetLohCompactionMode")]
@@ -172,14 +189,13 @@ namespace System.Runtime
         [RuntimeImport(RuntimeLibrary, "RhCancelFullGCNotification")]
         internal static extern bool RhCancelFullGCNotification();
 
-        // Enters a no GC region, possibly doing a blocking GC if there
-        // is not enough memory available to satisfy the caller's request.
-        [LibraryImport(RuntimeLibrary)]
-        internal static partial int RhStartNoGCRegion(long totalSize, Interop.BOOL hasLohSize, long lohSize, Interop.BOOL disallowFullBlockingGC);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhStartNoGCRegion")]
+        internal static extern int RhStartNoGCRegion(long totalSize, bool hasLohSize, long lohSize, bool disallowFullBlockingGC);
 
-        // Exits a no GC region, possibly doing a GC to clean up the garbage that the caller allocated.
-        [LibraryImport(RuntimeLibrary)]
-        internal static partial int RhEndNoGCRegion();
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhEndNoGCRegion")]
+        internal static extern int RhEndNoGCRegion();
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetGCSegmentSize")]
@@ -201,7 +217,7 @@ namespace System.Runtime
         }
 
         [LibraryImport(RuntimeLibrary)]
-        internal static unsafe partial void RhEnumerateConfigurationValues(void* configurationContext, delegate* unmanaged<void*, byte*, byte*, GCConfigurationType, long, void> callback);
+        internal static unsafe partial void RhEnumerateConfigurationValues(void* configurationContext, delegate* unmanaged<void*, void*, void*, GCConfigurationType, long, void> callback);
 
         internal struct GCHeapHardLimitInfo
         {
@@ -302,6 +318,10 @@ namespace System.Runtime
         [RuntimeImport(RuntimeLibrary, "RhHandleTryGetCrossReferenceContext")]
         internal static extern bool RhHandleTryGetCrossReferenceContext(IntPtr handle, out IntPtr context);
 
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhIsGCBridgeActive")]
+        internal static extern bool RhIsGCBridgeActive();
+
         // Free handle.
         [MethodImpl(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhHandleFree")]
@@ -396,24 +416,52 @@ namespace System.Runtime
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhNewArray")]
-        internal static extern unsafe Array RhNewArray(MethodTable* pEEType, nint length);
+        internal static extern unsafe Array RhNewArray(MethodTable* pEEType, int length);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhNewVariableSizeObject")]
         internal static extern unsafe Array RhNewVariableSizeObject(MethodTable* pEEType, int length);
 
-        [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, "RhGetNewObjectHelper")]
-        internal static extern unsafe IntPtr RhGetNewObjectHelper(MethodTable* pEEType);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhNewString")]
+        internal static extern unsafe string RhNewString(MethodTable* pEEType, nint length);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhUnbox")]
         internal static extern unsafe void RhUnbox(object? obj, ref byte data, MethodTable* pUnboxToEEType);
 
-#if TARGET_WINDOWS
+        // Busy spin for the given number of iterations.
+        [LibraryImport(RuntimeLibrary, EntryPoint = "RhSpinWait")]
+        [SuppressGCTransition]
+        internal static partial void RhSpinWait(int iterations);
+
+        // Call RhSpinWait with a GC transition
+        [LibraryImport(RuntimeLibrary, EntryPoint = "RhSpinWait")]
+        internal static partial void RhLongSpinWait(int iterations);
+
+        // Yield the cpu to another thread ready to process, if one is available.
+        [LibraryImport(RuntimeLibrary, EntryPoint = "RhYield")]
+        private static partial int _RhYield();
+        internal static bool RhYield() => _RhYield() != 0;
+
+        [LibraryImport(RuntimeLibrary, EntryPoint = "RhFlushProcessWriteBuffers")]
+        internal static partial void RhFlushProcessWriteBuffers();
+
+#if !TARGET_UNIX
         // Wait for any object to be signalled, in a way that's compatible with the CLR's behavior in an STA.
+        // ExactSpelling = 'true' to force MCG to resolve it to default
         [LibraryImport(RuntimeLibrary)]
-        internal static unsafe partial int RhCompatibleReentrantWaitAny([MarshalAs(UnmanagedType.Bool)] bool alertable, int timeout, int count, IntPtr* handles);
+        private static unsafe partial int RhCompatibleReentrantWaitAny(int alertable, int timeout, int count, IntPtr* handles);
+
+        // Temporary workaround to unblock shareable assembly bring-up - without shared interop,
+        // we must prevent RhCompatibleReentrantWaitAny from using marshaling because it would
+        // rewrite System.Private.CoreLib to reference the non-shareable interop assembly. With shared interop,
+        // we will be able to remove this helper method and change the DllImport above
+        // to directly accept a boolean parameter and use the SetLastError = true modifier.
+        internal static unsafe int RhCompatibleReentrantWaitAny(bool alertable, int timeout, int count, IntPtr* handles)
+        {
+            return RhCompatibleReentrantWaitAny(alertable ? 1 : 0, timeout, count, handles);
+        }
 #endif
 
         //
@@ -423,6 +471,10 @@ namespace System.Runtime
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetGCDescSize")]
         internal static extern unsafe int RhGetGCDescSize(MethodTable* eeType);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhNewInterfaceDispatchCell")]
+        internal static extern unsafe IntPtr RhNewInterfaceDispatchCell(MethodTable* pEEType, int slotNumber);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhResolveDispatch")]
@@ -445,8 +497,8 @@ namespace System.Runtime
         internal static extern unsafe IntPtr RhResolveDynamicInterfaceCastableDispatchOnType(MethodTable* instanceType, MethodTable* interfaceType, ushort slot, MethodTable** pGenericContext);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, "RhpRegisterDispatchCache")]
-        internal static extern void RhpRegisterDispatchCache(ref byte cache);
+        [RuntimeImport(RuntimeLibrary, "RhGetRuntimeHelperForType")]
+        internal static extern unsafe IntPtr RhGetRuntimeHelperForType(MethodTable* pEEType, RuntimeHelperKind kind);
 
         //
         // Support for GC and HandleTable callouts.
@@ -552,16 +604,24 @@ namespace System.Runtime
         internal static extern void RhRegisterInlinedThreadStaticRoot(ref object? root, TypeManagerHandle module);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhCurrentNativeThreadId")]
+        internal static extern unsafe IntPtr RhCurrentNativeThreadId();
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        [RuntimeImport(RuntimeLibrary, "RhCurrentOSThreadId")]
+        internal static extern unsafe ulong RhCurrentOSThreadId();
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetDefaultStackSize")]
         internal static extern unsafe IntPtr RhGetDefaultStackSize();
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, "RhGetInterruptApcCallback")]
-        internal static extern unsafe delegate* unmanaged<nuint, void> RhGetInterruptApcCallback();
+        [RuntimeImport("*", "RhGetCurrentThunkContext")]
+        internal static extern IntPtr GetCurrentInteropThunkContext();
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, "RhCheckAndClearPendingInterrupt")]
-        internal static extern bool RhCheckAndClearPendingInterrupt();
+        [RuntimeImport("*", "RhGetCommonStubAddress")]
+        internal static extern IntPtr GetInteropCommonStubAddress();
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetCodeTarget")]
@@ -576,10 +636,10 @@ namespace System.Runtime
         //
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetModuleFileName")]
-#if TARGET_WINDOWS
-        internal static extern unsafe int RhGetModuleFileName(IntPtr moduleHandle, out char* moduleName);
-#else
+#if TARGET_UNIX
         internal static extern unsafe int RhGetModuleFileName(IntPtr moduleHandle, out byte* moduleName);
+#else
+        internal static extern unsafe int RhGetModuleFileName(IntPtr moduleHandle, out char* moduleName);
 #endif
 
         //
@@ -597,10 +657,6 @@ namespace System.Runtime
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetCurrentThreadStackTrace")]
         internal static extern int RhGetCurrentThreadStackTrace(IntPtr[] outputBuffer);
-
-        [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, "RhpGetCurrentExInfo")]
-        internal static extern unsafe EH.ExInfo* RhpGetCurrentExInfo();
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [RuntimeImport(RuntimeLibrary, "RhGetCurrentThreadStackBounds")]
@@ -649,218 +705,223 @@ namespace System.Runtime
         internal static extern object InterlockedExchange([NotNullIfNotNull(nameof(value))] ref object? location1, object? value);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Acos" : "acos")]
+        [RuntimeImport(RuntimeLibrary, "acos")]
         internal static extern double acos(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Acos" : "acosf")]
+        [RuntimeImport(RuntimeLibrary, "acosf")]
         internal static extern float acosf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Acosh" : "acosh")]
+        [RuntimeImport(RuntimeLibrary, "acosh")]
         internal static extern double acosh(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Acosh" : "acoshf")]
+        [RuntimeImport(RuntimeLibrary, "acoshf")]
         internal static extern float acoshf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Asin" : "asin")]
+        [RuntimeImport(RuntimeLibrary, "asin")]
         internal static extern double asin(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Asin" : "asinf")]
+        [RuntimeImport(RuntimeLibrary, "asinf")]
         internal static extern float asinf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Asinh" : "asinh")]
+        [RuntimeImport(RuntimeLibrary, "asinh")]
         internal static extern double asinh(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Asinh" : "asinhf")]
+        [RuntimeImport(RuntimeLibrary, "asinhf")]
         internal static extern float asinhf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Atan" : "atan")]
+        [RuntimeImport(RuntimeLibrary, "atan")]
         internal static extern double atan(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Atan" : "atanf")]
+        [RuntimeImport(RuntimeLibrary, "atanf")]
         internal static extern float atanf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Atan2" : "atan2")]
+        [RuntimeImport(RuntimeLibrary, "atan2")]
         internal static extern double atan2(double y, double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Atan2" : "atan2f")]
+        [RuntimeImport(RuntimeLibrary, "atan2f")]
         internal static extern float atan2f(float y, float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Atanh" : "atanh")]
+        [RuntimeImport(RuntimeLibrary, "atanh")]
         internal static extern double atanh(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Atanh" : "atanhf")]
+        [RuntimeImport(RuntimeLibrary, "atanhf")]
         internal static extern float atanhf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Cbrt" : "cbrt")]
+        [RuntimeImport(RuntimeLibrary, "cbrt")]
         internal static extern double cbrt(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Cbrt" : "cbrtf")]
+        [RuntimeImport(RuntimeLibrary, "cbrtf")]
         internal static extern float cbrtf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Ceiling" : "ceil")]
+        [RuntimeImport(RuntimeLibrary, "ceil")]
         internal static extern double ceil(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Ceiling" : "ceilf")]
+        [RuntimeImport(RuntimeLibrary, "ceilf")]
         internal static extern float ceilf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Cos" : "cos")]
+        [RuntimeImport(RuntimeLibrary, "cos")]
         internal static extern double cos(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Cos" : "cosf")]
+        [RuntimeImport(RuntimeLibrary, "cosf")]
         internal static extern float cosf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Cosh" : "cosh")]
+        [RuntimeImport(RuntimeLibrary, "cosh")]
         internal static extern double cosh(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Cosh" : "coshf")]
+        [RuntimeImport(RuntimeLibrary, "coshf")]
         internal static extern float coshf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Exp" : "exp")]
+        [RuntimeImport(RuntimeLibrary, "exp")]
         internal static extern double exp(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Exp" : "expf")]
+        [RuntimeImport(RuntimeLibrary, "expf")]
         internal static extern float expf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Floor" : "floor")]
+        [RuntimeImport(RuntimeLibrary, "floor")]
         internal static extern double floor(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Floor" : "floorf")]
+        [RuntimeImport(RuntimeLibrary, "floorf")]
         internal static extern float floorf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Log" : "log")]
+        [RuntimeImport(RuntimeLibrary, "log")]
         internal static extern double log(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Log" : "logf")]
+        [RuntimeImport(RuntimeLibrary, "logf")]
         internal static extern float logf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Log2" : "log2")]
+        [RuntimeImport(RuntimeLibrary, "log2")]
         internal static extern double log2(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Log2" : "log2f")]
+        [RuntimeImport(RuntimeLibrary, "log2f")]
         internal static extern float log2f(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Log10" : "log10")]
+        [RuntimeImport(RuntimeLibrary, "log10")]
         internal static extern double log10(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Log10" : "log10f")]
+        [RuntimeImport(RuntimeLibrary, "log10f")]
         internal static extern float log10f(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Pow" : "pow")]
+        [RuntimeImport(RuntimeLibrary, "pow")]
         internal static extern double pow(double x, double y);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Pow" : "powf")]
+        [RuntimeImport(RuntimeLibrary, "powf")]
         internal static extern float powf(float x, float y);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Sin" : "sin")]
+        [RuntimeImport(RuntimeLibrary, "sin")]
         internal static extern double sin(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Sin" : "sinf")]
+        [RuntimeImport(RuntimeLibrary, "sinf")]
         internal static extern float sinf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Sinh" : "sinh")]
+        [RuntimeImport(RuntimeLibrary, "sinh")]
         internal static extern double sinh(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Sinh" : "sinhf")]
+        [RuntimeImport(RuntimeLibrary, "sinhf")]
         internal static extern float sinhf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Sqrt" : "sqrt")]
+        [RuntimeImport(RuntimeLibrary, "sqrt")]
         internal static extern double sqrt(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Sqrt" : "sqrtf")]
+        [RuntimeImport(RuntimeLibrary, "sqrtf")]
         internal static extern float sqrtf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Tan" : "tan")]
+        [RuntimeImport(RuntimeLibrary, "tan")]
         internal static extern double tan(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Tan" : "tanf")]
+        [RuntimeImport(RuntimeLibrary, "tanf")]
         internal static extern float tanf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_Tanh" : "tanh")]
+        [RuntimeImport(RuntimeLibrary, "tanh")]
         internal static extern double tanh(double x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_Tanh" : "tanhf")]
+        [RuntimeImport(RuntimeLibrary, "tanhf")]
         internal static extern float tanhf(float x);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_FMod" : "fmod")]
+        [RuntimeImport(RuntimeLibrary, "fmod")]
         internal static extern double fmod(double x, double y);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_FMod" : "fmodf")]
+        [RuntimeImport(RuntimeLibrary, "fmodf")]
         internal static extern float fmodf(float x, float y);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_FusedMultiplyAdd" : "fma")]
+        [RuntimeImport(RuntimeLibrary, "fma")]
         internal static extern double fma(double x, double y, double z);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_FusedMultiplyAdd" : "fmaf")]
+        [RuntimeImport(RuntimeLibrary, "fmaf")]
         internal static extern float fmaf(float x, float y, float z);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "Math_ModF" : "modf")]
+        [RuntimeImport(RuntimeLibrary, "modf")]
         internal static extern unsafe double modf(double x, double* intptr);
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, UseMathHelpers ? "MathF_ModF" : "modff")]
+        [RuntimeImport(RuntimeLibrary, "modff")]
         internal static extern unsafe float modff(float x, float* intptr);
 
-        [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, "Math_SinCos")]
-        internal static extern unsafe void sincos(double x, double* sin, double* cos);
+        [LibraryImport(RuntimeImports.RuntimeLibrary)]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+        internal static unsafe partial void* memmove(byte* dmem, byte* smem, nuint size);
 
-        [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        [RuntimeImport(RuntimeLibrary, "MathF_SinCos")]
-        internal static extern unsafe void sincosf(float x, float* sin, float* cos);
+        [LibraryImport(RuntimeImports.RuntimeLibrary)]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+        internal static unsafe partial void* memset(byte* mem, int value, nuint size);
 
-#if TARGET_WINDOWS
-        [LibraryImport(RuntimeLibrary, StringMarshalling = StringMarshalling.Utf16)]
+#if TARGET_X86 || TARGET_AMD64
+        [LibraryImport(RuntimeLibrary)]
+        internal static unsafe partial void RhCpuIdEx(int* cpuInfo, int functionId, int subFunctionId);
+#endif
+
+#if TARGET_UNIX
+        [LibraryImport(RuntimeLibrary, StringMarshalling = StringMarshalling.Utf8)]
         internal static partial void RhSetCurrentThreadName(string name);
 #else
-        [LibraryImport(RuntimeLibrary, StringMarshalling = StringMarshalling.Utf8)]
+        [LibraryImport(RuntimeLibrary, StringMarshalling = StringMarshalling.Utf16)]
         internal static partial void RhSetCurrentThreadName(string name);
 #endif
     }

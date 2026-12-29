@@ -17,20 +17,20 @@ namespace System.Runtime.Serialization.Formatters.Binary
             assemId = 0;
             typeInformation = null;
 
-            if (ReferenceEquals(type, typeof(string)))
+            if (ReferenceEquals(type, Converter.s_typeofString))
             {
                 binaryTypeEnum = BinaryTypeEnum.String;
             }
-            else if (((objectInfo == null) || ((objectInfo != null) && !objectInfo._isSi)) && (ReferenceEquals(type, typeof(object))))
+            else if (((objectInfo == null) || ((objectInfo != null) && !objectInfo._isSi)) && (ReferenceEquals(type, Converter.s_typeofObject)))
             {
                 // If objectInfo.Si then can be a surrogate which will change the type
                 binaryTypeEnum = BinaryTypeEnum.Object;
             }
-            else if (ReferenceEquals(type, typeof(string[])))
+            else if (ReferenceEquals(type, Converter.s_typeofStringArray))
             {
                 binaryTypeEnum = BinaryTypeEnum.StringArray;
             }
-            else if (ReferenceEquals(type, typeof(object[])))
+            else if (ReferenceEquals(type, Converter.s_typeofObjectArray))
             {
                 binaryTypeEnum = BinaryTypeEnum.ObjectArray;
             }
@@ -89,19 +89,19 @@ namespace System.Runtime.Serialization.Formatters.Binary
             BinaryTypeEnum binaryTypeEnum;
             typeInformation = null;
 
-            if (ReferenceEquals(type, typeof(string)))
+            if (ReferenceEquals(type, Converter.s_typeofString))
             {
                 binaryTypeEnum = BinaryTypeEnum.String;
             }
-            else if (ReferenceEquals(type, typeof(object)))
+            else if (ReferenceEquals(type, Converter.s_typeofObject))
             {
                 binaryTypeEnum = BinaryTypeEnum.Object;
             }
-            else if (ReferenceEquals(type, typeof(object[])))
+            else if (ReferenceEquals(type, Converter.s_typeofObjectArray))
             {
                 binaryTypeEnum = BinaryTypeEnum.ObjectArray;
             }
-            else if (ReferenceEquals(type, typeof(string[])))
+            else if (ReferenceEquals(type, Converter.s_typeofStringArray))
             {
                 binaryTypeEnum = BinaryTypeEnum.StringArray;
             }
@@ -214,17 +214,17 @@ namespace System.Runtime.Serialization.Formatters.Binary
                     type = Converter.ToType(primitiveTypeEnum);
                     break;
                 case BinaryTypeEnum.String:
-                    type = typeof(string);
+                    type = Converter.s_typeofString;
                     break;
                 case BinaryTypeEnum.Object:
-                    type = typeof(object);
+                    type = Converter.s_typeofObject;
                     isVariant = true;
                     break;
                 case BinaryTypeEnum.ObjectArray:
-                    type = typeof(object[]);
+                    type = Converter.s_typeofObjectArray;
                     break;
                 case BinaryTypeEnum.StringArray:
-                    type = typeof(string[]);
+                    type = Converter.s_typeofStringArray;
                     break;
                 case BinaryTypeEnum.PrimitiveArray:
                     primitiveTypeEnum = (InternalPrimitiveTypeE)typeInformation!;
@@ -236,7 +236,7 @@ namespace System.Runtime.Serialization.Formatters.Binary
                     {
                         typeString = typeInformation.ToString();
                         type = objectReader.GetType(assemblyInfo!, typeString!);
-                        if (ReferenceEquals(type, typeof(object)))
+                        if (ReferenceEquals(type, Converter.s_typeofObject))
                         {
                             isVariant = true;
                         }

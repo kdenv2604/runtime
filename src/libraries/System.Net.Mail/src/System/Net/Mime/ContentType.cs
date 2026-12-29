@@ -191,9 +191,10 @@ namespace System.Net.Mime
 
         private static void EncodeToBuffer(string value, StringBuilder builder, bool allowUnicode)
         {
-            if (MimeBasePart.IsFullyEncoded(value)) // Manually encoded elsewhere, pass through
+            Encoding? encoding = MimeBasePart.DecodeEncoding(value);
+            if (encoding != null) // Manually encoded elsewhere, pass through
             {
-                builder.Append('"').Append(value).Append('"');
+                builder.Append('\"').Append(value).Append('"');
             }
             else if ((allowUnicode && !MailBnfHelper.HasCROrLF(value)) // Unicode without CL or LF's
                 || MimeBasePart.IsAscii(value, false)) // Ascii
@@ -203,7 +204,7 @@ namespace System.Net.Mime
             else
             {
                 // MIME Encoding required
-                Encoding encoding = Encoding.GetEncoding(MimeBasePart.DefaultCharSet);
+                encoding = Encoding.GetEncoding(MimeBasePart.DefaultCharSet);
                 builder.Append('"').Append(MimeBasePart.EncodeHeaderValue(value, encoding, MimeBasePart.ShouldUseBase64Encoding(encoding))).Append('"');
             }
         }

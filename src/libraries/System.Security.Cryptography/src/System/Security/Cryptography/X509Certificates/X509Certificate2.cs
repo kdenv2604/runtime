@@ -18,13 +18,13 @@ namespace System.Security.Cryptography.X509Certificates
 {
     public class X509Certificate2 : X509Certificate
     {
-        private Oid? _lazySignatureAlgorithm;
-        private int _lazyVersion;
-        private X500DistinguishedName? _lazySubjectName;
-        private X500DistinguishedName? _lazyIssuerName;
-        private PublicKey? _lazyPublicKey;
-        private AsymmetricAlgorithm? _lazyPrivateKey;
-        private X509ExtensionCollection? _lazyExtensions;
+        private volatile Oid? _lazySignatureAlgorithm;
+        private volatile int _lazyVersion;
+        private volatile X500DistinguishedName? _lazySubjectName;
+        private volatile X500DistinguishedName? _lazyIssuerName;
+        private volatile PublicKey? _lazyPublicKey;
+        private volatile AsymmetricAlgorithm? _lazyPrivateKey;
+        private volatile X509ExtensionCollection? _lazyExtensions;
         private static readonly string[] s_RsaPublicKeyPrivateKeyLabels = [PemLabels.RsaPrivateKey, PemLabels.Pkcs8PrivateKey];
         private static readonly string[] s_DsaPublicKeyPrivateKeyLabels = [PemLabels.Pkcs8PrivateKey];
 
@@ -436,7 +436,7 @@ namespace System.Security.Cryptography.X509Certificates
 
         public override string ToString(bool verbose)
         {
-            if (!verbose || Pal == null)
+            if (verbose == false || Pal == null)
                 return ToString();
 
             StringBuilder sb = new StringBuilder();
@@ -791,6 +791,7 @@ namespace System.Security.Cryptography.X509Certificates
         /// <exception cref="CryptographicException">
         ///   The public key was invalid, or otherwise could not be imported.
         /// </exception>
+        [Experimental(Experimentals.PostQuantumCryptographyDiagId, UrlFormat = Experimentals.SharedUrlFormat)]
         public MLKem? GetMLKemPublicKey()
         {
             if (MLKemAlgorithm.FromOid(GetKeyAlgorithm()) is null)
@@ -811,6 +812,7 @@ namespace System.Security.Cryptography.X509Certificates
         /// <exception cref="CryptographicException">
         ///   An error occurred accessing the private key.
         /// </exception>
+        [Experimental(Experimentals.PostQuantumCryptographyDiagId, UrlFormat = Experimentals.SharedUrlFormat)]
         public MLKem? GetMLKemPrivateKey()
         {
             MLKemAlgorithm? algorithm = MLKemAlgorithm.FromOid(GetKeyAlgorithm());
@@ -843,6 +845,7 @@ namespace System.Security.Cryptography.X509Certificates
         /// <exception cref="InvalidOperationException">
         ///   The certificate already has an associated private key.
         /// </exception>
+        [Experimental(Experimentals.PostQuantumCryptographyDiagId, UrlFormat = Experimentals.SharedUrlFormat)]
         public X509Certificate2 CopyWithPrivateKey(MLKem privateKey)
         {
             ArgumentNullException.ThrowIfNull(privateKey);
@@ -891,6 +894,7 @@ namespace System.Security.Cryptography.X509Certificates
         /// <exception cref="CryptographicException">
         ///   The public key was invalid, or otherwise could not be imported.
         /// </exception>
+        [Experimental(Experimentals.PostQuantumCryptographyDiagId, UrlFormat = Experimentals.SharedUrlFormat)]
         public MLDsa? GetMLDsaPublicKey()
         {
             MLDsaAlgorithm? algorithm = MLDsaAlgorithm.GetMLDsaAlgorithmFromOid(GetKeyAlgorithm());
@@ -913,6 +917,7 @@ namespace System.Security.Cryptography.X509Certificates
         /// <exception cref="CryptographicException">
         ///   An error occurred accessing the private key.
         /// </exception>
+        [Experimental(Experimentals.PostQuantumCryptographyDiagId, UrlFormat = Experimentals.SharedUrlFormat)]
         public MLDsa? GetMLDsaPrivateKey()
         {
             MLDsaAlgorithm? algorithm = MLDsaAlgorithm.GetMLDsaAlgorithmFromOid(GetKeyAlgorithm());
@@ -945,6 +950,7 @@ namespace System.Security.Cryptography.X509Certificates
         /// <exception cref="InvalidOperationException">
         ///   The certificate already has an associated private key.
         /// </exception>
+        [Experimental(Experimentals.PostQuantumCryptographyDiagId, UrlFormat = Experimentals.SharedUrlFormat)]
         public X509Certificate2 CopyWithPrivateKey(MLDsa privateKey)
         {
             ArgumentNullException.ThrowIfNull(privateKey);
@@ -1041,7 +1047,7 @@ namespace System.Security.Cryptography.X509Certificates
         ///   The certificate already has an associated private key.
         /// </exception>
         [Experimental(Experimentals.PostQuantumCryptographyDiagId, UrlFormat = Experimentals.SharedUrlFormat)]
-        public unsafe X509Certificate2 CopyWithPrivateKey(SlhDsa privateKey)
+        public X509Certificate2 CopyWithPrivateKey(SlhDsa privateKey)
         {
             ArgumentNullException.ThrowIfNull(privateKey);
 
@@ -1183,108 +1189,6 @@ namespace System.Security.Cryptography.X509Certificates
         }
 
         /// <summary>
-        ///   Gets the <see cref="CompositeMLKem"/> public key from this certificate.
-        /// </summary>
-        /// <returns>
-        ///   The public key, or <see langword="null"/> if this certificate does not have a Composite ML-KEM public key.
-        /// </returns>
-        /// <exception cref="PlatformNotSupportedException">
-        ///   The certificate has a Composite ML-KEM public key, but the platform does not support Composite ML-KEM.
-        /// </exception>
-        /// <exception cref="CryptographicException">
-        ///   The public key was invalid, or otherwise could not be imported.
-        /// </exception>
-        [Experimental(Experimentals.PostQuantumCryptographyDiagId, UrlFormat = Experimentals.SharedUrlFormat)]
-        public CompositeMLKem? GetCompositeMLKemPublicKey()
-        {
-            if (CompositeMLKemAlgorithm.GetAlgorithmFromOid(GetKeyAlgorithm()) is null)
-            {
-                return null;
-            }
-
-            Debug.Assert(!OperatingSystem.IsBrowser());
-            return PublicKey.EncodeSubjectPublicKeyInfo().Encode(CompositeMLKem.ImportSubjectPublicKeyInfo);
-        }
-
-        /// <summary>
-        ///   Gets the <see cref="CompositeMLKem"/> private key from this certificate.
-        /// </summary>
-        /// <returns>
-        ///   The private key, or <see langword="null"/> if this certificate does not have a Composite ML-KEM private key.
-        /// </returns>
-        /// <exception cref="PlatformNotSupportedException">
-        ///   Retrieving a Composite ML-KEM private key from a certificate is not supported on this platform.
-        /// </exception>
-        /// <exception cref="CryptographicException">
-        ///   An error occurred accessing the private key.
-        /// </exception>
-        [Experimental(Experimentals.PostQuantumCryptographyDiagId, UrlFormat = Experimentals.SharedUrlFormat)]
-        public CompositeMLKem? GetCompositeMLKemPrivateKey()
-        {
-            if (CompositeMLKemAlgorithm.GetAlgorithmFromOid(GetKeyAlgorithm()) is null)
-            {
-                return null;
-            }
-
-            throw new PlatformNotSupportedException();
-        }
-
-        /// <summary>
-        ///   Combines a private key with a certificate containing the associated public key into a
-        ///   new instance that can access the private key.
-        /// </summary>
-        /// <param name="privateKey">
-        ///   The Composite ML-KEM private key that corresponds to the Composite ML-KEM public key in this certificate.
-        /// </param>
-        /// <returns>
-        ///   A new certificate with the <see cref="HasPrivateKey" /> property set to <see langword="true"/>.
-        ///   The current certificate isn't modified.
-        /// </returns>
-        /// <exception cref="ArgumentNullException">
-        ///   <paramref name="privateKey"/> is <see langword="null"/>.
-        /// </exception>
-        /// <exception cref="ArgumentException">
-        ///   The specified private key doesn't match the public key for this certificate.
-        /// </exception>
-        /// <exception cref="InvalidOperationException">
-        ///   The certificate already has an associated private key.
-        /// </exception>
-        /// <exception cref="PlatformNotSupportedException">
-        ///   Combining a certificate and a Composite ML-KEM private key is not supported on this platform.
-        /// </exception>
-        [Experimental(Experimentals.PostQuantumCryptographyDiagId, UrlFormat = Experimentals.SharedUrlFormat)]
-        public X509Certificate2 CopyWithPrivateKey(CompositeMLKem privateKey)
-        {
-            ArgumentNullException.ThrowIfNull(privateKey);
-
-            if (HasPrivateKey)
-                throw new InvalidOperationException(SR.Cryptography_Cert_AlreadyHasPrivateKey);
-
-            using (CompositeMLKem? publicKey = GetCompositeMLKemPublicKey())
-            {
-                if (publicKey is null)
-                {
-                    throw new ArgumentException(SR.Cryptography_PrivateKey_WrongAlgorithm);
-                }
-
-                if (publicKey.Algorithm != privateKey.Algorithm)
-                {
-                    throw new ArgumentException(SR.Cryptography_PrivateKey_DoesNotMatch, nameof(privateKey));
-                }
-
-                byte[] pk1 = publicKey.ExportEncapsulationKey();
-                byte[] pk2 = privateKey.ExportEncapsulationKey();
-
-                if (!pk1.SequenceEqual(pk2))
-                {
-                    throw new ArgumentException(SR.Cryptography_PrivateKey_DoesNotMatch, nameof(privateKey));
-                }
-            }
-
-            throw new PlatformNotSupportedException();
-        }
-
-        /// <summary>
         /// Creates a new X509 certificate from the file contents of an RFC 7468 PEM-encoded
         /// certificate and private key.
         /// </summary>
@@ -1329,7 +1233,7 @@ namespace System.Security.Cryptography.X509Certificates
         /// </para>
         /// <para>PEM-encoded items that have a different label are ignored.</para>
         /// <para>
-        ///   Combined PEM-encoded certificates and keys do not require a specific order. For the certificate,
+        ///   Combined PEM-encoded certificates and keys do not require a specific order. For the certificate, the
         ///   the first certificate with a CERTIFICATE label is loaded. For the private key, the first private
         ///   key with an acceptable label is loaded. More advanced scenarios for loading certificates and
         ///   private keys can leverage <see cref="System.Security.Cryptography.PemEncoding" /> to enumerate
@@ -1395,7 +1299,7 @@ namespace System.Security.Cryptography.X509Certificates
         /// </para>
         /// <para>PEM-encoded items that have a different label are ignored.</para>
         /// <para>
-        ///   Combined PEM-encoded certificates and keys do not require a specific order. For the certificate,
+        ///   Combined PEM-encoded certificates and keys do not require a specific order. For the certificate, the
         ///   the first certificate with a CERTIFICATE label is loaded. For the private key, the first private
         ///   key with the label "ENCRYPTED PRIVATE KEY" is loaded. More advanced scenarios for loading certificates and
         ///   private keys can leverage <see cref="System.Security.Cryptography.PemEncoding" /> to enumerate
@@ -1445,7 +1349,7 @@ namespace System.Security.Cryptography.X509Certificates
         ///   <code>
         ///     CreateFromPem(combinedCertAndKey, combinedCertAndKey);
         ///   </code>
-        ///   Combined PEM-encoded certificates and keys do not require a specific order. For the certificate,
+        ///   Combined PEM-encoded certificates and keys do not require a specific order. For the certificate, the
         ///   the first certificate with a CERTIFICATE label is loaded. For the private key, the first private
         ///   key with an acceptable label is loaded. More advanced scenarios for loading certificates and
         ///   private keys can leverage <see cref="System.Security.Cryptography.PemEncoding" /> to enumerate
@@ -1531,7 +1435,7 @@ namespace System.Security.Cryptography.X509Certificates
         ///   <code>
         ///     CreateFromEncryptedPem(combinedCertAndKey, combinedCertAndKey, theKeyPassword);
         ///   </code>
-        ///   Combined PEM-encoded certificates and keys do not require a specific order. For the certificate,
+        ///   Combined PEM-encoded certificates and keys do not require a specific order. For the certificate, the
         ///   the first certificate with a CERTIFICATE label is loaded. For the private key, the first private
         ///   key with the label "ENCRYPTED PRIVATE KEY" is loaded. More advanced scenarios for loading certificates and
         ///   private keys can leverage <see cref="System.Security.Cryptography.PemEncoding" /> to enumerate
@@ -1931,9 +1835,9 @@ namespace System.Security.Cryptography.X509Certificates
                 {
                     if (rdn.HasMultipleElements)
                     {
-                        ValueAsnReader reader = new ValueAsnReader(rdn.RawData.Span, AsnEncodingRules.DER);
+                        AsnValueReader reader = new AsnValueReader(rdn.RawData.Span, AsnEncodingRules.DER);
                         // Be lax with the sort order because Windows is
-                        ValueAsnReader set = reader.ReadSetOf(skipSortOrderValidation: true);
+                        AsnValueReader set = reader.ReadSetOf(skipSortOrderValidation: true);
 
                         while (set.HasData)
                         {
@@ -1941,7 +1845,7 @@ namespace System.Security.Cryptography.X509Certificates
                             // is malformed here, because X500RelativeDistinguishedName already ensures it.
                             // So we don't bother checking that there's a value after the OID and then nothing
                             // after that.
-                            ValueAsnReader attributeTypeAndValue = set.ReadSequence();
+                            AsnValueReader attributeTypeAndValue = set.ReadSequence();
                             Oid? type = Oids.GetSharedOrNullOid(ref attributeTypeAndValue);
 
                             if (Oids.CommonNameOid.ValueEquals(type))
@@ -2125,7 +2029,7 @@ namespace System.Security.Cryptography.X509Certificates
 
                     base64ClearSize = base64Written;
                     Debug.Assert(!decryptedPkcs8.HasValue);
-                    decryptedPkcs8 = KeyFormatHelper.DecryptPkcs8(password, base64Buffer.AsSpan(0, base64Written), out int bytesRead);
+                    decryptedPkcs8 = KeyFormatHelper.DecryptPkcs8(password, base64Buffer.AsMemory(0, base64Written), out int bytesRead);
 
                     if (bytesRead != base64Written)
                     {

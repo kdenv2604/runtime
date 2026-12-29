@@ -28,11 +28,13 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
         public override bool StaticDependenciesAreComputed => true;
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory context) { }
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory context) { }
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory context) => null;
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory context) => null;
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory context)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory context)
         {
+            DependencyList dependencies = new DependencyList();
+
             foreach (MethodDesc method in Type.GetAllMethods())
             {
                 if (!method.IsGenericMethodDefinition &&
@@ -41,13 +43,15 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                     try
                     {
                         context.DetectGenericCycles(Type, method);
-                        sink.Add(context.CompiledMethodNode(method), $"Method on type {Type.ToString()}");
+                        dependencies.Add(context.CompiledMethodNode(method), $"Method on type {Type.ToString()}");
                     }
                     catch (TypeSystemException)
                     {
                     }
                 }
             }
+
+            return dependencies;
         }
 
         protected override string GetName(NodeFactory factory) => $"All methods on type {Type.ToString()}";

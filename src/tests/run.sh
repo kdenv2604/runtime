@@ -42,10 +42,6 @@ function print_usage {
     echo '  --tieringtest                    : Run each test to encourage tier1 rejitting'
     echo '  --runnativeaottests              : Run NativeAOT compiled tests'
     echo '  --interpreter                    : Runs the tests with the interpreter enabled'
-    echo '  --node                           : Runs the tests with NodeJS (wasm only)'
-    echo '  --runner-filter=<pattern>        : Only run merged runners whose name contains <pattern>'
-    echo '  --active-issue-details           : Show per-issue breakdown of ActiveIssue-skipped tests'
-    echo '  --tree=<path>                    : Only run tests under the specified subtree (e.g. JIT/Regression)'
     echo '  --limitedDumpGeneration          : '
 }
 
@@ -76,18 +72,9 @@ runSequential=0
 runincontext=0
 tieringtest=0
 nativeaottest=0
-runnerFilter=
-activeIssueDetails=
-treeSubtree=
 
 for i in "$@"
 do
-    if [[ "$__nextTreeArg" == "1" ]]; then
-        treeSubtree="$i"
-        __nextTreeArg=
-        continue
-    fi
-
     case $i in
         -h|--help)
             print_usage
@@ -147,6 +134,10 @@ do
         --jitforcerelocs)
             export DOTNET_ForceRelocs=1
             ;;
+        --link=*)
+            export ILLINK=${i#*=}
+            export DoLink=true
+            ;;
         --ilasmroundtrip)
             ((ilasmroundtrip = 1))
             ;;
@@ -201,26 +192,8 @@ do
         --runnativeaottests)
             nativeaottest=1
             ;;
-        --tree=*|-tree=*)
-            treeSubtree=${i#*=}
-            ;;
-        --tree:*|-tree:*)
-            treeSubtree=${i#*:}
-            ;;
-        --tree|-tree)
-            __nextTreeArg=1
-            ;;
         --interpreter)
             export RunInterpreter=1
-            ;;
-        --node)
-            export RunWithNodeJS=1
-            ;;
-        --runner-filter=*)
-            runnerFilter=${i#*=}
-            ;;
-        --active-issue-details)
-            activeIssueDetails=1
             ;;
         *)
             echo "Unknown switch: $i"
@@ -230,16 +203,11 @@ do
     esac
 done
 
-# Set default for RunWithNodeJS when using wasm architecture
-if [ "$buildArch" = "wasm" ] && [ -z "$RunWithNodeJS" ]; then
-    export RunWithNodeJS=1
-fi
-
 ################################################################################
-# Call run.cs to run tests.
+# Call run.py to run tests.
 ################################################################################
 
-runtestArguments=("-arch" "${buildArch}" "-build_type" "${buildConfiguration}")
+runtestPyArguments=("-arch" "${buildArch}" "-build_type" "${buildConfiguration}")
 
 echo "Build Architecture            : ${buildArch}"
 echo "Build Configuration           : ${buildConfiguration}"
@@ -249,30 +217,30 @@ if [ "$buildArch" = "wasm" -a -z "$buildOS" ]; then
 fi
 
 if [ -n "$buildOS" ]; then
-    runtestArguments+=("-os" "$buildOS")
+    runtestPyArguments+=("-os" "$buildOS")
 fi
 
 if [ "$buildOS" = "android" ]; then
-    runtestArguments+=("-os" "android")
+    runtestPyArguments+=("-os" "android")
 fi
 
 if [[ -n "$testRootDir" ]]; then
-    runtestArguments+=("-test_location" "$testRootDir")
+    runtestPyArguments+=("-test_location" "$testRootDir")
     echo "Test Location                 : ${testRootDir}"
 fi
 
 if [[ -n "$coreRootDir" ]]; then
-    runtestArguments+=("-core_root" "$coreRootDir")
+    runtestPyArguments+=("-core_root" "$coreRootDir")
     echo "CORE_ROOT                     : ${coreRootDir}"
 fi
 
 if [[ -n "$logsDir" ]]; then
-    runtestArguments+=("-logs_dir" "$logsDir")
+    runtestPyArguments+=("-logs_dir" "$logsDir")
     echo "Logs directory                : ${logsDir}"
 fi
 
 if [[ -n "${testEnv}" ]]; then
-    runtestArguments+=("-test_env" "${testEnv}")
+    runtestPyArguments+=("-test_env" "${testEnv}")
     echo "Test Env                      : ${testEnv}"
 fi
 
@@ -280,84 +248,71 @@ echo ""
 
 if [[ -n "$longgc" ]]; then
     echo "Running Long GC tests"
-    runtestArguments+=("--long_gc")
+    runtestPyArguments+=("--long_gc")
 fi
 
 if [[ -n "$gcsimulator" ]]; then
     echo "Running GC simulator tests"
-    runtestArguments+=("--gcsimulator")
+    runtestPyArguments+=("--gcsimulator")
 fi
 
 if [[ -n "$ilasmroundtrip" ]]; then
     echo "Running Ilasm round trip"
-    runtestArguments+=("--ilasmroundtrip")
+    runtestPyArguments+=("--ilasmroundtrip")
 fi
 
 if (($verbose!=0)); then
-    runtestArguments+=("--verbose")
+    runtestPyArguments+=("--verbose")
 fi
 
 if [ "$runSequential" -ne 0 ]; then
     echo "Run tests sequentially."
-    runtestArguments+=("--sequential")
+    runtestPyArguments+=("--sequential")
 fi
 
 if [[ -n "$printLastResultsOnly" ]]; then
-    runtestArguments+=("--analyze_results_only")
+    runtestPyArguments+=("--analyze_results_only")
 fi
 
 if [[ -n "$RunCrossGen2" ]]; then
-    runtestArguments+=("--run_crossgen2_tests")
+    runtestPyArguments+=("--run_crossgen2_tests")
 fi
 
 if [[ -n "$CrossGen2SynthesizePgo" ]]; then
-    runtestArguments+=("--synthesize_pgo")
+    runtestPyArguments+=("--synthesize_pgo")
 fi
 
 if [[ "$limitedCoreDumps" == "ON" ]]; then
-    runtestArguments+=("--limited_core_dumps")
+    runtestPyArguments+=("--limited_core_dumps")
 fi
 
 if [[ "$runincontext" -ne 0 ]]; then
     echo "Running in an unloadable AssemblyLoadContext"
-    runtestArguments+=("--run_in_context")
+    runtestPyArguments+=("--run_in_context")
 fi
 
 if [[ "$tieringtest" -ne 0 ]]; then
     echo "Running to encourage tier1 rejitting"
-    runtestArguments+=("--tiering_test")
+    runtestPyArguments+=("--tieringtest")
 fi
 
 if [[ "$nativeaottest" -ne 0 ]]; then
     echo "Running NativeAOT compiled tests"
-    runtestArguments+=("--run_nativeaot_tests")
+    runtestPyArguments+=("--run_nativeaot_tests")
 fi
 
 if [[ -n "$RunInterpreter" ]]; then
     echo "Running tests with the interpreter"
-    runtestArguments+=("--interpreter")
+    runtestPyArguments+=("--interpreter")
 fi
 
-if [[ -n "$RunWithNodeJS" ]]; then
-    echo "Running tests with NodeJS"
-    runtestArguments+=("--node")
+# Default to python3 if it is installed
+__Python=python
+if command -v python3 &>/dev/null; then
+    __Python=python3
 fi
 
-if [[ -n "$runnerFilter" ]]; then
-    echo "Runner filter                 : ${runnerFilter}"
-    runtestArguments+=("--runner_filter" "$runnerFilter")
-fi
-
-if [[ -n "$activeIssueDetails" ]]; then
-    runtestArguments+=("--active_issue_details")
-fi
-
-if [[ -n "$treeSubtree" ]]; then
-    echo "Running tests under subtree   : ${treeSubtree}"
-    runtestArguments+=("--tree" "$treeSubtree")
-fi
-
-# Run the tests using the cross-platform file-based app.
-echo "$repoRootDir/dotnet.sh $repoRootDir/src/tests/run.cs -- ${runtestArguments[*]}"
-"$repoRootDir/dotnet.sh" "$repoRootDir/src/tests/run.cs" -- "${runtestArguments[@]}"
+# Run the tests using cross platform run.py
+echo "$__Python $repoRootDir/src/tests/run.py ${runtestPyArguments[@]}"
+$__Python "$repoRootDir/src/tests/run.py" "${runtestPyArguments[@]}"
 exit "$?"

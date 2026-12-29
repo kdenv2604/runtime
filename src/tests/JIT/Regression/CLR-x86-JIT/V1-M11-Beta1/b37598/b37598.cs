@@ -3,8 +3,7 @@
 //
 
 using Xunit;
-using TestLibrary;
-namespace b37598
+namespace Test
 {
     using System;
 
@@ -17,7 +16,7 @@ namespace b37598
             Method1(__arglist(Method1(__arglist())));
         }
 
-	    [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsVarArgSupported))]
+        [Fact]
         public static void TestEntryPoint()
         {
             uint u = 0;

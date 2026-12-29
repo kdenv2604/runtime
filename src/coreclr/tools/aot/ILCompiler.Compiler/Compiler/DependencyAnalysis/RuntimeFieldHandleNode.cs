@@ -5,7 +5,6 @@ using System.Diagnostics;
 
 using Internal.Text;
 using Internal.TypeSystem;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -39,9 +38,11 @@ namespace ILCompiler.DependencyAnalysis
                 return ObjectNodeSection.DataSection;
         }
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
-            factory.MetadataManager.GetDependenciesDueToLdToken(sink, factory, _targetField);
+            DependencyList result = null;
+            factory.MetadataManager.GetDependenciesDueToLdToken(ref result, factory, _targetField);
+            return result;
         }
 
         protected override ObjectData GetDehydratableData(NodeFactory factory, bool relocsOnly = false)

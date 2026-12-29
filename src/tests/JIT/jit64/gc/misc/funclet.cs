@@ -8,7 +8,7 @@ using Xunit;
 
 public class test
 {
-    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsVarArgSupported))]
+    [Fact]
     public static void TestEntryPoint()
     {
         try

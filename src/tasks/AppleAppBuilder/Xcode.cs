@@ -192,10 +192,9 @@ internal sealed class Xcode
         IEnumerable<string> environmentVariables,
         string? nativeMainSource = null,
         TargetRuntime targetRuntime = TargetRuntime.MonoVM,
-        bool isLibraryMode = false,
-        string? runtimeConfigFile = null)
+        bool isLibraryMode = false)
     {
-        var cmakeDirectoryPath = GenerateCMake(projectName, entryPointLib, asmFiles, asmDataFiles, asmLinkFiles, extraLinkerArgs, excludes, workspace, binDir, monoInclude, preferDylibs, useConsoleUiTemplate, forceAOT, forceInterpreter, invariantGlobalization, hybridGlobalization, optimized, enableRuntimeLogging, enableAppSandbox, diagnosticPorts, runtimeComponents, environmentVariables, nativeMainSource, targetRuntime, isLibraryMode, runtimeConfigFile);
+        var cmakeDirectoryPath = GenerateCMake(projectName, entryPointLib, asmFiles, asmDataFiles, asmLinkFiles, extraLinkerArgs, excludes, workspace, binDir, monoInclude, preferDylibs, useConsoleUiTemplate, forceAOT, forceInterpreter, invariantGlobalization, hybridGlobalization, optimized, enableRuntimeLogging, enableAppSandbox, diagnosticPorts, runtimeComponents, environmentVariables, nativeMainSource, targetRuntime, isLibraryMode);
         CreateXcodeProject(projectName, cmakeDirectoryPath);
         return Path.Combine(binDir, projectName, projectName + ".xcodeproj");
     }
@@ -267,8 +266,7 @@ internal sealed class Xcode
         IEnumerable<string> environmentVariables,
         string? nativeMainSource = null,
         TargetRuntime targetRuntime = TargetRuntime.MonoVM,
-        bool isLibraryMode = false,
-        string? runtimeConfigFile = null)
+        bool isLibraryMode = false)
     {
         // bundle everything as resources excluding native files
         var predefinedExcludes = new List<string> { ".dll.o", ".dll.s", ".dwarf", ".m", ".h", ".a", ".bc", "libmonosgen-2.0.dylib", "icudt*" };
@@ -278,8 +276,8 @@ internal sealed class Xcode
         {
             predefinedExcludes.Add(".dll");
             predefinedExcludes.Add(".pdb");
-            predefinedExcludes.Add(".deps.json");
-            predefinedExcludes.Add(".runtimeconfig.json");
+            predefinedExcludes.Add(".json");
+            predefinedExcludes.Add(".txt");
             predefinedExcludes.Add(".bin");
             predefinedExcludes.Add(".dSYM");
         }
@@ -297,15 +295,10 @@ internal sealed class Xcode
         {
             predefinedExcludes.Add("libcoreclr.dylib");
         }
-        else
-        {
-            // Interpreter is statically linked into the runtime already
-            predefinedExcludes.Add("libclrjit.dylib");
-            predefinedExcludes.Add("libclrinterpreter.dylib");
-        }
 
         string[] resources = Directory.GetFileSystemEntries(workspace, "", SearchOption.TopDirectoryOnly)
-            .Where(f => !predefinedExcludes.Any(e => (!e.EndsWith('*') && f.EndsWith(e, StringComparison.InvariantCultureIgnoreCase)) || (e.EndsWith('*') && Path.GetFileName(f).StartsWith(e.TrimEnd('*'), StringComparison.InvariantCultureIgnoreCase))))
+            .Where(f => !predefinedExcludes.Any(e => (!e.EndsWith('*') && f.EndsWith(e, StringComparison.InvariantCultureIgnoreCase)) || (e.EndsWith('*') && Path.GetFileName(f).StartsWith(e.TrimEnd('*'), StringComparison.InvariantCultureIgnoreCase) &&
+            !(!hybridGlobalization && Path.GetFileName(f) == "icudt.dat"))))
             .ToArray();
 
         if (string.IsNullOrEmpty(nativeMainSource))
@@ -393,14 +386,37 @@ internal sealed class Xcode
         }
         else
         {
+            string[] allComponentLibs = Directory.GetFiles(workspace, "libmono-component-*-static.a");
+            string[] staticComponentStubLibs = Directory.GetFiles(workspace, "libmono-component-*-stub-static.a");
+
+            // by default, component stubs will be linked and depending on how mono runtime has been build,
+            // stubs can disable or dynamic load components.
+            foreach (string staticComponentStubLib in staticComponentStubLibs)
+            {
+                string componentLibToLink = staticComponentStubLib;
+                foreach (string runtimeComponent in runtimeComponents)
+                {
+                    if (componentLibToLink.Contains(runtimeComponent, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // static link component.
+                        componentLibToLink = componentLibToLink.Replace("-stub-static.a", "-static.a", StringComparison.OrdinalIgnoreCase);
+                        break;
+                    }
+                }
+
+                // if lib doesn't exist (primarily due to runtime build without static lib support), fallback linking stub lib.
+                if (!File.Exists(componentLibToLink))
+                {
+                    Logger.LogMessage(MessageImportance.High, $"\nCouldn't find static component library: {componentLibToLink}, linking static component stub library: {staticComponentStubLib}.\n");
+                    componentLibToLink = staticComponentStubLib;
+                }
+
+                toLink += $"    \"-force_load {componentLibToLink}\"{Environment.NewLine}";
+            }
+
+            string[] dylibs = Directory.GetFiles(workspace, "*.dylib");
             if (targetRuntime == TargetRuntime.CoreCLR)
             {
-                string[] dylibsPatterns = new string[] {
-                    "libcoreclr.dylib",
-                    "libbrotli*.dylib",
-                    "libSystem*.dylib"
-                };
-                string[] dylibs = dylibsPatterns.SelectMany(pattern => Directory.GetFiles(workspace, pattern)).ToArray();
                 foreach (string lib in dylibs)
                 {
                     toLink += $"    \"-force_load {lib}\"{Environment.NewLine}";
@@ -408,35 +424,6 @@ internal sealed class Xcode
             }
             else
             {
-                string[] allComponentLibs = Directory.GetFiles(workspace, "libmono-component-*-static.a");
-                string[] staticComponentStubLibs = Directory.GetFiles(workspace, "libmono-component-*-stub-static.a");
-
-                // by default, component stubs will be linked and depending on how mono runtime has been build,
-                // stubs can disable or dynamic load components.
-                foreach (string staticComponentStubLib in staticComponentStubLibs)
-                {
-                    string componentLibToLink = staticComponentStubLib;
-                    foreach (string runtimeComponent in runtimeComponents)
-                    {
-                        if (componentLibToLink.Contains(runtimeComponent, StringComparison.OrdinalIgnoreCase))
-                        {
-                            // static link component.
-                            componentLibToLink = componentLibToLink.Replace("-stub-static.a", "-static.a", StringComparison.OrdinalIgnoreCase);
-                            break;
-                        }
-                    }
-
-                    // if lib doesn't exist (primarily due to runtime build without static lib support), fallback linking stub lib.
-                    if (!File.Exists(componentLibToLink))
-                    {
-                        Logger.LogMessage(MessageImportance.High, $"\nCouldn't find static component library: {componentLibToLink}, linking static component stub library: {staticComponentStubLib}.\n");
-                        componentLibToLink = staticComponentStubLib;
-                    }
-
-                    toLink += $"    \"-force_load {componentLibToLink}\"{Environment.NewLine}";
-                }
-
-                string[] dylibs = Directory.GetFiles(workspace, "*.dylib");
                 // Sort the static libraries to link so the brotli libs are added to the list last (after the compression native libs)
                 List<string> staticLibsToLink = Directory.GetFiles(workspace, "*.a").OrderBy(libName => libName.Contains("brotli") ? 1 : 0).ToList();
                 foreach (string lib in staticLibsToLink)
@@ -619,20 +606,13 @@ internal sealed class Xcode
             {
                 File.WriteAllText(Path.Combine(binDir, "coreclrhost.h"),
                     Utils.GetEmbeddedResource("coreclrhost.h"));
-                File.WriteAllText(Path.Combine(binDir, "host_runtime_contract.h"),
-                    Utils.GetEmbeddedResource("host_runtime_contract.h"));
-
-                var (appContextKeys, appContextValues, propertyCount) = RenderCoreClrRuntimeConfigProperties(runtimeConfigFile);
 
                 // NOTE: Library mode is not supported yet
                 File.WriteAllText(Path.Combine(binDir, "runtime.m"),
                     Utils.GetEmbeddedResource("runtime-coreclr.m")
                         .Replace("//%APPLE_RUNTIME_IDENTIFIER%", RuntimeIdentifier)
                         .Replace("%EntryPointLibName%", Path.GetFileName(entryPointLib))
-                        .Replace("%EnvVariables%", envVariables)
-                        .Replace("%AppContextPropertyCount%", propertyCount.ToString())
-                        .Replace("%AppContextKeys%", appContextKeys)
-                        .Replace("%AppContextValues%", appContextValues));
+                        .Replace("%EnvVariables%", envVariables));
             }
         }
 
@@ -696,7 +676,7 @@ internal sealed class Xcode
                         .Append(" -UseModernBuildSystem=YES")
                         .Append(" -archivePath \"").Append(Path.GetDirectoryName(xcodePrjPath)).Append('"')
                         .Append(" -derivedDataPath \"").Append(Path.GetDirectoryName(xcodePrjPath)).Append('"')
-                        .Append(" IPHONEOS_DEPLOYMENT_TARGET=17.0");
+                        .Append(" IPHONEOS_DEPLOYMENT_TARGET=15.0");
                     break;
             }
         }
@@ -721,7 +701,7 @@ internal sealed class Xcode
                         .Append(" -UseModernBuildSystem=YES")
                         .Append(" -archivePath \"").Append(Path.GetDirectoryName(xcodePrjPath)).Append('"')
                         .Append(" -derivedDataPath \"").Append(Path.GetDirectoryName(xcodePrjPath)).Append('"')
-                        .Append(" IPHONEOS_DEPLOYMENT_TARGET=17.0");
+                        .Append(" IPHONEOS_DEPLOYMENT_TARGET=15.0");
                     break;
             }
         }
@@ -761,33 +741,5 @@ internal sealed class Xcode
     public static string GetAppPath(string appDirectory, string xcodePrjPath)
     {
         return Path.Combine(appDirectory, Path.GetFileNameWithoutExtension(xcodePrjPath) + ".app");
-    }
-
-    private static (string appContextKeys, string appContextValues, int propertyCount) RenderCoreClrRuntimeConfigProperties(string? runtimeConfigFile)
-    {
-        Dictionary<string, string> configProperties = RuntimeConfigProperties.Read(
-            runtimeConfigFile,
-            "RUNTIME_IDENTIFIER",
-            "APP_CONTEXT_BASE_DIRECTORY",
-            "TRUSTED_PLATFORM_ASSEMBLIES",
-            "HOST_RUNTIME_CONTRACT");
-
-        // Hardcoded properties count: RUNTIME_IDENTIFIER, APP_CONTEXT_BASE_DIRECTORY, TRUSTED_PLATFORM_ASSEMBLIES, HOST_RUNTIME_CONTRACT = 4
-        const int hardcodedProperties = 4;
-
-        var appContextKeys = new StringBuilder();
-        var appContextValues = new StringBuilder();
-
-        int i = 0;
-        foreach ((string key, string value) in configProperties.OrderBy(property => property.Key, StringComparer.Ordinal))
-        {
-            appContextKeys.AppendLine($"    appctx_keys[{i + hardcodedProperties}] = {RuntimeConfigProperties.ToCStringLiteral(key)};");
-            appContextValues.AppendLine($"    appctx_values[{i + hardcodedProperties}] = {RuntimeConfigProperties.ToCStringLiteral(value)};");
-            i++;
-        }
-
-        int propertyCount = hardcodedProperties + configProperties.Count;
-
-        return (appContextKeys.ToString().TrimEnd(), appContextValues.ToString().TrimEnd(), propertyCount);
     }
 }

@@ -1,14 +1,9 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
 using System.Runtime.CompilerServices;
-using Internal.Text;
-using Debug = System.Diagnostics.Debug;
 
-#if TYPE_LOADER_IMPLEMENTATION
-using MetadataType = Internal.TypeSystem.DefType;
-#endif
+using Debug = System.Diagnostics.Debug;
 
 namespace Internal.TypeSystem
 {
@@ -31,25 +26,15 @@ namespace Internal.TypeSystem
             return ReferenceEquals(this, o);
         }
 
-        public virtual Utf8Span Name
+        public virtual string Name
         {
             get
             {
-                return Array.Empty<byte>();
+                return null;
             }
         }
 
-        public string GetName()
-        {
-            return System.Text.Encoding.UTF8.GetString(
-                Name.AsSpan()
-#if NETSTANDARD
-                .ToArray()
-#endif
-                );
-        }
-
-        public abstract MetadataType OwningType
+        public abstract DefType OwningType
         {
             get;
         }

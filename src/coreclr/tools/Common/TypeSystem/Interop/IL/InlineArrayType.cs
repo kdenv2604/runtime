@@ -3,13 +3,10 @@
 
 using System;
 using System.Collections.Generic;
-using System.Threading;
-
-using Internal.IL;
-using Internal.IL.Stubs;
-using Internal.Text;
-
 using Debug = System.Diagnostics.Debug;
+using Internal.IL.Stubs;
+using Internal.IL;
+using System.Threading;
 
 namespace Internal.TypeSystem.Interop
 {
@@ -30,11 +27,11 @@ namespace Internal.TypeSystem.Interop
             get;
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return new Utf8Span("_InlineArray__"u8).Append(ElementType.Name, "__"u8, Length);
+                return "_InlineArray__" + ElementType.Name + "__"+ Length;
             }
         }
 
@@ -46,11 +43,11 @@ namespace Internal.TypeSystem.Interop
             }
         }
 
-        public override Utf8Span Namespace
+        public override string Namespace
         {
             get
             {
-                return "Internal.CompilerGenerated"u8;
+                return "Internal.CompilerGenerated";
             }
         }
 
@@ -58,7 +55,7 @@ namespace Internal.TypeSystem.Interop
         {
             get
             {
-                return "Internal.CompilerGenerated";
+                return Namespace;
             }
         }
 
@@ -94,22 +91,6 @@ namespace Internal.TypeSystem.Interop
             }
         }
 
-        public override bool IsExtendedLayout
-        {
-            get
-            {
-                return false;
-            }
-        }
-
-        public override bool IsAutoLayout
-        {
-            get
-            {
-                return false;
-            }
-        }
-
         public override bool IsBeforeFieldInit
         {
             get
@@ -118,7 +99,15 @@ namespace Internal.TypeSystem.Interop
             }
         }
 
-        public override MetadataType BaseType
+        public override DefType BaseType
+        {
+            get
+            {
+                return (DefType)Context.GetWellKnownType(WellKnownType.ValueType);
+            }
+        }
+
+        public override MetadataType MetadataBaseType
         {
             get
             {
@@ -142,7 +131,7 @@ namespace Internal.TypeSystem.Interop
             }
         }
 
-        public override MetadataType ContainingType
+        public override DefType ContainingType
         {
             get
             {
@@ -184,12 +173,10 @@ namespace Internal.TypeSystem.Interop
 
         public override ClassLayoutMetadata GetClassLayout()
         {
-            return new ClassLayoutMetadata()
-            {
-                Kind = MetadataLayoutKind.Sequential,
-                PackingSize = 0,
-                Size = checked((int)Length * ElementType.GetElementSize().AsInt),
-            };
+            ClassLayoutMetadata result = default(ClassLayoutMetadata);
+            result.PackingSize = 0;
+            result.Size = checked((int)Length * ElementType.GetElementSize().AsInt);
+            return result;
         }
 
         public override bool HasCustomAttribute(string attributeNamespace, string attributeName)
@@ -202,7 +189,7 @@ namespace Internal.TypeSystem.Interop
             return Array.Empty<MetadataType>();
         }
 
-        public override MetadataType GetNestedType(Utf8Span name)
+        public override MetadataType GetNestedType(string name)
         {
             return null;
         }
@@ -212,25 +199,33 @@ namespace Internal.TypeSystem.Interop
             return Array.Empty<MethodImplRecord>();
         }
 
-        public override MethodImplRecord[] FindMethodsImplWithMatchingDeclName(Utf8Span name)
+        public override MethodImplRecord[] FindMethodsImplWithMatchingDeclName(string name)
         {
             return Array.Empty<MethodImplRecord>();
         }
 
         private int _hashCode;
 
-        private int InitializeHashCode()
+        private void InitializeHashCode()
         {
-            return _hashCode = VersionResilientHashCode.NameHashCode(Namespace, Name);
+            var hashCodeBuilder = new Internal.NativeFormat.TypeHashingAlgorithms.HashCodeBuilder(Namespace);
+
+            if (Namespace.Length > 0)
+            {
+                hashCodeBuilder.Append(".");
+            }
+
+            hashCodeBuilder.Append(Name);
+            _hashCode = hashCodeBuilder.ToHashCode();
         }
 
         public override int GetHashCode()
         {
-            if (_hashCode != 0)
+            if (_hashCode == 0)
             {
-                return _hashCode;
+                InitializeHashCode();
             }
-            return InitializeHashCode();
+            return _hashCode;
         }
 
         protected override TypeFlags ComputeTypeFlags(TypeFlags mask)
@@ -251,6 +246,12 @@ namespace Internal.TypeSystem.Interop
             flags |= TypeFlags.AttributeCacheComputed;
 
             return flags;
+        }
+
+        public override int GetInlineArrayLength()
+        {
+            Debug.Fail("when this is backed by an actual inline array, implement GetInlineArrayLength");
+            throw new InvalidOperationException();
         }
 
         private void InitializeMethods()
@@ -326,17 +327,17 @@ namespace Internal.TypeSystem.Interop
                 }
             }
 
-            public override Utf8Span Name
+            public override string Name
             {
                 get
                 {
                     if (_kind == InlineArrayMethodKind.Getter)
                     {
-                        return "get_Item"u8;
+                        return "get_Item";
                     }
                     else
                     {
-                        return "set_Item"u8;
+                        return "set_Item";
                     }
                 }
             }
@@ -345,7 +346,7 @@ namespace Internal.TypeSystem.Interop
             {
                 get
                 {
-                    return GetName();
+                    return Name;
                 }
             }
 
@@ -483,7 +484,7 @@ namespace Internal.TypeSystem.Interop
                 }
             }
 
-            public override MetadataType OwningType
+            public override DefType OwningType
             {
                 get
                 {
@@ -496,11 +497,11 @@ namespace Internal.TypeSystem.Interop
                 return false;
             }
 
-            public override Utf8Span Name
+            public override string Name
             {
                 get
                 {
-                    return "InlineArrayField"u8;
+                    return "InlineArrayField";
                 }
             }
 

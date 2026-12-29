@@ -9,13 +9,15 @@ using Xunit;
 public class Async2Returns
 {
     [Fact]
-    public static Task TestEntryPoint() => Returns(new C());
+    public static void TestEntryPoint()
+    {
+        Returns(new C()).Wait();
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task Returns(C c)
     {
-        int count = TestLibrary.Utilities.IsCoreClrInterpreter ? 200 : 20000;
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < 20000; i++)
         {
             S<long> val = await ReturnsStruct();
 

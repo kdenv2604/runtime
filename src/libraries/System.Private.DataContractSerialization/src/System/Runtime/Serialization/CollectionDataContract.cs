@@ -11,7 +11,6 @@ using System.Reflection;
 using System.Security;
 using System.Threading;
 using System.Xml;
-using System.Xml.Serialization;
 
 using DataContractDictionary = System.Collections.Generic.Dictionary<System.Xml.XmlQualifiedName, System.Runtime.Serialization.DataContracts.DataContract>;
 
@@ -430,14 +429,14 @@ namespace System.Runtime.Serialization.DataContracts
                 // Listed in priority order
                 s_knownInterfaces ??= new Type[]
                 {
-                    typeof(IDictionary<,>),
-                    typeof(IDictionary),
-                    typeof(IList<>),
-                    typeof(ICollection<>),
-                    typeof(IList),
-                    typeof(IEnumerable<>),
-                    typeof(ICollection),
-                    typeof(IEnumerable)
+                    Globals.TypeOfIDictionaryGeneric,
+                    Globals.TypeOfIDictionary,
+                    Globals.TypeOfIListGeneric,
+                    Globals.TypeOfICollectionGeneric,
+                    Globals.TypeOfIList,
+                    Globals.TypeOfIEnumerableGeneric,
+                    Globals.TypeOfICollection,
+                    Globals.TypeOfIEnumerable
                 };
 
             [RequiresDynamicCode(DataContract.SerializerAOTWarning)]
@@ -502,8 +501,8 @@ namespace System.Runtime.Serialization.DataContracts
                 [DynamicallyAccessedMembers(ClassDataContract.DataContractPreserveMemberTypes)]
                 Type type) : base(type)
             {
-                if (type == typeof(Array))
-                    type = typeof(object[]);
+                if (type == Globals.TypeOfArray)
+                    type = Globals.TypeOfObjectArray;
                 if (type.GetArrayRank() > 1)
                     throw new NotSupportedException(SR.SupportForMultidimensionalArraysNotPresent);
                 XmlName = DataContract.GetXmlName(type);
@@ -770,7 +769,7 @@ namespace System.Runtime.Serialization.DataContracts
                             break;
                         case CollectionKind.GenericDictionary:
                             {
-                                MethodInfo? buildIncrementCollectionCountDelegate = GetBuildIncrementCollectionCountGenericDelegate(typeof(System.Collections.Generic.KeyValuePair<,>).MakeGenericType(ItemType.GetGenericArguments()));
+                                MethodInfo? buildIncrementCollectionCountDelegate = GetBuildIncrementCollectionCountGenericDelegate(typeof(KeyValuePair<,>).MakeGenericType(ItemType.GetGenericArguments()));
                                 _incrementCollectionCountDelegate = (IncrementCollectionCountDelegate)buildIncrementCollectionCountDelegate.Invoke(null, Array.Empty<object>())!;
                             }
                             break;
@@ -848,11 +847,11 @@ namespace System.Runtime.Serialization.DataContracts
                 if (Kind == CollectionKind.GenericDictionary)
                 {
                     Type[] keyValueTypes = ItemType.GetGenericArguments();
-                    enumeratorType = typeof(CollectionDataContract.GenericDictionaryEnumerator<,>).MakeGenericType(keyValueTypes);
+                    enumeratorType = Globals.TypeOfGenericDictionaryEnumerator.MakeGenericType(keyValueTypes);
                 }
                 else if (Kind == CollectionKind.Dictionary)
                 {
-                    enumeratorType = typeof(CollectionDataContract.DictionaryEnumerator);
+                    enumeratorType = Globals.TypeOfDictionaryEnumerator;
                 }
                 else
                 {
@@ -868,14 +867,14 @@ namespace System.Runtime.Serialization.DataContracts
                     }
                     else
                     {
-                        Type ienumeratorInterface = typeof(IEnumerator);
+                        Type ienumeratorInterface = Globals.TypeOfIEnumerator;
                         if (Kind == CollectionKind.GenericDictionary || Kind == CollectionKind.GenericCollection || Kind == CollectionKind.GenericEnumerable)
                         {
                             Type[] interfaceTypes = enumeratorType.GetInterfaces();
                             foreach (Type interfaceType in interfaceTypes)
                             {
                                 if (interfaceType.IsGenericType
-                                    && interfaceType.GetGenericTypeDefinition() == typeof(System.Collections.Generic.IEnumerator<>)
+                                    && interfaceType.GetGenericTypeDefinition() == Globals.TypeOfIEnumeratorGeneric
                                     && interfaceType.GetGenericArguments()[0] == ItemType)
                                 {
                                     ienumeratorInterface = interfaceType;
@@ -910,12 +909,12 @@ namespace System.Runtime.Serialization.DataContracts
         [RequiresUnreferencedCode(DataContract.SerializerTrimmerWarning)]
         private DataContract? GetSharedTypeContract(Type type)
         {
-            if (type.IsDefined(typeof(CollectionDataContractAttribute), false))
+            if (type.IsDefined(Globals.TypeOfCollectionDataContractAttribute, false))
             {
                 return this;
             }
 #pragma warning disable SYSLIB0050 // Type.IsSerializable is obsolete
-            if (type.IsSerializable || type.IsDefined(typeof(DataContractAttribute), false))
+            if (type.IsSerializable || type.IsDefined(Globals.TypeOfDataContractAttribute, false))
             {
                 return new ClassDataContract(type);
             }
@@ -1010,7 +1009,7 @@ namespace System.Runtime.Serialization.DataContracts
         private static bool IsCollectionOrTryCreate(Type type, bool tryCreate, out DataContract? dataContract, out Type itemType, bool constructorRequired, bool skipIfReadOnlyContract = false)
         {
             dataContract = null;
-            itemType = typeof(object);
+            itemType = Globals.TypeOfObject;
 
             if (DataContract.GetBuiltInDataContract(type) != null)
             {
@@ -1024,26 +1023,26 @@ namespace System.Runtime.Serialization.DataContracts
             string? serializationExceptionMessage = null;
             string? deserializationExceptionMessage = null;
             Type? baseType = type.BaseType;
-            bool isBaseTypeCollection = (baseType != null && baseType != typeof(object)
-                && baseType != typeof(ValueType) && baseType != typeof(Uri)) ? IsCollection(baseType) : false;
+            bool isBaseTypeCollection = (baseType != null && baseType != Globals.TypeOfObject
+                && baseType != Globals.TypeOfValueType && baseType != Globals.TypeOfUri) ? IsCollection(baseType) : false;
 
             // Avoid creating an invalid collection contract for Serializable types since we can create a ClassDataContract instead
 #pragma warning disable SYSLIB0050 // Type.IsSerializable is obsolete
             bool createContractWithException = isBaseTypeCollection && !type.IsSerializable;
 #pragma warning restore SYSLIB0050
 
-            if (type.IsDefined(typeof(DataContractAttribute), false))
+            if (type.IsDefined(Globals.TypeOfDataContractAttribute, false))
             {
                 return HandleIfInvalidCollection(type, tryCreate, hasCollectionDataContract, createContractWithException,
                     SR.CollectionTypeCannotHaveDataContract, null, ref dataContract);
             }
 
-            if (typeof(IXmlSerializable).IsAssignableFrom(type) || IsArraySegment(type))
+            if (Globals.TypeOfIXmlSerializable.IsAssignableFrom(type) || IsArraySegment(type))
             {
                 return false;
             }
 
-            if (!typeof(IEnumerable).IsAssignableFrom(type))
+            if (!Globals.TypeOfIEnumerable.IsAssignableFrom(type))
             {
                 return HandleIfInvalidCollection(type, tryCreate, hasCollectionDataContract, createContractWithException,
                     SR.CollectionTypeIsNotIEnumerable, null, ref dataContract);
@@ -1061,35 +1060,35 @@ namespace System.Runtime.Serialization.DataContracts
                         if (type.IsGenericType)
                         {
                             Type[] genericArgs = type.GetGenericArguments();
-                            if (interfaceTypeToCheck == typeof(IDictionary<,>))
+                            if (interfaceTypeToCheck == Globals.TypeOfIDictionaryGeneric)
                             {
-                                itemType = typeof(KeyValue<,>).MakeGenericType(genericArgs);
+                                itemType = Globals.TypeOfKeyValue.MakeGenericType(genericArgs);
                                 addMethod = type.GetMethod(Globals.AddMethodName);
-                                getEnumeratorMethod = typeof(IEnumerable<>).MakeGenericType(typeof(System.Collections.Generic.KeyValuePair<,>).MakeGenericType(genericArgs)).GetMethod(Globals.GetEnumeratorMethodName)!;
+                                getEnumeratorMethod = Globals.TypeOfIEnumerableGeneric.MakeGenericType(Globals.TypeOfKeyValuePair.MakeGenericType(genericArgs)).GetMethod(Globals.GetEnumeratorMethodName)!;
                             }
                             else
                             {
                                 itemType = genericArgs[0];
-                                if (interfaceTypeToCheck == typeof(ICollection<>) || interfaceTypeToCheck == typeof(IList<>))
+                                if (interfaceTypeToCheck == Globals.TypeOfICollectionGeneric || interfaceTypeToCheck == Globals.TypeOfIListGeneric)
                                 {
-                                    addMethod = typeof(ICollection<>).MakeGenericType(itemType).GetMethod(Globals.AddMethodName);
+                                    addMethod = Globals.TypeOfICollectionGeneric.MakeGenericType(itemType).GetMethod(Globals.AddMethodName);
                                 }
-                                getEnumeratorMethod = typeof(IEnumerable<>).MakeGenericType(itemType).GetMethod(Globals.GetEnumeratorMethodName)!;
+                                getEnumeratorMethod = Globals.TypeOfIEnumerableGeneric.MakeGenericType(itemType).GetMethod(Globals.GetEnumeratorMethodName)!;
                             }
                         }
                         else
                         {
-                            if (interfaceTypeToCheck == typeof(IDictionary))
+                            if (interfaceTypeToCheck == Globals.TypeOfIDictionary)
                             {
                                 itemType = typeof(KeyValue<object, object>);
                                 addMethod = type.GetMethod(Globals.AddMethodName);
                             }
                             else
                             {
-                                itemType = typeof(object);
+                                itemType = Globals.TypeOfObject;
 
                                 // IList has AddMethod
-                                if (interfaceTypeToCheck == typeof(IList))
+                                if (interfaceTypeToCheck == Globals.TypeOfIList)
                                 {
                                     addMethod = type.GetMethod(Globals.AddMethodName);
                                 }
@@ -1163,8 +1162,8 @@ namespace System.Runtime.Serialization.DataContracts
             if (kind == CollectionKind.Enumerable || kind == CollectionKind.Collection || kind == CollectionKind.GenericEnumerable)
             {
                 if (multipleDefinitions)
-                    knownInterfaceType = typeof(IEnumerable);
-                itemType = knownInterfaceType.IsGenericType ? knownInterfaceType.GetGenericArguments()[0] : typeof(object);
+                    knownInterfaceType = Globals.TypeOfIEnumerable;
+                itemType = knownInterfaceType.IsGenericType ? knownInterfaceType.GetGenericArguments()[0] : Globals.TypeOfObject;
                 GetCollectionMethods(type, knownInterfaceType, new Type[] { itemType },
                                      false /*addMethodOnInterface*/,
                                      out getEnumeratorMethod, out addMethod);
@@ -1211,11 +1210,11 @@ namespace System.Runtime.Serialization.DataContracts
                         addMethodTypeArray = knownInterfaceType.GetGenericArguments();
                         bool isOpenGeneric = knownInterfaceType.IsGenericTypeDefinition
                             || (addMethodTypeArray[0].IsGenericParameter && addMethodTypeArray[1].IsGenericParameter);
-                        itemType = isOpenGeneric ? typeof(KeyValue<,>) : typeof(KeyValue<,>).MakeGenericType(addMethodTypeArray);
+                        itemType = isOpenGeneric ? Globals.TypeOfKeyValue : Globals.TypeOfKeyValue.MakeGenericType(addMethodTypeArray);
                         break;
                     case CollectionKind.Dictionary:
-                        addMethodTypeArray = new Type[] { typeof(object), typeof(object) };
-                        itemType = typeof(KeyValue<,>).MakeGenericType(addMethodTypeArray);
+                        addMethodTypeArray = new Type[] { Globals.TypeOfObject, Globals.TypeOfObject };
+                        itemType = Globals.TypeOfKeyValue.MakeGenericType(addMethodTypeArray);
                         break;
                     case CollectionKind.GenericList:
                     case CollectionKind.GenericCollection:
@@ -1223,7 +1222,7 @@ namespace System.Runtime.Serialization.DataContracts
                         itemType = addMethodTypeArray[0];
                         break;
                     case CollectionKind.List:
-                        itemType = typeof(object);
+                        itemType = Globals.TypeOfObject;
                         addMethodTypeArray = new Type[] { itemType };
                         break;
                 }
@@ -1248,7 +1247,7 @@ namespace System.Runtime.Serialization.DataContracts
 
         internal static bool IsCollectionDataContract(Type type)
         {
-            return type.IsDefined(typeof(CollectionDataContractAttribute), false);
+            return type.IsDefined(Globals.TypeOfCollectionDataContractAttribute, false);
         }
 
         [RequiresDynamicCode(DataContract.SerializerAOTWarning)]
@@ -1348,11 +1347,11 @@ namespace System.Runtime.Serialization.DataContracts
             if (getEnumeratorMethod == null)
             {
                 getEnumeratorMethod = type.GetMethod(Globals.GetEnumeratorMethodName, BindingFlags.Instance | BindingFlags.Public, Type.EmptyTypes);
-                if (getEnumeratorMethod == null || !typeof(IEnumerator).IsAssignableFrom(getEnumeratorMethod.ReturnType))
+                if (getEnumeratorMethod == null || !Globals.TypeOfIEnumerator.IsAssignableFrom(getEnumeratorMethod.ReturnType))
                 {
                     Type? ienumerableInterface =
                         interfaceType.GetInterfaces().Where(t => t.FullName!.StartsWith("System.Collections.Generic.IEnumerable")).FirstOrDefault() ??
-                        typeof(IEnumerable);
+                        Globals.TypeOfIEnumerable;
                     getEnumeratorMethod = GetIEnumerableGetEnumeratorMethod(type, ienumerableInterface);
                 }
             }

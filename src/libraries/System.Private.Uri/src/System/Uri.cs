@@ -17,7 +17,7 @@ namespace System
 {
     [Serializable]
     [TypeForwardedFrom("System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089")]
-    public partial class Uri : ISpanFormattable, IEquatable<Uri>, IParsable<Uri>, ISerializable
+    public partial class Uri : ISpanFormattable, IEquatable<Uri>, ISerializable
     {
         public static readonly string UriSchemeFile = UriParser.FileUri.SchemeName;
         public static readonly string UriSchemeFtp = UriParser.FtpUri.SchemeName;
@@ -35,8 +35,6 @@ namespace System
         public static readonly string UriSchemeTelnet = UriParser.TelnetUri.SchemeName;
         public static readonly string UriSchemeNetTcp = UriParser.NetTcpUri.SchemeName;
         public static readonly string UriSchemeNetPipe = UriParser.NetPipeUri.SchemeName;
-        /// <summary>Specifies that the URI is a data URI.</summary>
-        public static readonly string UriSchemeData = "data";
         public static readonly string SchemeDelimiter = "://";
 
         private const int SchemeLengthLimit = 1024;
@@ -134,24 +132,12 @@ namespace System
             /// <summary>
             /// Used for asserting that certain methods are only called from the constructor to validate thread-safety assumptions
             /// </summary>
-            Debug_LeftConstructor = 1UL << 57,
-
-            /// <summary>
-            /// Indicates that there is an authority, but the scheme does not use "//" to delimit it (e.g. "http:\\host").
-            /// </summary>
-            SchemeNotCanonical_NoTrailingSlashes = 1UL << 58,
-
-            /// <summary>
-            /// Disables recognizing absolute file paths as file URIs during initial scheme parsing.
-            /// </summary>
-            DisableImplicitFilePaths = 1UL << 59,
+            Debug_LeftConstructor = 1UL << 57
         }
 
         [Conditional("DEBUG")]
         private void DebugSetLeftCtor()
         {
-            DebugAssertInCtor();
-
             _flags |= Flags.Debug_LeftConstructor;
 
             AssertInvariants();
@@ -191,8 +177,8 @@ namespace System
                         Debug.Assert(offset.Path >= offset.Host);
                     }
 
-                    // We can't check that Query and Fragment offsets are 0 here as a different thread may have called
-                    // ParseRemaining after we've checked InFact(Flags.AllUriInfoSet).
+                    Debug.Assert(offset.Query == 0);
+                    Debug.Assert(offset.Fragment == 0);
                 }
             }
             else
@@ -266,7 +252,7 @@ namespace System
             {
                 // For built-in (simple) parsers, it is safe to do an Interlocked update here
                 Debug.Assert(sizeof(Flags) == sizeof(ulong));
-                Interlocked.Or(ref _flags, flags);
+                Interlocked.Or(ref Unsafe.As<Flags, ulong>(ref _flags), (ulong)flags);
             }
             else
             {
@@ -430,7 +416,8 @@ namespace System
         {
             ArgumentNullException.ThrowIfNull(uriString);
 
-            CreateThis(uriString, Flags.Zero, UriKind.Absolute);
+            CreateThis(uriString, false, UriKind.Absolute);
+            DebugSetLeftCtor();
         }
 
         //
@@ -438,12 +425,13 @@ namespace System
         //
         //  Uri constructor. Assumes that input string is canonically escaped
         //
-        [Obsolete("This constructor has been deprecated. Use Uri(string) instead.")]
+        [Obsolete("This constructor has been deprecated; the dontEscape parameter is always false. Use Uri(string) instead.")]
         public Uri([StringSyntax(StringSyntaxAttribute.Uri)] string uriString, bool dontEscape)
         {
             ArgumentNullException.ThrowIfNull(uriString);
 
-            CreateThis(uriString, dontEscape ? Flags.UserEscaped : Flags.Zero, UriKind.Absolute);
+            CreateThis(uriString, dontEscape, UriKind.Absolute);
+            DebugSetLeftCtor();
         }
 
         //
@@ -452,7 +440,7 @@ namespace System
         //  Uri combinatorial constructor. Do not perform character escaping if
         //  DontEscape is true
         //
-        [Obsolete("This constructor has been deprecated. Use Uri(Uri, string) instead.")]
+        [Obsolete("This constructor has been deprecated; the dontEscape parameter is always false. Use Uri(Uri, string) instead.")]
         public Uri(Uri baseUri, string? relativeUri, bool dontEscape)
         {
             ArgumentNullException.ThrowIfNull(baseUri);
@@ -461,6 +449,7 @@ namespace System
                 throw new ArgumentOutOfRangeException(nameof(baseUri));
 
             CreateUri(baseUri, relativeUri, dontEscape);
+            DebugSetLeftCtor();
         }
 
         //
@@ -470,7 +459,8 @@ namespace System
         {
             ArgumentNullException.ThrowIfNull(uriString);
 
-            CreateThis(uriString, Flags.Zero, uriKind);
+            CreateThis(uriString, false, uriKind);
+            DebugSetLeftCtor();
         }
 
         /// <summary>
@@ -482,7 +472,8 @@ namespace System
         {
             ArgumentNullException.ThrowIfNull(uriString);
 
-            CreateThis(uriString, creationOptions._flags, UriKind.Absolute);
+            CreateThis(uriString, false, UriKind.Absolute, in creationOptions);
+            DebugSetLeftCtor();
         }
 
         //
@@ -500,6 +491,7 @@ namespace System
                 throw new ArgumentOutOfRangeException(nameof(baseUri));
 
             CreateUri(baseUri, relativeUri, false);
+            DebugSetLeftCtor();
         }
 
         //
@@ -515,7 +507,8 @@ namespace System
 
             if (uriString!.Length != 0)
             {
-                CreateThis(uriString, Flags.Zero, UriKind.Absolute);
+                CreateThis(uriString, false, UriKind.Absolute);
+                DebugSetLeftCtor();
                 return;
             }
 
@@ -523,7 +516,8 @@ namespace System
             if (uriString is null)
                 throw new ArgumentException(SR.Format(SR.InvalidNullArgument, "RelativeUri"), nameof(serializationInfo));
 
-            CreateThis(uriString, Flags.Zero, UriKind.Relative);
+            CreateThis(uriString, false, UriKind.Relative);
+            DebugSetLeftCtor();
         }
 
         //
@@ -557,7 +551,7 @@ namespace System
             DebugAssertInCtor();
 
             // Parse relativeUri and populate Uri internal data.
-            CreateThis(relativeUri, dontEscape ? Flags.UserEscaped : Flags.Zero, UriKind.RelativeOrAbsolute);
+            CreateThis(relativeUri, dontEscape, UriKind.RelativeOrAbsolute);
 
             if (baseUri.Syntax!.IsSimple)
             {
@@ -586,7 +580,7 @@ namespace System
             _syntax = null!;
             _originalUnicodeString = null!;
             // If not resolved, we reparse modified Uri string and populate Uri internal data.
-            CreateThis(relativeUri, dontEscape ? Flags.UserEscaped : Flags.Zero, UriKind.Absolute);
+            CreateThis(relativeUri, dontEscape, UriKind.Absolute);
         }
 
         //
@@ -596,7 +590,6 @@ namespace System
         public Uri(Uri baseUri, Uri relativeUri)
         {
             ArgumentNullException.ThrowIfNull(baseUri);
-            ArgumentNullException.ThrowIfNull(relativeUri);
 
             if (!baseUri.IsAbsoluteUri)
                 throw new ArgumentOutOfRangeException(nameof(baseUri));
@@ -616,6 +609,7 @@ namespace System
                     if (!ReferenceEquals(this, resolvedRelativeUri))
                         CreateThisFromUri(resolvedRelativeUri);
 
+                    DebugSetLeftCtor();
                     return;
                 }
             }
@@ -631,7 +625,8 @@ namespace System
             _info = null!;
             _syntax = null!;
             _originalUnicodeString = null!;
-            CreateThis(newUriString, dontEscape ? Flags.UserEscaped : Flags.Zero, UriKind.Absolute);
+            CreateThis(newUriString, dontEscape, UriKind.Absolute);
+            DebugSetLeftCtor();
         }
 
         //
@@ -646,36 +641,47 @@ namespace System
             // This parser will allow the relativeStr to be an absolute Uri with the different scheme
             // In fact this is strict violation of RFC2396
             //
-            int i = relativeStr.IndexOfAny(s_segmentSeparatorChars);
-
-            // Note we don't support one-letter Uri schemes (i > 1).
-            // Hence anything like x:sdsd is a relative path and be added to the baseUri Path
-            if ((uint)i < (uint)relativeStr.Length && relativeStr[i] == ':' && i > 1)
+            for (int i = 0; i < relativeStr.Length; ++i)
             {
-                ParsingError error = ParsingError.None;
-                UriParser? syntax = CheckSchemeSyntax(relativeStr.AsSpan(0, i), ref error);
-
-                if (error == ParsingError.None)
+                if (relativeStr[i] == '/' || relativeStr[i] == '\\' || relativeStr[i] == '?' || relativeStr[i] == '#')
                 {
-                    if (baseUri.Syntax == syntax)
+                    break;
+                }
+                else if (relativeStr[i] == ':')
+                {
+                    if (i < 2)
                     {
-                        //Remove the scheme for backward Uri parsers compatibility
-                        if (i + 1 < relativeStr.Length)
+                        // Note we don't support one-letter Uri schemes.
+                        // Hence anything like x:sdsd is a relative path and be added to the baseUri Path
+                        break;
+                    }
+
+                    ParsingError error = ParsingError.None;
+                    UriParser? syntax = CheckSchemeSyntax(relativeStr.AsSpan(0, i), ref error);
+
+                    if (error == ParsingError.None)
+                    {
+                        if (baseUri.Syntax == syntax)
                         {
-                            relativeStr = relativeStr.Substring(i + 1);
+                            //Remove the scheme for backward Uri parsers compatibility
+                            if (i + 1 < relativeStr.Length)
+                            {
+                                relativeStr = relativeStr.Substring(i + 1);
+                            }
+                            else
+                            {
+                                relativeStr = string.Empty;
+                            }
                         }
                         else
                         {
-                            relativeStr = string.Empty;
+                            // This is the place where we switch the scheme.
+                            // Return relative part as the result Uri.
+                            result = relativeStr;
+                            return;
                         }
                     }
-                    else
-                    {
-                        // This is the place where we switch the scheme.
-                        // Return relative part as the result Uri.
-                        result = relativeStr;
-                        return;
-                    }
+                    break;
                 }
             }
 
@@ -689,32 +695,41 @@ namespace System
             }
         }
 
-        private static UriFormatException GetException(ParsingError err)
+        private static UriFormatException? GetException(ParsingError err)
         {
-            Debug.Assert(err != ParsingError.None);
-
-            string message = err switch
+            switch (err)
             {
+                case ParsingError.None:
+                    return null;
                 // Could be OK for Relative Uri
-                ParsingError.BadFormat => SR.net_uri_BadFormat,
-                ParsingError.BadScheme => SR.net_uri_BadScheme,
-                ParsingError.BadAuthority => SR.net_uri_BadAuthority,
-                ParsingError.EmptyUriString => SR.net_uri_EmptyUri,
-
+                case ParsingError.BadFormat:
+                    return new UriFormatException(SR.net_uri_BadFormat);
+                case ParsingError.BadScheme:
+                    return new UriFormatException(SR.net_uri_BadScheme);
+                case ParsingError.BadAuthority:
+                    return new UriFormatException(SR.net_uri_BadAuthority);
+                case ParsingError.EmptyUriString:
+                    return new UriFormatException(SR.net_uri_EmptyUri);
                 // Fatal
-                ParsingError.SchemeLimit => SR.net_uri_SchemeLimit,
-                ParsingError.MustRootedPath => SR.net_uri_MustRootedPath,
-
+                case ParsingError.SchemeLimit:
+                    return new UriFormatException(SR.net_uri_SchemeLimit);
+                case ParsingError.MustRootedPath:
+                    return new UriFormatException(SR.net_uri_MustRootedPath);
                 // Derived class controllable
-                ParsingError.BadHostName => SR.net_uri_BadHostName,
-                ParsingError.BadPort => SR.net_uri_BadPort,
-                ParsingError.BadAuthorityTerminator => SR.net_uri_BadAuthorityTerminator,
-                ParsingError.CannotCreateRelative => SR.net_uri_CannotCreateRelative,
-
-                _ => throw new UnreachableException()
-            };
-
-            return new UriFormatException(message);
+                case ParsingError.BadHostName:
+                    return new UriFormatException(SR.net_uri_BadHostName);
+                case ParsingError.NonEmptyHost: //unix-only
+                    return new UriFormatException(SR.net_uri_BadFormat);
+                case ParsingError.BadPort:
+                    return new UriFormatException(SR.net_uri_BadPort);
+                case ParsingError.BadAuthorityTerminator:
+                    return new UriFormatException(SR.net_uri_BadAuthorityTerminator);
+                case ParsingError.CannotCreateRelative:
+                    return new UriFormatException(SR.net_uri_CannotCreateRelative);
+                default:
+                    break;
+            }
+            return new UriFormatException(SR.net_uri_BadFormat);
         }
 
         public string AbsolutePath
@@ -1009,7 +1024,7 @@ namespace System
                     string str = (IsImplicitFile && _info.Offset.Host == (IsDosPath ? 0 : 2) &&
                         _info.Offset.Query == _info.Offset.End)
                             ? _string
-                            : (IsDosPath && _string[start] is '/' or '\\')
+                            : (IsDosPath && (_string[start] == '/' || _string[start] == '\\'))
                                 ? _string.Substring(start + 1, _info.Offset.Query - start - 1)
                                 : _string.Substring(start, _info.Offset.Query - start);
 
@@ -1027,39 +1042,39 @@ namespace System
                     return str;
                 }
 
-                var result = new ValueStringBuilder(stackalloc char[StackallocThreshold]);
+                char[] result;
+                int count = 0;
+                start = _info.Offset.Path;
 
                 string host = _info.Host;
-                start = _info.Offset.Path;
+                result = new char[host.Length + 3 + _info.Offset.Fragment - _info.Offset.Path];
 
                 if (IsUncPath)
                 {
-                    result.Append('\\');
-                    result.Append('\\');
-                    result.Append(host);
+                    result[0] = '\\';
+                    result[1] = '\\';
+                    count = 2;
+
+                    UriHelper.UnescapeString(host, 0, host.Length, result, ref count, c_DummyChar, c_DummyChar,
+                        c_DummyChar, UnescapeMode.CopyOnly, _syntax, false);
                 }
                 else
                 {
                     // Dos path
-                    if (_string[start] is '/' or '\\')
+                    if (_string[start] == '/' || _string[start] == '\\')
                     {
                         // Skip leading slash for a DOS path
-                        start++;
+                        ++start;
                     }
                 }
 
-                int pathStart = result.Length; // save for optional Compress() call
 
-                ReadOnlySpan<char> path = _string.AsSpan(start, _info.Offset.Query - start);
+                int pathStart = count; // save for optional Compress() call
 
-                if (InFact(Flags.PathNotCanonical) && !IsImplicitFile)
-                {
-                    UriHelper.Unescape(path, ref result);
-                }
-                else
-                {
-                    result.Append(path);
-                }
+                UnescapeMode mode = (InFact(Flags.PathNotCanonical) && !IsImplicitFile)
+                    ? (UnescapeMode.Unescape | UnescapeMode.UnescapeAll) : UnescapeMode.CopyOnly;
+                UriHelper.UnescapeString(_string, start, _info.Offset.Query, result, ref count, c_DummyChar,
+                    c_DummyChar, c_DummyChar, mode, _syntax, true);
 
                 // Possibly convert c|\ into c:\
                 if (result[1] == '|')
@@ -1069,16 +1084,16 @@ namespace System
                 {
                     // suspecting not compressed path
                     // For a dos path we won't compress the "x:" part if found /../ sequences
-                    Compress(ref result, IsDosPath ? pathStart + 2 : pathStart, _syntax);
+                    Compress(result, IsDosPath ? pathStart + 2 : pathStart, ref count, _syntax);
                 }
 
                 // We don't know whether all slashes were the back ones
                 // Plus going through Compress will turn them into / anyway
                 // Converting / back into \
-                Span<char> slashSpan = result.RawChars.Slice(0, result.Length);
+                Span<char> slashSpan = result.AsSpan(0, count);
                 slashSpan.Replace('/', '\\');
 
-                return result.ToString();
+                return new string(result, 0, count);
             }
             else
             {
@@ -1228,7 +1243,15 @@ namespace System
                     // It might be a registry-based host from RFC 2396 Section 3.2.1
                     else if (hostType == Flags.BasicHostType && InFact(Flags.HostNotCanonical | Flags.E_HostNotCanonical))
                     {
-                        host = UnescapeDataString(host);
+                        // Unescape everything
+                        var dest = new ValueStringBuilder(stackalloc char[StackallocThreshold]);
+
+                        UriHelper.UnescapeString(host, 0, host.Length, ref dest,
+                            c_DummyChar, c_DummyChar, c_DummyChar,
+                            UnescapeMode.Unescape | UnescapeMode.UnescapeAll,
+                            _syntax, isQuery: false);
+
+                        host = dest.ToString();
                     }
 
                     _info.IdnHost = host;
@@ -1295,38 +1318,49 @@ namespace System
                 return UriHostNameType.Unknown;
             }
 
-            int end;
-            if (name.StartsWith('[') && name.EndsWith(']'))
+            int end = name.Length;
+            unsafe
             {
-                // we require that _entire_ name is recognized as ipv6 address
-                if (IPv6AddressHelper.IsValid(name, out end) && end == name.Length)
+                fixed (char* fixedName = name)
                 {
-                    return UriHostNameType.IPv6;
+                    if (name.StartsWith('[') && name.EndsWith(']'))
+                    {
+                        // we require that _entire_ name is recognized as ipv6 address
+                        if (IPv6AddressHelper.IsValid(fixedName, 1, ref end) && end == name.Length)
+                        {
+                            return UriHostNameType.IPv6;
+                        }
+                    }
+
+                    end = name.Length;
+                    if (IPv4AddressHelper.IsValid(fixedName, 0, ref end, false, false, false) && end == name.Length)
+                    {
+                        return UriHostNameType.IPv4;
+                    }
+                }
+
+                if (DomainNameHelper.IsValid(name, iri: false, notImplicitFile: false, out int length) && length == name.Length)
+                {
+                    return UriHostNameType.Dns;
+                }
+
+                if (DomainNameHelper.IsValid(name, iri: true, notImplicitFile: false, out length) && length == name.Length)
+                {
+                    return UriHostNameType.Dns;
+                }
+
+                //This checks the form without []
+                end = name.Length + 2;
+                // we require that _entire_ name is recognized as ipv6 address
+                name = "[" + name + "]";
+                fixed (char* newFixedName = name)
+                {
+                    if (IPv6AddressHelper.IsValid(newFixedName, 1, ref end) && end == name.Length)
+                    {
+                        return UriHostNameType.IPv6;
+                    }
                 }
             }
-
-            if (IPv4AddressHelper.IsValid(name.AsSpan(), out end, false, false, false) && end == name.Length)
-            {
-                return UriHostNameType.IPv4;
-            }
-
-            if (DomainNameHelper.IsValid(name, iri: false, notImplicitFile: false, out end) && end == name.Length)
-            {
-                return UriHostNameType.Dns;
-            }
-
-            if (DomainNameHelper.IsValid(name, iri: true, notImplicitFile: false, out end) && end == name.Length)
-            {
-                return UriHostNameType.Dns;
-            }
-
-            // This checks the form without []
-            // we require that _entire_ name is recognized as ipv6 address
-            if (IPv6AddressHelper.IsValid($"[{name}]", out end) && end - 2 == name.Length)
-            {
-                return UriHostNameType.IPv6;
-            }
-
             return UriHostNameType.Unknown;
         }
 
@@ -1550,7 +1584,7 @@ namespace System
 
                 string remoteUrl = info.RemoteUrl ??= GetParts(components, UriFormat.SafeUnescaped);
 
-                if (IsFile)
+                if (IsUncOrDosPath)
                 {
                     return StringComparer.OrdinalIgnoreCase.GetHashCode(remoteUrl);
                 }
@@ -1883,6 +1917,7 @@ namespace System
             return uri;
         }
 
+        //
         // http://www.ietf.org/rfc/rfc3986.txt
         //
         // 3.3.  Path
@@ -1898,6 +1933,7 @@ namespace System
         // http:(relativeUri) may be considered a valid relative Uri.
         //
         // Returns true if a colon is found in the first path segment, false otherwise
+        //
         private static readonly SearchValues<char> s_segmentSeparatorChars =
             SearchValues.Create(@":\/?#");
 
@@ -1973,6 +2009,8 @@ namespace System
             return GetException(result);
         }
 
+        //
+        //
         //  This method tries to parse the minimal information needed to certify the validity
         //  of a uri string
         //
@@ -1981,139 +2019,163 @@ namespace System
         //  The method must be called only at the .ctor time
         //
         //  Returns ParsingError.None if the Uri syntax is valid, an error otherwise
-        private ParsingError PrivateParseMinimal()
+        //
+        private unsafe ParsingError PrivateParseMinimal()
         {
             Debug.Assert(_syntax != null);
             DebugAssertInCtor();
-            Debug.Assert(ReferenceEquals(_string, OriginalString));
 
             int idx = (int)(_flags & Flags.IndexMask);
+            int length = _string.Length;
 
             // Means a custom UriParser did call "base" InitializeAndValidate()
             _flags &= ~(Flags.IndexMask | Flags.UserDrivenParsing);
 
-            ReadOnlySpan<char> str = _string;
+            //STEP2: Parse up to the port
 
-            // Trim any trailing spaces
-            while (!str.IsEmpty && UriHelper.IsLWS(str[str.Length - 1]))
+            Debug.Assert(ReferenceEquals(_string, OriginalString));
+
+            fixed (char* pUriString = _string)
             {
-                str = str.Slice(0, str.Length - 1);
-            }
-
-            // Unix Path
-            if (!OperatingSystem.IsWindows() && InFact(Flags.UnixPath))
-            {
-                _flags |= Flags.BasicHostType;
-                _flags |= (Flags)idx;
-                return ParsingError.None;
-            }
-
-            // Old Uri parser tries to figure out on a DosPath in all cases.
-            // Hence http://c:/ is treated as DosPath without the host while it should be a host "c", port 80
-            //
-            // This block is compatible with Old Uri parser in terms it will look for the DosPath if the scheme
-            // syntax allows both empty hostnames and DosPath
-            if (_syntax.IsAllSet(UriSyntaxFlags.AllowEmptyHost | UriSyntaxFlags.AllowDOSPath) &&
-                NotAny(Flags.ImplicitFile) &&
-                (idx + 1 < str.Length))
-            {
-                int i = idx;
-
-                // V1 Compat: Allow _compression_ of > 3 slashes only for File scheme.
-                // This will skip all slashes and if their number is 2+ it sets the AuthorityFound flag
-                for (; (uint)i < (uint)str.Length; i++)
+                // Cut trailing spaces in _string
+                if (length > idx && UriHelper.IsLWS(pUriString[length - 1]))
                 {
-                    if (str[i] is not ('\\' or '/'))
-                    {
-                        break;
-                    }
+                    --length;
+                    while (length != idx && UriHelper.IsLWS(pUriString[--length]))
+                        ;
+                    ++length;
                 }
 
-                if (_syntax.InFact(UriSyntaxFlags.FileLikeUri) || i - idx <= 3)
+                // Unix Path
+                if (!OperatingSystem.IsWindows() && InFact(Flags.UnixPath))
                 {
-                    // if more than one slash after the scheme, the authority is present
-                    if (i - idx >= 2)
+                    _flags |= Flags.BasicHostType;
+                    _flags |= (Flags)idx;
+                    return ParsingError.None;
+                }
+
+                // Old Uri parser tries to figure out on a DosPath in all cases.
+                // Hence http://c:/ is treated as DosPath without the host while it should be a host "c", port 80
+                //
+                // This block is compatible with Old Uri parser in terms it will look for the DosPath if the scheme
+                // syntax allows both empty hostnames and DosPath
+                //
+                if (_syntax.IsAllSet(UriSyntaxFlags.AllowEmptyHost | UriSyntaxFlags.AllowDOSPath)
+                    && NotAny(Flags.ImplicitFile) && (idx + 1 < length))
+                {
+                    char c;
+                    int i = idx;
+
+                    // V1 Compat: Allow _compression_ of > 3 slashes only for File scheme.
+                    // This will skip all slashes and if their number is 2+ it sets the AuthorityFound flag
+                    for (; i < length; ++i)
                     {
-                        _flags |= Flags.AuthorityFound;
+                        if (!((c = pUriString[i]) == '\\' || c == '/'))
+                            break;
                     }
 
-                    // DOS-like path?
-                    if ((uint)(i + 1) < (uint)str.Length && str[i + 1] is ':' or '|' && char.IsAsciiLetter(str[i]))
+                    if (_syntax.InFact(UriSyntaxFlags.FileLikeUri) || i - idx <= 3)
                     {
-                        if ((uint)(i + 2) >= (uint)str.Length || str[i + 2] is not ('\\' or '/'))
+                        // if more than one slash after the scheme, the authority is present
+                        if (i - idx >= 2)
                         {
-                            // report an error but only for a file: scheme
-                            if (_syntax.InFact(UriSyntaxFlags.FileLikeUri))
-                                return ParsingError.MustRootedPath;
+                            _flags |= Flags.AuthorityFound;
                         }
-                        else
+                        // DOS-like path?
+                        if (i + 1 < length && ((c = pUriString[i + 1]) == ':' || c == '|') &&
+                            char.IsAsciiLetter(pUriString[i]))
                         {
-                            // This will set IsDosPath
-                            _flags |= Flags.DosPath;
-
-                            if (_syntax.InFact(UriSyntaxFlags.MustHaveAuthority))
+                            if (i + 2 >= length || ((c = pUriString[i + 2]) != '\\' && c != '/'))
                             {
-                                // when DosPath found and Authority is required, set this flag even if Authority is empty
-                                _flags |= Flags.AuthorityFound;
-                            }
-                            if (i != idx && i - idx != 2)
-                            {
-                                //This will remember that DosPath is rooted
-                                idx = i - 1;
+                                // report an error but only for a file: scheme
+                                if (_syntax.InFact(UriSyntaxFlags.FileLikeUri))
+                                    return ParsingError.MustRootedPath;
                             }
                             else
                             {
-                                idx = i;
+                                // This will set IsDosPath
+                                _flags |= Flags.DosPath;
+
+                                if (_syntax.InFact(UriSyntaxFlags.MustHaveAuthority))
+                                {
+                                    // when DosPath found and Authority is required, set this flag even if Authority is empty
+                                    _flags |= Flags.AuthorityFound;
+                                }
+                                if (i != idx && i - idx != 2)
+                                {
+                                    //This will remember that DosPath is rooted
+                                    idx = i - 1;
+                                }
+                                else
+                                {
+                                    idx = i;
+                                }
                             }
                         }
-                    }
-                    // UNC share?
-                    else if (_syntax.InFact(UriSyntaxFlags.FileLikeUri) &&
-                        i - idx >= 2 && i - idx != 3 &&
-                        (uint)i < (uint)str.Length && str[i] is not ('?' or '#'))
-                    {
-                        // V1.0 did not support file:///, fixing it with minimal behavior change impact
-                        // Only FILE scheme may have UNC Path flag set
-                        _flags |= Flags.UncPath;
-                        idx = i;
-                    }
-                    else if (!OperatingSystem.IsWindows() && _syntax.InFact(UriSyntaxFlags.FileLikeUri) && str[i - 1] == '/' && i - idx == 3)
-                    {
-                        _syntax = UriParser.UnixFileUri;
-                        _flags |= Flags.UnixPath | Flags.AuthorityFound;
-                        idx += 2;
+                        // UNC share?
+                        else if (_syntax.InFact(UriSyntaxFlags.FileLikeUri) && (i - idx >= 2 && i - idx != 3 &&
+                            i < length && pUriString[i] != '?' && pUriString[i] != '#'))
+                        {
+                            // V1.0 did not support file:///, fixing it with minimal behavior change impact
+                            // Only FILE scheme may have UNC Path flag set
+                            _flags |= Flags.UncPath;
+                            idx = i;
+                        }
+                        else if (!OperatingSystem.IsWindows() && _syntax.InFact(UriSyntaxFlags.FileLikeUri) && pUriString[i - 1] == '/' && i - idx == 3)
+                        {
+                            _syntax = UriParser.UnixFileUri;
+                            _flags |= Flags.UnixPath | Flags.AuthorityFound;
+                            idx += 2;
+                        }
                     }
                 }
-            }
-
-            // Decide on the Authority component
-            if ((_flags & (Flags.UncPath | Flags.DosPath | Flags.UnixPath)) != 0)
-            {
-
-            }
-            else if ((uint)(idx + 1) < (uint)str.Length)
-            {
-                char first = str[idx];
-                char second = str[idx + 1];
-
-                if (_syntax.InFact(UriSyntaxFlags.MustHaveAuthority))
+                //
+                //STEP 1.5 decide on the Authority component
+                //
+                if ((_flags & (Flags.UncPath | Flags.DosPath | Flags.UnixPath)) != 0)
                 {
-                    // (V1.0 compatibility) This will allow http:\\ http:\/ http:/\
-                    if ((first == '/' || first == '\\') && (second == '/' || second == '\\'))
+                }
+                else if ((idx + 2) <= length)
+                {
+                    char first = pUriString[idx];
+                    char second = pUriString[idx + 1];
+
+                    if (_syntax.InFact(UriSyntaxFlags.MustHaveAuthority))
+                    {
+                        // (V1.0 compatibility) This will allow http:\\ http:\/ http:/\
+                        if ((first == '/' || first == '\\') && (second == '/' || second == '\\'))
+                        {
+                            _flags |= Flags.AuthorityFound;
+                            idx += 2;
+                        }
+                        else
+                        {
+                            return ParsingError.BadAuthority;
+                        }
+                    }
+                    else if (_syntax.InFact(UriSyntaxFlags.OptionalAuthority) && (InFact(Flags.AuthorityFound) ||
+                        (first == '/' && second == '/')))
                     {
                         _flags |= Flags.AuthorityFound;
                         idx += 2;
                     }
-                    else
+                    // There is no Authority component, save the Path index
+                    // Ideally we would treat mailto like any other URI, but for historical reasons we have to separate out its host parsing.
+                    else if (_syntax.NotAny(UriSyntaxFlags.MailToLikeUri))
                     {
-                        return ParsingError.BadAuthority;
+                        // By now we know the URI has no Authority, so if the URI must be normalized, initialize it without one.
+                        if (InFact(Flags.HasUnicode))
+                        {
+                            _string = _string.Substring(0, idx);
+                        }
+                        // Since there is no Authority, the path index is just the end of the scheme.
+                        _flags |= ((Flags)idx | Flags.UnknownHostType);
+                        return ParsingError.None;
                     }
                 }
-                else if (_syntax.InFact(UriSyntaxFlags.OptionalAuthority) && (InFact(Flags.AuthorityFound) ||
-                    (first == '/' && second == '/')))
+                else if (_syntax.InFact(UriSyntaxFlags.MustHaveAuthority))
                 {
-                    _flags |= Flags.AuthorityFound;
-                    idx += 2;
+                    return ParsingError.BadAuthority;
                 }
                 // There is no Authority component, save the Path index
                 // Ideally we would treat mailto like any other URI, but for historical reasons we have to separate out its host parsing.
@@ -2128,77 +2190,61 @@ namespace System
                     _flags |= ((Flags)idx | Flags.UnknownHostType);
                     return ParsingError.None;
                 }
-            }
-            else if (_syntax.InFact(UriSyntaxFlags.MustHaveAuthority))
-            {
-                return ParsingError.BadAuthority;
-            }
-            // There is no Authority component, save the Path index
-            // Ideally we would treat mailto like any other URI, but for historical reasons we have to separate out its host parsing.
-            else if (_syntax.NotAny(UriSyntaxFlags.MailToLikeUri))
-            {
-                // By now we know the URI has no Authority, so if the URI must be normalized, initialize it without one.
-                if (InFact(Flags.HasUnicode))
-                {
-                    _string = _string.Substring(0, idx);
-                }
-                // Since there is no Authority, the path index is just the end of the scheme.
-                _flags |= ((Flags)idx | Flags.UnknownHostType);
-                return ParsingError.None;
-            }
 
-            // vsmacros://c:\path\file
-            // Note that two slashes say there must be an Authority but instead the path goes
-            // Fro V1 compat the next block allow this case but not for schemes like http
-            if (InFact(Flags.DosPath))
-            {
-                _flags |= (((_flags & Flags.AuthorityFound) != 0) ? Flags.BasicHostType : Flags.UnknownHostType);
+                // vsmacros://c:\path\file
+                // Note that two slashes say there must be an Authority but instead the path goes
+                // Fro V1 compat the next block allow this case but not for schemes like http
+                if (InFact(Flags.DosPath))
+                {
+                    _flags |= (((_flags & Flags.AuthorityFound) != 0) ? Flags.BasicHostType : Flags.UnknownHostType);
+                    _flags |= (Flags)idx;
+                    return ParsingError.None;
+                }
+
+                //STEP 2: Check the syntax of authority expecting at least one character in it
+                //
+                // Note here we do know that there is an authority in the string OR it's a DOS path
+
+                // We may find a userInfo and the port when parsing an authority
+                // Also we may find a registry based authority.
+                // We must ensure that known schemes do use a server-based authority
+                {
+                    ParsingError err = ParsingError.None;
+                    string? newHost = null; // stores newly parsed host when original strings are being switched
+
+                    idx = CheckAuthorityHelper(pUriString, idx, length, ref err, ref _flags, _syntax, ref newHost);
+                    if (err != ParsingError.None)
+                        return err;
+
+                    if (idx < length)
+                    {
+                        char hostTerminator = pUriString[idx];
+
+                        // This will disallow '\' as the host terminator for any scheme that is not implicitFile or cannot have a Dos Path
+                        if (hostTerminator == '\\' && NotAny(Flags.ImplicitFile) && _syntax.NotAny(UriSyntaxFlags.AllowDOSPath))
+                        {
+                            return ParsingError.BadAuthorityTerminator;
+                        }
+                        // When the hostTerminator is '/' on Unix, use the UnixFile syntax (preserve backslashes)
+                        else if (!OperatingSystem.IsWindows() && hostTerminator == '/' && NotAny(Flags.ImplicitFile) && InFact(Flags.UncPath) && _syntax == UriParser.FileUri)
+                        {
+                            _syntax = UriParser.UnixFileUri;
+                        }
+                    }
+
+                    if (newHost is not null)
+                    {
+                        _string = newHost;
+                    }
+                }
+
+                // The Path (or Port) parsing index is reloaded on demand in CreateUriInfo when accessing a Uri property
                 _flags |= (Flags)idx;
-                return ParsingError.None;
+
+                // The rest of the string will be parsed on demand
+                // The Host/Authority is all checked, the type is known but the host value string
+                // is not created/canonicalized at this point.
             }
-
-            //STEP 2: Check the syntax of authority expecting at least one character in it
-            //
-            // Note here we do know that there is an authority in the string OR it's a DOS path
-
-            // We may find a userInfo and the port when parsing an authority
-            // Also we may find a registry based authority.
-            // We must ensure that known schemes do use a server-based authority
-            {
-                string? newHost = null; // stores newly parsed host when original strings are being switched
-
-                idx = CheckAuthorityHelper(str, idx, out ParsingError err, ref _flags, _syntax.Flags, ref newHost);
-                if (err != ParsingError.None)
-                    return err;
-
-                if ((uint)idx < (uint)str.Length)
-                {
-                    char hostTerminator = str[idx];
-
-                    // This will disallow '\' as the host terminator for any scheme that is not implicitFile or cannot have a Dos Path
-                    if (hostTerminator == '\\' && NotAny(Flags.ImplicitFile) && _syntax.NotAny(UriSyntaxFlags.AllowDOSPath))
-                    {
-                        return ParsingError.BadAuthorityTerminator;
-                    }
-                    // When the hostTerminator is '/' on Unix, use the UnixFile syntax (preserve backslashes)
-                    else if (!OperatingSystem.IsWindows() && hostTerminator == '/' && NotAny(Flags.ImplicitFile) && InFact(Flags.UncPath) && _syntax == UriParser.FileUri)
-                    {
-                        _syntax = UriParser.UnixFileUri;
-                    }
-                }
-
-                if (newHost is not null)
-                {
-                    _string = newHost;
-                }
-            }
-
-            // The Path (or Port) parsing index is reloaded on demand in CreateUriInfo when accessing a Uri property
-            _flags |= (Flags)idx;
-
-            // The rest of the string will be parsed on demand
-            // The Host/Authority is all checked, the type is known but the host value string
-            // is not created/canonicalized at this point.
 
             return ParsingError.None;
         }
@@ -2209,14 +2255,12 @@ namespace System
         // This will create the _info based on the copied parser context.
         // If multi-threading, this method may do duplicated yet harmless work.
         //
-        private void CreateUriInfo(Flags cF)
+        private unsafe void CreateUriInfo(Flags cF)
         {
             UriInfo info = new UriInfo();
 
-            string str = OriginalString;
-
-            // This will be revisited in ParseRemaining if we're rewriting the _string.
-            info.Offset.End = str.Length;
+            // This will be revisited in ParseRemaining but for now just have it at least _string.Length
+            info.Offset.End = _string.Length;
 
             if (UserDrivenParsing)
                 goto Done;
@@ -2224,26 +2268,24 @@ namespace System
             int idx;
             bool notCanonicalScheme = false;
 
-            // Skip leading whitespace
-            idx = 0;
-            while (UriHelper.IsLWS(str[idx]))
-            {
-                idx++;
-                info.Offset.Scheme++;
-            }
-
+            // The _string may have leading spaces, figure that out
+            // plus it will set idx value for next steps
             if ((cF & Flags.ImplicitFile) != 0)
             {
+                idx = 0;
+                while (UriHelper.IsLWS(_string[idx]))
+                {
+                    ++idx;
+                    ++info.Offset.Scheme;
+                }
+
                 if (StaticInFact(cF, Flags.UncPath))
                 {
-                    Debug.Assert(str[idx] is '/' or '\\' && str[idx + 1] is '/' or '\\');
-
                     // For implicit file AND Unc only
                     idx += 2;
-
-                    // Skip any other slashes (compatibility with V1.0 parser)
+                    //skip any other slashes (compatibility with V1.0 parser)
                     int end = (int)(cF & Flags.IndexMask);
-                    while (idx < end && (str[idx] == '/' || str[idx] == '\\'))
+                    while (idx < end && (_string[idx] == '/' || _string[idx] == '\\'))
                     {
                         ++idx;
                     }
@@ -2252,33 +2294,25 @@ namespace System
             else
             {
                 // This is NOT an ImplicitFile uri
-                idx += _syntax.SchemeName.Length + 1;
-                Debug.Assert(str[idx - 1] == ':');
+                idx = _syntax.SchemeName.Length;
+
+                while (_string[idx++] != ':')
+                {
+                    ++info.Offset.Scheme;
+                }
 
                 if ((cF & Flags.AuthorityFound) != 0)
                 {
-                    if (str[idx] is '/' or '\\' && str[idx + 1] is '/' or '\\')
-                    {
-                        if (str[idx] == '\\' || str[idx + 1] == '\\')
-                        {
-                            notCanonicalScheme = true;
-                        }
+                    if (_string[idx] == '\\' || _string[idx + 1] == '\\')
+                        notCanonicalScheme = true;
 
-                        idx += 2;
-                    }
-                    else
-                    {
-                        Debug.Assert(IsDosPath);
-                        Debug.Assert(char.IsAsciiLetter(str.AsSpan(idx).TrimStart(['/', '\\'])[0]));
-                        Debug.Assert(str.AsSpan(idx).TrimStart(['/', '\\'])[1] is ':' or '|');
-                    }
-
+                    idx += 2;
                     if ((cF & (Flags.UncPath | Flags.DosPath)) != 0)
                     {
                         // Skip slashes if it was allowed during ctor time
                         // NB: Today this is only allowed if a Unc or DosPath was found after the scheme
                         int end = (int)(cF & Flags.IndexMask);
-                        while (idx < end && (str[idx] == '/' || str[idx] == '\\'))
+                        while (idx < end && (_string[idx] == '/' || _string[idx] == '\\'))
                         {
                             notCanonicalScheme = true;
                             ++idx;
@@ -2287,95 +2321,124 @@ namespace System
                 }
             }
 
-            // Up until the userinfo/host, the _string and OriginalString are the same.
-            Debug.Assert(_string.AsSpan(0, idx).SequenceEqual(OriginalString.AsSpan(0, idx)));
-
             // Some schemes (mailto) do not have Authority-based syntax, still they do have a port
             if (_syntax.DefaultPort != UriParser.NoDefaultPort)
                 info.Offset.PortValue = (ushort)_syntax.DefaultPort;
 
+            //Here we set the indexes for already parsed components
+            if ((cF & Flags.HostTypeMask) == Flags.UnknownHostType
+                || StaticInFact(cF, Flags.DosPath)
+                )
+            {
+                //there is no Authority component defined
+                info.Offset.User = (int)(cF & Flags.IndexMask);
+                info.Offset.Host = info.Offset.User;
+                info.Offset.Path = info.Offset.User;
+                cF &= ~Flags.IndexMask;
+                if (notCanonicalScheme)
+                {
+                    cF |= Flags.SchemeNotCanonical;
+                }
+                goto Done;
+            }
+
             info.Offset.User = idx;
+
+            //Basic Host Type does not have userinfo and port
+            if (HostType == Flags.BasicHostType)
+            {
+                info.Offset.Host = idx;
+                info.Offset.Path = (int)(cF & Flags.IndexMask);
+                cF &= ~Flags.IndexMask;
+                goto Done;
+            }
 
             if ((cF & Flags.HasUserInfo) != 0)
             {
-                // We've seen the '@' before. It should also be the first '@' in the input.
-                Debug.Assert(str.AsSpan(idx).Contains('@'));
-                Debug.Assert(str.IndexOf('@') == str.IndexOf('@', idx));
-
-                // The UserInfo in _string may have been modified if we're recreating the string.
-                // Since Offset.Host must point into _string and not OriginalString, find the offset in the new string.
-                idx = _string.IndexOf('@') + 1;
+                // we previously found a userinfo, get it again
+                while (_string[idx] != '@')
+                {
+                    ++idx;
+                }
+                ++idx;
+                info.Offset.Host = idx;
+            }
+            else
+            {
+                info.Offset.Host = idx;
             }
 
-            info.Offset.Host = idx;
-
-            // Now reload the end of the parsed host.
-            // This index is pointing into the original string.
+            //Now reload the end of the parsed host
             idx = (int)(cF & Flags.IndexMask);
-            Debug.Assert((uint)idx <= (uint)OriginalString.Length);
 
-            // From now on we do not need IndexMask bits, and reuse the space for X_NotCanonical flags
+            //From now on we do not need IndexMask bits, and reuse the space for X_NotCanonical flags
+            //clear them now
             cF &= ~Flags.IndexMask;
 
+            // If this is not canonical, don't count on user input to be good
             if (notCanonicalScheme)
             {
                 cF |= Flags.SchemeNotCanonical;
             }
 
-            // UnknownHostType / DosPath can't have a port.
-            if ((cF & Flags.HostTypeMask) != Flags.UnknownHostType && (cF & Flags.DosPath) == 0 &&
-                (uint)idx < (uint)str.Length && str[idx] == ':')
+            //Guessing this is a path start
+            info.Offset.Path = idx;
+
+            // parse Port if any. The new spec allows a port after ':' to be empty (assuming default?)
+            bool notEmpty = false;
+            // Note we already checked on general port syntax in ParseMinimal()
+
+            // If iri parsing is on with unicode chars then the end of parsed host
+            // points to _originalUnicodeString and not _string
+
+            if ((cF & Flags.HasUnicode) != 0)
+                info.Offset.End = _originalUnicodeString.Length;
+
+            if (idx < info.Offset.End)
             {
-                Debug.Assert(!IsUnc);
-
-                // Parse the Port if any. The new spec allows a port after ':' to be empty (assuming default?)
-                // Note we already checked on general port syntax in ParseMinimal()
-                bool notEmpty = false;
-                int port = 0;
-
-                idx++; // Skip ':'
-
-                // Check on some non-canonical cases http://host:0324/, http://host:03, http://host:0, etc
-                if ((uint)idx < (uint)str.Length)
+                fixed (char* userString = OriginalString)
                 {
-                    port = str[idx] - '0';
-                    if ((uint)port <= ('9' - '0'))
+                    if (userString[idx] == ':')
                     {
-                        notEmpty = true;
-                        if (port == 0)
+                        int port = 0;
+
+                        //Check on some non-canonical cases http://host:0324/, http://host:03, http://host:0, etc
+                        if (++idx < info.Offset.End)
                         {
+                            port = userString[idx] - '0';
+                            if ((uint)port <= ('9' - '0'))
+                            {
+                                notEmpty = true;
+                                if (port == 0)
+                                {
+                                    cF |= (Flags.PortNotCanonical | Flags.E_PortNotCanonical);
+                                }
+                                for (++idx; idx < info.Offset.End; ++idx)
+                                {
+                                    int val = userString[idx] - '0';
+                                    if ((uint)val > ('9' - '0'))
+                                    {
+                                        break;
+                                    }
+                                    port = (port * 10 + val);
+                                }
+                            }
+                        }
+                        if (notEmpty && _syntax.DefaultPort != port)
+                        {
+                            info.Offset.PortValue = (ushort)port;
+                            cF |= Flags.NotDefaultPort;
+                        }
+                        else
+                        {
+                            //This will tell that we do have a ':' but the port value does
+                            //not follow to canonical rules
                             cF |= (Flags.PortNotCanonical | Flags.E_PortNotCanonical);
                         }
-
-                        for (idx++; (uint)idx < (uint)str.Length; idx++)
-                        {
-                            int val = str[idx] - '0';
-                            if ((uint)val > ('9' - '0'))
-                            {
-                                break;
-                            }
-                            port = (port * 10 + val);
-                        }
+                        info.Offset.Path = idx;
                     }
                 }
-
-                if (notEmpty && _syntax.DefaultPort != port)
-                {
-                    info.Offset.PortValue = (ushort)port;
-                    cF |= Flags.NotDefaultPort;
-                }
-                else
-                {
-                    // This will tell that we do have a ':' but the port value does
-                    // not follow to canonical rules
-                    cF |= (Flags.PortNotCanonical | Flags.E_PortNotCanonical);
-                }
             }
-
-            // While info.Offset values must point into _string instead of OriginalString when we're done with parsing,
-            // we'll temporarily point the path offset into OriginalString.
-            // ParseRemaining will update the value if we're replacing the _string.
-            info.Offset.Path = idx;
 
         Done:
             cF |= Flags.MinimalUriInfoSet;
@@ -2390,7 +2453,7 @@ namespace System
                 {
                     return;
                 }
-                current = oldValue;
+                current = (Flags)oldValue;
             }
         }
 
@@ -2398,7 +2461,7 @@ namespace System
         // This will create a Host string. The validity has been already checked
         //
         // Assuming: UriInfo member is already set at this point
-        private void CreateHostString()
+        private unsafe void CreateHostString()
         {
             if (!_syntax.IsSimple)
             {
@@ -2426,7 +2489,12 @@ namespace System
                 // An Authority may need escaping except when it's an inet server address
                 if (HostType == Flags.BasicHostType)
                 {
-                    Check result = CheckCanonical(host, c_DummyChar, out _);
+                    int idx = 0;
+                    Check result;
+                    fixed (char* pHost = host)
+                    {
+                        result = CheckCanonical(pHost, ref idx, host.Length, c_DummyChar);
+                    }
 
                     if ((result & Check.DisplayCanonical) == 0)
                     {
@@ -2550,7 +2618,7 @@ namespace System
         //
         // Called under lock()
         //
-        private void GetHostViaCustomSyntax()
+        private unsafe void GetHostViaCustomSyntax()
         {
             // A multithreading check
             if (_info.Host != null)
@@ -2561,11 +2629,22 @@ namespace System
             // ATTN: Check on whether recursion has not happened
             if (_info.Host is null)
             {
+                ParsingError err = ParsingError.None;
                 Flags flags = _flags & ~Flags.HostTypeMask;
-                string? newHost = null;
 
-                if (CheckAuthorityHelper(host, 0, out ParsingError err, ref flags, _syntax.Flags, ref newHost) != host.Length ||
-                    err != ParsingError.None)
+                fixed (char* pHost = host)
+                {
+                    string? newHost = null;
+                    if (CheckAuthorityHelper(pHost, 0, host.Length, ref err, ref flags, _syntax, ref newHost) !=
+                        host.Length)
+                    {
+                        // We cannot parse the entire host string
+                        flags &= ~Flags.HostTypeMask;
+                        flags |= Flags.UnknownHostType;
+                    }
+                }
+
+                if (err != ParsingError.None || (flags & Flags.HostTypeMask) == Flags.UnknownHostType)
                 {
                     // Well, custom parser has returned a not known host type, take it as Basic then.
                     _flags = (_flags & ~Flags.HostTypeMask) | Flags.BasicHostType;
@@ -2786,7 +2865,10 @@ namespace System
                             break;
 
                         case UriFormat.Unescaped:
-                            UriHelper.Unescape(slice, ref dest);
+                            UriHelper.UnescapeString(slice,
+                                ref dest, c_DummyChar, c_DummyChar, c_DummyChar,
+                                UnescapeMode.Unescape | UnescapeMode.UnescapeAll,
+                                _syntax, isQuery: false);
                             break;
 
                         default: //V1ToStringUnescape
@@ -2813,6 +2895,20 @@ namespace System
 
                 if (host.Length != 0)
                 {
+                    UnescapeMode mode;
+                    if (formatAs != UriFormat.UriEscaped && HostType == Flags.BasicHostType
+                        && (nonCanonical & (ushort)UriComponents.Host) != 0)
+                    {
+                        // only Basic host could be in the escaped form
+                        mode = formatAs == UriFormat.Unescaped
+                            ? (UnescapeMode.Unescape | UnescapeMode.UnescapeAll) :
+                                (InFact(Flags.UserEscaped) ? UnescapeMode.Unescape : UnescapeMode.EscapeUnescape);
+                    }
+                    else
+                    {
+                        mode = UnescapeMode.CopyOnly;
+                    }
+
                     var hostBuilder = new ValueStringBuilder(stackalloc char[StackallocThreshold]);
 
                     // NormalizedHost
@@ -2827,27 +2923,10 @@ namespace System
                         }
                     }
 
-                    ReadOnlySpan<char> hostSlice = hostBuilder.Length == 0 ? host : hostBuilder.AsSpan();
-
-                    if (formatAs != UriFormat.UriEscaped && HostType == Flags.BasicHostType && (nonCanonical & (ushort)UriComponents.Host) != 0)
-                    {
-                        // only Basic host could be in the escaped form
-                        if (formatAs == UriFormat.Unescaped)
-                        {
-                            UriHelper.Unescape(hostSlice, ref dest);
-                        }
-                        else
-                        {
-                            UriHelper.UnescapeString(hostSlice,
-                                ref dest, '/', '?', '#',
-                                InFact(Flags.UserEscaped) ? UnescapeMode.Unescape : UnescapeMode.EscapeUnescape,
-                                _syntax, isQuery: false);
-                        }
-                    }
-                    else
-                    {
-                        dest.Append(hostSlice);
-                    }
+                    UriHelper.UnescapeString(hostBuilder.Length == 0 ? host : hostBuilder.AsSpan(),
+                        ref dest, '/', '?', '#',
+                        mode,
+                        _syntax, isQuery: false);
 
                     hostBuilder.Dispose();
 
@@ -2902,8 +2981,37 @@ namespace System
                 if (parts != UriComponents.Query)
                     dest.Append('?');
 
-                FormatQueryOrFragment(str.AsSpan(offset, _info.Offset.Fragment - offset), ref dest, nonCanonical, formatAs, isQuery: true);
+                UnescapeMode mode = UnescapeMode.CopyOnly;
+
+                if ((nonCanonical & (ushort)UriComponents.Query) != 0)
+                {
+                    if (formatAs == UriFormat.UriEscaped)
+                    {
+                        if (NotAny(Flags.UserEscaped))
+                        {
+                            UriHelper.EscapeString(
+                                str.AsSpan(offset, _info.Offset.Fragment - offset),
+                                ref dest, checkExistingEscaped: true, UriHelper.UnreservedReservedExceptHash);
+
+                            goto AfterQuery;
+                        }
+                    }
+                    else
+                    {
+                        mode = formatAs switch
+                        {
+                            V1ToStringUnescape => (InFact(Flags.UserEscaped) ? UnescapeMode.Unescape : UnescapeMode.EscapeUnescape) | UnescapeMode.V1ToStringFlag,
+                            UriFormat.Unescaped => UnescapeMode.Unescape | UnescapeMode.UnescapeAll,
+                            _ => InFact(Flags.UserEscaped) ? UnescapeMode.Unescape : UnescapeMode.EscapeUnescape
+                        };
+                    }
+                }
+
+                UriHelper.UnescapeString(str, offset, _info.Offset.Fragment,
+                    ref dest, '#', c_DummyChar, c_DummyChar,
+                    mode, _syntax, isQuery: true);
             }
+        AfterQuery:
 
             //Fragment (possibly strip the '#' delimiter)
             if ((parts & UriComponents.Fragment) != 0 && _info.Offset.Fragment < _info.Offset.End)
@@ -2912,49 +3020,39 @@ namespace System
                 if (parts != UriComponents.Fragment)
                     dest.Append('#');
 
-                FormatQueryOrFragment(str.AsSpan(offset, _info.Offset.End - offset), ref dest, nonCanonical, formatAs, isQuery: false);
-            }
+                UnescapeMode mode = UnescapeMode.CopyOnly;
 
-            return dest.AsSpan();
-
-            void FormatQueryOrFragment(ReadOnlySpan<char> slice, ref ValueStringBuilder dest, ushort nonCanonical, UriFormat formatAs, bool isQuery)
-            {
-                if ((nonCanonical & (ushort)(isQuery ? UriComponents.Query : UriComponents.Fragment)) == 0)
-                {
-                    dest.Append(slice);
-                }
-                else
+                if ((nonCanonical & (ushort)UriComponents.Fragment) != 0)
                 {
                     if (formatAs == UriFormat.UriEscaped)
                     {
                         if (NotAny(Flags.UserEscaped))
                         {
-                            UriHelper.EscapeString(slice, ref dest, checkExistingEscaped: true, isQuery ? UriHelper.UnreservedReservedExceptHash : UriHelper.UnreservedReserved);
+                            UriHelper.EscapeString(
+                                str.AsSpan(offset, _info.Offset.End - offset),
+                                ref dest, checkExistingEscaped: true, UriHelper.UnreservedReserved);
+
+                            goto AfterFragment;
                         }
-                        else
-                        {
-                            dest.Append(slice);
-                        }
-                    }
-                    else if (formatAs == UriFormat.Unescaped)
-                    {
-                        UriHelper.Unescape(slice, ref dest);
                     }
                     else
                     {
-                        UnescapeMode mode = InFact(Flags.UserEscaped) ? UnescapeMode.Unescape : UnescapeMode.EscapeUnescape;
-
-                        if (formatAs == V1ToStringUnescape)
+                        mode = formatAs switch
                         {
-                            mode |= UnescapeMode.V1ToStringFlag;
-                        }
-
-                        UriHelper.UnescapeString(slice,
-                            ref dest, '#', c_DummyChar, c_DummyChar,
-                            mode, _syntax, isQuery);
+                            V1ToStringUnescape => (InFact(Flags.UserEscaped) ? UnescapeMode.Unescape : UnescapeMode.EscapeUnescape) | UnescapeMode.V1ToStringFlag,
+                            UriFormat.Unescaped => UnescapeMode.Unescape | UnescapeMode.UnescapeAll,
+                            _ => InFact(Flags.UserEscaped) ? UnescapeMode.Unescape : UnescapeMode.EscapeUnescape
+                        };
                     }
                 }
+
+                UriHelper.UnescapeString(str, offset, _info.Offset.End,
+                    ref dest, '#', c_DummyChar, c_DummyChar,
+                    mode, _syntax, isQuery: false);
             }
+
+        AfterFragment:
+            return dest.AsSpan();
         }
 
         //
@@ -3128,6 +3226,15 @@ namespace System
             }
         }
 
+        // Cut trailing spaces
+        private static void GetLengthWithoutTrailingSpaces(string str, ref int length, int idx)
+        {
+            // to avoid dereferencing ref length parameter for every update
+            int local = length;
+            while (local > idx && UriHelper.IsLWS(str[local - 1])) --local;
+            length = local;
+        }
+
         //
         //This method does:
         //  - Creates _info member
@@ -3137,135 +3244,207 @@ namespace System
         //  - Sets the Canonicalization flags if applied
         //  - Will NOT create MoreInfo members
         //
-        private void ParseRemaining()
+        private unsafe void ParseRemaining()
         {
             // ensure we parsed up to the path
             EnsureUriInfo();
 
-            Flags cF = _flags | Flags.AllUriInfoSet;
+            Flags cF = Flags.Zero;
 
-            if ((cF & Flags.UserDrivenParsing) != 0)
+            if (UserDrivenParsing)
                 goto Done;
 
-            // _info.Offset values may be set concurrently, but that's okay since this parsing logic is idempotent.
-            // We use a local copy of changed flags (cF) and merge any updates into _flags atomically at the end.
+            // Do we have to continue building Iri'zed string from original string
+            bool buildIriStringFromPath = InFact(Flags.HasUnicode);
 
-            if ((cF & Flags.HasUnicode) != 0)
-            {
-                ParseRemaining_RecreateNormalizedString();
-            }
-
-            string inputStr = _string;
-
-            // Skip trailing whitespace
-            int length = inputStr.Length;
-
-            while ((uint)(length - 1) < (uint)inputStr.Length && UriHelper.IsLWS(inputStr[length - 1]))
-            {
-                length--;
-            }
-
-            if ((cF & Flags.ImplicitFile) != 0)
-            {
-                cF |= Flags.SchemeNotCanonical;
-            }
-            else
-            {
-                ReadOnlySpan<char> str = inputStr.AsSpan(_info.Offset.Scheme);
-
-                Debug.Assert(str.StartsWith(_syntax.SchemeName, StringComparison.OrdinalIgnoreCase));
-                Debug.Assert(str[_syntax.SchemeName.Length] == ':');
-
-                int schemeLength = _syntax.SchemeName.Length;
-
-                // Check that the scheme casing matches the canonical one (lowercase).
-                // Using a manual loop instead of ContainsAnyInRange because the expected length is small.
-                foreach (char c in str.Slice(0, schemeLength))
-                {
-                    if (char.IsAsciiLetterUpper(c))
-                    {
-                        cF |= Flags.SchemeNotCanonical;
-                        break;
-                    }
-                }
-
-                // For an authority Uri only // after the scheme would be canonical
-                // (for compatibility with: http:\\host)
-                if ((cF & Flags.AuthorityFound) != 0 && !str.Slice(schemeLength).StartsWith("://", StringComparison.Ordinal))
-                {
-                    cF |= Flags.SchemeNotCanonical | Flags.SchemeNotCanonical_NoTrailingSlashes;
-                }
-            }
-
+            int origIdx; // stores index to switched original string
+            int idx = _info.Offset.Scheme;
+            int length = _string.Length;
+            Check result = Check.None;
             UriSyntaxFlags syntaxFlags = _syntax.Flags;
-            bool iriParsing = (syntaxFlags & UriSyntaxFlags.AllowIriParsing) != 0;
 
-            // Check the form of the user info
-            if ((cF & Flags.HasUserInfo) != 0)
+            // _info.Offset values may be parsed twice but we lock only on _flags update.
+
+            fixed (char* str = _string)
             {
-                int userStart = _info.Offset.User;
-                Check result = CheckCanonical(inputStr.AsSpan(userStart, _info.Offset.Host - userStart), '@', out _);
+                GetLengthWithoutTrailingSpaces(_string, ref length, idx);
 
-                if ((result & Check.DisplayCanonical) == 0)
+                if (IsImplicitFile)
                 {
-                    cF |= Flags.UserNotCanonical;
-                }
-                if ((result & (Check.EscapedCanonical | Check.BackslashInPath)) != Check.EscapedCanonical)
-                {
-                    cF |= Flags.E_UserNotCanonical;
-                }
-                if (iriParsing && ((result & (Check.DisplayCanonical | Check.EscapedCanonical | Check.BackslashInPath
-                                                | Check.FoundNonAscii | Check.NotIriCanonical))
-                                                == (Check.DisplayCanonical | Check.FoundNonAscii)))
-                {
-                    cF |= Flags.UserIriCanonical;
-                }
-            }
-
-            // Delay canonical Host checking to avoid creation of a host string.
-            // We will do that on demand.
-            // We have already checked on the port in EnsureUriInfo() that calls CreateUriInfo.
-
-            // Parsing the Path if any.
-            // For iri parsing if we found unicode the idx has offset into _originalUnicodeString,
-            // so restart parsing from there and make _info.Offset.Path as _string.Length
-
-            // If the user explicitly disabled canonicalization, only figure out the offsets
-            if ((cF & Flags.DisablePathAndQueryCanonicalization) != 0)
-            {
-                int queryStart;
-                if ((cF & Flags.ImplicitFile) != 0 || (syntaxFlags & UriSyntaxFlags.MayHaveQuery) == 0)
-                {
-                    queryStart = inputStr.Length;
+                    cF |= Flags.SchemeNotCanonical;
                 }
                 else
                 {
-                    queryStart = inputStr.IndexOf('?');
-                    if (queryStart < 0)
+                    int i;
+                    string schemeName = _syntax.SchemeName;
+                    for (i = 0; i < schemeName.Length; ++i)
                     {
-                        queryStart = inputStr.Length;
+                        if (schemeName[i] != str[idx + i])
+                            cF |= Flags.SchemeNotCanonical;
+                    }
+                    // For an authority Uri only // after the scheme would be canonical
+                    // (for compatibility with: http:\\host)
+                    if (((_flags & Flags.AuthorityFound) != 0) && (idx + i + 3 >= length || str[idx + i + 1] != '/' ||
+                        str[idx + i + 2] != '/'))
+                    {
+                        cF |= Flags.SchemeNotCanonical;
                     }
                 }
 
-                _info.Offset.Query = queryStart;
-                _info.Offset.Fragment = inputStr.Length; // There is no fragment in DisablePathAndQueryCanonicalization mode
-                _info.Offset.End = inputStr.Length;
+
+                //Check the form of the user info
+                if ((_flags & Flags.HasUserInfo) != 0)
+                {
+                    idx = _info.Offset.User;
+                    result = CheckCanonical(str, ref idx, _info.Offset.Host, '@');
+                    if ((result & Check.DisplayCanonical) == 0)
+                    {
+                        cF |= Flags.UserNotCanonical;
+                    }
+                    if ((result & (Check.EscapedCanonical | Check.BackslashInPath)) != Check.EscapedCanonical)
+                    {
+                        cF |= Flags.E_UserNotCanonical;
+                    }
+                    if (IriParsing && ((result & (Check.DisplayCanonical | Check.EscapedCanonical | Check.BackslashInPath
+                                                    | Check.FoundNonAscii | Check.NotIriCanonical))
+                                                    == (Check.DisplayCanonical | Check.FoundNonAscii)))
+                    {
+                        cF |= Flags.UserIriCanonical;
+                    }
+                }
+            }
+            //
+            // Delay canonical Host checking to avoid creation of a host string
+            // Will do that on demand.
+            //
+
+
+            //
+            //We have already checked on the port in EnsureUriInfo() that calls CreateUriInfo
+            //
+
+            //
+            // Parsing the Path if any
+            //
+
+            // For iri parsing if we found unicode the idx has offset into _originalUnicodeString..
+            // so restart parsing from there and make _info.Offset.Path as _string.Length
+
+            idx = _info.Offset.Path;
+            origIdx = _info.Offset.Path;
+
+            if (buildIriStringFromPath)
+            {
+                DebugAssertInCtor();
+
+                // Dos/Unix paths have no host.  Other schemes cleared/set _string with host information in PrivateParseMinimal.
+                if (IsFile && !IsUncPath)
+                {
+                    if (IsImplicitFile)
+                    {
+                        _string = string.Empty;
+                    }
+                    else
+                    {
+                        _string = _syntax.SchemeName + SchemeDelimiter;
+                    }
+
+                    _info.Offset.Scheme = 0;
+                    _info.Offset.User = _string.Length;
+                    _info.Offset.Host = _string.Length;
+                }
+
+                _info.Offset.Path = _string.Length;
+                idx = _info.Offset.Path;
+            }
+
+            // If the user explicitly disabled canonicalization, only figure out the offsets
+            if (DisablePathAndQueryCanonicalization)
+            {
+                if (buildIriStringFromPath)
+                {
+                    DebugAssertInCtor();
+                    _string = string.Concat(_string, _originalUnicodeString.AsSpan(origIdx));
+                }
+
+                string str = _string;
+
+                if (IsImplicitFile || (syntaxFlags & UriSyntaxFlags.MayHaveQuery) == 0)
+                {
+                    idx = str.Length;
+                }
+                else
+                {
+                    idx = str.IndexOf('?');
+                    if (idx == -1)
+                    {
+                        idx = str.Length;
+                    }
+                }
+
+                _info.Offset.Query = idx;
+                _info.Offset.Fragment = str.Length; // There is no fragment in DisablePathAndQueryCanonicalization mode
+                _info.Offset.End = str.Length;
 
                 goto Done;
             }
-
-            int idx = _info.Offset.Path;
 
             //Some uris do not have a query
             //    When '?' is passed as delimiter, then it's special case
             //    so both '?' and '#' will work as delimiters
+            if (buildIriStringFromPath)
             {
-                char delim =
-                    (cF & Flags.ImplicitFile) != 0 || (syntaxFlags & (UriSyntaxFlags.MayHaveQuery | UriSyntaxFlags.MayHaveFragment)) == 0 ? c_DummyChar :
-                    ((syntaxFlags & UriSyntaxFlags.MayHaveQuery) != 0) ? '?' : '#';
+                DebugAssertInCtor();
 
-                Check result = CheckCanonical(inputStr.AsSpan(idx, length - idx), delim, out int checkedChars);
-                idx += checkedChars;
+                int offset = origIdx;
+                if (IsImplicitFile || ((syntaxFlags & (UriSyntaxFlags.MayHaveQuery | UriSyntaxFlags.MayHaveFragment)) == 0))
+                {
+                    origIdx = _originalUnicodeString.Length;
+                }
+                else
+                {
+                    ReadOnlySpan<char> span = _originalUnicodeString.AsSpan(origIdx);
+                    int index;
+                    if (_syntax.InFact(UriSyntaxFlags.MayHaveQuery))
+                    {
+                        if (_syntax.InFact(UriSyntaxFlags.MayHaveFragment))
+                        {
+                            index = span.IndexOfAny('?', '#');
+                        }
+                        else
+                        {
+                            index = span.IndexOf('?');
+                        }
+                    }
+                    else
+                    {
+                        Debug.Assert(_syntax.InFact(UriSyntaxFlags.MayHaveFragment));
+                        index = span.IndexOf('#');
+                    }
+                    origIdx = index == -1 ? _originalUnicodeString.Length : (index + origIdx);
+                }
+
+                _string += EscapeUnescapeIri(_originalUnicodeString, offset, origIdx, UriComponents.Path);
+
+                length = _string.Length;
+                // We need to be sure that there isn't a '?' separated from the path by spaces.
+                if (_string == _originalUnicodeString)
+                {
+                    GetLengthWithoutTrailingSpaces(_string, ref length, idx);
+                }
+            }
+
+            fixed (char* str = _string)
+            {
+                if (IsImplicitFile || ((syntaxFlags & (UriSyntaxFlags.MayHaveQuery | UriSyntaxFlags.MayHaveFragment)) == 0))
+                {
+                    result = CheckCanonical(str, ref idx, length, c_DummyChar);
+                }
+                else
+                {
+                    result = CheckCanonical(str, ref idx, length, (((syntaxFlags & UriSyntaxFlags.MayHaveQuery) != 0)
+                        ? '?' : _syntax.InFact(UriSyntaxFlags.MayHaveFragment) ? '#' : c_EOL));
+                }
 
                 // ATTN:
                 // This may render problems for unknown schemes, but in general for an authority based Uri
@@ -3277,242 +3456,195 @@ namespace System
                 //
                 // We use special syntax flag to check if the path is rooted, i.e. has a first slash
                 //
-                if (((cF & Flags.AuthorityFound) != 0) && ((syntaxFlags & UriSyntaxFlags.PathIsRooted) != 0)
-                    && (_info.Offset.Path == length || inputStr[_info.Offset.Path] is not ('/' or '\\')))
+                if (((_flags & Flags.AuthorityFound) != 0) && ((syntaxFlags & UriSyntaxFlags.PathIsRooted) != 0)
+                    && (_info.Offset.Path == length || (str[_info.Offset.Path] != '/' && str[_info.Offset.Path] != '\\')))
                 {
                     cF |= Flags.FirstSlashAbsent;
                 }
-
-                // Check the need for compression or backslashes conversion
-                // we included IsDosPath since it may come with other than FILE uri, for ex. scheme://C:\path
-                // (This is very unfortunate that the original design has included that feature)
-                bool nonCanonical = false;
-                if ((cF & Flags.DosPath) != 0 || (((cF & Flags.AuthorityFound) != 0) &&
-                    (((syntaxFlags & (UriSyntaxFlags.CompressPath | UriSyntaxFlags.ConvertPathSlashes)) != 0) ||
-                    (syntaxFlags & UriSyntaxFlags.UnEscapeDotsAndSlashes) != 0)))
+            }
+            // Check the need for compression or backslashes conversion
+            // we included IsDosPath since it may come with other than FILE uri, for ex. scheme://C:\path
+            // (This is very unfortunate that the original design has included that feature)
+            bool nonCanonical = false;
+            if (IsDosPath || (((_flags & Flags.AuthorityFound) != 0) &&
+                (((syntaxFlags & (UriSyntaxFlags.CompressPath | UriSyntaxFlags.ConvertPathSlashes)) != 0) ||
+                _syntax.InFact(UriSyntaxFlags.UnEscapeDotsAndSlashes))))
+            {
+                if (((result & Check.DotSlashEscaped) != 0) && _syntax.InFact(UriSyntaxFlags.UnEscapeDotsAndSlashes))
                 {
-                    if (((result & Check.DotSlashEscaped) != 0) && (syntaxFlags & UriSyntaxFlags.UnEscapeDotsAndSlashes) != 0)
-                    {
-                        cF |= (Flags.E_PathNotCanonical | Flags.PathNotCanonical);
-                        nonCanonical = true;
-                    }
-
-                    if (((syntaxFlags & (UriSyntaxFlags.ConvertPathSlashes)) != 0) && (result & Check.BackslashInPath) != 0)
-                    {
-                        cF |= (Flags.E_PathNotCanonical | Flags.PathNotCanonical);
-                        nonCanonical = true;
-                    }
-
-                    if (((syntaxFlags & (UriSyntaxFlags.CompressPath)) != 0) && ((cF & Flags.E_PathNotCanonical) != 0 ||
-                        (result & Check.DotSlashAttn) != 0))
-                    {
-                        cF |= Flags.ShouldBeCompressed;
-                    }
-
-                    if ((result & Check.BackslashInPath) != 0)
-                        cF |= Flags.BackslashInPath;
-                }
-                else if ((result & Check.BackslashInPath) != 0)
-                {
-                    // for a "generic" path '\' should be escaped
-                    cF |= Flags.E_PathNotCanonical;
+                    cF |= (Flags.E_PathNotCanonical | Flags.PathNotCanonical);
                     nonCanonical = true;
                 }
 
-                if ((result & Check.DisplayCanonical) == 0)
+                if (((syntaxFlags & (UriSyntaxFlags.ConvertPathSlashes)) != 0) && (result & Check.BackslashInPath) != 0)
                 {
-                    // For implicit file the user string is usually in perfect display format,
-                    // Hence, ignoring complains from CheckCanonical()
-                    // V1 compat. In fact we should simply ignore dontEscape parameter for Implicit file.
-                    // Currently we don't.
-                    if (((cF & Flags.ImplicitFile) == 0) || ((cF & Flags.UserEscaped) != 0) ||
-                        (result & Check.ReservedFound) != 0)
-                    {
-                        //means it's found as escaped or has unescaped Reserved Characters
-                        cF |= Flags.PathNotCanonical;
-                        nonCanonical = true;
-                    }
+                    cF |= (Flags.E_PathNotCanonical | Flags.PathNotCanonical);
+                    nonCanonical = true;
                 }
 
-                if (((cF & Flags.ImplicitFile) != 0) && (result & (Check.ReservedFound | Check.EscapedCanonical)) != 0)
+                if (((syntaxFlags & (UriSyntaxFlags.CompressPath)) != 0) && ((cF & Flags.E_PathNotCanonical) != 0 ||
+                    (result & Check.DotSlashAttn) != 0))
                 {
-                    // need to escape reserved chars or re-escape '%' if an "escaped sequence" was found
-                    result &= ~Check.EscapedCanonical;
+                    cF |= Flags.ShouldBeCompressed;
                 }
 
-                if ((result & Check.EscapedCanonical) == 0)
-                {
-                    //means it's found as not completely escaped
-                    cF |= Flags.E_PathNotCanonical;
-                }
+                if ((result & Check.BackslashInPath) != 0)
+                    cF |= Flags.BackslashInPath;
+            }
+            else if ((result & Check.BackslashInPath) != 0)
+            {
+                // for a "generic" path '\' should be escaped
+                cF |= Flags.E_PathNotCanonical;
+                nonCanonical = true;
+            }
 
-                if (iriParsing && !nonCanonical && ((result & (Check.DisplayCanonical | Check.EscapedCanonical
-                                | Check.FoundNonAscii | Check.NotIriCanonical))
-                                == (Check.DisplayCanonical | Check.FoundNonAscii)))
+            if ((result & Check.DisplayCanonical) == 0)
+            {
+                // For implicit file the user string is usually in perfect display format,
+                // Hence, ignoring complains from CheckCanonical()
+                // V1 compat. In fact we should simply ignore dontEscape parameter for Implicit file.
+                // Currently we don't.
+                if (((_flags & Flags.ImplicitFile) == 0) || ((_flags & Flags.UserEscaped) != 0) ||
+                    (result & Check.ReservedFound) != 0)
                 {
-                    cF |= Flags.PathIriCanonical;
+                    //means it's found as escaped or has unescaped Reserved Characters
+                    cF |= Flags.PathNotCanonical;
+                    nonCanonical = true;
                 }
             }
 
-            // Now we've got to parse the Query if any. Note that Query requires the presence of '?'
-            _info.Offset.Query = idx;
-
-            if ((uint)idx < (uint)inputStr.Length && inputStr[idx] == '?')
+            if (((_flags & Flags.ImplicitFile) != 0) && (result & (Check.ReservedFound | Check.EscapedCanonical)) != 0)
             {
-                idx++; // This is to exclude first '?' character from checking
-                Check result = CheckCanonical(inputStr.AsSpan(idx, length - idx), (syntaxFlags & (UriSyntaxFlags.MayHaveFragment)) != 0 ? '#' : c_EOL, out int charsChecked);
-                idx += charsChecked;
+                // need to escape reserved chars or re-escape '%' if an "escaped sequence" was found
+                result &= ~Check.EscapedCanonical;
+            }
 
-                if ((result & Check.DisplayCanonical) == 0)
-                {
-                    cF |= Flags.QueryNotCanonical;
-                }
+            if ((result & Check.EscapedCanonical) == 0)
+            {
+                //means it's found as not completely escaped
+                cF |= Flags.E_PathNotCanonical;
+            }
 
-                if ((result & (Check.EscapedCanonical | Check.BackslashInPath)) != Check.EscapedCanonical)
-                {
-                    cF |= Flags.E_QueryNotCanonical;
-                }
-
-                if (iriParsing && ((result & (Check.DisplayCanonical | Check.EscapedCanonical | Check.BackslashInPath
+            if (IriParsing && !nonCanonical && ((result & (Check.DisplayCanonical | Check.EscapedCanonical
                             | Check.FoundNonAscii | Check.NotIriCanonical))
                             == (Check.DisplayCanonical | Check.FoundNonAscii)))
-                {
-                    cF |= Flags.QueryIriCanonical;
-                }
+            {
+                cF |= Flags.PathIriCanonical;
             }
 
-            // Now we've got to parse the Fragment if any. Note that Fragment requires the presence of '#'
-            _info.Offset.Fragment = idx;
-
-            if ((uint)idx < (uint)inputStr.Length && inputStr[idx] == '#')
+            //
+            //Now we've got to parse the Query if any. Note that Query requires the presence of '?'
+            //
+            if (buildIriStringFromPath)
             {
-                idx++; // This is to exclude first '#' character from checking
-                // We don't using c_DummyChar since want to allow '?' and '#' as unescaped
-                Check result = CheckCanonical(inputStr.AsSpan(idx, length - idx), c_EOL, out int checkedChars);
-                idx += checkedChars;
+                DebugAssertInCtor();
 
-                if ((result & Check.DisplayCanonical) == 0)
+                int offset = origIdx;
+
+                if (origIdx < _originalUnicodeString.Length && _originalUnicodeString[origIdx] == '?')
                 {
-                    cF |= Flags.FragmentNotCanonical;
-                }
-
-                if ((result & (Check.EscapedCanonical | Check.BackslashInPath)) != Check.EscapedCanonical)
-                {
-                    cF |= Flags.E_FragmentNotCanonical;
-                }
-
-                if (iriParsing && ((result & (Check.DisplayCanonical | Check.EscapedCanonical | Check.BackslashInPath
-                            | Check.FoundNonAscii | Check.NotIriCanonical))
-                            == (Check.DisplayCanonical | Check.FoundNonAscii)))
-                {
-                    cF |= Flags.FragmentIriCanonical;
-                }
-            }
-
-            _info.Offset.End = idx;
-
-        Done:
-            InterlockedSetFlags(cF);
-        }
-
-        /// <summary>Recreates the <see cref="_string"/> by normalizing the Path, Query and Fragment for non-ASCII inputs.</summary>
-        private void ParseRemaining_RecreateNormalizedString()
-        {
-            DebugAssertInCtor();
-            Debug.Assert(InFact(Flags.HasUnicode));
-            Debug.Assert(InFact(Flags.MinimalUriInfoSet));
-            Debug.Assert(!InFact(Flags.UserDrivenParsing));
-
-            var vsb = new ValueStringBuilder(stackalloc char[StackallocThreshold]);
-
-            Flags flags = _flags;
-            UriSyntaxFlags syntaxFlags = _syntax.Flags;
-            ReadOnlySpan<char> original = _originalUnicodeString.AsSpan(_info.Offset.Path);
-
-            // Dos/Unix paths have no host.  Other schemes cleared/set _string with host information in PrivateParseMinimal.
-            if ((flags & (Flags.DosPath | Flags.UnixPath)) != 0)
-            {
-                if ((flags & Flags.ImplicitFile) == 0)
-                {
-                    vsb.Append(_syntax.SchemeName);
-
-                    if ((flags & Flags.AuthorityFound) != 0)
+                    if ((syntaxFlags & (UriSyntaxFlags.MayHaveFragment)) != 0)
                     {
-                        vsb.Append(SchemeDelimiter);
+                        ++origIdx; // This is to exclude first '?' character from checking
+                        int index = _originalUnicodeString.AsSpan(origIdx).IndexOf('#');
+                        origIdx = index == -1 ? _originalUnicodeString.Length : (index + origIdx);
                     }
                     else
                     {
-                        vsb.Append(':');
+                        origIdx = _originalUnicodeString.Length;
+                    }
+
+                    _string += EscapeUnescapeIri(_originalUnicodeString, offset, origIdx, UriComponents.Query);
+
+                    length = _string.Length;
+                    // We need to be sure that there isn't a '#' separated from the query by spaces.
+                    if (_string == _originalUnicodeString)
+                    {
+                        GetLengthWithoutTrailingSpaces(_string, ref length, idx);
                     }
                 }
-
-                _info.Offset.Scheme = 0;
-                _info.Offset.User = vsb.Length;
-                _info.Offset.Host = vsb.Length;
-            }
-            else
-            {
-                Debug.Assert(!ReferenceEquals(_string, OriginalString));
-
-                vsb.Append(_string);
             }
 
-            _info.Offset.Path = vsb.Length;
+            _info.Offset.Query = idx;
 
-            if ((flags & Flags.DisablePathAndQueryCanonicalization) != 0)
+            fixed (char* str = _string)
             {
-                _string = string.Concat(vsb.AsSpan(), original);
-                vsb.Dispose();
-                return;
-            }
-
-            // Trim trailing whitespace
-            while (!original.IsEmpty && UriHelper.IsLWS(original[^1]))
-            {
-                original = original.Slice(0, original.Length - 1);
-            }
-
-            int pathLength = (flags & Flags.ImplicitFile) != 0 || (syntaxFlags & UriSyntaxFlags.MayHaveQuery) == 0
-                ? -1 // We can't have a query
-                : original.IndexOfAny('?', '#');
-
-            if ((uint)pathLength >= (uint)original.Length || original[pathLength] == '#')
-            {
-                // Everything is considered either the path or fragment
-                IriHelper.EscapeUnescapeIri(ref vsb, original, isQuery: false);
-            }
-            else
-            {
-                IriHelper.EscapeUnescapeIri(ref vsb, original.Slice(0, pathLength), isQuery: false); // Path
-                original = original.Slice(pathLength);
-
-                Debug.Assert(original.StartsWith('?'));
-
-                int fragmentOffset = (syntaxFlags & UriSyntaxFlags.MayHaveFragment) == 0
-                    ? -1 // We can't have a fragment
-                    : original.IndexOf('#');
-
-                if ((uint)fragmentOffset >= (uint)original.Length)
+                if (idx < length && str[idx] == '?')
                 {
-                    IriHelper.EscapeUnescapeIri(ref vsb, original, isQuery: true); // Query
+                    ++idx; // This is to exclude first '?' character from checking
+                    result = CheckCanonical(str, ref idx, length, ((syntaxFlags & (UriSyntaxFlags.MayHaveFragment)) != 0)
+                        ? '#' : c_EOL);
+                    if ((result & Check.DisplayCanonical) == 0)
+                    {
+                        cF |= Flags.QueryNotCanonical;
+                    }
+
+                    if ((result & (Check.EscapedCanonical | Check.BackslashInPath)) != Check.EscapedCanonical)
+                    {
+                        cF |= Flags.E_QueryNotCanonical;
+                    }
+
+                    if (IriParsing && ((result & (Check.DisplayCanonical | Check.EscapedCanonical | Check.BackslashInPath
+                                | Check.FoundNonAscii | Check.NotIriCanonical))
+                                == (Check.DisplayCanonical | Check.FoundNonAscii)))
+                    {
+                        cF |= Flags.QueryIriCanonical;
+                    }
                 }
-                else
+            }
+            //
+            //Now we've got to parse the Fragment if any. Note that Fragment requires the presence of '#'
+            //
+            if (buildIriStringFromPath)
+            {
+                DebugAssertInCtor();
+
+                int offset = origIdx;
+
+                if (origIdx < _originalUnicodeString.Length && _originalUnicodeString[origIdx] == '#')
                 {
-                    IriHelper.EscapeUnescapeIri(ref vsb, original.Slice(0, fragmentOffset), isQuery: true); // Query
-                    IriHelper.EscapeUnescapeIri(ref vsb, original.Slice(fragmentOffset), isQuery: false); // Fragment
+                    origIdx = _originalUnicodeString.Length;
+
+                    _string += EscapeUnescapeIri(_originalUnicodeString, offset, origIdx, UriComponents.Fragment);
+
+                    length = _string.Length;
+                    // we don't need to check _originalUnicodeString == _string because # is last part
+                    GetLengthWithoutTrailingSpaces(_string, ref length, idx);
                 }
             }
 
-            _string = vsb.ToString();
-        }
+            _info.Offset.Fragment = idx;
 
-        private static string EscapeUnescapeIri(scoped ReadOnlySpan<char> prefix, scoped ReadOnlySpan<char> span, bool isQuery)
-        {
-            var vsb = new ValueStringBuilder(stackalloc char[StackallocThreshold]);
-            IriHelper.EscapeUnescapeIri(ref vsb, span, isQuery);
-            string result = string.Concat(prefix, vsb.AsSpan());
-            vsb.Dispose();
-            return result;
+            fixed (char* str = _string)
+            {
+                if (idx < length && str[idx] == '#')
+                {
+                    ++idx; // This is to exclude first '#' character from checking
+                    //We don't using c_DummyChar since want to allow '?' and '#' as unescaped
+                    result = CheckCanonical(str, ref idx, length, c_EOL);
+                    if ((result & Check.DisplayCanonical) == 0)
+                    {
+                        cF |= Flags.FragmentNotCanonical;
+                    }
+
+                    if ((result & (Check.EscapedCanonical | Check.BackslashInPath)) != Check.EscapedCanonical)
+                    {
+                        cF |= Flags.E_FragmentNotCanonical;
+                    }
+
+                    if (IriParsing && ((result & (Check.DisplayCanonical | Check.EscapedCanonical | Check.BackslashInPath
+                                | Check.FoundNonAscii | Check.NotIriCanonical))
+                                == (Check.DisplayCanonical | Check.FoundNonAscii)))
+                    {
+                        cF |= Flags.FragmentIriCanonical;
+                    }
+                }
+            }
+            _info.Offset.End = idx;
+
+        Done:
+            cF |= Flags.AllUriInfoSet;
+            InterlockedSetFlags(cF);
         }
 
         // verifies the syntax of the scheme part
@@ -3534,7 +3666,6 @@ namespace System
             // Unix: Unix path?
             // A path starting with 2 / or \ (including mixed) is treated as UNC and will be matched below
             if (!OperatingSystem.IsWindows() &&
-                StaticNotAny(flags, Flags.DisableImplicitFilePaths) &&
                 (uint)i < (uint)uriString.Length && uriString[i] == '/' &&
                 ((uint)(i + 1) >= (uint)uriString.Length || uriString[i + 1] is not ('/' or '\\')))
             {
@@ -3548,7 +3679,11 @@ namespace System
             int colonOffset = uriString.AsSpan(i).IndexOf(':');
 
             // NB: A string must have at least 3 characters and at least 1 before ':'
-            if ((uint)(i + 2) >= (uint)uriString.Length || colonOffset == 0)
+            if ((uint)(i + 2) >= (uint)uriString.Length ||
+                colonOffset == 0 ||
+                // Redundant checks to eliminate range checks below
+                (uint)i >= (uint)uriString.Length ||
+                (uint)(i + 1) >= (uint)uriString.Length)
             {
                 err = ParsingError.BadFormat;
                 return 0;
@@ -3559,7 +3694,7 @@ namespace System
             if (uriString[i + 1] is ':' or '|')
             {
                 // DOS-like path?
-                if (char.IsAsciiLetter(uriString[i]) && StaticNotAny(flags, Flags.DisableImplicitFilePaths))
+                if (char.IsAsciiLetter(uriString[i]))
                 {
                     if (uriString[i + 2] is '\\' or '/')
                     {
@@ -3578,7 +3713,7 @@ namespace System
             else if (uriString[i] is '/' or '\\')
             {
                 // UNC share?
-                if ((uriString[i + 1] is '\\' or '/') && StaticNotAny(flags, Flags.DisableImplicitFilePaths))
+                if (uriString[i + 1] is '\\' or '/')
                 {
                     flags |= (Flags.UncPath | Flags.ImplicitFile | Flags.AuthorityFound);
                     syntax = UriParser.FileUri;
@@ -3676,37 +3811,38 @@ namespace System
             return UriParser.FindOrFetchAsUnknownV1Syntax(UriHelper.SpanToLowerInvariantString(scheme));
         }
 
-        private static readonly SearchValues<char> s_userInfoEndChars =
-            SearchValues.Create(@"@?#\/");
-
+        //
         // Checks the syntax of an authority component. It may also get a userInfo if present
         // Returns an error if no/mailformed authority found
         // Does not NOT touch _info
         // Returns position of the Path component
         //
         // Must be called in the ctor only
-        private int CheckAuthorityHelper(ReadOnlySpan<char> str, int startOffset, out ParsingError err, ref Flags flags, UriSyntaxFlags syntaxFlags, ref string? newHost)
+        private unsafe int CheckAuthorityHelper(char* pString, int idx, int length,
+            ref ParsingError err, ref Flags flags, UriParser syntax, ref string? newHost)
         {
             Debug.Assert((_flags & Flags.Debug_LeftConstructor) == 0 || (!_syntax.IsSimple && Monitor.IsEntered(_info)));
-            Debug.Assert((_flags & Flags.HasUserInfo) == 0 && (_flags & Flags.HostTypeMask) == 0);
-            Debug.Assert((uint)startOffset <= (uint)str.Length);
 
-            err = ParsingError.None;
+            int end = length;
+            char ch;
+            int startInput = idx;
+            int start = idx;
             newHost = null;
             bool hasUnicode = ((flags & Flags.HasUnicode) != 0);
+            UriSyntaxFlags syntaxFlags = syntax.Flags;
+
+            Debug.Assert((_flags & Flags.HasUserInfo) == 0 && (_flags & Flags.HostTypeMask) == 0);
 
             // need to build new Iri'zed string
             if (hasUnicode)
             {
-                newHost = _originalUnicodeString.Substring(0, startOffset);
+                newHost = _originalUnicodeString.Substring(0, startInput);
             }
 
-            char ch;
-
-            // Special case is an empty authority
-            if ((uint)startOffset >= (uint)str.Length || ((ch = str[startOffset]) == '/' || (ch == '\\' && (syntaxFlags & UriSyntaxFlags.FileLikeUri) != 0) || ch == '#' || ch == '?'))
+            //Special case is an empty authority
+            if (idx == length || ((ch = pString[idx]) == '/' || (ch == '\\' && StaticIsFile(syntax)) || ch == '#' || ch == '?'))
             {
-                if ((syntaxFlags & UriSyntaxFlags.AllowEmptyHost) != 0)
+                if (syntax.InFact(UriSyntaxFlags.AllowEmptyHost))
                 {
                     flags &= ~Flags.UncPath;    //UNC cannot have an empty hostname
                     if (StaticInFact(flags, Flags.ImplicitFile))
@@ -3717,149 +3853,126 @@ namespace System
                 else
                     err = ParsingError.BadHostName;
 
-                return startOffset;
+                return idx;
             }
 
             // Attempt to parse user info first
-            int i = startOffset;
 
             if ((syntaxFlags & UriSyntaxFlags.MayHaveUserInfo) != 0)
             {
-                ReadOnlySpan<char> slice = str.Slice(i);
-                int userInfoLength = slice.IndexOfAny(s_userInfoEndChars);
-
-                // Check if the first delimiter is '@' and there's at least one character after it.
-                if ((uint)userInfoLength < (uint)slice.Length && slice[userInfoLength] == '@' && (uint)(++userInfoLength) < (uint)slice.Length)
+                for (; start < end; ++start)
                 {
-                    ch = slice[userInfoLength];
-                    i += userInfoLength;
-
-                    flags |= Flags.HasUserInfo;
-
-                    // Iri'ze userinfo
-                    if (hasUnicode)
+                    if (start == end - 1 || pString[start] == '?' || pString[start] == '#' || pString[start] == '\\' ||
+                        pString[start] == '/')
                     {
-                        newHost = EscapeUnescapeIri(newHost, slice.Slice(0, userInfoLength), isQuery: false);
+                        start = idx;
+                        break;
+                    }
+                    else if (pString[start] == '@')
+                    {
+                        flags |= Flags.HasUserInfo;
+
+                        // Iri'ze userinfo
+                        if (hasUnicode)
+                        {
+                            // Normalize user info
+                            newHost += IriHelper.EscapeUnescapeIri(pString, startInput, start + 1, UriComponents.UserInfo);
+                        }
+                        ++start;
+                        ch = pString[start];
+                        break;
                     }
                 }
             }
 
-            int hostLength = 0;
-
-            if (ch == '[' && (syntaxFlags & UriSyntaxFlags.AllowIPv6Host) != 0 && IPv6AddressHelper.IsValid(str.Slice(i), out hostLength))
+            if (ch == '[' && syntax.InFact(UriSyntaxFlags.AllowIPv6Host) &&
+                IPv6AddressHelper.IsValid(pString, start + 1, ref end))
             {
-                int delimiterIdx = i + hostLength;
-
-                if ((uint)delimiterIdx < (uint)str.Length &&
-                    str[delimiterIdx] is not ('/' or '\\') &&
-                    (IsImplicitFile || str[delimiterIdx] is not (':' or '?' or '#')))
-                {
-                    // A valid IPv6 address wasn't followed by a valid delimiter (e.g. http://[::]extra).
-                    // For implicit files we also disallow ? or #.
-                    err = ParsingError.BadHostName;
-                    return i;
-                }
-
                 flags |= Flags.IPv6HostType;
 
                 if (hasUnicode)
                 {
-                    newHost = string.Concat(newHost, str.Slice(i, hostLength));
+                    newHost = string.Concat(newHost, new ReadOnlySpan<char>(pString + start, end - start));
                 }
             }
-            else if (char.IsAsciiDigit(ch) && (syntaxFlags & UriSyntaxFlags.AllowIPv4Host) != 0 &&
-                IPv4AddressHelper.IsValid(str.Slice(i), out hostLength, allowIPv6: false, StaticNotAny(flags, Flags.ImplicitFile), (syntaxFlags & UriSyntaxFlags.V1_UnknownUri) != 0))
+            else if (char.IsAsciiDigit(ch) && syntax.InFact(UriSyntaxFlags.AllowIPv4Host) &&
+                IPv4AddressHelper.IsValid(pString, start, ref end, false, StaticNotAny(flags, Flags.ImplicitFile), syntax.InFact(UriSyntaxFlags.V1_UnknownUri)))
             {
                 flags |= Flags.IPv4HostType;
 
                 if (hasUnicode)
                 {
-                    newHost = string.Concat(newHost, str.Slice(i, hostLength));
+                    newHost = string.Concat(newHost, new ReadOnlySpan<char>(pString + start, end - start));
                 }
             }
-            else if ((syntaxFlags & (UriSyntaxFlags.AllowDnsHost | UriSyntaxFlags.AllowIriParsing)) == UriSyntaxFlags.AllowDnsHost &&
-                DomainNameHelper.IsValid(str.Slice(i), iri: false, StaticNotAny(flags, Flags.ImplicitFile), out hostLength))
+            else if (((syntaxFlags & UriSyntaxFlags.AllowDnsHost) != 0) && !IriParsingStatic(syntax) &&
+                DomainNameHelper.IsValid(new ReadOnlySpan<char>(pString + start, end - start), iri: false, StaticNotAny(flags, Flags.ImplicitFile), out int domainNameLength))
             {
                 Debug.Assert(!hasUnicode);
+
+                end = start + domainNameLength;
 
                 // comes here if there are only ascii chars in host with original parsing and no Iri
                 flags |= Flags.DnsHostType;
 
                 // Canonical DNS hostnames don't contain uppercase letters
-                if (!str.Slice(i, hostLength).ContainsAnyInRange('A', 'Z'))
+                if (!new ReadOnlySpan<char>(pString + start, domainNameLength).ContainsAnyInRange('A', 'Z'))
                 {
                     flags |= Flags.CanonicalDnsHost;
                 }
             }
             else if (((syntaxFlags & UriSyntaxFlags.AllowDnsHost) != 0) &&
-                (hasUnicode || (syntaxFlags & UriSyntaxFlags.AllowIdn) != 0) &&
-                DomainNameHelper.IsValid(str.Slice(i), iri: true, StaticNotAny(flags, Flags.ImplicitFile), out hostLength))
+                (hasUnicode || syntax.InFact(UriSyntaxFlags.AllowIdn)) &&
+                DomainNameHelper.IsValid(new ReadOnlySpan<char>(pString + start, end - start), iri: true, StaticNotAny(flags, Flags.ImplicitFile), out domainNameLength))
             {
-                flags |= Flags.DnsHostType;
+                end = start + domainNameLength;
 
-                if (hasUnicode)
-                {
-                    ReadOnlySpan<char> host = str.Slice(i, hostLength);
-
-                    if (UriHelper.StripBidiControlCharacters(host, out string? stripped))
-                    {
-                        host = stripped;
-                    }
-
-                    try
-                    {
-                        newHost = UriHelper.NormalizeAndConcat(newHost, host);
-                    }
-                    catch (ArgumentException)
-                    {
-                        err = ParsingError.BadHostName;
-                    }
-                }
+                CheckAuthorityHelperHandleDnsIri(pString, start, end, hasUnicode,
+                    ref flags, ref newHost, ref err);
             }
             else if ((syntaxFlags & UriSyntaxFlags.AllowUncHost) != 0)
             {
+                //
                 // This must remain as the last check before BasicHost type
-                if (UncNameHelper.IsValid(str.Slice(i), StaticNotAny(flags, Flags.ImplicitFile), out hostLength))
+                //
+                if (UncNameHelper.IsValid(pString, start, ref end, StaticNotAny(flags, Flags.ImplicitFile)))
                 {
-                    if (hostLength <= UncNameHelper.MaximumInternetNameLength)
+                    if (end - start <= UncNameHelper.MaximumInternetNameLength)
                     {
                         flags |= Flags.UncHostType;
                         if (hasUnicode)
                         {
-                            newHost = string.Concat(newHost, str.Slice(i, hostLength));
+                            newHost = string.Concat(newHost, new ReadOnlySpan<char>(pString + start, end - start));
                         }
                     }
                 }
             }
 
-            int endOfHost = i + hostLength;
-            char hostDelimiter = (uint)endOfHost < (uint)str.Length ? str[endOfHost] : '\0';
-
             // The deal here is that we won't allow '\' host terminator except for the File scheme
             // If we see '\' we try to make it a part of a Basic host
-            if (hostDelimiter == '\\' && (flags & Flags.HostTypeMask) != Flags.HostNotParsed && (syntaxFlags & UriSyntaxFlags.FileLikeUri) == 0)
+            if (end < length && pString[end] == '\\' && (flags & Flags.HostTypeMask) != Flags.HostNotParsed
+                && !StaticIsFile(syntax))
             {
-                if ((syntaxFlags & UriSyntaxFlags.V1_UnknownUri) != 0)
+                if (syntax.InFact(UriSyntaxFlags.V1_UnknownUri))
                 {
                     err = ParsingError.BadHostName;
-                    return endOfHost;
+                    flags |= Flags.UnknownHostType;
+                    return end;
                 }
-
                 flags &= ~Flags.HostTypeMask;
             }
             // Here we have checked the syntax up to the end of host
             // The only thing that can cause an exception is the port value
             // Spend some (duplicated) cycles on that.
-            else if (hostDelimiter == ':' && hostLength != 0)
+            else if (end < length && pString[end] == ':')
             {
-                if ((syntaxFlags & UriSyntaxFlags.MayHavePort) != 0)
+                if (syntax.InFact(UriSyntaxFlags.MayHavePort))
                 {
                     int port = 0;
-                    int startPort = endOfHost;
-
-                    for (i = endOfHost + 1; (uint)i < (uint)str.Length; i++)
+                    int startPort = end;
+                    for (idx = end + 1; idx < length; ++idx)
                     {
-                        int val = str[i] - '0';
+                        int val = pString[idx] - '0';
                         if ((uint)val <= ('9' - '0'))
                         {
                             if ((port = (port * 10 + val)) > 0xFFFF)
@@ -3872,7 +3985,8 @@ namespace System
                         else
                         {
                             // The second check is to keep compatibility with V1 until the UriParser is registered
-                            if ((syntaxFlags & (UriSyntaxFlags.AllowAnyOtherHost | UriSyntaxFlags.V1_UnknownUri)) == UriSyntaxFlags.AllowAnyOtherHost)
+                            if (syntax.InFact(UriSyntaxFlags.AllowAnyOtherHost)
+                                && syntax.NotAny(UriSyntaxFlags.V1_UnknownUri))
                             {
                                 flags &= ~Flags.HostTypeMask;
                                 break;
@@ -3880,28 +3994,27 @@ namespace System
                             else
                             {
                                 err = ParsingError.BadPort;
-                                return i;
+                                return idx;
                             }
                         }
                     }
-
                     // check on 0-ffff range
                     if (port > 0xFFFF)
                     {
-                        if ((syntaxFlags & UriSyntaxFlags.AllowAnyOtherHost) != 0)
+                        if (syntax.InFact(UriSyntaxFlags.AllowAnyOtherHost))
                         {
                             flags &= ~Flags.HostTypeMask;
                         }
                         else
                         {
                             err = ParsingError.BadPort;
-                            return i;
+                            return idx;
                         }
                     }
 
                     if (hasUnicode)
                     {
-                        newHost = string.Concat(newHost, str.Slice(startPort, i - startPort));
+                        newHost = string.Concat(newHost, new ReadOnlySpan<char>(pString + startPort, idx - startPort));
                     }
                 }
                 else
@@ -3915,20 +4028,25 @@ namespace System
             {
                 //No user info for a Basic hostname
                 flags &= ~Flags.HasUserInfo;
-
                 // Some schemes do not allow HostType = Basic (plus V1 almost never understands this issue)
-                if ((syntaxFlags & UriSyntaxFlags.AllowAnyOtherHost) != 0)
+                //
+                if (syntax.InFact(UriSyntaxFlags.AllowAnyOtherHost))
                 {
                     flags |= Flags.BasicHostType;
-                    int basicHostEnd = str.Slice(i).IndexOfAny('/', '?', '#');
-                    endOfHost = basicHostEnd >= 0 ? i + basicHostEnd : str.Length;
+                    for (end = idx; end < length; ++end)
+                    {
+                        if (pString[end] == '/' || (pString[end] == '?' || pString[end] == '#'))
+                        {
+                            break;
+                        }
+                    }
 
                     if (hasUnicode)
                     {
                         // Normalize any other host or do idn
                         try
                         {
-                            newHost = UriHelper.NormalizeAndConcat(newHost, str.Slice(i, endOfHost - i));
+                            newHost = UriHelper.NormalizeAndConcat(newHost, new ReadOnlySpan<char>(pString + startInput, end - startInput));
                         }
                         catch (ArgumentException)
                         {
@@ -3938,18 +4056,20 @@ namespace System
                 }
                 else
                 {
+                    //
                     // ATTN V1 compat: V1 supports hostnames like ".." and ".", and so we do but only for unknown schemes.
-                    if ((syntaxFlags & UriSyntaxFlags.V1_UnknownUri) != 0)
+                    //
+                    if (syntax.InFact(UriSyntaxFlags.V1_UnknownUri))
                     {
                         // Can assert here that the host is not empty so we will set dotFound
                         // at least once or fail before exiting the loop
                         bool dotFound = false;
-                        for (endOfHost = i; (uint)endOfHost < (uint)str.Length; endOfHost++)
+                        int startOtherHost = idx;
+                        for (end = idx; end < length; ++end)
                         {
-                            if (dotFound && (str[endOfHost] == '/' || str[endOfHost] == '?' || str[endOfHost] == '#'))
+                            if (dotFound && (pString[end] == '/' || pString[end] == '?' || pString[end] == '#'))
                                 break;
-
-                            if (endOfHost < (i + 2) && str[endOfHost] == '.')
+                            else if (end < (idx + 2) && pString[end] == '.')
                             {
                                 // allow one or two dots
                                 dotFound = true;
@@ -3958,10 +4078,10 @@ namespace System
                             {
                                 //failure
                                 err = ParsingError.BadHostName;
-                                return i;
+                                flags |= Flags.UnknownHostType;
+                                return idx;
                             }
                         }
-
                         //success
                         flags |= Flags.BasicHostType;
 
@@ -3970,24 +4090,53 @@ namespace System
                             // Normalize any other host
                             try
                             {
-                                newHost = UriHelper.NormalizeAndConcat(newHost, str.Slice(i, endOfHost - i));
+                                newHost = UriHelper.NormalizeAndConcat(newHost, new ReadOnlySpan<char>(pString + startOtherHost, end - startOtherHost));
                             }
                             catch (ArgumentException)
                             {
                                 err = ParsingError.BadFormat;
-                                return i;
+                                return idx;
                             }
                         }
                     }
-                    else if ((syntaxFlags & (UriSyntaxFlags.MustHaveAuthority | UriSyntaxFlags.MailToLikeUri)) != 0)
+                    else if (syntax.InFact(UriSyntaxFlags.MustHaveAuthority) ||
+                             (syntax.InFact(UriSyntaxFlags.MailToLikeUri)))
                     {
                         err = ParsingError.BadHostName;
-                        return i;
+                        flags |= Flags.UnknownHostType;
+                        return idx;
                     }
                 }
             }
+            return end;
+        }
 
-            return endOfHost;
+        private static unsafe void CheckAuthorityHelperHandleDnsIri(char* pString, int start, int end,
+            bool hasUnicode, ref Flags flags,
+            ref string? newHost, ref ParsingError err)
+        {
+            // comes here only if host has unicode chars and iri is on or idn is allowed
+
+            flags |= Flags.DnsHostType;
+
+            if (hasUnicode)
+            {
+                ReadOnlySpan<char> host = new ReadOnlySpan<char>(pString + start, end - start);
+
+                if (UriHelper.StripBidiControlCharacters(host, out string? stripped))
+                {
+                    host = stripped;
+                }
+
+                try
+                {
+                    newHost = UriHelper.NormalizeAndConcat(newHost, host);
+                }
+                catch (ArgumentException)
+                {
+                    err = ParsingError.BadHostName;
+                }
+            }
         }
 
         //
@@ -4019,28 +4168,24 @@ namespace System
             FoundNonAscii = 0x8
         }
 
+        //
         // Used by ParseRemaining as well by InternalIsWellFormedOriginalString
-        private Check CheckCanonical(ReadOnlySpan<char> span, char delim, out int end)
+        //
+        private unsafe Check CheckCanonical(char* str, ref int idx, int end, char delim)
         {
-            Debug.Assert(delim is '@' or '/' or '?' or '#' or c_DummyChar or c_EOL);
-
             Check res = Check.None;
             bool needsEscaping = false;
             bool foundEscaping = false;
             bool iriParsing = IriParsing;
 
-            int i;
-            for (i = 0; (uint)i < (uint)span.Length; i++)
+            char c;
+            int i = idx;
+            for (; i < end; ++i)
             {
-                char c = span[i];
-
-                if (char.IsAsciiLetterOrDigit(c))
+                c = str[i];
+                // Control chars usually should be escaped in any case
+                if (c <= '\x1F' || (c >= '\x7F' && c <= '\x9F'))
                 {
-                    // The most common case - unreserved chars.
-                }
-                else if (c <= '\x1F' || (c >= '\x7F' && c <= '\x9F'))
-                {
-                    // Control chars usually should be escaped in any case
                     needsEscaping = true;
                     foundEscaping = true;
                     res |= Check.ReservedFound;
@@ -4054,21 +4199,19 @@ namespace System
 
                         if (char.IsHighSurrogate(c))
                         {
-                            if ((uint)(i + 1) < (uint)span.Length)
+                            if ((i + 1) < end)
                             {
-                                valid = IriHelper.CheckIriUnicodeRange(c, span[i + 1], out _, true);
-                                i++;
+                                valid = IriHelper.CheckIriUnicodeRange(c, str[i + 1], out _, true);
                             }
                         }
                         else
                         {
                             valid = IriHelper.CheckIriUnicodeRange(c, true);
                         }
-
                         if (!valid) res |= Check.NotIriCanonical;
                     }
 
-                    needsEscaping = true;
+                    if (!needsEscaping) needsEscaping = true;
                 }
                 else if (c == delim)
                 {
@@ -4081,7 +4224,8 @@ namespace System
                 }
                 else if (c == '?')
                 {
-                    if (IsImplicitFile || (_syntax != null && !_syntax.InFact(UriSyntaxFlags.MayHaveQuery) && delim != c_EOL))
+                    if (IsImplicitFile || (_syntax != null && !_syntax.InFact(UriSyntaxFlags.MayHaveQuery)
+                        && delim != c_EOL))
                     {
                         // If found as reserved this char is not suitable for safe unescaped display
                         // Will need to escape it when both escaping and unescaping the string
@@ -4093,7 +4237,6 @@ namespace System
                 else if (c == '#')
                 {
                     needsEscaping = true;
-
                     if (IsImplicitFile || (_syntax != null && !_syntax.InFact(UriSyntaxFlags.MayHaveFragment)))
                     {
                         // If found as reserved this char is not suitable for safe unescaped display
@@ -4104,19 +4247,19 @@ namespace System
                 }
                 else if (c == '/' || c == '\\')
                 {
-                    if (c == '\\')
+                    if ((res & Check.BackslashInPath) == 0 && c == '\\')
                     {
                         res |= Check.BackslashInPath;
                     }
-
-                    if ((uint)(i + 1) < (uint)span.Length && (span[i + 1] == '/' || span[i + 1] == '\\'))
+                    if ((res & Check.DotSlashAttn) == 0 && i + 1 != end && (str[i + 1] == '/' || str[i + 1] == '\\'))
                     {
                         res |= Check.DotSlashAttn;
                     }
                 }
                 else if (c == '.')
                 {
-                    if (((uint)(i + 1) >= (uint)span.Length || span[i + 1] == '.' || span[i + 1] == '/' || span[i + 1] == '\\' || span[i + 1] == '?' || span[i + 1] == '#'))
+                    if ((res & Check.DotSlashAttn) == 0 && i + 1 == end || str[i + 1] == '.' || str[i + 1] == '/'
+                        || str[i + 1] == '\\' || str[i + 1] == '?' || str[i + 1] == '#')
                     {
                         res |= Check.DotSlashAttn;
                     }
@@ -4124,7 +4267,7 @@ namespace System
                 else if (((c <= '"' && c != '!') || (c >= '[' && c <= '^') || c == '>'
                         || c == '<' || c == '`'))
                 {
-                    needsEscaping = true;
+                    if (!needsEscaping) needsEscaping = true;
 
                     // The check above validates only that we have valid IRI characters, which is not enough to
                     // conclude that we have a valid canonical IRI.
@@ -4141,36 +4284,41 @@ namespace System
                 }
                 else if (c == '%')
                 {
-                    foundEscaping = true;
-
-                    // try unescape a byte hex escaping
-                    if ((uint)(i + 2) < (uint)span.Length && (c = UriHelper.DecodeHexChars(span[i + 1], span[i + 2])) != c_DummyChar)
+                    if (!foundEscaping) foundEscaping = true;
+                    //try unescape a byte hex escaping
+                    if (i + 2 < end && (c = UriHelper.DecodeHexChars(str[i + 1], str[i + 2])) != c_DummyChar)
                     {
                         if (c == '.' || c == '/' || c == '\\')
                         {
                             res |= Check.DotSlashEscaped;
                         }
-
                         i += 2;
                         continue;
                     }
-
                     // otherwise we follow to non escaped case
-                    needsEscaping = true;
+                    if (!needsEscaping)
+                    {
+                        needsEscaping = true;
+                    }
                 }
             }
 
-            if (!needsEscaping)
+            if (foundEscaping)
             {
-                res |= Check.EscapedCanonical;
+                if (!needsEscaping)
+                {
+                    res |= Check.EscapedCanonical;
+                }
             }
-
-            if (!foundEscaping)
+            else
             {
                 res |= Check.DisplayCanonical;
+                if (!needsEscaping)
+                {
+                    res |= Check.EscapedCanonical;
+                }
             }
-
-            end = i;
+            idx = i;
             return res;
         }
 
@@ -4179,7 +4327,7 @@ namespace System
         // the passed array must be long enough to hold at least
         // canonical unescaped path representation (allocated by the caller)
         //
-        private void GetCanonicalPath(ref ValueStringBuilder dest, UriFormat formatAs)
+        private unsafe void GetCanonicalPath(ref ValueStringBuilder dest, UriFormat formatAs)
         {
             if (InFact(Flags.FirstSlashAbsent))
                 dest.Append('/');
@@ -4206,7 +4354,13 @@ namespace System
                     if (_syntax.InFact(UriSyntaxFlags.UnEscapeDotsAndSlashes) && InFact(Flags.PathNotCanonical)
                         && !IsImplicitFile)
                     {
-                        UnescapePathSlashesAndDots(ref dest, start, _syntax.InFact(UriSyntaxFlags.ConvertPathSlashes));
+                        fixed (char* pdest = dest)
+                        {
+                            int end = dest.Length;
+                            UnescapeOnly(pdest, start, ref end, '.', '/',
+                                _syntax.InFact(UriSyntaxFlags.ConvertPathSlashes) ? '\\' : c_DummyChar);
+                            dest.Length = end;
+                        }
                     }
                 }
                 else
@@ -4261,7 +4415,13 @@ namespace System
                     if (_syntax.InFact(UriSyntaxFlags.UnEscapeDotsAndSlashes) && InFact(Flags.PathNotCanonical)
                         && !IsImplicitFile)
                     {
-                        UnescapePathSlashesAndDots(ref dest, start, _syntax.InFact(UriSyntaxFlags.ConvertPathSlashes));
+                        fixed (char* pdest = dest)
+                        {
+                            int end = dest.Length;
+                            UnescapeOnly(pdest, start, ref end, '.', '/',
+                                _syntax.InFact(UriSyntaxFlags.ConvertPathSlashes) ? '\\' : c_DummyChar);
+                            dest.Length = end;
+                        }
                     }
                 }
             }
@@ -4281,12 +4441,13 @@ namespace System
             if (InFact(Flags.ShouldBeCompressed) && dest.Length - offset > 0)
             {
                 // It will also convert back slashes if needed
-                Compress(ref dest, offset, _syntax);
+                dest.Length = offset + UriHelper.Compress(
+                    dest.RawChars.Slice(offset, dest.Length - offset),
+                    _syntax.InFact(UriSyntaxFlags.ConvertPathSlashes),
+                    _syntax.InFact(UriSyntaxFlags.CanonicalizeAsFilePath));
 
-                if (dest.Length > start && dest[start] == '\\')
-                {
+                if (dest[start] == '\\')
                     dest[start] = '/';
-                }
 
                 // Escape path if requested and found as not fully escaped
                 if (formatAs == UriFormat.UriEscaped && NotAny(Flags.UserEscaped) && InFact(Flags.E_PathNotCanonical))
@@ -4308,88 +4469,116 @@ namespace System
 
             if (formatAs != UriFormat.UriEscaped && InFact(Flags.PathNotCanonical))
             {
-                ReadOnlySpan<char> slice = dest.AsSpan(start, dest.Length - start);
-
-                if (formatAs == UriFormat.Unescaped)
+                UnescapeMode mode;
+                switch (formatAs)
                 {
-                    if (!IsImplicitFile)
-                    {
-                        // Unescape in-place
-                        dest.Length = start;
-                        UriHelper.Unescape(slice, ref dest);
-                        Debug.Assert(slice.IsEmpty || slice.Overlaps(dest.RawChars));
-                    }
+                    case V1ToStringUnescape:
+
+                        mode = (InFact(Flags.UserEscaped) ? UnescapeMode.Unescape : UnescapeMode.EscapeUnescape)
+                            | UnescapeMode.V1ToStringFlag;
+                        if (IsImplicitFile)
+                            mode &= ~UnescapeMode.Unescape;
+                        break;
+
+                    case UriFormat.Unescaped:
+                        mode = IsImplicitFile ? UnescapeMode.CopyOnly
+                            : UnescapeMode.Unescape | UnescapeMode.UnescapeAll;
+                        break;
+
+                    default: // UriFormat.SafeUnescaped
+
+                        mode = InFact(Flags.UserEscaped) ? UnescapeMode.Unescape : UnescapeMode.EscapeUnescape;
+                        if (IsImplicitFile)
+                            mode &= ~UnescapeMode.Unescape;
+                        break;
                 }
-                else
+
+                if (mode != UnescapeMode.CopyOnly)
                 {
-                    // UriFormat.SafeUnescaped / V1ToStringUnescape
-                    UnescapeMode mode = InFact(Flags.UserEscaped) ? UnescapeMode.Unescape : UnescapeMode.EscapeUnescape;
+                    // We can't do an in-place unescape, create a copy
+                    var copy = new ValueStringBuilder(stackalloc char[StackallocThreshold]);
+                    copy.Append(dest.AsSpan(start, dest.Length - start));
 
-                    if (IsImplicitFile)
+                    dest.Length = start;
+                    fixed (char* pCopy = copy)
                     {
-                        mode &= ~UnescapeMode.Unescape;
-                    }
-
-                    if (formatAs == V1ToStringUnescape)
-                    {
-                        mode |= UnescapeMode.V1ToStringFlag;
-                    }
-
-                    if (mode != UnescapeMode.None)
-                    {
-                        // We can't do an in-place escape/unescape, create a copy
-                        var copy = new ValueStringBuilder(stackalloc char[StackallocThreshold]);
-                        copy.Append(slice);
-
-                        dest.Length = start;
-
-                        UriHelper.UnescapeString(copy.AsSpan(),
+                        UriHelper.UnescapeString(pCopy, 0, copy.Length,
                             ref dest, '?', '#', c_DummyChar,
                             mode,
                             _syntax, isQuery: false);
-
-                        copy.Dispose();
                     }
+
+                    copy.Dispose();
                 }
             }
         }
 
-        /// <summary>Partially unescape the path ('/', '.' and optionally '\\') before compressing.</summary>
-        private static void UnescapePathSlashesAndDots(ref ValueStringBuilder vsb, int i, bool unescapeBackslashes)
+        // works only with ASCII characters, used to partially unescape path before compressing
+        private static unsafe void UnescapeOnly(char* pch, int start, ref int end, char ch1, char ch2, char ch3)
         {
-            Span<char> chars = vsb.RawChars.Slice(0, vsb.Length);
-
-            int writeOffset = i;
-
-            while ((uint)i < (uint)chars.Length)
+            if (end - start < 3)
             {
-                if (chars[i] == '%' && (uint)(i + 2) < (uint)chars.Length)
-                {
-                    char decoded = UriHelper.DecodeHexChars(chars[i + 1], chars[i + 2]);
-
-                    if (decoded == '/' || decoded == '.' || (unescapeBackslashes && decoded == '\\'))
-                    {
-                        chars[writeOffset++] = decoded;
-                        i += 3;
-                        continue;
-                    }
-                }
-
-                chars[writeOffset++] = chars[i];
-                i++;
+                //no chance that something is escaped
+                return;
             }
 
-            vsb.Length = writeOffset;
-        }
+            char* pend = pch + end - 2;
+            pch += start;
+            char* pnew = null;
 
-        private static void Compress(ref ValueStringBuilder dest, int start, UriParser syntax)
-        {
-            Debug.Assert(start <= dest.Length);
+        over:
 
-            dest.Length = start + UriHelper.Compress(
-                dest.RawChars.Slice(start, dest.Length - start),
-                syntax.InFact(UriSyntaxFlags.ConvertPathSlashes),
-                syntax.InFact(UriSyntaxFlags.CanonicalizeAsFilePath));
+            // Just looking for a interested escaped char
+            if (pch >= pend) goto done;
+            if (*pch++ != '%') goto over;
+
+            char ch = UriHelper.DecodeHexChars(*pch++, *pch++);
+            if (!(ch == ch1 || ch == ch2 || ch == ch3)) goto over;
+
+            // Here we found something and now start copying the scanned chars
+            pnew = pch - 2;
+            *(pnew - 1) = ch;
+
+        over_new:
+
+            if (pch >= pend) goto done;
+            if ((*pnew++ = *pch++) != '%') goto over_new;
+
+            ch = UriHelper.DecodeHexChars((*pnew++ = *pch++), (*pnew++ = *pch++));
+            if (!(ch == ch1 || ch == ch2 || ch == ch3))
+            {
+                goto over_new;
+            }
+
+            pnew -= 2;
+            *(pnew - 1) = ch;
+
+            goto over_new;
+
+        done:
+            pend += 2;
+
+            if (pnew == null)
+            {
+                //nothing was found
+                return;
+            }
+
+            //the tail may be already processed
+            if (pch == pend)
+            {
+                end -= (int)(pch - pnew);
+                return;
+            }
+
+            *pnew++ = *pch++;
+            if (pch == pend)
+            {
+                end -= (int)(pch - pnew);
+                return;
+            }
+            *pnew++ = *pch++;
+            end -= (int)(pch - pnew);
         }
 
         private static void Compress(char[] dest, int start, ref int destLength, UriParser syntax)
@@ -4756,7 +4945,11 @@ namespace System
             // to the derived class without any permission demand.
             // Should be deprecated and removed asap.
 
-            return UnescapeDataString(path);
+            char[] dest = new char[path.Length];
+            int count = 0;
+            dest = UriHelper.UnescapeString(path, 0, path.Length, dest, ref count, c_DummyChar, c_DummyChar,
+                c_DummyChar, UnescapeMode.Unescape | UnescapeMode.UnescapeAll, null, false);
+            return new string(dest, 0, count);
         }
 
         [Obsolete("Uri.EscapeString has been deprecated. Use GetComponents() or Uri.EscapeDataString to escape a Uri component or a string.")]

@@ -24,16 +24,14 @@
 #ifndef DACCESS_COMPILE
 Volatile<LONG> g_ShutdownCrstUsageCount = 0;
 
-#if defined(FEATURE_MULTITHREADING) || defined(_DEBUG)
 //-----------------------------------------------------------------
 // Initialize critical section
 //-----------------------------------------------------------------
-void CrstBase::InitWorker(INDEBUG_COMMA(CrstType crstType) CrstFlags flags)
+VOID CrstBase::InitWorker(INDEBUG_COMMA(CrstType crstType) CrstFlags flags)
 {
-    CONTRACTL
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
+    CONTRACTL {
+        THROWS;
+        WRAPPER(GC_TRIGGERS);
     } CONTRACTL_END;
 
     _ASSERTE((flags & CRST_INITIALIZED) == 0);
@@ -77,7 +75,6 @@ void CrstBase::Destroy()
 
     ResetFlags();
 }
-#endif // FEATURE_MULTITHREADING || _DEBUG
 
 #endif // DACCESS_COMPILE
 
@@ -92,7 +89,6 @@ void CrstBase::Destroy()
 // Argument:
 //     input: noLevelCheckFlag - indicates whether to check the crst level
 // Note: Throws
-#if defined(FEATURE_MULTITHREADING) || defined(_DEBUG)
 void CrstBase::Enter(INDEBUG(NoLevelCheckFlag noLevelCheckFlag/* = CRST_LEVEL_CHECK*/))
 {
 #ifdef _DEBUG
@@ -102,11 +98,12 @@ void CrstBase::Enter(INDEBUG(NoLevelCheckFlag noLevelCheckFlag/* = CRST_LEVEL_CH
     }
 #endif
 }
-#endif // FEATURE_MULTITHREADING || _DEBUG
 #else // !DACCESS_COMPILE
 
-#if defined(FEATURE_MULTITHREADING) || defined(_DEBUG)
-void CrstBase::Enter(INDEBUG(NoLevelCheckFlag noLevelCheckFlag/* = CRST_LEVEL_CHECK*/)) noexcept
+
+
+
+void CrstBase::Enter(INDEBUG(NoLevelCheckFlag noLevelCheckFlag/* = CRST_LEVEL_CHECK*/))
 {
     //-------------------------------------------------------------------------------------------
     // What, no CONTRACT?
@@ -237,7 +234,7 @@ void CrstBase::Enter(INDEBUG(NoLevelCheckFlag noLevelCheckFlag/* = CRST_LEVEL_CH
 //-----------------------------------------------------------------
 // Release the lock.
 //-----------------------------------------------------------------
-void CrstBase::Leave() noexcept
+void CrstBase::Leave()
 {
     STATIC_CONTRACT_MODE_ANY;
     STATIC_CONTRACT_NOTHROW;
@@ -283,7 +280,7 @@ void CrstBase::Leave() noexcept
     }
 #endif //_DEBUG
 } // CrstBase::Leave
-#endif // FEATURE_MULTITHREADING || _DEBUG
+
 
 #ifdef _DEBUG
 
@@ -637,15 +634,15 @@ BOOL CrstBase::IsSafeToTake()
             || (pcrst->m_crstlevel == m_crstlevel && (m_dwFlags & CRST_UNSAFE_SAMELEVEL) != 0);
         if (!fSafe)
         {
-            LOG((LF_SYNC, INFO3, "Crst Level violation: Can't take level %d lock %s because you already holding level %d lock %s\n",
-                m_crstlevel, m_tag, pcrst->m_crstlevel, pcrst->m_tag));
+            LOG((LF_SYNC, INFO3, "Crst Level violation: Can't take level %lu lock %s because you already holding level %lu lock %s\n",
+                (ULONG)m_crstlevel, m_tag, (ULONG)(pcrst->m_crstlevel), pcrst->m_tag));
             // So that we can debug here.
             if (!g_fEEShutDown)
             {
-                CONSISTENCY_CHECK_MSGF(false, ("Crst Level violation: Can't take level %d lock %s because you already holding level %d lock %s\n",
-                                               m_crstlevel,
+                CONSISTENCY_CHECK_MSGF(false, ("Crst Level violation: Can't take level %lu lock %s because you already holding level %lu lock %s\n",
+                                               (ULONG)m_crstlevel,
                                                m_tag,
-                                               pcrst->m_crstlevel,
+                                               (ULONG)(pcrst->m_crstlevel),
                                                pcrst->m_tag));
             }
             break;
@@ -741,3 +738,21 @@ CrstBase::CrstAndForbidSuspendForDebuggerHolder::~CrstAndForbidSuspendForDebugge
 }
 
 #endif // !DACCESS_COMPILE
+
+#ifdef TEST_DATA_CONSISTENCY
+// used for test purposes. Determines if a crst is held.
+// Arguments:
+//     input: pLock - the lock to test
+// Note: Throws if the lock is held
+
+void DebugTryCrst(CrstBase * pLock)
+{
+    SUPPORTS_DAC;
+
+    if (g_pConfig && g_pConfig->TestDataConsistency())
+    {
+        CrstHolder crstHolder (pLock);
+    }
+}
+#endif
+

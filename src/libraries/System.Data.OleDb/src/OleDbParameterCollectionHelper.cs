@@ -100,7 +100,7 @@ namespace System.Data.OleDb
             int index = IndexOf(parameterName);
             if (index < 0)
             {
-                throw ADP.ParametersSourceIndex(parameterName, this, typeof(OleDbParameter));
+                throw ADP.ParametersSourceIndex(parameterName, this, s_itemType);
             }
             return index;
         }
@@ -146,7 +146,7 @@ namespace System.Data.OleDb
             int index = IndexOf(parameterName);
             if (index < 0)
             {
-                throw ADP.ParametersSourceIndex(parameterName, this, typeof(OleDbParameter));
+                throw ADP.ParametersSourceIndex(parameterName, this, s_itemType);
             }
             return InnerList[index];
         }
@@ -235,7 +235,7 @@ namespace System.Data.OleDb
             }
             else if (this != ((OleDbParameter)value).CompareExchangeParent(null, this))
             {
-                throw ADP.CollectionRemoveInvalidObject(typeof(OleDbParameter), this);
+                throw ADP.CollectionRemoveInvalidObject(s_itemType, this);
             }
         }
 
@@ -286,7 +286,7 @@ namespace System.Data.OleDb
             int index = IndexOf(parameterName);
             if (index < 0)
             {
-                throw ADP.ParametersSourceIndex(parameterName, this, typeof(OleDbParameter));
+                throw ADP.ParametersSourceIndex(parameterName, this, s_itemType);
             }
             Replace(index, value);
         }
@@ -295,7 +295,7 @@ namespace System.Data.OleDb
         {
             if (null == value)
             {
-                throw ADP.ParameterNull(nameof(value), this, typeof(OleDbParameter));
+                throw ADP.ParameterNull(nameof(value), this, s_itemType);
             }
 
             object? parent = ((OleDbParameter)value).CompareExchangeParent(this, null);
@@ -303,11 +303,11 @@ namespace System.Data.OleDb
             {
                 if (this != parent)
                 {
-                    throw ADP.ParametersIsNotParent(typeof(OleDbParameter), this);
+                    throw ADP.ParametersIsNotParent(s_itemType, this);
                 }
                 if (index != IndexOf(value))
                 {
-                    throw ADP.ParametersIsParent(typeof(OleDbParameter), this);
+                    throw ADP.ParametersIsParent(s_itemType, this);
                 }
             }
 
@@ -328,11 +328,11 @@ namespace System.Data.OleDb
         {
             if (null == value)
             {
-                throw ADP.ParameterNull(nameof(value), this, typeof(OleDbParameter));
+                throw ADP.ParameterNull(nameof(value), this, s_itemType);
             }
-            else if (!typeof(OleDbParameter).IsInstanceOfType(value))
+            else if (!s_itemType.IsInstanceOfType(value))
             {
-                throw ADP.InvalidParameterType(this, typeof(OleDbParameter), value);
+                throw ADP.InvalidParameterType(this, s_itemType, value);
             }
         }
     };

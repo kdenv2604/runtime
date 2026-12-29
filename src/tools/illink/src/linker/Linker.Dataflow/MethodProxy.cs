@@ -79,7 +79,7 @@ namespace ILLink.Shared.TypeSystemProxy
                 builder.Add(new GenericParameterProxy(genericParameter));
             }
 
-            return builder.MoveToImmutable();
+            return builder.ToImmutableArray();
         }
 
         internal partial bool IsConstructor() => Definition.IsConstructor;

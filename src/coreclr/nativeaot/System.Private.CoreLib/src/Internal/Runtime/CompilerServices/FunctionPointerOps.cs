@@ -49,7 +49,10 @@ namespace Internal.Runtime.CompilerServices
             public IntPtr InstantiationArgument;
         }
 
-        private static LowLevelDictionary<GenericMethodDescriptorInfo, IntPtr> s_genericFunctionPointerDictionary = new LowLevelDictionary<GenericMethodDescriptorInfo, IntPtr>();
+        private static uint s_genericFunctionPointerNextIndex;
+        private const uint c_genericDictionaryChunkSize = 1024;
+        private static LowLevelList<IntPtr> s_genericFunctionPointerCollection = new LowLevelList<IntPtr>();
+        private static LowLevelDictionary<GenericMethodDescriptorInfo, uint> s_genericFunctionPointerDictionary = new LowLevelDictionary<GenericMethodDescriptorInfo, uint>();
 
         public static unsafe IntPtr GetGenericMethodFunctionPointer(IntPtr canonFunctionPointer, IntPtr instantiationArgument)
         {
@@ -66,17 +69,38 @@ namespace Internal.Runtime.CompilerServices
                     InstantiationArgument = instantiationArgument
                 };
 
-                if (!s_genericFunctionPointerDictionary.TryGetValue(key, out IntPtr descriptor))
+                uint index = 0;
+                if (!s_genericFunctionPointerDictionary.TryGetValue(key, out index))
                 {
-                    descriptor = (IntPtr)NativeMemory.Alloc((uint)sizeof(GenericMethodDescriptor));
+                    // Capture new index value
+                    index = s_genericFunctionPointerNextIndex;
 
-                    *(GenericMethodDescriptor*)descriptor =
+                    int newChunkIndex = (int)(index / c_genericDictionaryChunkSize);
+                    uint newSubChunkIndex = index % c_genericDictionaryChunkSize;
+
+                    // Generate new chunk if existing chunks are insufficient
+                    if (s_genericFunctionPointerCollection.Count <= newChunkIndex)
+                    {
+                        Debug.Assert(newSubChunkIndex == 0);
+
+                        // New generic descriptors are allocated on the native heap and not tracked in the GC.
+                        IntPtr pNewMem = (IntPtr)NativeMemory.Alloc(c_genericDictionaryChunkSize, (nuint)sizeof(GenericMethodDescriptor));
+                        s_genericFunctionPointerCollection.Add(pNewMem);
+                    }
+
+                    ((GenericMethodDescriptor*)s_genericFunctionPointerCollection[newChunkIndex])[newSubChunkIndex] =
                         new GenericMethodDescriptor(canonFunctionPointer, instantiationArgument);
 
-                    s_genericFunctionPointerDictionary.LookupOrAdd(key, descriptor);
+                    s_genericFunctionPointerDictionary.LookupOrAdd(key, index);
+
+                    // Now that we can no longer have failed, update the next index.
+                    s_genericFunctionPointerNextIndex++;
                 }
 
-                GenericMethodDescriptor* genericFunctionPointer = (GenericMethodDescriptor*)descriptor;
+                // Lookup within list
+                int chunkIndex = (int)(index / c_genericDictionaryChunkSize);
+                uint subChunkIndex = index % c_genericDictionaryChunkSize;
+                GenericMethodDescriptor* genericFunctionPointer = &((GenericMethodDescriptor*)s_genericFunctionPointerCollection[chunkIndex])[subChunkIndex];
 
                 Debug.Assert(canonFunctionPointer == genericFunctionPointer->MethodFunctionPointer);
                 Debug.Assert(instantiationArgument == genericFunctionPointer->InstantiationArgument);
@@ -88,7 +112,11 @@ namespace Internal.Runtime.CompilerServices
         public static unsafe bool IsGenericMethodPointer(IntPtr functionPointer)
         {
             // Check the low bit to find out what kind of function pointer we have here.
-            if ((functionPointer & FatFunctionPointerOffset) == FatFunctionPointerOffset)
+#if TARGET_64BIT
+            if ((functionPointer.ToInt64() & FatFunctionPointerOffset) == FatFunctionPointerOffset)
+#else
+            if ((functionPointer.ToInt32() & FatFunctionPointerOffset) == FatFunctionPointerOffset)
+#endif
             {
                 return true;
             }

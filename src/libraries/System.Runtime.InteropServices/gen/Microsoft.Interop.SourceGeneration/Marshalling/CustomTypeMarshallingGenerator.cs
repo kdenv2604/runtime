@@ -1,6 +1,10 @@
 ﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System;
+using System.Collections.Generic;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
 namespace Microsoft.Interop
 {
     /// <summary>
@@ -19,7 +23,7 @@ namespace Microsoft.Interop
 
         public StubCodeContext CodeContext => nativeTypeMarshaller.CodeContext;
 
-        public void Generate(IndentedTextWriter writer, StubIdentifierContext context)
+        public IEnumerable<StatementSyntax> Generate(StubIdentifierContext context)
         {
             MarshalDirection elementMarshalDirection = MarshallerHelpers.GetMarshalDirection(TypeInfo, CodeContext);
             // Although custom native type marshalling doesn't support [In] or [Out] by value marshalling,
@@ -27,62 +31,61 @@ namespace Microsoft.Interop
             switch (context.CurrentStage)
             {
                 case StubIdentifierContext.Stage.Setup:
-                    nativeTypeMarshaller.GenerateSetupStatements(writer, context);
-                    break;
+                    return nativeTypeMarshaller.GenerateSetupStatements(context);
                 case StubIdentifierContext.Stage.Marshal:
                     if (elementMarshalDirection is MarshalDirection.ManagedToUnmanaged or MarshalDirection.Bidirectional
                         || (CodeContext.Direction == MarshalDirection.UnmanagedToManaged && ShouldGenerateByValueOutMarshalling))
                     {
-                        nativeTypeMarshaller.GenerateMarshalStatements(writer, context);
+                        return nativeTypeMarshaller.GenerateMarshalStatements(context);
                     }
                     break;
                 case StubIdentifierContext.Stage.Pin:
                     if (CodeContext.SingleFrameSpansNativeContext && elementMarshalDirection is MarshalDirection.ManagedToUnmanaged)
                     {
-                        nativeTypeMarshaller.GeneratePinStatements(writer, context);
+                        return nativeTypeMarshaller.GeneratePinStatements(context);
                     }
                     break;
                 case StubIdentifierContext.Stage.PinnedMarshal:
                     if (elementMarshalDirection is MarshalDirection.ManagedToUnmanaged or MarshalDirection.Bidirectional)
                     {
-                        nativeTypeMarshaller.GeneratePinnedMarshalStatements(writer, context);
+                        return nativeTypeMarshaller.GeneratePinnedMarshalStatements(context);
                     }
                     break;
                 case StubIdentifierContext.Stage.NotifyForSuccessfulInvoke:
                     if (elementMarshalDirection is MarshalDirection.ManagedToUnmanaged or MarshalDirection.Bidirectional)
                     {
-                        nativeTypeMarshaller.GenerateNotifyForSuccessfulInvokeStatements(writer, context);
+                        return nativeTypeMarshaller.GenerateNotifyForSuccessfulInvokeStatements(context);
                     }
                     break;
                 case StubIdentifierContext.Stage.UnmarshalCapture:
                     if (elementMarshalDirection is MarshalDirection.UnmanagedToManaged or MarshalDirection.Bidirectional)
                     {
-                        nativeTypeMarshaller.GenerateUnmarshalCaptureStatements(writer, context);
+                        return nativeTypeMarshaller.GenerateUnmarshalCaptureStatements(context);
                     }
                     break;
                 case StubIdentifierContext.Stage.Unmarshal:
                     if (elementMarshalDirection is MarshalDirection.UnmanagedToManaged or MarshalDirection.Bidirectional
                         || (CodeContext.Direction == MarshalDirection.ManagedToUnmanaged && ShouldGenerateByValueOutMarshalling))
                     {
-                        nativeTypeMarshaller.GenerateUnmarshalStatements(writer, context);
+                        return nativeTypeMarshaller.GenerateUnmarshalStatements(context);
                     }
                     break;
                 case StubIdentifierContext.Stage.GuaranteedUnmarshal:
                     if (elementMarshalDirection is MarshalDirection.UnmanagedToManaged or MarshalDirection.Bidirectional
                         || (CodeContext.Direction == MarshalDirection.ManagedToUnmanaged && ShouldGenerateByValueOutMarshalling))
                     {
-                        nativeTypeMarshaller.GenerateGuaranteedUnmarshalStatements(writer, context);
+                        return nativeTypeMarshaller.GenerateGuaranteedUnmarshalStatements(context);
                     }
                     break;
                 case StubIdentifierContext.Stage.CleanupCallerAllocated:
-                    nativeTypeMarshaller.GenerateCleanupCallerAllocatedResourcesStatements(writer, context);
-                    break;
+                    return nativeTypeMarshaller.GenerateCleanupCallerAllocatedResourcesStatements(context);
                 case StubIdentifierContext.Stage.CleanupCalleeAllocated:
-                    nativeTypeMarshaller.GenerateCleanupCalleeAllocatedResourcesStatements(writer, context);
-                    break;
+                    return nativeTypeMarshaller.GenerateCleanupCalleeAllocatedResourcesStatements(context);
                 default:
                     break;
             }
+
+            return Array.Empty<StatementSyntax>();
         }
 
         private bool ShouldGenerateByValueOutMarshalling

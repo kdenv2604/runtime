@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace System.Buffers
 {
@@ -52,46 +53,49 @@ namespace System.Buffers
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal override int IndexOfAny(ReadOnlySpan<char> span) =>
-            IndexOfAny<IndexOfAnyAsciiSearcher.DontNegate>(span);
+            IndexOfAny<IndexOfAnyAsciiSearcher.DontNegate>(ref MemoryMarshal.GetReference(span), span.Length);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal override int IndexOfAnyExcept(ReadOnlySpan<char> span) =>
-            IndexOfAny<IndexOfAnyAsciiSearcher.Negate>(span);
+            IndexOfAny<IndexOfAnyAsciiSearcher.Negate>(ref MemoryMarshal.GetReference(span), span.Length);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal override int LastIndexOfAny(ReadOnlySpan<char> span) =>
-            LastIndexOfAny<IndexOfAnyAsciiSearcher.DontNegate>(span);
+            LastIndexOfAny<IndexOfAnyAsciiSearcher.DontNegate>(ref MemoryMarshal.GetReference(span), span.Length);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal override int LastIndexOfAnyExcept(ReadOnlySpan<char> span) =>
-            LastIndexOfAny<IndexOfAnyAsciiSearcher.Negate>(span);
+            LastIndexOfAny<IndexOfAnyAsciiSearcher.Negate>(ref MemoryMarshal.GetReference(span), span.Length);
 
-        private int IndexOfAny<TNegator>(ReadOnlySpan<char> span)
+        private int IndexOfAny<TNegator>(ref char searchSpace, int searchSpaceLength)
             where TNegator : struct, IndexOfAnyAsciiSearcher.INegator
         {
+            ref char searchSpaceEnd = ref Unsafe.Add(ref searchSpace, searchSpaceLength);
+            ref char cur = ref searchSpace;
             uint[] bitmap = _bitmap;
 
-            for (int i = 0; i < span.Length; i++)
+            while (!Unsafe.AreSame(ref cur, ref searchSpaceEnd))
             {
-                char c = span[i];
+                char c = cur;
                 if (TNegator.NegateIfNeeded(Contains(bitmap, c)))
                 {
-                    return i;
+                    return (int)((nuint)Unsafe.ByteOffset(ref searchSpace, ref cur) / sizeof(char));
                 }
+
+                cur = ref Unsafe.Add(ref cur, 1);
             }
 
             return -1;
         }
 
-        private int LastIndexOfAny<TNegator>(ReadOnlySpan<char> span)
+        private int LastIndexOfAny<TNegator>(ref char searchSpace, int searchSpaceLength)
             where TNegator : struct, IndexOfAnyAsciiSearcher.INegator
         {
             uint[] bitmap = _bitmap;
-            int searchSpaceLength = span.Length;
 
             while (--searchSpaceLength >= 0)
             {
-                char c = span[searchSpaceLength];
+                char c = Unsafe.Add(ref searchSpace, searchSpaceLength);
                 if (TNegator.NegateIfNeeded(Contains(bitmap, c)))
                 {
                     break;

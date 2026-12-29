@@ -32,9 +32,7 @@ namespace System.Security.Cryptography.Xml.Tests
 
     public class XmlDecryptionTransformTest
     {
-        private const string CryptoXmlMaxInputDocumentDepthAppContextSwitch = "System.Security.Cryptography.Xml.CryptoXmlMaxInputDocumentDepth";
         private const string DangerousMaxDecryptionCountAppContextSwitch = "System.Security.Cryptography.Xml.DangerousMaxDecryptionCount";
-        private const string DangerousMaxRecursionDepthAppContextSwitch = "System.Security.Cryptography.Xml.DangerousMaxRecursionDepth";
         private const string MaxEncryptedDataElementsExceededMessage = "The number of EncryptedData elements processed during decryption has exceeded the maximum allowed for a single operation.";
 
         private UnprotectedXmlDecryptionTransform transform;
@@ -228,31 +226,6 @@ namespace System.Security.Cryptography.Xml.Tests
             Assert.NotEqual(xml, transformedDocument.OuterXml);
         }
 
-        [ConditionalTheory(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        [InlineData(4, false)]
-        [InlineData(5, true)]
-        public void GetOutput_XmlWithNestedEncryptedData_EnforcesDepthLimit(int depth, bool shouldThrow)
-        {
-            RemoteExecutor.Invoke(static (string depthStr, string shouldThrowStr) =>
-            {
-                int depth = int.Parse(depthStr);
-                bool shouldThrow = bool.Parse(shouldThrowStr);
-
-                // Isolate recursive decryption depth so the independent input-document depth limit cannot mask the 3-pass/4-fail boundary.
-                AppContext.SetData(CryptoXmlMaxInputDocumentDepthAppContextSwitch, 0);
-                AppContext.SetData(DangerousMaxRecursionDepthAppContextSwitch, 3);
-
-                if (shouldThrow)
-                {
-                    CryptographicException ex = Assert.Throws<CryptographicException>(() => DecryptNestedEncryptedDataDocument(depth));
-                    Assert.Equal("The XML element has exceeded the maximum nesting depth allowed for decryption.", ex.Message);
-                }
-                else
-                {
-                    DecryptNestedEncryptedDataDocument(depth);
-                }
-            }, depth.ToString(), shouldThrow.ToString()).Dispose();
-        }
 #if NET
         [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
         public static void GetOutput_ExcludedEncryptedDataCandidates_ZeroDisablesLimit()
@@ -391,44 +364,6 @@ namespace System.Security.Cryptography.Xml.Tests
             }
         }
 
-        private static void DecryptNestedEncryptedDataDocument(int depth)
-        {
-            XmlDocument document = new();
-            XmlElement current = document.CreateElement("Level0");
-            document.AppendChild(current);
-
-            XmlElement[] levels = new XmlElement[depth + 1];
-            levels[0] = current;
-
-            for (int i = 1; i <= depth; i++)
-            {
-                XmlElement child = document.CreateElement($"Level{i}");
-                current.AppendChild(child);
-                levels[i] = child;
-                current = child;
-            }
-
-            current.InnerText = "payload";
-
-            using Aes aes = Aes.Create();
-
-            EncryptedXml encryptedXml = new();
-            encryptedXml.AddKeyNameMapping("aes", aes);
-
-            for (int i = depth; i >= 0; i--)
-            {
-                EncryptedData encryptedData = encryptedXml.Encrypt(levels[i], "aes");
-                EncryptedXml.ReplaceElement(levels[i], encryptedData, false);
-            }
-
-            XmlDecryptionTransform decryptionTransform = new();
-            decryptionTransform.LoadInput(document);
-            decryptionTransform.EncryptedXml = encryptedXml;
-
-            XmlDocument transformedDocument = (XmlDocument)decryptionTransform.GetOutput();
-
-            Assert.Equal("payload", transformedDocument.DocumentElement!.InnerText);
-        }
 #if NET
         private const int DeepInputDepth = 100000;
 

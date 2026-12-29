@@ -1,10 +1,8 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections.Generic;
 using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
 using Xunit;
 
 namespace System.Formats.Tar.Tests
@@ -12,32 +10,64 @@ namespace System.Formats.Tar.Tests
     // Tests that are independent of the archive format.
     public class TarWriter_WriteEntry_Tests : TarWriter_WriteEntry_Base
     {
-        public static IEnumerable<object[]> WriteTimeStampsWithFormatsAndBoolean_TheoryData() => GetDataAndBooleanData(WriteTimeStampsWithFormats_TheoryData());
-
-        public static IEnumerable<object[]> WriteIntFieldAndBoolean_TheoryData() => GetDataAndBooleanData(WriteIntField_TheoryData());
-
-        public static IEnumerable<object[]> WriteEntry_TooLongName_Throws_TheoryDataAndBoolean() => GetDataAndBooleanData(WriteEntry_TooLongName_Throws_TheoryData());
-
-        public static IEnumerable<object[]> WriteEntry_TooLongLinkName_Throws_TheoryDataAndBoolean() => GetDataAndBooleanData(WriteEntry_TooLongLinkName_Throws_TheoryData());
-
-        public static IEnumerable<object[]> WriteEntry_TooLongUserGroupName_Throws_TheoryDataAndBoolean() => GetDataAndBooleanData(WriteEntry_TooLongUserGroupName_Throws_TheoryData());
-
-        [Theory]
-        [MemberData(nameof(GetBooleanData))]
-        public async Task WriteEntry_AfterDispose_Throws(bool async)
+        [Fact]
+        public void WriteEntry_AfterDispose_Throws()
         {
             using MemoryStream archiveStream = new MemoryStream();
-            TarWriter writer = CreateTarWriter(archiveStream);
-            await DisposeTarWriter(writer, async);
+            TarWriter writer = new TarWriter(archiveStream);
+            writer.Dispose();
 
             PaxTarEntry entry = new PaxTarEntry(TarEntryType.RegularFile, InitialEntryName);
-            if (async)
+            Assert.Throws<ObjectDisposedException>(() => writer.WriteEntry(entry));
+        }
+
+
+        [Theory]
+        [InlineData(TarEntryFormat.V7)]
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void WriteEntry_FromUnseekableStream_AdvanceDataStream_WriteFromThatPosition(TarEntryFormat format)
+        {
+            using MemoryStream source = GetTarMemoryStream(CompressionMethod.Uncompressed, TestTarFormat.ustar, "file");
+            using WrappedStream unseekable = new WrappedStream(source, canRead: true, canWrite: true, canSeek: false);
+
+            using MemoryStream destination = new MemoryStream();
+            using (TarReader reader1 = new TarReader(unseekable))
             {
-                await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.WriteEntryAsync(entry));
+                TarEntry entry = reader1.GetNextEntry();
+                Assert.NotNull(entry);
+                Assert.NotNull(entry.DataStream);
+                entry.DataStream.ReadByte(); // Advance one byte, now the expected string would be "ello file"
+
+                using (TarWriter writer = new TarWriter(destination, TarEntryFormat.Ustar, leaveOpen: true))
+                {
+                    writer.WriteEntry(entry);
+                    TarEntry dirEntry = InvokeTarEntryCreationConstructor(format, TarEntryType.Directory, "dir");
+                    writer.WriteEntry(dirEntry); // To validate that next entry is not affected
+                }
             }
-            else
+
+            destination.Seek(0, SeekOrigin.Begin);
+            using (TarReader reader2 = new TarReader(destination))
             {
-                Assert.Throws<ObjectDisposedException>(() => writer.WriteEntry(entry));
+                TarEntry entry = reader2.GetNextEntry();
+                Assert.NotNull(entry);
+                Assert.NotNull(entry.DataStream);
+
+                using (StreamReader streamReader = new StreamReader(entry.DataStream, leaveOpen: true))
+                {
+                    string contents = streamReader.ReadLine();
+                    Assert.Equal("ello file", contents);
+                }
+
+                TarEntry dirEntry = reader2.GetNextEntry();
+                Assert.NotNull(dirEntry);
+                Assert.Equal(format, dirEntry.Format);
+                Assert.Equal(TarEntryType.Directory, dirEntry.EntryType);
+                Assert.Equal("dir", dirEntry.Name);
+
+                Assert.Null(reader2.GetNextEntry());
             }
         }
 
@@ -46,70 +76,7 @@ namespace System.Formats.Tar.Tests
         [InlineData(TarEntryFormat.Ustar)]
         [InlineData(TarEntryFormat.Pax)]
         [InlineData(TarEntryFormat.Gnu)]
-        public async Task WriteEntryAsync_Cancel(TarEntryFormat format)
-        {
-            CancellationTokenSource cs = new CancellationTokenSource();
-            cs.Cancel();
-            using MemoryStream archiveStream = new MemoryStream();
-            await using (TarWriter writer = new TarWriter(archiveStream, leaveOpen: false))
-            {
-                TarEntry entry = InvokeTarEntryCreationConstructor(format, TarEntryType.Directory, "dir");
-                await Assert.ThrowsAsync<TaskCanceledException>(() => writer.WriteEntryAsync(entry, cs.Token));
-                await Assert.ThrowsAsync<TaskCanceledException>(() => writer.WriteEntryAsync("file.txt", "file.txt", cs.Token));
-            }
-        }
-
-        [Theory]
-        [MemberData(nameof(GetFormatBooleanData))]
-        public async Task WriteEntry_FromUnseekableStream_AdvanceDataStream_WriteFromThatPosition(TarEntryFormat format, bool async)
-        {
-            using MemoryStream source = GetTarMemoryStream(CompressionMethod.Uncompressed, TestTarFormat.ustar, "file");
-            using WrappedStream unseekable = new WrappedStream(source, canRead: true, canWrite: true, canSeek: false);
-
-            using MemoryStream destination = new MemoryStream();
-            {
-                await using TarReaderHolder reader1Holder = CreateTarReader(unseekable, async, leaveOpen: false);
-                TarReader reader1 = reader1Holder;
-
-                TarEntry srcEntry = await GetNextEntry(reader1, async: async);
-                Assert.NotNull(srcEntry);
-                Assert.NotNull(srcEntry.DataStream);
-                srcEntry.DataStream.ReadByte(); // Advance one byte, now the expected string would be "ello file"
-
-                await using TarWriterHolder writerHolder = CreateTarWriter(destination, async, format, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                await WriteEntry(writer, srcEntry, async);
-                TarEntry srcDirEntry = InvokeTarEntryCreationConstructor(format, TarEntryType.Directory, "dir");
-                await WriteEntry(writer, srcDirEntry, async); // To validate that next entry is not affected
-            }
-
-            destination.Seek(0, SeekOrigin.Begin);
-            await using TarReaderHolder reader2Holder = CreateTarReader(destination, async, leaveOpen: false);
-            TarReader reader2 = reader2Holder;
-
-            TarEntry entry = await GetNextEntry(reader2, async: async);
-            Assert.NotNull(entry);
-            Assert.NotNull(entry.DataStream);
-
-            using (StreamReader streamReader = new StreamReader(entry.DataStream, leaveOpen: true))
-            {
-                string contents = streamReader.ReadLine();
-                Assert.Equal("ello file", contents);
-            }
-
-            TarEntry dirEntry = await GetNextEntry(reader2, async: async);
-            Assert.NotNull(dirEntry);
-            Assert.Equal(format, dirEntry.Format);
-            Assert.Equal(TarEntryType.Directory, dirEntry.EntryType);
-            Assert.Equal("dir", dirEntry.Name);
-
-            Assert.Null(await GetNextEntry(reader2, async: async));
-        }
-
-        [Theory]
-        [MemberData(nameof(GetFormatBooleanData))]
-        public async Task WriteEntry_RespectDefaultWriterFormat(TarEntryFormat expectedFormat, bool async)
+        public void WriteEntry_RespectDefaultWriterFormat(TarEntryFormat expectedFormat)
         {
             using TempDirectory root = new TempDirectory();
 
@@ -117,97 +84,101 @@ namespace System.Formats.Tar.Tests
             File.Create(path).Dispose();
 
             using MemoryStream archiveStream = new MemoryStream();
+            using (TarWriter writer = new TarWriter(archiveStream, expectedFormat, leaveOpen: true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async, expectedFormat, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                await WriteEntry(writer, path, "file.txt", async);
+                writer.WriteEntry(path, "file.txt");
             }
 
             archiveStream.Position = 0;
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using (TarReader reader = new TarReader(archiveStream, leaveOpen: false))
+            {
+                TarEntry entry = reader.GetNextEntry();
+                Assert.Equal(expectedFormat, entry.Format);
 
-            TarEntry entry = await GetNextEntry(reader, async: async);
-            Assert.Equal(expectedFormat, entry.Format);
+                Type expectedType = GetTypeForFormat(expectedFormat);
 
-            Type expectedType = GetTypeForFormat(expectedFormat);
-            Assert.Equal(expectedType, entry.GetType());
+                Assert.Equal(expectedType, entry.GetType());
+            }
         }
 
         [Theory]
-        [MemberData(nameof(GetNonV7FormatBooleanData))]
-        public async Task Write_RegularFileEntry_In_V7Writer(TarEntryFormat entryFormat, bool async)
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void Write_RegularFileEntry_In_V7Writer(TarEntryFormat entryFormat)
         {
             using MemoryStream archive = new MemoryStream();
+            using (TarWriter writer = new TarWriter(archive, format: TarEntryFormat.V7, leaveOpen: true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archive, async, TarEntryFormat.V7, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                TarEntry entryToWrite = entryFormat switch
+                TarEntry entry = entryFormat switch
                 {
                     TarEntryFormat.Ustar => new UstarTarEntry(TarEntryType.RegularFile, InitialEntryName),
                     TarEntryFormat.Pax => new PaxTarEntry(TarEntryType.RegularFile, InitialEntryName),
                     TarEntryFormat.Gnu => new GnuTarEntry(TarEntryType.RegularFile, InitialEntryName),
                     _ => throw new InvalidDataException($"Unexpected format: {entryFormat}")
                 };
-                // Should be written in the format of the entry
 
-                await WriteEntry(writer, entryToWrite, async);
+                // Should be written in the format of the entry
+                writer.WriteEntry(entry);
             }
 
             archive.Seek(0, SeekOrigin.Begin);
-            await using TarReaderHolder readerHolder = CreateTarReader(archive, async, leaveOpen: false);
-            TarReader reader = readerHolder;
-
-            TarEntry entry = await GetNextEntry(reader, async: async);
-            Assert.NotNull(entry);
-            Assert.Equal(entryFormat, entry.Format);
-
-            switch (entryFormat)
+            using (TarReader reader = new TarReader(archive))
             {
-                case TarEntryFormat.Ustar:
-                    Assert.True(entry is UstarTarEntry);
-                    break;
-                case TarEntryFormat.Pax:
-                    Assert.True(entry is PaxTarEntry);
-                    break;
-                case TarEntryFormat.Gnu:
-                    Assert.True(entry is GnuTarEntry);
-                    break;
-            }
+                TarEntry entry = reader.GetNextEntry();
+                Assert.NotNull(entry);
+                Assert.Equal(entryFormat, entry.Format);
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+                switch (entryFormat)
+                {
+                    case TarEntryFormat.Ustar:
+                        Assert.True(entry is UstarTarEntry);
+                        break;
+                    case TarEntryFormat.Pax:
+                        Assert.True(entry is PaxTarEntry);
+                        break;
+                    case TarEntryFormat.Gnu:
+                        Assert.True(entry is GnuTarEntry);
+                        break;
+                }
+
+                Assert.Null(reader.GetNextEntry());
+            }
         }
 
         [Theory]
-        [MemberData(nameof(GetNonV7FormatBooleanData))]
-        public async Task Write_V7RegularFileEntry_In_OtherFormatsWriter(TarEntryFormat writerFormat, bool async)
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void Write_V7RegularFileEntry_In_OtherFormatsWriter(TarEntryFormat writerFormat)
         {
             using MemoryStream archive = new MemoryStream();
+            using (TarWriter writer = new TarWriter(archive, format: writerFormat, leaveOpen: true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archive, async, writerFormat, leaveOpen: true);
-                TarWriter writer = writerHolder;
+                V7TarEntry entry = new V7TarEntry(TarEntryType.V7RegularFile, InitialEntryName);
 
-                V7TarEntry entryToWrite = new V7TarEntry(TarEntryType.V7RegularFile, InitialEntryName);
-                await WriteEntry(writer, entryToWrite, async);
+                // Should be written in the format of the entry
+                writer.WriteEntry(entry);
             }
 
             archive.Seek(0, SeekOrigin.Begin);
-            await using TarReaderHolder readerHolder = CreateTarReader(archive, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using (TarReader reader = new TarReader(archive))
+            {
+                TarEntry entry = reader.GetNextEntry();
+                Assert.NotNull(entry);
+                Assert.Equal(TarEntryFormat.V7, entry.Format);
+                Assert.True(entry is V7TarEntry);
 
-            TarEntry entry = await GetNextEntry(reader, async: async);
-            Assert.NotNull(entry);
-            Assert.Equal(TarEntryFormat.V7, entry.Format);
-            Assert.True(entry is V7TarEntry);
-
-            Assert.Null(await GetNextEntry(reader, async: async));
+                Assert.Null(reader.GetNextEntry());
+            }
         }
 
         [Theory]
-        [MemberData(nameof(GetFormatBooleanData))]
-        public async Task ReadAndWriteMultipleGlobalExtendedAttributesEntries(TarEntryFormat format, bool async)
+        [InlineData(TarEntryFormat.V7)]
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void ReadAndWriteMultipleGlobalExtendedAttributesEntries(TarEntryFormat format)
         {
             Dictionary<string, string> attrs = new Dictionary<string, string>()
             {
@@ -216,37 +187,36 @@ namespace System.Formats.Tar.Tests
             };
 
             using MemoryStream archiveStream = new MemoryStream();
+            using (TarWriter writer = new TarWriter(archiveStream, leaveOpen: true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async, TarEntryFormat.Pax, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
                 PaxGlobalExtendedAttributesTarEntry gea1 = new PaxGlobalExtendedAttributesTarEntry(attrs);
-                await WriteEntry(writer, gea1, async);
+                writer.WriteEntry(gea1);
 
                 TarEntry entry1 = InvokeTarEntryCreationConstructor(format, TarEntryType.Directory, "dir1");
-                await WriteEntry(writer, entry1, async);
+                writer.WriteEntry(entry1);
 
                 PaxGlobalExtendedAttributesTarEntry gea2 = new PaxGlobalExtendedAttributesTarEntry(attrs);
-                await WriteEntry(writer, gea2, async);
+                writer.WriteEntry(gea2);
 
-                TarEntry entry2 = InvokeTarEntryCreationConstructor(format, TarEntryType.Directory, "dir2");
-                await WriteEntry(writer, entry2, async); // To verify that second entry is written in correct place
+                TarEntry entry2 = InvokeTarEntryCreationConstructor(format, TarEntryType.Directory,  "dir2");
+                writer.WriteEntry(entry2);
             }
 
             archiveStream.Position = 0;
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
 
-            VerifyGlobalExtendedAttributesEntry(await GetNextEntry(reader, async: async), attrs);
-            VerifyDirectory(await GetNextEntry(reader, async: async), format, "dir1");
-            VerifyGlobalExtendedAttributesEntry(await GetNextEntry(reader, async: async), attrs);
-            VerifyDirectory(await GetNextEntry(reader, async: async), format, "dir2");
-            Assert.Null(await GetNextEntry(reader, async: async));
+            using (TarReader reader = new TarReader(archiveStream, leaveOpen: false))
+            {
+                VerifyGlobalExtendedAttributesEntry(reader.GetNextEntry(), attrs);
+                VerifyDirectory(reader.GetNextEntry(), format, "dir1");
+                VerifyGlobalExtendedAttributesEntry(reader.GetNextEntry(), attrs);
+                VerifyDirectory(reader.GetNextEntry(), format, "dir2");
+                Assert.Null(reader.GetNextEntry());
+            }
         }
 
         [Theory]
-        [MemberData(nameof(WriteTimeStampsWithFormatsAndBoolean_TheoryData))]
-        public async Task WriteTimeStamps(TarEntryFormat format, DateTimeOffset timestamp, bool async)
+        [MemberData(nameof(WriteTimeStampsWithFormats_TheoryData))]
+        public void WriteTimeStamps(TarEntryFormat format, DateTimeOffset timestamp)
         {
             TarEntry entry = InvokeTarEntryCreationConstructor(format, TarEntryType.Directory, "dir");
 
@@ -263,32 +233,30 @@ namespace System.Formats.Tar.Tests
             }
 
             using MemoryStream archiveStream = new MemoryStream();
+            using (TarWriter writer = new TarWriter(archiveStream, leaveOpen: true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async, TarEntryFormat.Pax, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                await WriteEntry(writer, entry, async);
+                writer.WriteEntry(entry);
             }
 
             archiveStream.Position = 0;
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
-
-            TarEntry readEntry = await GetNextEntry(reader, async: async);
-            Assert.NotNull(readEntry);
-
-            Assert.Equal(timestamp, readEntry.ModificationTime);
-
-            if (readEntry is GnuTarEntry gnuReadEntry)
+            using (TarReader reader = new TarReader(archiveStream))
             {
-                Assert.Equal(timestamp, gnuReadEntry.AccessTime);
-                Assert.Equal(timestamp, gnuReadEntry.ChangeTime);
+                TarEntry readEntry = reader.GetNextEntry();
+                Assert.NotNull(readEntry);
+
+                Assert.Equal(timestamp, readEntry.ModificationTime);
+
+                if (readEntry is GnuTarEntry gnuReadEntry)
+                {
+                    Assert.Equal(timestamp, gnuReadEntry.AccessTime);
+                    Assert.Equal(timestamp, gnuReadEntry.ChangeTime);
+                }
             }
         }
 
         [Theory]
-        [MemberData(nameof(WriteIntFieldAndBoolean_TheoryData))]
-        public async Task WriteUid(TarEntryFormat format, int value, bool async)
+        [MemberData(nameof(WriteIntField_TheoryData))]
+        public void WriteUid(TarEntryFormat format, int value)
         {
             TarEntry entry = InvokeTarEntryCreationConstructor(format, TarEntryType.Directory, "dir");
 
@@ -296,26 +264,24 @@ namespace System.Formats.Tar.Tests
             Assert.Equal(value, entry.Uid);
 
             using MemoryStream archiveStream = new MemoryStream();
+            using (TarWriter writer = new TarWriter(archiveStream, leaveOpen: true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async, TarEntryFormat.Pax, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                await WriteEntry(writer, entry, async);
+                writer.WriteEntry(entry);
             }
 
             archiveStream.Position = 0;
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using (TarReader reader = new TarReader(archiveStream))
+            {
+                TarEntry readEntry = reader.GetNextEntry();
+                Assert.NotNull(readEntry);
 
-            TarEntry readEntry = await GetNextEntry(reader, async: async);
-            Assert.NotNull(readEntry);
-
-            Assert.Equal(value, readEntry.Uid);
+                Assert.Equal(value, readEntry.Uid);
+            }
         }
 
         [Theory]
-        [MemberData(nameof(WriteIntFieldAndBoolean_TheoryData))]
-        public async Task WriteGid(TarEntryFormat format, int value, bool async)
+        [MemberData(nameof(WriteIntField_TheoryData))]
+        public void WriteGid(TarEntryFormat format, int value)
         {
             TarEntry entry = InvokeTarEntryCreationConstructor(format, TarEntryType.Directory, "dir");
 
@@ -323,31 +289,30 @@ namespace System.Formats.Tar.Tests
             Assert.Equal(value, entry.Gid);
 
             using MemoryStream archiveStream = new MemoryStream();
+            using (TarWriter writer = new TarWriter(archiveStream, leaveOpen: true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async, TarEntryFormat.Pax, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                await WriteEntry(writer, entry, async);
+                writer.WriteEntry(entry);
             }
 
             archiveStream.Position = 0;
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using (TarReader reader = new TarReader(archiveStream))
+            {
+                TarEntry readEntry = reader.GetNextEntry();
+                Assert.NotNull(readEntry);
 
-            TarEntry readEntry = await GetNextEntry(reader, async: async);
-            Assert.NotNull(readEntry);
-
-            Assert.Equal(value, readEntry.Gid);
+                Assert.Equal(value, readEntry.Gid);
+            }
         }
 
         [Theory]
-        [MemberData(nameof(WriteIntFieldAndBoolean_TheoryData))]
-        public async Task WriteDeviceMajor(TarEntryFormat format, int value, bool async)
+        [MemberData(nameof(WriteIntField_TheoryData))]
+        public void WriteDeviceMajor(TarEntryFormat format, int value)
         {
             if (format == TarEntryFormat.V7)
             {
                 return; // No DeviceMajor
             }
+
             PosixTarEntry? entry = InvokeTarEntryCreationConstructor(format, TarEntryType.BlockDevice, "dir") as PosixTarEntry;
             Assert.NotNull(entry);
 
@@ -355,31 +320,30 @@ namespace System.Formats.Tar.Tests
             Assert.Equal(value, entry.DeviceMajor);
 
             using MemoryStream archiveStream = new MemoryStream();
+            using (TarWriter writer = new TarWriter(archiveStream, leaveOpen: true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async, TarEntryFormat.Pax, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                await WriteEntry(writer, entry, async);
+                writer.WriteEntry(entry);
             }
 
             archiveStream.Position = 0;
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using (TarReader reader = new TarReader(archiveStream))
+            {
+                PosixTarEntry? readEntry = reader.GetNextEntry() as PosixTarEntry;
+                Assert.NotNull(readEntry);
 
-            PosixTarEntry? readEntry = await GetNextEntry(reader, async: async) as PosixTarEntry;
-            Assert.NotNull(readEntry);
-
-            Assert.Equal(value, readEntry.DeviceMajor);
+                Assert.Equal(value, readEntry.DeviceMajor);
+            }
         }
 
         [Theory]
-        [MemberData(nameof(WriteIntFieldAndBoolean_TheoryData))]
-        public async Task WriteDeviceMinor(TarEntryFormat format, int value, bool async)
+        [MemberData(nameof(WriteIntField_TheoryData))]
+        public void WriteDeviceMinor(TarEntryFormat format, int value)
         {
             if (format == TarEntryFormat.V7)
             {
                 return; // No DeviceMinor
             }
+
             PosixTarEntry? entry = InvokeTarEntryCreationConstructor(format, TarEntryType.BlockDevice, "dir") as PosixTarEntry;
             Assert.NotNull(entry);
 
@@ -387,68 +351,64 @@ namespace System.Formats.Tar.Tests
             Assert.Equal(value, entry.DeviceMinor);
 
             using MemoryStream archiveStream = new MemoryStream();
+            using (TarWriter writer = new TarWriter(archiveStream, leaveOpen: true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async, TarEntryFormat.Pax, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                await WriteEntry(writer, entry, async);
+                writer.WriteEntry(entry);
             }
 
             archiveStream.Position = 0;
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using (TarReader reader = new TarReader(archiveStream))
+            {
+                PosixTarEntry? readEntry = reader.GetNextEntry() as PosixTarEntry;
+                Assert.NotNull(readEntry);
 
-            PosixTarEntry? readEntry = await GetNextEntry(reader, async: async) as PosixTarEntry;
-            Assert.NotNull(readEntry);
-
-            Assert.Equal(value, readEntry.DeviceMinor);
+                Assert.Equal(value, readEntry.DeviceMinor);
+            }
         }
 
         [Theory]
-        [MemberData(nameof(GetPaxAndGnuFormatBooleanData))]
-        public async Task WriteLongName(TarEntryFormat format, bool async)
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void WriteLongName(TarEntryFormat format)
         {
             string maxPathComponent = new string('a', 255);
-            await WriteLongNameCore(format, maxPathComponent, async);
+            WriteLongNameCore(format, maxPathComponent);
 
             maxPathComponent = new string('a', 90) + new string('b', 165);
-            await WriteLongNameCore(format, maxPathComponent, async);
+            WriteLongNameCore(format, maxPathComponent);
 
             maxPathComponent = new string('a', 165) + new string('b', 90);
-            await WriteLongNameCore(format, maxPathComponent, async);
+            WriteLongNameCore(format, maxPathComponent);
         }
 
-        private async Task WriteLongNameCore(TarEntryFormat format, string maxPathComponent, bool async)
+        private void WriteLongNameCore(TarEntryFormat format, string maxPathComponent)
         {
             Assert.Equal(255, maxPathComponent.Length);
 
             TarEntry entry;
             MemoryStream ms = new();
+            using (TarWriter writer = new(ms, true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(ms, async, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                TarEntryType entryType = GetRegularFileEntryTypeForFormat(format);
+                TarEntryType entryType = format == TarEntryFormat.V7 ? TarEntryType.V7RegularFile : TarEntryType.RegularFile;
                 entry = InvokeTarEntryCreationConstructor(format, entryType, maxPathComponent);
-                await WriteEntry(writer, entry, async);
+                writer.WriteEntry(entry);
 
                 entry = InvokeTarEntryCreationConstructor(format, entryType, Path.Join(maxPathComponent, maxPathComponent));
-                await WriteEntry(writer, entry, async);
+                writer.WriteEntry(entry);
             }
 
             ms.Position = 0;
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new(ms);
 
-            entry = await GetNextEntry(reader, async);
+            entry = reader.GetNextEntry();
             string expectedName = GetExpectedNameForFormat(format, maxPathComponent);
             Assert.Equal(expectedName, entry.Name);
 
-            entry = await GetNextEntry(reader, async);
+            entry = reader.GetNextEntry();
             expectedName = GetExpectedNameForFormat(format, Path.Join(maxPathComponent, maxPathComponent));
             Assert.Equal(expectedName, entry.Name);
 
-            Assert.Null(await GetNextEntry(reader, async));
+            Assert.Null(reader.GetNextEntry());
 
             string GetExpectedNameForFormat(TarEntryFormat format, string expectedName)
             {
@@ -478,15 +438,13 @@ namespace System.Formats.Tar.Tests
         }
 
         [Theory]
-        [MemberData(nameof(WriteEntry_TooLongName_Throws_TheoryDataAndBoolean))]
-        public async Task WriteEntry_TooLongName_Throws(TarEntryFormat entryFormat, TarEntryType entryType, string name, bool async)
+        [MemberData(nameof(WriteEntry_TooLongName_Throws_TheoryData))]
+        public void WriteEntry_TooLongName_Throws(TarEntryFormat entryFormat, TarEntryType entryType, string name)
         {
-            using MemoryStream archiveStream = new MemoryStream();
-            await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async);
-            TarWriter writer = writerHolder;
+            using TarWriter writer = new(new MemoryStream());
 
             TarEntry entry = InvokeTarEntryCreationConstructor(entryFormat, entryType, name);
-            await Assert.ThrowsAsync<ArgumentException>("entry", () => WriteEntry(writer, entry, async));
+            Assert.Throws<ArgumentException>("entry", () => writer.WriteEntry(entry));
         }
 
         public static IEnumerable<object[]> WriteEntry_TooLongLinkName_Throws_TheoryData()
@@ -506,17 +464,15 @@ namespace System.Formats.Tar.Tests
         }
 
         [Theory]
-        [MemberData(nameof(WriteEntry_TooLongLinkName_Throws_TheoryDataAndBoolean))]
-        public async Task WriteEntry_TooLongLinkName_Throws(TarEntryFormat entryFormat, TarEntryType entryType, string linkName, bool async)
+        [MemberData(nameof(WriteEntry_TooLongLinkName_Throws_TheoryData))]
+        public void WriteEntry_TooLongLinkName_Throws(TarEntryFormat entryFormat, TarEntryType entryType, string linkName)
         {
-            using MemoryStream archiveStream = new MemoryStream();
-            await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async);
-            TarWriter writer = writerHolder;
+            using TarWriter writer = new(new MemoryStream());
 
             TarEntry entry = InvokeTarEntryCreationConstructor(entryFormat, entryType, "foo");
             entry.LinkName = linkName;
 
-            await Assert.ThrowsAsync<ArgumentException>("entry", () => WriteEntry(writer, entry, async));
+            Assert.Throws<ArgumentException>("entry", () => writer.WriteEntry(entry));
         }
 
         public static IEnumerable<object[]> WriteEntry_TooLongUserGroupName_Throws_TheoryData()
@@ -536,46 +492,40 @@ namespace System.Formats.Tar.Tests
         }
 
         [Theory]
-        [MemberData(nameof(WriteEntry_TooLongUserGroupName_Throws_TheoryDataAndBoolean))]
-        public async Task WriteEntry_TooLongUserName_Throws(TarEntryFormat entryFormat, string userName, bool async)
+        [MemberData(nameof(WriteEntry_TooLongUserGroupName_Throws_TheoryData))]
+        public void WriteEntry_TooLongUserName_Throws(TarEntryFormat entryFormat, string userName)
         {
-            using MemoryStream archiveStream = new MemoryStream();
-            await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async);
-            TarWriter writer = writerHolder;
+            using TarWriter writer = new(new MemoryStream());
 
             TarEntry entry = InvokeTarEntryCreationConstructor(entryFormat, TarEntryType.RegularFile, "foo");
             PosixTarEntry posixEntry = Assert.IsAssignableFrom<PosixTarEntry>(entry);
             posixEntry.UserName = userName;
 
-            await Assert.ThrowsAsync<ArgumentException>("entry", () => WriteEntry(writer, entry, async));
+            Assert.Throws<ArgumentException>("entry", () => writer.WriteEntry(entry));
         }
 
         [Theory]
-        [MemberData(nameof(WriteEntry_TooLongUserGroupName_Throws_TheoryDataAndBoolean))]
-        public async Task WriteEntry_TooLongGroupName_Throws(TarEntryFormat entryFormat, string groupName, bool async)
+        [MemberData(nameof(WriteEntry_TooLongUserGroupName_Throws_TheoryData))]
+        public void WriteEntry_TooLongGroupName_Throws(TarEntryFormat entryFormat, string groupName)
         {
-            using MemoryStream archiveStream = new MemoryStream();
-            await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async);
-            TarWriter writer = writerHolder;
+            using TarWriter writer = new(new MemoryStream());
 
             TarEntry entry = InvokeTarEntryCreationConstructor(entryFormat, TarEntryType.RegularFile, "foo");
             PosixTarEntry posixEntry = Assert.IsAssignableFrom<PosixTarEntry>(entry);
             posixEntry.GroupName = groupName;
 
-            await Assert.ThrowsAsync<ArgumentException>("entry", () => WriteEntry(writer, entry, async));
+            Assert.Throws<ArgumentException>("entry", () => writer.WriteEntry(entry));
         }
 
         public static IEnumerable<object[]> WriteEntry_UsingTarEntry_FromTarReader_IntoTarWriter_TheoryData()
         {
             foreach (var entryFormat in new[] { TarEntryFormat.V7, TarEntryFormat.Ustar, TarEntryFormat.Pax, TarEntryFormat.Gnu })
             {
-                foreach (var entryType in new[] { GetRegularFileEntryTypeForFormat(entryFormat), TarEntryType.Directory, TarEntryType.SymbolicLink })
+                foreach (var entryType in new[] { entryFormat == TarEntryFormat.V7 ? TarEntryType.V7RegularFile : TarEntryType.RegularFile, TarEntryType.Directory, TarEntryType.SymbolicLink })
                 {
-                    foreach (object[] asyncData in GetBooleanData())
+                    foreach (bool unseekableStream in new[] { false, true })
                     {
-                        bool async = (bool)asyncData[0];
-                        yield return new object[] { entryFormat, entryType, false, async };
-                        yield return new object[] { entryFormat, entryType, true, async };
+                        yield return new object[] { entryFormat, entryType, unseekableStream };
                     }
                 }
             }
@@ -583,10 +533,10 @@ namespace System.Formats.Tar.Tests
 
         [Theory]
         [MemberData(nameof(WriteEntry_UsingTarEntry_FromTarReader_IntoTarWriter_TheoryData))]
-        public async Task WriteEntry_UsingTarEntry_FromTarReader_IntoTarWriter(TarEntryFormat entryFormat, TarEntryType entryType, bool unseekableStream, bool async)
+        public void WriteEntry_UsingTarEntry_FromTarReader_IntoTarWriter(TarEntryFormat entryFormat, TarEntryType entryType, bool unseekableStream)
         {
-            using MemoryStream msSource = new();
-            using MemoryStream msDestination = new();
+            MemoryStream msSource = new();
+            MemoryStream msDestination = new();
 
             WriteTarArchiveWithOneEntry(msSource, entryFormat, entryType);
             msSource.Position = 0;
@@ -594,17 +544,13 @@ namespace System.Formats.Tar.Tests
             Stream source = new WrappedStream(msSource, msSource.CanRead, msSource.CanWrite, canSeek: !unseekableStream);
             Stream destination = new WrappedStream(msDestination, msDestination.CanRead, msDestination.CanWrite, canSeek: !unseekableStream);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(source, async, leaveOpen: false);
-            TarReader reader = readerHolder;
-
+            using (TarReader reader = new(source))
+            using (TarWriter writer = new(destination))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(destination, async);
-                TarWriter writer = writerHolder;
-
                 TarEntry entry;
-                while ((entry = await GetNextEntry(reader, async: async)) != null)
+                while ((entry = reader.GetNextEntry()) != null)
                 {
-                    await WriteEntry(writer, entry, async);
+                    writer.WriteEntry(entry);
                 }
             }
 
@@ -612,8 +558,11 @@ namespace System.Formats.Tar.Tests
         }
 
         [Theory]
-        [MemberData(nameof(GetFormatBooleanData))]
-        public async Task WritingUnseekableDataStream_To_UnseekableArchiveStream_Throws(TarEntryFormat entryFormat, bool async)
+        [InlineData(TarEntryFormat.V7)]
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void WritingUnseekableDataStream_To_UnseekableArchiveStream_Throws(TarEntryFormat entryFormat)
         {
             using MemoryStream internalDataStream = new();
             using WrappedStream unseekableDataStream = new(internalDataStream, canRead: true, canWrite: false, canSeek: false);
@@ -621,17 +570,18 @@ namespace System.Formats.Tar.Tests
             using MemoryStream internalArchiveStream = new();
             using WrappedStream unseekableArchiveStream = new(internalArchiveStream, canRead: true, canWrite: true, canSeek: false);
 
-            await using TarWriterHolder writerHolder = CreateTarWriter(unseekableArchiveStream, async);
-            TarWriter writer = writerHolder;
-
+            using TarWriter writer = new(unseekableArchiveStream);
             TarEntry entry = InvokeTarEntryCreationConstructor(entryFormat, GetTarEntryTypeForTarEntryFormat(TarEntryType.RegularFile, entryFormat), "file.txt");
             entry.DataStream = unseekableDataStream;
-            await Assert.ThrowsAsync<IOException>(() => WriteEntry(writer, entry, async));
+            Assert.Throws<IOException>(() => writer.WriteEntry(entry));
         }
 
         [Theory]
-        [MemberData(nameof(GetFormatBooleanData))]
-        public async Task Write_TwoEntries_With_UnseekableDataStreams(TarEntryFormat entryFormat, bool async)
+        [InlineData(TarEntryFormat.V7)]
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void Write_TwoEntries_With_UnseekableDataStreams(TarEntryFormat entryFormat)
         {
             byte[] expectedBytes = new byte[] { 0x1, 0x2, 0x3, 0x4, 0x5 };
 
@@ -654,44 +604,29 @@ namespace System.Formats.Tar.Tests
             entry2.DataStream = unseekableDataStream2;
 
             using MemoryStream archiveStream = new();
+            using (TarWriter writer = new(archiveStream, leaveOpen: true))
             {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async, TarEntryFormat.Pax, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                await WriteEntry(writer, entry1, async);
-                await WriteEntry(writer, entry2, async);
+                writer.WriteEntry(entry1); // Should not throw
+                writer.WriteEntry(entry2); // To verify that second entry is written in correct place
             }
 
+            // Verify
             archiveStream.Position = 0;
             byte[] actualBytes = new byte[] { 0, 0, 0, 0, 0 };
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
-
-            TarEntry readEntry = await GetNextEntry(reader, async: async);
-            Assert.NotNull(readEntry);
-            if (async)
+            using (TarReader reader = new(archiveStream))
             {
-                await readEntry.DataStream.ReadExactlyAsync(actualBytes);
-            }
-            else
-            {
+                TarEntry readEntry = reader.GetNextEntry();
+                Assert.NotNull(readEntry);
                 readEntry.DataStream.ReadExactly(actualBytes);
-            }
-            Assert.Equal(expectedBytes, actualBytes);
+                Assert.Equal(expectedBytes, actualBytes);
 
-            readEntry = await GetNextEntry(reader, async: async);
-            Assert.NotNull(readEntry);
-            if (async)
-            {
-                await readEntry.DataStream.ReadExactlyAsync(actualBytes);
-            }
-            else
-            {
+                readEntry = reader.GetNextEntry();
+                Assert.NotNull(readEntry);
                 readEntry.DataStream.ReadExactly(actualBytes);
-            }
-            Assert.Equal(expectedBytes, actualBytes);
+                Assert.Equal(expectedBytes, actualBytes);
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+                Assert.Null(reader.GetNextEntry());
+            }
         }
     }
 }

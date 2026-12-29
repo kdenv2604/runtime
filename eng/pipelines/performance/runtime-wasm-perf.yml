@@ -7,10 +7,7 @@ trigger: none
 pr:
   branches:
     include:
-    - '*'
-    exclude:
-    - release/*
-    - internal/release/*
+    - main
   paths:
     include:
     - eng/pipelines/performance/*
@@ -38,7 +35,6 @@ extends:
           runtimeRepoAlias: self
           performanceRepoAlias: performance
           runProfile: 'v8'
-          runMono: false
           jobParameters:
             onlySanityCheck: true
           #downloadSpecificBuild:

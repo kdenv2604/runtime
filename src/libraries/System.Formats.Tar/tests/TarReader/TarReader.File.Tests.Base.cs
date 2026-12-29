@@ -1,202 +1,194 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Threading.Tasks;
 using Xunit;
+using static System.Net.WebRequestMethods;
 
 namespace System.Formats.Tar.Tests
 {
     public class TarReader_File_Tests_Base : TarTestsBase
     {
-        protected async Task Read_Archive_File_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_File_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "file";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
 
             VerifyRegularFileEntry(file, format, "file.txt", $"Hello {testCaseName}");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_File_HardLink_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_File_HardLink_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "file_hardlink";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
 
             VerifyRegularFileEntry(file, format, "file.txt", $"Hello {testCaseName}");
 
-            TarEntry hardLink = await GetNextEntry(reader, async: async);
+            TarEntry hardLink = reader.GetNextEntry();
             // The 'tar' tool detects hardlinks as regular files and saves them as such in the archives, for all formats
             VerifyRegularFileEntry(hardLink, format, "hardlink.txt", $"Hello {testCaseName}");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_File_SymbolicLink_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_File_SymbolicLink_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "file_symlink";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
 
             VerifyRegularFileEntry(file, format, "file.txt", $"Hello {testCaseName}");
 
-            TarEntry symbolicLink = await GetNextEntry(reader, async: async);
+            TarEntry symbolicLink = reader.GetNextEntry();
             VerifySymbolicLinkEntry(symbolicLink, format, "link.txt", "file.txt");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_Folder_File_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_Folder_File_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "folder_file";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry directory = await GetNextEntry(reader, async: async);
+            TarEntry directory = reader.GetNextEntry();
 
             VerifyDirectoryEntry(directory, format, "folder/");
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
             VerifyRegularFileEntry(file, format, "folder/file.txt", $"Hello {testCaseName}");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_Folder_File_Utf8_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_Folder_File_Utf8_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "folder_file_utf8";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry directory = await GetNextEntry(reader, async: async);
+            TarEntry directory = reader.GetNextEntry();
 
             VerifyDirectoryEntry(directory, format, "f\u00f6ld\u00ebr/");
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
             VerifyRegularFileEntry(file, format, "f\u00f6ld\u00ebr/\u00e1\u00f6\u00f1.txt", $"Hello {testCaseName}");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_Folder_Subfolder_File_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_Folder_Subfolder_File_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "folder_subfolder_file";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry parent = await GetNextEntry(reader, async: async);
+            TarEntry parent = reader.GetNextEntry();
 
             VerifyDirectoryEntry(parent, format, "parent/");
 
-            TarEntry child = await GetNextEntry(reader, async: async);
+            TarEntry child = reader.GetNextEntry();
             VerifyDirectoryEntry(child, format, "parent/child/");
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
             VerifyRegularFileEntry(file, format, "parent/child/file.txt", $"Hello {testCaseName}");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_FolderSymbolicLink_Folder_Subfolder_File_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_FolderSymbolicLink_Folder_Subfolder_File_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "foldersymlink_folder_subfolder_file";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry childlink = await GetNextEntry(reader, async: async);
+            TarEntry childlink = reader.GetNextEntry();
 
             VerifySymbolicLinkEntry(childlink, format, "childlink", "parent/child");
 
-            TarEntry parent = await GetNextEntry(reader, async: async);
+            TarEntry parent = reader.GetNextEntry();
             VerifyDirectoryEntry(parent, format, "parent/");
 
-            TarEntry child = await GetNextEntry(reader, async: async);
+            TarEntry child = reader.GetNextEntry();
             VerifyDirectoryEntry(child, format, "parent/child/");
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
             VerifyRegularFileEntry(file, format, "parent/child/file.txt", $"Hello {testCaseName}");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_Many_Small_Files_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_Many_Small_Files_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "many_small_files";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
             List<TarEntry> entries = new List<TarEntry>();
             TarEntry entry;
             bool isFirstEntry = true;
-            while ((entry = await GetNextEntry(reader, async: async)) != null)
+            while ((entry = reader.GetNextEntry()) != null)
             {
                 if (isFirstEntry)
                 {
@@ -209,7 +201,7 @@ namespace System.Formats.Tar.Tests
             int directoriesCount = entries.Count(e => e.EntryType == TarEntryType.Directory);
             Assert.Equal(10, directoriesCount);
 
-            TarEntryType actualEntryType = GetRegularFileEntryTypeForFormat(format);
+            TarEntryType actualEntryType = format is TarEntryFormat.V7 ? TarEntryType.V7RegularFile : TarEntryType.RegularFile;
 
             for (int i = 0; i < 10; i++)
             {
@@ -218,135 +210,130 @@ namespace System.Formats.Tar.Tests
             }
         }
 
-        protected async Task Read_Archive_LongPath_Splitable_Under255_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_LongPath_Splitable_Under255_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "longpath_splitable_under255";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry directory = await GetNextEntry(reader, async: async);
+            TarEntry directory = reader.GetNextEntry();
 
             VerifyDirectoryEntry(directory, format,
                 "00000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999/");
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
             VerifyRegularFileEntry(file, format,
                 $"00000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999/00000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999.txt",
                 $"Hello {testCaseName}");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_SpecialFiles_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_SpecialFiles_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "specialfiles";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            PosixTarEntry blockDevice = await GetNextEntry(reader, async: async) as PosixTarEntry;
+            PosixTarEntry blockDevice = reader.GetNextEntry() as PosixTarEntry;
 
             VerifyBlockDeviceEntry(blockDevice, format, AssetBlockDeviceFileName);
 
-            PosixTarEntry characterDevice = await GetNextEntry(reader, async: async) as PosixTarEntry;
+            PosixTarEntry characterDevice = reader.GetNextEntry() as PosixTarEntry;
             VerifyCharacterDeviceEntry(characterDevice, format, AssetCharacterDeviceFileName);
 
-            PosixTarEntry fifo = await GetNextEntry(reader, async: async) as PosixTarEntry;
+            PosixTarEntry fifo = reader.GetNextEntry() as PosixTarEntry;
             VerifyFifoEntry(fifo, format, "fifofile");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_File_LongSymbolicLink_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_File_LongSymbolicLink_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "file_longsymlink";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry directory = await GetNextEntry(reader, async: async);
+            TarEntry directory = reader.GetNextEntry();
 
             VerifyDirectoryEntry(directory, format,
-                "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555/");
+            "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555/");
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
             VerifyRegularFileEntry(file, format,
-                "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555/00000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555555556666666666777777777788888888889999999999000000000011111111112222222222333333333344444444445.txt",
-                $"Hello {testCaseName}");
+            "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555/00000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555555556666666666777777777788888888889999999999000000000011111111112222222222333333333344444444445.txt",
+            $"Hello {testCaseName}");
 
-            TarEntry symbolicLink = await GetNextEntry(reader, async: async);
+            TarEntry symbolicLink = reader.GetNextEntry();
             VerifySymbolicLinkEntry(symbolicLink, format,
-                "link.txt",
-                "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555/00000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555555556666666666777777777788888888889999999999000000000011111111112222222222333333333344444444445.txt");
+            "link.txt",
+            "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555/00000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555555556666666666777777777788888888889999999999000000000011111111112222222222333333333344444444445.txt");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_LongFileName_Over100_Under255_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_LongFileName_Over100_Under255_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "longfilename_over100_under255";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
 
             VerifyRegularFileEntry(file, format,
                 "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444.txt",
                 $"Hello {testCaseName}");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        protected async Task Read_Archive_LongPath_Over255_Internal(TarEntryFormat format, TestTarFormat testFormat, bool async)
+        protected void Read_Archive_LongPath_Over255_Internal(TarEntryFormat format, TestTarFormat testFormat)
         {
             string testCaseName = "longpath_over255";
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, testFormat, testCaseName);
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using TarReader reader = new TarReader(ms);
 
             if (testFormat is TestTarFormat.pax_gea)
             {
-                VerifyGlobalExtendedAttributes(await GetNextEntry(reader, async: async));
+                VerifyGlobalExtendedAttributes(reader);
             }
 
-            TarEntry directory = await GetNextEntry(reader, async: async);
+            TarEntry directory = reader.GetNextEntry();
 
             VerifyDirectoryEntry(directory, format,
-                "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555/");
+            "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555/");
 
-            TarEntry file = await GetNextEntry(reader, async: async);
+            TarEntry file = reader.GetNextEntry();
             VerifyRegularFileEntry(file, format,
-                "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555/00000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555555556666666666777777777788888888889999999999000000000011111111112222222222333333333344444444445.txt",
-                $"Hello {testCaseName}");
+            "000000000011111111112222222222333333333344444444445555555555666666666677777777778888888888999999999900000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555/00000000001111111111222222222233333333334444444444555555555566666666667777777777888888888899999999990000000000111111111122222222223333333333444444444455555555556666666666777777777788888888889999999999000000000011111111112222222222333333333344444444445.txt",
+            $"Hello {testCaseName}");
 
-            Assert.Null(await GetNextEntry(reader, async: async));
+            Assert.Null(reader.GetNextEntry());
         }
 
         private void VerifyType(TarEntry entry, TarEntryFormat format, bool isGea = false)
@@ -366,8 +353,7 @@ namespace System.Formats.Tar.Tests
                 case TarEntryFormat.Pax:
                     if (isGea)
                     {
-                        Assert.Equal(TarEntryType.GlobalExtendedAttributes, entry.EntryType);
-                        Assert.True(entry is PaxGlobalExtendedAttributesTarEntry, "Entry was not PAX GEA");
+                        Assert.True(entry is PaxGlobalExtendedAttributesTarEntry, "Entry was not PaxGea");
                     }
                     else
                     {
@@ -396,7 +382,7 @@ namespace System.Formats.Tar.Tests
                 Assert.Equal(expectedContents, contents);
             }
 
-            TarEntryType expectedEntryType = GetRegularFileEntryTypeForFormat(format);
+            TarEntryType expectedEntryType = format == TarEntryFormat.V7 ? TarEntryType.V7RegularFile : TarEntryType.RegularFile;
             Assert.Equal(expectedEntryType, file.EntryType);
 
             Assert.Equal(AssetGid, file.Gid);
@@ -594,8 +580,9 @@ namespace System.Formats.Tar.Tests
             }
         }
 
-        private void VerifyGlobalExtendedAttributes(TarEntry entry)
+        private void VerifyGlobalExtendedAttributes(TarReader reader)
         {
+            TarEntry entry = reader.GetNextEntry();
             Assert.NotNull(entry);
             Assert.Equal(TarEntryType.GlobalExtendedAttributes, entry.EntryType);
             Assert.Equal(TarEntryFormat.Pax, entry.Format);

@@ -101,10 +101,6 @@ namespace System.Formats.Cbor
         /// <para>There was an unexpected end of CBOR encoding data.</para>
         /// <para>-or-</para>
         /// <para>The next value uses a CBOR encoding that is not valid under the current conformance mode.</para></exception>
-        /// <remarks>The returned <see cref="ReadOnlyMemory{T}" /> is a slice over the reader's input buffer. Callers are responsible
-        /// for preserving the integrity of the value for as long as it is persisted. When using <c>CborReader</c> in streaming mode,
-        /// callers are advised to read the value immediately, make a defensive copy, or avoid reusing the same memory
-        /// across calls to <see cref="SlideData" />.</remarks>
         public ReadOnlyMemory<byte> ReadDefiniteLengthByteString()
         {
             CborInitialByte header = PeekInitialByte(expectedType: CborMajorType.ByteString);
@@ -197,7 +193,7 @@ namespace System.Formats.Cbor
             string result;
             try
             {
-                result = utf8Encoding.GetString(encodedString);
+                result = CborHelpers.GetString(utf8Encoding, encodedString);
             }
             catch (DecoderFallbackException e)
             {
@@ -249,7 +245,7 @@ namespace System.Formats.Cbor
                 return false;
             }
 
-            utf8Encoding.GetChars(encodedSlice, destination);
+            CborHelpers.GetChars(utf8Encoding, encodedSlice, destination);
             AdvanceBuffer(bytesRead + byteLength);
             AdvanceDataItemCounters();
             charsWritten = charLength;
@@ -266,10 +262,6 @@ namespace System.Formats.Cbor
         /// <para>There was an unexpected end of CBOR encoding data.</para>
         /// <para>-or-</para>
         /// <para>The next value uses a CBOR encoding that is not valid under the current conformance mode.</para></exception>
-        /// <remarks>The returned <see cref="ReadOnlyMemory{T}" /> is a slice over the reader's input buffer. Callers are responsible
-        /// for preserving the integrity of the value for as long as it is persisted. When using <c>CborReader</c> in streaming mode,
-        /// callers are advised to read the value immediately, make a defensive copy, or avoid reusing the same memory
-        /// across calls to <see cref="SlideData" />.</remarks>
         public ReadOnlyMemory<byte> ReadDefiniteLengthTextStringBytes()
         {
             CborInitialByte header = PeekInitialByte(expectedType: CborMajorType.TextString);
@@ -397,7 +389,7 @@ namespace System.Formats.Cbor
             }
 
             // build the string using range data
-            string output = string.Create(concatenatedStringSize, (ranges, _data.Slice(_offset), utf8Encoding), BuildString);
+            string output = CborHelpers.BuildStringFromIndefiniteLengthTextString(concatenatedStringSize, (ranges, _data.Slice(_offset), utf8Encoding), BuildString);
 
             AdvanceBuffer(encodingLength);
             AdvanceDataItemCounters();
@@ -410,7 +402,7 @@ namespace System.Formats.Cbor
 
                 foreach ((int o, int l) in input.ranges)
                 {
-                    int charsWritten = input.utf8Encoding.GetChars(source.Slice(o, l), target);
+                    int charsWritten = CborHelpers.GetChars(input.utf8Encoding, source.Slice(o, l), target);
                     target = target.Slice(charsWritten);
                 }
 
@@ -439,7 +431,7 @@ namespace System.Formats.Cbor
 
             foreach ((int o, int l) in ranges)
             {
-                int chunkCharsWritten = utf8Encoding.GetChars(buffer.Slice(o, l), destination);
+                int chunkCharsWritten = CborHelpers.GetChars(utf8Encoding, buffer.Slice(o, l), destination);
                 destination = destination.Slice(chunkCharsWritten);
             }
 
@@ -484,7 +476,7 @@ namespace System.Formats.Cbor
 
                 if (header.InitialByte != CborInitialByte.IndefiniteLengthBreakByte && header.MajorType != expectedType)
                 {
-                    throw new CborContentException(SR.Format(SR.Cbor_Reader_InvalidCbor_IndefiniteLengthStringContainsInvalidDataItem, (int)header.MajorType));
+                    throw new CborContentException(SR.Cbor_Reader_InvalidCbor_IndefiniteLengthStringContainsInvalidDataItem);
                 }
 
                 return header;
@@ -519,7 +511,7 @@ namespace System.Formats.Cbor
         {
             try
             {
-                return utf8Encoding.GetCharCount(buffer);
+                return CborHelpers.GetCharCount(utf8Encoding, buffer);
             }
             catch (DecoderFallbackException e)
             {

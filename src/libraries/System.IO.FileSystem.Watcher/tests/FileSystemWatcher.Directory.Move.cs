@@ -9,6 +9,7 @@ using Xunit;
 
 namespace System.IO.Tests
 {
+    [ActiveIssue("https://github.com/dotnet/runtime/issues/103584", TestPlatforms.Windows)]
     public class Directory_Move_Tests : FileSystemWatcherTest
     {
         [Fact]
@@ -53,7 +54,7 @@ namespace System.IO.Tests
         }
 
         [Theory]
-        [SkipOnPlatform(TestPlatforms.FreeBSD | TestPlatforms.OpenBSD, "Not supported on FreeBSD and OpenBSD.")]
+        [SkipOnPlatform(TestPlatforms.FreeBSD, "Not supported on FreeBSD.")]
         [InlineData(1)]
         [InlineData(2)]
         [InlineData(3)]
@@ -116,20 +117,6 @@ namespace System.IO.Tests
             }
         }
 
-        [Fact]
-        [PlatformSpecific(TestPlatforms.AnyUnix)] // Windows directory handles follow the directory on move; no error is raised.
-        public void FileSystemWatcher_WatchedDirectory_Move()
-        {
-            string dir = CreateTestDirectory(TestDirectory, "watched");
-            string targetDir = Path.Combine(TestDirectory, "moved");
-            using var watcher = new FileSystemWatcher(dir);
-
-            Action action = () => Directory.Move(dir, targetDir);
-            Action cleanup = () => Directory.Move(targetDir, dir);
-
-            ExpectError(watcher, action, cleanup);
-        }
-
         #region Test Helpers
 
         private void DirectoryMove_SameDirectory(WatcherChangeTypes eventType)
@@ -185,17 +172,22 @@ namespace System.IO.Tests
 
             Action action = () => Array.ForEach(dirs, dir => Directory.Move(dir.DirectoryInWatchedDir, dir.DirectoryInUnwatchedDir));
 
-            // Filter out Created events as there is a race-condition when moving a directory and then observing a parent folder. It receives Create event although Watcher is not registered yet.
-            // Also filter out duplicate events as Mac FSEvents can deliver the same Deleted event multiple times.
-            Func<FiredEvent, bool>? isFilteredOut = skipOldEvents
-                ? CreateDeduplicatingFilter(WatcherChangeTypes.Created)
-                : null;
+            // On macOS, for each file we receive two events as describe in comment below.
+            int expectEvents = filesCount;
+            if (skipOldEvents)
+                expectEvents = expectEvents * 2;
 
-            IEnumerable<FiredEvent> events = ExpectEvents(watcher, filesCount, action, isFilteredOut);
+            IEnumerable<FiredEvent> events = ExpectEvents(watcher, expectEvents, action);
+
+            if (skipOldEvents)
+                events = events.Where(x => x.EventType != WatcherChangeTypes.Created);
 
             var expectedEvents = dirs.Select(dir => new FiredEvent(WatcherChangeTypes.Deleted, dir.DirectoryInWatchedDir));
 
-            AssertEventsEqual(expectedEvents, events);
+            // Remove Created events as there is racecondition when create dir and then observe parent folder. It receives Create event altought Watcher is not registered yet.
+            Assert.Equal(expectedEvents, events.Where(x => x.EventType != WatcherChangeTypes.Created));
+
+
         }
 
         private void DirectoryMove_Multiple_FromUnwatchedToWatched(int filesCount)
@@ -221,7 +213,7 @@ namespace System.IO.Tests
             List<FiredEvent> events = ExpectEvents(watcher, filesCount, action);
             var expectedEvents = dirs.Select(dir => new FiredEvent(WatcherChangeTypes.Created, dir.DirectoryInWatchedDir));
 
-            AssertEventsEqual(expectedEvents, events);
+            Assert.Equal(expectedEvents, events);
         }
 
         private void DirectoryMove_FromWatchedToUnwatched(WatcherChangeTypes eventType)

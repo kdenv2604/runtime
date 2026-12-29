@@ -1,11 +1,15 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
+using static Microsoft.Interop.SyntaxFactoryExtensions;
 
 namespace Microsoft.Interop
 {
@@ -14,17 +18,14 @@ namespace Microsoft.Interop
         TypePositionInfo TypeInfo { get; }
         StubCodeContext CodeContext { get; }
 
-        string GetUnmanagedValuesDestination(StubIdentifierContext context);
-        string GetManagedValuesSource(StubIdentifierContext context);
-        string GetUnmanagedValuesSource(StubIdentifierContext context);
-        string GetManagedValuesDestination(StubIdentifierContext context);
+        InvocationExpressionSyntax GetUnmanagedValuesDestination(StubIdentifierContext context);
+        InvocationExpressionSyntax GetManagedValuesSource(StubIdentifierContext context);
+        InvocationExpressionSyntax GetUnmanagedValuesSource(StubIdentifierContext context);
+        InvocationExpressionSyntax GetManagedValuesDestination(StubIdentifierContext context);
     }
 
     internal abstract class ElementsMarshalling
     {
-        protected const string MemoryMarshalType = TypeNames.GlobalAlias + TypeNames.System_Runtime_InteropServices_MemoryMarshal;
-        protected const string UnsafeType = TypeNames.GlobalAlias + TypeNames.System_Runtime_CompilerServices_Unsafe;
-
         protected IElementsMarshallingCollectionSource CollectionSource { get; }
 
         protected ElementsMarshalling(IElementsMarshallingCollectionSource collectionSource)
@@ -32,213 +33,420 @@ namespace Microsoft.Interop
             CollectionSource = collectionSource;
         }
 
-        public void GenerateClearUnmanagedDestination(IndentedTextWriter writer, StubIdentifierContext context)
+        /// <summary>
+        /// <code>
+        /// &lt; GetUnmanagedValuesDestination &gt;.Clear();
+        /// </code>
+        /// </summary>
+        public StatementSyntax GenerateClearUnmanagedDestination(StubIdentifierContext context)
         {
-            writer.WriteLine($"{CollectionSource.GetUnmanagedValuesDestination(context)}.Clear();");
+            // <GetUnmanagedValuesDestination>.Clear();
+            return MethodInvocationStatement(
+                        CollectionSource.GetUnmanagedValuesDestination(context),
+                        IdentifierName("Clear"));
+        }
+        /// <summary>
+        /// <code>
+        /// &lt; GetManagedValuesDestination &gt;.Clear();
+        /// </code>
+        /// </summary>
+        public StatementSyntax GenerateClearManagedValuesDestination(StubIdentifierContext context)
+        {
+            // <GetManagedValuedDestination>.Clear();
+            return MethodInvocationStatement(
+                        CollectionSource.GetManagedValuesDestination(context),
+                        IdentifierName("Clear"));
         }
 
-        public void GenerateClearManagedValuesDestination(IndentedTextWriter writer, StubIdentifierContext context)
+        public static ExpressionSyntax GenerateNumElementsExpression(CountInfo count, bool countInfoRequiresCast, StubCodeContext codeContext, StubIdentifierContext context)
         {
-            writer.WriteLine($"{CollectionSource.GetManagedValuesDestination(context)}.Clear();");
-        }
-
-        public static string GenerateNumElementsExpression(CountInfo count, bool countInfoRequiresCast, StubCodeContext codeContext, StubIdentifierContext context)
-        {
-            (string expression, bool checkedAddition) = count switch
+            ExpressionSyntax numElementsExpression = count switch
             {
-                SizeAndParamIndexInfo(int size, SizeAndParamIndexInfo.UnspecifiedParam) => (GetConstSizeExpression(size), false),
-                ConstSizeCountInfo(int size) => (GetConstSizeExpression(size), false),
-                SizeAndParamIndexInfo(SizeAndParamIndexInfo.UnspecifiedConstSize, TypePositionInfo param) => (GetExpressionForParam(param), false),
-                SizeAndParamIndexInfo(int size, TypePositionInfo param) => ($"{GetConstSizeExpression(size)} + {GetExpressionForParam(param)}", true),
-                CountElementCountInfo(TypePositionInfo elementInfo) => (GetExpressionForParam(elementInfo), false),
+                SizeAndParamIndexInfo(int size, SizeAndParamIndexInfo.UnspecifiedParam) => GetConstSizeExpression(size),
+                ConstSizeCountInfo(int size) => GetConstSizeExpression(size),
+                SizeAndParamIndexInfo(SizeAndParamIndexInfo.UnspecifiedConstSize, TypePositionInfo param) => GetExpressionForParam(param),
+                SizeAndParamIndexInfo(int size, TypePositionInfo param) => CheckedExpression(SyntaxKind.CheckedExpression,
+                    BinaryExpression(SyntaxKind.AddExpression,
+                        GetConstSizeExpression(size),
+                        GetExpressionForParam(param))),
+                CountElementCountInfo(TypePositionInfo elementInfo) => GetExpressionForParam(elementInfo),
                 _ => throw new UnreachableException("Count info should have been verified in generator resolution")
             };
 
             if (countInfoRequiresCast)
             {
-                // Both the addition and its conversion to int must be checked before using the count.
-                return $"checked((int)({expression}))";
+                if (numElementsExpression.IsKind(SyntaxKind.CheckedExpression))
+                {
+                    numElementsExpression = ((CheckedExpressionSyntax)numElementsExpression).Expression;
+                }
+                numElementsExpression = CheckedExpression(SyntaxKind.CheckedExpression,
+                    CastExpression(
+                        PredefinedType(Token(SyntaxKind.IntKeyword)),
+                        ParenthesizedExpression(numElementsExpression)));
             }
 
-            return checkedAddition ? $"checked({expression})" : expression;
+            return numElementsExpression;
 
-            static string GetConstSizeExpression(int size) => size.ToString(CultureInfo.InvariantCulture);
+            static LiteralExpressionSyntax GetConstSizeExpression(int size)
+            {
+                return LiteralExpression(SyntaxKind.NumericLiteralExpression, Literal(size));
+            }
 
-            string GetExpressionForParam(TypePositionInfo paramInfo)
-                => MarshallerHelpers.GetIndexedManagedElementExpression(paramInfo, codeContext, context);
+            ExpressionSyntax GetExpressionForParam(TypePositionInfo paramInfo)
+            {
+                return MarshallerHelpers.GetIndexedManagedElementExpression(paramInfo, codeContext, context);
+            }
         }
 
-        public abstract void GenerateSetupStatement(IndentedTextWriter writer, StubIdentifierContext context);
-        public abstract void GenerateUnmanagedToManagedByValueOutMarshalStatement(IndentedTextWriter writer, StubIdentifierContext context);
-        public abstract void GenerateMarshalStatement(IndentedTextWriter writer, StubIdentifierContext context);
-        public abstract void GenerateManagedToUnmanagedByValueOutUnmarshalStatement(IndentedTextWriter writer, StubIdentifierContext context);
-        public abstract void GenerateUnmarshalStatement(IndentedTextWriter writer, StubIdentifierContext context);
-        public abstract void GenerateElementCleanupStatement(IndentedTextWriter writer, StubIdentifierContext context);
+        public abstract StatementSyntax GenerateSetupStatement(StubIdentifierContext context);
+        public abstract StatementSyntax GenerateUnmanagedToManagedByValueOutMarshalStatement(StubIdentifierContext context);
+        public abstract StatementSyntax GenerateMarshalStatement(StubIdentifierContext context);
+        public abstract StatementSyntax GenerateManagedToUnmanagedByValueOutUnmarshalStatement(StubIdentifierContext context);
+
+        public abstract StatementSyntax GenerateUnmarshalStatement(StubIdentifierContext context);
+        public abstract StatementSyntax GenerateElementCleanupStatement(StubIdentifierContext context);
     }
 
     file static class ElementsMarshallingCollectionSourceExtensions
     {
-        public static void GenerateNumElementsAssignmentFromManagedValuesSource(this IElementsMarshallingCollectionSource source, IndentedTextWriter writer, TypePositionInfo info, StubIdentifierContext context)
+        public static StatementSyntax GetNumElementsAssignmentFromManagedValuesSource(this IElementsMarshallingCollectionSource source, TypePositionInfo info, StubIdentifierContext context)
         {
-            string numElementsIdentifier = MarshallerHelpers.GetNumElementsIdentifier(info, context);
-            writer.WriteLine($"{numElementsIdentifier} = {source.GetManagedValuesSource(context)}.Length;");
+            var numElementsIdentifier = MarshallerHelpers.GetNumElementsIdentifier(info, context);
+            // <numElements> = <GetManagedValuesSource>.Length;
+            return ExpressionStatement(
+                AssignmentExpression(
+                    SyntaxKind.SimpleAssignmentExpression,
+                    IdentifierName(numElementsIdentifier),
+                    MemberAccessExpression(
+                        SyntaxKind.SimpleMemberAccessExpression,
+                        source.GetManagedValuesSource(context),
+                        IdentifierName("Length"))));
         }
 
-        public static void GenerateNumElementsAssignmentFromManagedValuesDestination(this IElementsMarshallingCollectionSource source, IndentedTextWriter writer, TypePositionInfo info, StubIdentifierContext context)
+        public static StatementSyntax GetNumElementsAssignmentFromManagedValuesDestination(this IElementsMarshallingCollectionSource source, TypePositionInfo info, StubIdentifierContext context)
         {
-            string numElementsIdentifier = MarshallerHelpers.GetNumElementsIdentifier(info, context);
-            writer.WriteLine($"{numElementsIdentifier} = {source.GetManagedValuesDestination(context)}.Length;");
+            var numElementsIdentifier = MarshallerHelpers.GetNumElementsIdentifier(info, context);
+            // <numElements> = <GetManagedValuesDestination>.Length;
+            return ExpressionStatement(
+                AssignmentExpression(
+                    SyntaxKind.SimpleAssignmentExpression,
+                    IdentifierName(numElementsIdentifier),
+                    MemberAccessExpression(
+                        SyntaxKind.SimpleMemberAccessExpression,
+                        source.GetManagedValuesDestination(context),
+                        IdentifierName("Length"))));
         }
     }
 
     /// <summary>
-    /// Support for marshalling blittable elements.
+    /// Support for marshalling blittable elements
     /// </summary>
     internal sealed class BlittableElementsMarshalling(
-        string managedElementType,
-        string unmanagedElementType,
+        TypeSyntax managedElementType,
+        TypeSyntax unmanagedElementType,
         IElementsMarshallingCollectionSource collectionSource) : ElementsMarshalling(collectionSource)
     {
-        public override void GenerateUnmanagedToManagedByValueOutMarshalStatement(IndentedTextWriter writer, StubIdentifierContext context)
+        public override StatementSyntax GenerateUnmanagedToManagedByValueOutMarshalStatement(StubIdentifierContext context)
         {
-            string source = CollectionSource.GetUnmanagedValuesSource(context);
-            string destination = CastToManagedIfNecessary($"{MemoryMarshalType}.CreateSpan(ref {MemoryMarshalType}.GetReference({source}), {source}.Length)");
-            writer.WriteLine($"{CollectionSource.GetManagedValuesDestination(context)}.CopyTo({destination});");
+            // MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(<GetUnmanagedValuesSource>), <GetUnmanagedValuesSource>.Length)
+            ExpressionSyntax destination = CastToManagedIfNecessary(
+                MethodInvocation(
+                    TypeSyntaxes.System_Runtime_InteropServices_MemoryMarshal,
+                    IdentifierName("CreateSpan"),
+                    RefArgument(
+                        MethodInvocation(
+                            TypeSyntaxes.System_Runtime_InteropServices_MemoryMarshal,
+                            IdentifierName("GetReference"),
+                            Argument(CollectionSource.GetUnmanagedValuesSource(context)))),
+                    Argument(
+                        MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                            CollectionSource.GetUnmanagedValuesSource(context),
+                            IdentifierName("Length")))));
+
+            // <GetManagedValuesDestination>.CopyTo(<source>);
+            return MethodInvocationStatement(
+                    CollectionSource.GetManagedValuesDestination(context),
+                    IdentifierName("CopyTo"),
+                    Argument(destination));
         }
 
-        public override void GenerateMarshalStatement(IndentedTextWriter writer, StubIdentifierContext context)
+        public override StatementSyntax GenerateMarshalStatement(StubIdentifierContext context)
         {
-            string destination = CastToManagedIfNecessary(CollectionSource.GetUnmanagedValuesDestination(context));
-            writer.WriteLine($"{CollectionSource.GetManagedValuesSource(context)}.CopyTo({destination});");
+            ExpressionSyntax destination = CastToManagedIfNecessary(CollectionSource.GetUnmanagedValuesDestination(context));
+
+            // <GetManagedValuesSource>.CopyTo(<destination>);
+            return MethodInvocationStatement(
+                    CollectionSource.GetManagedValuesSource(context),
+                    IdentifierName("CopyTo"),
+                    Argument(destination));
         }
 
-        public override void GenerateManagedToUnmanagedByValueOutUnmarshalStatement(IndentedTextWriter writer, StubIdentifierContext context)
+        public override StatementSyntax GenerateManagedToUnmanagedByValueOutUnmarshalStatement(StubIdentifierContext context)
         {
-            string source = CastToManagedIfNecessary(CollectionSource.GetUnmanagedValuesDestination(context));
-            string managedSource = CollectionSource.GetManagedValuesSource(context);
-            string destination = $"{MemoryMarshalType}.CreateSpan(ref {MemoryMarshalType}.GetReference({managedSource}), {managedSource}.Length)";
-            writer.WriteLine($"{source}.CopyTo({destination});");
+            ExpressionSyntax source = CastToManagedIfNecessary(CollectionSource.GetUnmanagedValuesDestination(context));
+
+            // MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(<GetManagedValuesSource>), <GetManagedValuesSource>.Length)
+            ExpressionSyntax destination = MethodInvocation(
+                    TypeSyntaxes.System_Runtime_InteropServices_MemoryMarshal,
+                    IdentifierName("CreateSpan"),
+                        RefArgument(
+                            MethodInvocation(
+                                TypeSyntaxes.System_Runtime_InteropServices_MemoryMarshal,
+                                IdentifierName("GetReference"),
+                                Argument(CollectionSource.GetManagedValuesSource(context)))),
+                        Argument(
+                            MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                                CollectionSource.GetManagedValuesSource(context),
+                                IdentifierName("Length"))));
+
+            // <source>.CopyTo(<destination>);
+            return ExpressionStatement(
+                InvocationExpression(
+                    MemberAccessExpression(
+                        SyntaxKind.SimpleMemberAccessExpression,
+                        source,
+                        IdentifierName("CopyTo")))
+                .AddArgumentListArguments(
+                    Argument(destination)));
         }
 
-        public override void GenerateUnmarshalStatement(IndentedTextWriter writer, StubIdentifierContext context)
+        public override StatementSyntax GenerateUnmarshalStatement(StubIdentifierContext context)
         {
-            string source = CastToManagedIfNecessary(CollectionSource.GetUnmanagedValuesSource(context));
-            writer.WriteLine($"{source}.CopyTo({CollectionSource.GetManagedValuesDestination(context)});");
+            ExpressionSyntax source = CastToManagedIfNecessary(CollectionSource.GetUnmanagedValuesSource(context));
+
+            // <source>.CopyTo(<GetManagedValuesDestination>);
+            return MethodInvocationStatement(
+                    source,
+                    IdentifierName("CopyTo"),
+                    Argument(CollectionSource.GetManagedValuesDestination(context)));
         }
 
-        private string CastToManagedIfNecessary(string expression)
+        private ExpressionSyntax CastToManagedIfNecessary(ExpressionSyntax expression)
         {
-            return unmanagedElementType == managedElementType
-                ? expression
-                : $"{MemoryMarshalType}.Cast<{unmanagedElementType}, {managedElementType}>({expression})";
+            // Skip the cast if the managed and unmanaged element types are the same
+            if (unmanagedElementType.IsEquivalentTo(managedElementType))
+                return expression;
+
+            // MemoryMarshal.Cast<<unmanagedElementType>, <elementType>>(<expression>)
+            return MethodInvocation(
+                    TypeSyntaxes.System_Runtime_InteropServices_MemoryMarshal,
+                    GenericName(
+                        Identifier("Cast"),
+                        TypeArgumentList(SeparatedList(new[]
+                            {
+                                unmanagedElementType,
+                                managedElementType
+                            }))),
+                    Argument(expression));
         }
 
-        public override void GenerateElementCleanupStatement(IndentedTextWriter writer, StubIdentifierContext context)
-        {
-        }
-
-        public override void GenerateSetupStatement(IndentedTextWriter writer, StubIdentifierContext context)
-        {
-        }
+        public override StatementSyntax GenerateElementCleanupStatement(StubIdentifierContext context) => EmptyStatement();
+        public override StatementSyntax GenerateSetupStatement(StubIdentifierContext context) => EmptyStatement();
     }
 
     /// <summary>
-    /// Support for marshalling non-blittable elements.
+    /// Support for marshalling non-blittable elements
     /// </summary>
     internal sealed class NonBlittableElementsMarshalling(
-        string unmanagedElementType,
+        TypeSyntax unmanagedElementType,
         IBoundMarshallingGenerator elementMarshaller,
         IElementsMarshallingCollectionSource collectionSource) : ElementsMarshalling(collectionSource)
     {
-        public override void GenerateMarshalStatement(IndentedTextWriter writer, StubIdentifierContext context)
+        public override StatementSyntax GenerateMarshalStatement(StubIdentifierContext context)
         {
             string managedSpanIdentifier = MarshallerHelpers.GetManagedSpanIdentifier(CollectionSource.TypeInfo, context);
             string nativeSpanIdentifier = MarshallerHelpers.GetNativeSpanIdentifier(CollectionSource.TypeInfo, context);
 
-            using (writer.WriteBlock())
+            // ReadOnlySpan<T> <managedSpan> = <GetManagedValuesSource>
+            // Span<TUnmanagedElement> <nativeSpan> = <GetUnmanagedValuesDestination>
+            // <if multidimensional collection> <nativeSpan>.Clear()
+            // << marshal contents >>
+            var statements = new List<StatementSyntax>()
             {
-                writer.WriteLine($"{TypeNames.System_ReadOnlySpan}<{elementMarshaller.TypeInfo.ManagedType.FullTypeName}> {managedSpanIdentifier} = {CollectionSource.GetManagedValuesSource(context)};");
-                writer.WriteLine($"{TypeNames.System_Span}<{unmanagedElementType}> {nativeSpanIdentifier} = {CollectionSource.GetUnmanagedValuesDestination(context)};");
+                Declare(
+                    ReadOnlySpanOf(elementMarshaller.TypeInfo.ManagedType.Syntax),
+                    managedSpanIdentifier,
+                    CollectionSource.GetManagedValuesSource(context)),
+                Declare(
+                    SpanOf(unmanagedElementType),
+                    nativeSpanIdentifier,
+                    CollectionSource.GetUnmanagedValuesDestination(context))
+            };
+            // If it is a multidimensional array, we will just clear each allocated span.
+            if (ShouldCleanUpAllElements(CollectionSource.TypeInfo, CollectionSource.CodeContext))
+            {
+                // <nativeSpanIdentifier>.Clear()
+                statements.Add(MethodInvocationStatement(
+                            IdentifierName(nativeSpanIdentifier),
+                            IdentifierName("Clear")));
+            }
+            statements.Add(GenerateContentsMarshallingStatement(
+                    context,
+                    MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                        IdentifierName(managedSpanIdentifier),
+                        IdentifierName("Length")),
+                    elementMarshaller,
+                    StubIdentifierContext.Stage.Marshal));
+            return Block(statements);
+        }
 
-                // Nested collections clean their entire spans, including elements not reached before a failure.
-                if (ShouldCleanUpAllElements(CollectionSource.TypeInfo, CollectionSource.CodeContext))
+        public override StatementSyntax GenerateUnmarshalStatement(StubIdentifierContext context)
+        {
+            string managedSpanIdentifier = MarshallerHelpers.GetManagedSpanIdentifier(CollectionSource.TypeInfo, context);
+            string nativeSpanIdentifier = MarshallerHelpers.GetNativeSpanIdentifier(CollectionSource.TypeInfo, context);
+
+            // ReadOnlySpan<TUnmanagedElement> <nativeSpan> = <GetUnmanagedValuesSource>
+            // Span<T> <managedSpan> = <GetManagedValuesDestination>
+            // << unmarshal contents >>
+            return Block(
+                Declare(
+                    ReadOnlySpanOf(unmanagedElementType),
+                    nativeSpanIdentifier,
+                    CollectionSource.GetUnmanagedValuesSource(context)),
+                Declare(
+                    SpanOf(elementMarshaller.TypeInfo.ManagedType.Syntax),
+                    managedSpanIdentifier,
+                    CollectionSource.GetManagedValuesDestination(context)),
+                GenerateContentsMarshallingStatement(
+                    context,
+                    MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                        IdentifierName(nativeSpanIdentifier),
+                        IdentifierName("Length")),
+                    elementMarshaller,
+                    StubIdentifierContext.Stage.UnmarshalCapture, StubIdentifierContext.Stage.Unmarshal));
+        }
+
+        public override StatementSyntax GenerateManagedToUnmanagedByValueOutUnmarshalStatement(StubIdentifierContext context)
+        {
+            // Use ManagedSource and NativeDestination spans for by-value marshalling since we're just marshalling back the contents,
+            // not the array itself.
+            // This code is ugly since we're now enforcing readonly safety with ReadOnlySpan for all other scenarios,
+            // but this is an uncommon case so we don't want to design the API around enabling just it.
+            string numElementsIdentifier = MarshallerHelpers.GetNumElementsIdentifier(CollectionSource.TypeInfo, context);
+            string managedSpanIdentifier = MarshallerHelpers.GetManagedSpanIdentifier(CollectionSource.TypeInfo, context);
+
+            var setNumElements = CollectionSource.GetNumElementsAssignmentFromManagedValuesSource(CollectionSource.TypeInfo, context);
+
+            // Span<TElement> <managedSpan> = MemoryMarshal.CreateSpan(ref Unsafe.AsRef(in <GetManagedValuesSource>.GetPinnableReference(), <numElements>));
+            LocalDeclarationStatementSyntax managedValuesDeclaration = Declare(SpanOf(elementMarshaller.TypeInfo.ManagedType.Syntax),
+            managedSpanIdentifier,
+            MethodInvocation(
+                TypeSyntaxes.System_Runtime_InteropServices_MemoryMarshal,
+                IdentifierName("CreateSpan"),
+                RefArgument(
+                    MethodInvocation(
+                        TypeSyntaxes.System_Runtime_CompilerServices_Unsafe,
+                        IdentifierName("AsRef"),
+                        InArgument(
+                            MethodInvocation(
+                                CollectionSource.GetManagedValuesSource(context),
+                                IdentifierName("GetPinnableReference"))))),
+                Argument(IdentifierName(numElementsIdentifier))));
+
+            // Span<TUnmanagedElement> <nativeSpan> = <GetUnmanagedValuesDestination>
+            string nativeSpanIdentifier = MarshallerHelpers.GetNativeSpanIdentifier(CollectionSource.TypeInfo, context);
+            LocalDeclarationStatementSyntax unmanagedValuesDeclaration = Declare(
+                SpanOf(unmanagedElementType),
+                nativeSpanIdentifier,
+                CollectionSource.GetUnmanagedValuesDestination(context));
+
+            return Block(
+                setNumElements,
+                managedValuesDeclaration,
+                unmanagedValuesDeclaration,
+                GenerateContentsMarshallingStatement(
+                    context,
+                    MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                        IdentifierName(managedSpanIdentifier),
+                        IdentifierName("Length")),
+                    elementMarshaller,
+                    StubIdentifierContext.Stage.UnmarshalCapture, StubIdentifierContext.Stage.Unmarshal));
+        }
+
+        public override StatementSyntax GenerateElementCleanupStatement(StubIdentifierContext context)
+        {
+            string nativeSpanIdentifier = MarshallerHelpers.GetNativeSpanIdentifier(CollectionSource.TypeInfo, context);
+            ExpressionSyntax indexConstraintName;
+            if (!UsesLastIndexMarshalled(CollectionSource.TypeInfo, CollectionSource.CodeContext))
+            {
+                indexConstraintName = MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                        IdentifierName(nativeSpanIdentifier),
+                        IdentifierName("Length"));
+            }
+            else
+            {
+                indexConstraintName = IdentifierName(MarshallerHelpers.GetLastIndexMarshalledIdentifier(CollectionSource.TypeInfo, context));
+            }
+            StatementSyntax contentsCleanupStatements = GenerateContentsMarshallingStatement(
+                context,
+                indexConstraintName,
+                elementMarshaller,
+                context.CurrentStage);
+
+            if (contentsCleanupStatements.IsKind(SyntaxKind.EmptyStatement))
+            {
+                if (UsesLastIndexMarshalled(CollectionSource.TypeInfo, CollectionSource.CodeContext))
                 {
-                    writer.WriteLine($"{nativeSpanIdentifier}.Clear();");
+                    return AssignmentStatement(
+                            IdentifierName("_"),
+                            IdentifierName(MarshallerHelpers.GetLastIndexMarshalledIdentifier(CollectionSource.TypeInfo, context)));
                 }
-
-                GenerateContentsMarshallingStatement(writer, context, $"{managedSpanIdentifier}.Length", elementMarshaller, StubIdentifierContext.Stage.Marshal);
+                return EmptyStatement();
             }
+
+            return Block(
+                Declare(
+                    ReadOnlySpanOf(unmanagedElementType),
+                    nativeSpanIdentifier,
+                    MarshallerHelpers.GetMarshalDirection(CollectionSource.TypeInfo, CollectionSource.CodeContext) == MarshalDirection.ManagedToUnmanaged
+                        ? CollectionSource.GetUnmanagedValuesDestination(context)
+                        : CollectionSource.GetUnmanagedValuesSource(context)),
+                contentsCleanupStatements);
         }
 
-        public override void GenerateUnmarshalStatement(IndentedTextWriter writer, StubIdentifierContext context)
+        public override StatementSyntax GenerateUnmanagedToManagedByValueOutMarshalStatement(StubIdentifierContext context)
         {
-            string managedSpanIdentifier = MarshallerHelpers.GetManagedSpanIdentifier(CollectionSource.TypeInfo, context);
-            string nativeSpanIdentifier = MarshallerHelpers.GetNativeSpanIdentifier(CollectionSource.TypeInfo, context);
-
-            using (writer.WriteBlock())
-            {
-                writer.WriteLine($"{TypeNames.System_ReadOnlySpan}<{unmanagedElementType}> {nativeSpanIdentifier} = {CollectionSource.GetUnmanagedValuesSource(context)};");
-                writer.WriteLine($"{TypeNames.System_Span}<{elementMarshaller.TypeInfo.ManagedType.FullTypeName}> {managedSpanIdentifier} = {CollectionSource.GetManagedValuesDestination(context)};");
-                GenerateContentsMarshallingStatement(writer, context, $"{nativeSpanIdentifier}.Length", elementMarshaller,
-                    StubIdentifierContext.Stage.UnmarshalCapture, StubIdentifierContext.Stage.Unmarshal);
-            }
-        }
-
-        public override void GenerateManagedToUnmanagedByValueOutUnmarshalStatement(IndentedTextWriter writer, StubIdentifierContext context)
-        {
-            // By-value output copies into the original collection rather than replacing it.
+            // Use ManagedSource and NativeDestination spans for by-value marshalling since we're just marshalling back the contents,
+            // not the array itself.
+            // This code is ugly since we're now enforcing readonly safety with ReadOnlySpan for all other scenarios,
+            // but this is an uncommon case so we don't want to design the API around enabling just it.
             string numElementsIdentifier = MarshallerHelpers.GetNumElementsIdentifier(CollectionSource.TypeInfo, context);
             string managedSpanIdentifier = MarshallerHelpers.GetManagedSpanIdentifier(CollectionSource.TypeInfo, context);
             string nativeSpanIdentifier = MarshallerHelpers.GetNativeSpanIdentifier(CollectionSource.TypeInfo, context);
 
-            using (writer.WriteBlock())
-            {
-                CollectionSource.GenerateNumElementsAssignmentFromManagedValuesSource(writer, CollectionSource.TypeInfo, context);
-                writer.WriteLine($"{TypeNames.System_Span}<{elementMarshaller.TypeInfo.ManagedType.FullTypeName}> {managedSpanIdentifier} = {MemoryMarshalType}.CreateSpan(ref {UnsafeType}.AsRef(in {CollectionSource.GetManagedValuesSource(context)}.GetPinnableReference()), {numElementsIdentifier});");
-                writer.WriteLine($"{TypeNames.System_Span}<{unmanagedElementType}> {nativeSpanIdentifier} = {CollectionSource.GetUnmanagedValuesDestination(context)};");
-                GenerateContentsMarshallingStatement(writer, context, $"{managedSpanIdentifier}.Length", elementMarshaller,
-                    StubIdentifierContext.Stage.UnmarshalCapture, StubIdentifierContext.Stage.Unmarshal);
-            }
-        }
+            var setNumElements = CollectionSource.GetNumElementsAssignmentFromManagedValuesDestination(CollectionSource.TypeInfo, context);
 
-        public override void GenerateElementCleanupStatement(IndentedTextWriter writer, StubIdentifierContext context)
-        {
-            string nativeSpanIdentifier = MarshallerHelpers.GetNativeSpanIdentifier(CollectionSource.TypeInfo, context);
-            bool usesLastIndexMarshalled = UsesLastIndexMarshalled(CollectionSource.TypeInfo, CollectionSource.CodeContext);
-            string indexConstraint = usesLastIndexMarshalled
-                ? MarshallerHelpers.GetLastIndexMarshalledIdentifier(CollectionSource.TypeInfo, context)
-                : $"{nativeSpanIdentifier}.Length";
+            // Span<TUnmanagedElement> <nativeSpan> = MemoryMarshal.CreateSpan(ref Unsafe.AsRef(in <GetUnmanagedValuesSource>.GetPinnableReference()), <numElements>);
+            LocalDeclarationStatementSyntax unmanagedValuesSource = Declare(
+                SpanOf(unmanagedElementType),
+                nativeSpanIdentifier,
+                MethodInvocation(
+                    TypeSyntaxes.System_Runtime_InteropServices_MemoryMarshal,
+                    IdentifierName("CreateSpan"),
+                    RefArgument(
+                        MethodInvocation(
+                            TypeSyntaxes.System_Runtime_CompilerServices_Unsafe,
+                            IdentifierName("AsRef"),
+                            InArgument(
+                                MethodInvocation(
+                                    CollectionSource.GetUnmanagedValuesSource(context),
+                                    IdentifierName("GetPinnableReference"))))),
+                    Argument(IdentifierName(numElementsIdentifier))));
 
-            var contentsWriter = new IndentedTextWriter();
-            GenerateContentsMarshallingStatement(contentsWriter, context, indexConstraint, elementMarshaller, context.CurrentStage);
-            if (contentsWriter.Length == 0)
-            {
-                if (usesLastIndexMarshalled)
-                {
-                    writer.WriteLine($"_ = {indexConstraint};");
-                }
-                return;
-            }
-
-            using (writer.WriteBlock())
-            {
-                string source = MarshallerHelpers.GetMarshalDirection(CollectionSource.TypeInfo, CollectionSource.CodeContext) == MarshalDirection.ManagedToUnmanaged
-                    ? CollectionSource.GetUnmanagedValuesDestination(context)
-                    : CollectionSource.GetUnmanagedValuesSource(context);
-                writer.WriteLine($"{TypeNames.System_ReadOnlySpan}<{unmanagedElementType}> {nativeSpanIdentifier} = {source};");
-                writer.Write(contentsWriter.ToString());
-            }
-        }
-
-        public override void GenerateUnmanagedToManagedByValueOutMarshalStatement(IndentedTextWriter writer, StubIdentifierContext context)
-        {
-            // By-value output reuses the caller's storage, including its original native elements.
-            string numElementsIdentifier = MarshallerHelpers.GetNumElementsIdentifier(CollectionSource.TypeInfo, context);
-            string managedSpanIdentifier = MarshallerHelpers.GetManagedSpanIdentifier(CollectionSource.TypeInfo, context);
-            string nativeSpanIdentifier = MarshallerHelpers.GetNativeSpanIdentifier(CollectionSource.TypeInfo, context);
+            // Span<TElement> <managedSpan> = <GetManagedValuesDestination>
+            LocalDeclarationStatementSyntax managedValuesDestination = LocalDeclarationStatement(VariableDeclaration(
+                GenericName(
+                    Identifier(TypeNames.System_Span),
+                    TypeArgumentList(SingletonSeparatedList(elementMarshaller.TypeInfo.ManagedType.Syntax))),
+                SingletonSeparatedList(
+                    VariableDeclarator(
+                        Identifier(managedSpanIdentifier))
+                    .WithInitializer(EqualsValueClause(
+                        CollectionSource.GetManagedValuesDestination(context))))));
 
             StubIdentifierContext.Stage[] stagesToGenerate;
-            // Unmanaged-to-managed cleanup still combines caller- and callee-allocated resources.
+
+            // Until we separate CalleeAllocated cleanup and CallerAllocated cleanup in unmanaged to managed, we'll need this hack
             if (CollectionSource.CodeContext.Direction is MarshalDirection.UnmanagedToManaged && CollectionSource.TypeInfo.ByValueContentsMarshalKind is ByValueContentsMarshalKind.Out)
             {
                 stagesToGenerate = [StubIdentifierContext.Stage.Marshal, StubIdentifierContext.Stage.PinnedMarshal];
@@ -248,18 +456,20 @@ namespace Microsoft.Interop
                 stagesToGenerate = [StubIdentifierContext.Stage.Marshal, StubIdentifierContext.Stage.PinnedMarshal, StubIdentifierContext.Stage.CleanupCallerAllocated, StubIdentifierContext.Stage.CleanupCalleeAllocated];
             }
 
-            using (writer.WriteBlock())
-            {
-                CollectionSource.GenerateNumElementsAssignmentFromManagedValuesDestination(writer, CollectionSource.TypeInfo, context);
-                writer.WriteLine($"{TypeNames.System_Span}<{unmanagedElementType}> {nativeSpanIdentifier} = {MemoryMarshalType}.CreateSpan(ref {UnsafeType}.AsRef(in {CollectionSource.GetUnmanagedValuesSource(context)}.GetPinnableReference()), {numElementsIdentifier});");
-                writer.WriteLine($"{TypeNames.System_Span}<{elementMarshaller.TypeInfo.ManagedType.FullTypeName}> {managedSpanIdentifier} = {CollectionSource.GetManagedValuesDestination(context)};");
-                GenerateContentsMarshallingStatement(writer, context, $"{nativeSpanIdentifier}.Length",
-                    new FreeAlwaysOwnedOriginalValueGenerator(elementMarshaller), stagesToGenerate);
-            }
+            return Block(
+                setNumElements,
+                unmanagedValuesSource,
+                managedValuesDestination,
+                GenerateContentsMarshallingStatement(
+                    context,
+                    MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                        IdentifierName(nativeSpanIdentifier),
+                        IdentifierName("Length")),
+                    new FreeAlwaysOwnedOriginalValueGenerator(elementMarshaller),
+                    stagesToGenerate));
         }
 
-        private void GenerateElementStages(
-            IndentedTextWriter writer,
+        private List<StatementSyntax> GenerateElementStages(
             StubIdentifierContext context,
             IBoundMarshallingGenerator elementMarshaller,
             out string indexer,
@@ -280,7 +490,9 @@ namespace Microsoft.Interop
             };
 
             indexer = elementSetupSubContext.IndexerIdentifier;
+
             StubIdentifierContext identifierContext = elementSetupSubContext;
+
             if (elementMarshaller.NativeType is PointerTypeInfo)
             {
                 identifierContext = new GenericFriendlyPointerIdentifierContext(elementSetupSubContext, elementMarshaller.TypeInfo, $"{nativeSpanIdentifier}__{indexer}")
@@ -289,80 +501,124 @@ namespace Microsoft.Interop
                 };
             }
 
-            var stagesWriter = new IndentedTextWriter();
+            List<StatementSyntax> elementStatements = [];
             foreach (StubIdentifierContext.Stage stage in stagesToGeneratePerElement)
             {
-                elementMarshaller.Generate(stagesWriter, identifierContext with { CurrentStage = stage });
-            }
-            if (stagesWriter.Length == 0)
-            {
-                return;
+                var elementIdentifierContext = identifierContext with { CurrentStage = stage };
+                elementStatements.AddRange(elementMarshaller.Generate(elementIdentifierContext));
             }
 
-            // Pointer values live in IntPtr spans, but the element marshaller must see the exact native type.
-            if (identifierContext is GenericFriendlyPointerIdentifierContext)
+            if (elementStatements.Count == 0)
             {
-                string nativeType = elementMarshaller.NativeType.FullTypeName;
-                writer.WriteLine($"{nativeType} {identifierContext.GetIdentifiers(elementMarshaller.TypeInfo).native} = ({nativeType}){elementSetupSubContext.GetIdentifiers(elementMarshaller.TypeInfo).native};");
+                return [];
             }
 
-            // Setup is needed only when one of the requested stages actually emits code.
-            elementMarshaller.Generate(writer, identifierContext with { CurrentStage = StubIdentifierContext.Stage.Setup });
-            writer.Write(stagesWriter.ToString());
+            // Only add the setup stage if we generated code for other stages.
+            elementStatements.InsertRange(0, elementMarshaller.Generate(identifierContext with { CurrentStage = StubIdentifierContext.Stage.Setup }));
 
-            if (identifierContext is GenericFriendlyPointerIdentifierContext
-                && stagesToGeneratePerElement.Any(stage => stage is StubIdentifierContext.Stage.Marshal or StubIdentifierContext.Stage.PinnedMarshal))
+            if (identifierContext is not GenericFriendlyPointerIdentifierContext)
             {
-                writer.WriteLine($"{elementSetupSubContext.GetIdentifiers(elementMarshaller.TypeInfo).native} = ({TypeNames.GlobalAlias}{TypeNames.System_IntPtr}){identifierContext.GetIdentifiers(elementMarshaller.TypeInfo).native};");
+                // If we didn't need to account for pointer types, we have the statements we need.
+                return elementStatements;
             }
+
+            // If we have the generic friendly pointer context, we need to declare the special identifier and assign to/from it.
+
+            // <native_type> <native_exactType> = (<native_type>)<native_collection>[i];
+            StatementSyntax exactTypeDeclaration =
+                LocalDeclarationStatement(
+                    VariableDeclaration(
+                        elementMarshaller.NativeType.Syntax,
+                        SingletonSeparatedList(
+                            VariableDeclarator(
+                                Identifier(identifierContext.GetIdentifiers(elementMarshaller.TypeInfo).native))
+                            .WithInitializer(
+                                EqualsValueClause(
+                                    CastExpression(elementMarshaller.NativeType.Syntax,
+                                        ParseExpression(elementSetupSubContext.GetIdentifiers(elementMarshaller.TypeInfo).native)))))));
+
+            if (stagesToGeneratePerElement.Any(stage => stage is StubIdentifierContext.Stage.Marshal or StubIdentifierContext.Stage.PinnedMarshal))
+            {
+                // <native_collection>[i] = (<generic_compatible_native_type>)<native_exactType>;
+                StatementSyntax propagateResult = AssignmentStatement(
+                    ParseExpression(elementSetupSubContext.GetIdentifiers(elementMarshaller.TypeInfo).native),
+                    CastExpression(TypeSyntaxes.System_IntPtr,
+                        IdentifierName(identifierContext.GetIdentifiers(elementMarshaller.TypeInfo).native)));
+
+                return
+                    [
+                        exactTypeDeclaration,
+                            ..elementStatements,
+                            propagateResult
+                    ];
+            }
+
+            return [
+                exactTypeDeclaration,
+                    ..elementStatements
+                ];
         }
 
-        private void GenerateContentsMarshallingStatement(
-            IndentedTextWriter writer,
+        private StatementSyntax GenerateContentsMarshallingStatement(
             StubIdentifierContext context,
-            string lengthExpression,
+            ExpressionSyntax lengthExpression,
             IBoundMarshallingGenerator elementMarshaller,
             params StubIdentifierContext.Stage[] stagesToGeneratePerElement)
         {
-            var elementsWriter = new IndentedTextWriter();
-            GenerateElementStages(elementsWriter, context, elementMarshaller, out string indexer, stagesToGeneratePerElement);
-            if (elementsWriter.Length == 0)
+            var elementStatements = GenerateElementStages(context, elementMarshaller, out string indexer, stagesToGeneratePerElement);
+
+            if (elementStatements.Count != 0)
             {
-                return;
+                StatementSyntax marshallingStatement = Block(elementStatements);
+
+                // Iterate through the elements of the native collection to marshal them
+                var forLoop = ForLoop(indexer, lengthExpression)
+                    .WithStatement(marshallingStatement);
+                // If we're tracking LastIndexMarshalled, increment that each iteration as well.
+                if (UsesLastIndexMarshalled(CollectionSource.TypeInfo, CollectionSource.CodeContext) && stagesToGeneratePerElement.Contains(StubIdentifierContext.Stage.Marshal))
+                {
+                    forLoop = forLoop.AddIncrementors(
+                        PrefixUnaryExpression(SyntaxKind.PreIncrementExpression,
+                            IdentifierName(MarshallerHelpers.GetLastIndexMarshalledIdentifier(CollectionSource.TypeInfo, context))));
+                }
+                return forLoop;
             }
 
-            string incrementors = $"++{indexer}";
-            if (UsesLastIndexMarshalled(CollectionSource.TypeInfo, CollectionSource.CodeContext)
-                && stagesToGeneratePerElement.Contains(StubIdentifierContext.Stage.Marshal))
-            {
-                incrementors += $", ++{MarshallerHelpers.GetLastIndexMarshalledIdentifier(CollectionSource.TypeInfo, context)}";
-            }
-
-            writer.WriteLine($"for (int {indexer} = 0; {indexer} < {lengthExpression}; {incrementors})");
-            using (writer.WriteBlock())
-            {
-                writer.Write(elementsWriter.ToString());
-            }
+            return EmptyStatement();
         }
 
         private static bool UsesLastIndexMarshalled(TypePositionInfo info, StubCodeContext context)
         {
-            return !ShouldCleanUpAllElements(info, context)
-                && MarshallerHelpers.GetMarshalDirection(info, context) != MarshalDirection.UnmanagedToManaged;
+            bool shouldCleanupAllElements = ShouldCleanUpAllElements(info, context);
+            if (shouldCleanupAllElements)
+            {
+                return false;
+            }
+            bool onlyUnmarshals = MarshallerHelpers.GetMarshalDirection(info, context) == MarshalDirection.UnmanagedToManaged;
+            if (onlyUnmarshals)
+            {
+                return false;
+            }
+            return true;
         }
 
         private static bool ShouldCleanUpAllElements(TypePositionInfo info, StubCodeContext context)
         {
-            // Nested collections and native-produced values own every element in their native spans.
+            // ElementIndirectionLevel != 0 means that we are in a collection
+            // Out parameters means that the contents are created by the P/Invoke and assumed to have successfully created all elements
             return context.ElementIndirectionLevel != 0 || info.ByValueContentsMarshalKind == ByValueContentsMarshalKind.Out || info.RefKind == RefKind.Out || info.IsNativeReturnPosition;
         }
 
-        public override void GenerateSetupStatement(IndentedTextWriter writer, StubIdentifierContext context)
-        {
-            if (UsesLastIndexMarshalled(CollectionSource.TypeInfo, CollectionSource.CodeContext))
-            {
-                writer.WriteLine($"int {MarshallerHelpers.GetLastIndexMarshalledIdentifier(CollectionSource.TypeInfo, context)} = 0;");
-            }
-        }
+        public override StatementSyntax GenerateSetupStatement(StubIdentifierContext context)
+            => UsesLastIndexMarshalled(CollectionSource.TypeInfo, CollectionSource.CodeContext)
+                ? LocalDeclarationStatement(
+                    VariableDeclaration(
+                        PredefinedType(Token(SyntaxKind.IntKeyword)),
+                    SingletonSeparatedList(
+                        VariableDeclarator(
+                            Identifier(MarshallerHelpers.GetLastIndexMarshalledIdentifier(CollectionSource.TypeInfo, context)),
+                            null,
+                            EqualsValueClause(LiteralExpression(SyntaxKind.NumericLiteralExpression, Literal(0)))))))
+                : EmptyStatement();
     }
 }

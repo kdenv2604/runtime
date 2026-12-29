@@ -5,48 +5,16 @@ using System;
 
 namespace Microsoft.Diagnostics.DataContractReader.Contracts;
 
-internal sealed class RuntimeInfo_1 : IRuntimeInfo
+internal struct RuntimeInfo_1 : IRuntimeInfo
 {
-    private readonly Target _target;
-
-    private RuntimeInfoArchitecture? _architecture;
-    private RuntimeInfoOperatingSystem? _operatingSystem;
-    private RuntimeInfoRuntimeFlavor? _runtimeFlavor;
-    private string? _runtimeProductVersion;
-    private uint? _recommendedReaderVersion;
+    internal readonly Target _target;
 
     public RuntimeInfo_1(Target target)
     {
         _target = target;
     }
 
-    public void Flush(FlushScope scope)
-    {
-        _architecture = null;
-        _operatingSystem = null;
-        _runtimeFlavor = null;
-        _runtimeProductVersion = null;
-        _recommendedReaderVersion = null;
-    }
-
-    RuntimeInfoArchitecture IRuntimeInfo.GetTargetArchitecture()
-        => _architecture ??= ReadArchitecture();
-
-    RuntimeInfoOperatingSystem IRuntimeInfo.GetTargetOperatingSystem()
-        => _operatingSystem ??= ReadOperatingSystem();
-
-    RuntimeInfoRuntimeFlavor IRuntimeInfo.GetRuntimeFlavor()
-        => _runtimeFlavor ??= ReadRuntimeFlavor();
-
-    string IRuntimeInfo.GetRuntimeProductVersion()
-        => _runtimeProductVersion ??= _target.ReadGlobalString(Constants.Globals.RuntimeProductVersionString);
-
-    uint IRuntimeInfo.GetCurrentReaderVersion() => 3;
-
-    uint IRuntimeInfo.GetRecommendedReaderVersion()
-        => _recommendedReaderVersion ??= ReadRecommendedReaderVersion();
-
-    private RuntimeInfoArchitecture ReadArchitecture()
+    readonly RuntimeInfoArchitecture IRuntimeInfo.GetTargetArchitecture()
     {
         if (_target.TryReadGlobalString(Constants.Globals.Architecture, out string? arch))
         {
@@ -59,7 +27,7 @@ internal sealed class RuntimeInfo_1 : IRuntimeInfo
         return RuntimeInfoArchitecture.Unknown;
     }
 
-    private RuntimeInfoOperatingSystem ReadOperatingSystem()
+    readonly RuntimeInfoOperatingSystem IRuntimeInfo.GetTargetOperatingSystem()
     {
         if (_target.TryReadGlobalString(Constants.Globals.OperatingSystem, out string? os))
         {
@@ -70,24 +38,5 @@ internal sealed class RuntimeInfo_1 : IRuntimeInfo
         }
 
         return RuntimeInfoOperatingSystem.Unknown;
-    }
-
-    private RuntimeInfoRuntimeFlavor ReadRuntimeFlavor()
-    {
-        if (_target.TryReadGlobalString(Constants.Globals.RuntimeFlavor, out string? flavor))
-        {
-            if (Enum.TryParse(flavor, ignoreCase: true, out RuntimeInfoRuntimeFlavor parsedFlavor))
-            {
-                return parsedFlavor;
-            }
-        }
-
-        return RuntimeInfoRuntimeFlavor.Unknown;
-    }
-
-    private uint ReadRecommendedReaderVersion()
-    {
-        _target.TryReadGlobal(Constants.Globals.RecommendedReaderVersion, out uint? runtimeVersion);
-        return runtimeVersion ?? 0;
     }
 }

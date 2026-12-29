@@ -1,7 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -16,7 +15,7 @@ namespace System.Diagnostics
         {
         }
 
-        public EventLogTraceListener(EventLog? eventLog)
+        public EventLogTraceListener(EventLog eventLog)
             : base(eventLog != null ? eventLog.Source : string.Empty)
         {
             EventLog = eventLog;
@@ -30,18 +29,17 @@ namespace System.Diagnostics
             };
         }
 
-        public EventLog? EventLog
+        public EventLog EventLog
         {
             get;
             set;
         }
 
-        [AllowNull]
         public override string Name
         {
             get
             {
-                if (!_nameSet && EventLog != null)
+                if (_nameSet == false && EventLog != null)
                 {
                     _nameSet = true;
                     base.Name = EventLog.Source;
@@ -75,76 +73,61 @@ namespace System.Diagnostics
             }
         }
 
-        public override void Write(string? message) => EventLog?.WriteEntry(message);
+        public override void Write(string message) => EventLog?.WriteEntry(message);
 
-        public override void WriteLine(string? message) => Write(message);
+        public override void WriteLine(string message) => Write(message);
 
         [ComVisible(false)]
-        public override void TraceEvent(TraceEventCache? eventCache, string source, TraceEventType severity, int id, string? format, params object?[]? args)
+        public override void TraceEvent(TraceEventCache eventCache, string source, TraceEventType severity, int id, string format, params object[] args)
         {
             if (Filter != null && !Filter.ShouldTrace(eventCache, source, severity, id, format, args, null, null))
-                return;
-
-            EventLog? eventLog = EventLog;
-            if (eventLog is null)
                 return;
 
             EventInstance data = CreateEventInstance(severity, id);
 
             if (args == null || args.Length == 0)
             {
-                eventLog.WriteEvent(data, format);
+                EventLog.WriteEvent(data, format);
             }
             else if (string.IsNullOrEmpty(format))
             {
-                string?[] strings = new string[args.Length];
+                string[] strings = new string[args.Length];
                 for (int i = 0; i < args.Length; i++)
                 {
-                    strings[i] = args[i]?.ToString();
+                    strings[i] = args[i].ToString();
                 }
 
-                eventLog.WriteEvent(data, strings);
+                EventLog.WriteEvent(data, strings);
             }
             else
             {
-                eventLog.WriteEvent(data, string.Format(CultureInfo.InvariantCulture, format, args));
+                EventLog.WriteEvent(data, string.Format(CultureInfo.InvariantCulture, format, args));
             }
+
         }
 
         [ComVisible(false)]
-        public override void TraceEvent(TraceEventCache? eventCache, string source, TraceEventType severity, int id, string? message)
+        public override void TraceEvent(TraceEventCache eventCache, string source, TraceEventType severity, int id, string message)
         {
             if (Filter != null && !Filter.ShouldTrace(eventCache, source, severity, id, message, null, null, null))
                 return;
 
-            EventLog? eventLog = EventLog;
-            if (eventLog is null)
-                return;
-
-            eventLog.WriteEvent(CreateEventInstance(severity, id), message);
+            EventLog.WriteEvent(CreateEventInstance(severity, id), message);
         }
 
         [ComVisible(false)]
-        public override void TraceData(TraceEventCache? eventCache, string source, TraceEventType severity, int id, object? data)
+        public override void TraceData(TraceEventCache eventCache, string source, TraceEventType severity, int id, object data)
         {
             if (Filter != null && !Filter.ShouldTrace(eventCache, source, severity, id, null, null, data, null))
                 return;
 
-            EventLog? eventLog = EventLog;
-            if (eventLog is null)
-                return;
-
-            eventLog.WriteEvent(CreateEventInstance(severity, id), new object?[] { data });
+            EventLog.WriteEvent(CreateEventInstance(severity, id), new object[] { data });
         }
 
         [ComVisible(false)]
-        public override void TraceData(TraceEventCache? eventCache, string source, TraceEventType severity, int id, params object?[]? data)
+        public override void TraceData(TraceEventCache eventCache, string source, TraceEventType severity, int id, params object[] data)
         {
             if (Filter != null && !Filter.ShouldTrace(eventCache, source, severity, id, null, null, null, data))
-                return;
-
-            EventLog? eventLog = EventLog;
-            if (eventLog is null)
                 return;
 
             EventInstance inst = CreateEventInstance(severity, id);
@@ -157,13 +140,12 @@ namespace System.Diagnostics
                     if (i != 0)
                         sb.Append(", ");
 
-                    object? datum = data[i];
-                    if (datum != null)
-                        sb.Append(datum.ToString());
+                    if (data[i] != null)
+                        sb.Append(data[i].ToString());
                 }
             }
 
-            eventLog.WriteEvent(inst, new object[] { sb.ToString() });
+            EventLog.WriteEvent(inst, new object[] { sb.ToString() });
         }
 
         private static EventInstance CreateEventInstance(TraceEventType severity, int id)

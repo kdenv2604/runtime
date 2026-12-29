@@ -18,7 +18,7 @@ export default {
       }),
       files({
         output: 'public',
-        extensions: /\.(json|txt)$/,
+        extensions: /\.(json)$/,
       }),
       nodeResolve({
          extensions: ['.js']

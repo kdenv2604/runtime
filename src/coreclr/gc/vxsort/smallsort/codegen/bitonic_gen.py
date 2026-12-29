@@ -19,14 +19,10 @@ from enum import Enum
 
 from avx2 import AVX2BitonicISA
 from avx512 import AVX512BitonicISA
-from neon import NEONBitonicISA
-from scalar import ScalarBitonicISA
 from bitonic_isa import BitonicISA
 
 BitonicISA.register(AVX2BitonicISA)
 BitonicISA.register(AVX512BitonicISA)
-BitonicISA.register(NEONBitonicISA)
-BitonicISA.register(ScalarBitonicISA)
 
 
 def get_generator_supported_types(vector_isa):
@@ -36,10 +32,6 @@ def get_generator_supported_types(vector_isa):
         return AVX2BitonicISA.supported_types()
     elif vector_isa == VectorISA.AVX512:
         return AVX512BitonicISA.supported_types()
-    elif vector_isa == VectorISA.NEON:
-        return NEONBitonicISA.supported_types()
-    elif vector_isa == VectorISA.scalar:
-        return ScalarBitonicISA.supported_types()
     else:
         raise Exception(f"Non-supported vector machine-type: {vector_isa}")
 
@@ -51,10 +43,6 @@ def get_generator(vector_isa, type):
         return AVX2BitonicISA(type)
     elif vector_isa == VectorISA.AVX512:
         return AVX512BitonicISA(type)
-    elif vector_isa == VectorISA.NEON:
-        return NEONBitonicISA(type)
-    elif vector_isa == VectorISA.scalar:
-        return ScalarBitonicISA(type)
     else:
         raise Exception(f"Non-supported vector machine-type: {vector_isa}")
 
@@ -95,8 +83,7 @@ class Language(Enum):
 class VectorISA(Enum):
     AVX2 = 'AVX2'
     AVX512 = 'AVX512'
-    NEON = 'NEON'
-    scalar = 'scalar'
+    SVE = 'SVE'
 
     def __str__(self):
         return self.value

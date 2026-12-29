@@ -18,14 +18,8 @@ namespace System.Net.Security
         }
 
         internal const bool StartMutualAuthAsAnonymous = false;
-        internal const bool CertValidationInCallback = true;
         internal const bool CanEncryptEmptyMessage = false;
         internal const bool CanGenerateCustomAlerts = false;
-
-        internal static bool CanGenerateCustomAlertsForContext(SafeDeleteContext? _)
-        {
-            return CanGenerateCustomAlerts;
-        }
 
         public static void VerifyPackageInfo()
         {
@@ -84,29 +78,22 @@ namespace System.Net.Security
             return token;
         }
 
-        public static SecurityStatusPal DecryptMessage(
-            SafeDeleteSslContext securityContext,
-            Span<byte> encrypted,
-            Span<byte> destination,
-            out int bytesWritten,
-            out int leftoverOffset,
-            out int leftoverLength)
+        public static SecurityStatusPal DecryptMessage(SafeDeleteSslContext securityContext, Span<byte> buffer, out int offset, out int count)
         {
-            bytesWritten = 0;
-            leftoverOffset = 0;
-            leftoverLength = 0;
+            offset = 0;
+            count = 0;
 
             try
             {
-                bytesWritten = Interop.OpenSsl.Decrypt(
-                    (SafeSslHandle)securityContext,
-                    encrypted,
-                    destination,
-                    out leftoverOffset,
-                    out leftoverLength,
-                    out Interop.Ssl.SslErrorCode errorCode);
+                int resultSize = Interop.OpenSsl.Decrypt((SafeSslHandle)securityContext, buffer, out Interop.Ssl.SslErrorCode errorCode);
 
                 SecurityStatusPal retVal = MapNativeErrorCode(errorCode);
+
+                if (retVal.ErrorCode == SecurityStatusPalErrorCode.OK ||
+                    retVal.ErrorCode == SecurityStatusPalErrorCode.Renegotiate)
+                {
+                    count = resultSize;
+                }
 
                 return retVal;
             }
@@ -127,13 +114,17 @@ namespace System.Net.Security
                 _ => new SecurityStatusPal(SecurityStatusPalErrorCode.InternalError, new Interop.OpenSsl.SslException((int)errorCode))
             };
 
-        public static ChannelBinding? QueryContextChannelBinding(SafeDeleteSslContext securityContext, ChannelBindingKind attribute)
+        public static ChannelBinding? QueryContextChannelBinding(
+            SafeDeleteSslContext securityContext,
+            ChannelBindingKind attribute,
+            bool isServer,
+            X509Certificate2? serverCertificate)
         {
             ChannelBinding? bindingHandle;
 
             if (attribute == ChannelBindingKind.Endpoint)
             {
-                bindingHandle = EndpointChannelBindingToken.Build(securityContext);
+                bindingHandle = EndpointChannelBindingToken.Build(securityContext, isServer, serverCertificate);
 
                 if (bindingHandle == null)
                 {
@@ -159,12 +150,8 @@ namespace System.Net.Security
 
             if (status.ErrorCode != SecurityStatusPalErrorCode.OK)
             {
-                return new ProtocolToken { Status = status };
+                return default;
             }
-
-            // Renegotiation resets peer verification. Require a certificate unless a callback can accept its absence.
-            Interop.Ssl.SslSetVerifyPeer((SafeSslHandle)context, failIfNoPeerCert: sslAuthenticationOptions.CertValidationDelegate is null);
-
             return HandshakeInternal(ref context!, null, out _, sslAuthenticationOptions);
         }
 
@@ -202,7 +189,8 @@ namespace System.Net.Security
                     context = Interop.OpenSsl.AllocateSslHandle(sslAuthenticationOptions);
                 }
 
-                SecurityStatusPalErrorCode errorCode = Interop.OpenSsl.DoSslHandshake((SafeSslHandle)context, inputBuffer, out consumed, ref token);
+                SecurityStatusPalErrorCode errorCode = Interop.OpenSsl.DoSslHandshake((SafeSslHandle)context, inputBuffer, ref token);
+                consumed = inputBuffer.Length;
 
                 if (errorCode == SecurityStatusPalErrorCode.CredentialsNeeded)
                 {
@@ -221,21 +209,32 @@ namespace System.Net.Security
 
                     // set the cert and continue
                     TryUpdateClintCertificate(null, context, sslAuthenticationOptions);
-                    errorCode = Interop.OpenSsl.DoSslHandshake((SafeSslHandle)context, inputBuffer.Slice(consumed), out int c, ref token);
-                    consumed += c;
+                    errorCode = Interop.OpenSsl.DoSslHandshake((SafeSslHandle)context, ReadOnlySpan<byte>.Empty, ref token);
                 }
 
                 // sometimes during renegotiation processing message does not yield new output.
                 // That seems to be flaw in OpenSSL state machine and we have workaround to peek it and try it again.
                 if (token.Size == 0 && Interop.Ssl.IsSslRenegotiatePending((SafeSslHandle)context))
                 {
-                    errorCode = Interop.OpenSsl.DoSslHandshake((SafeSslHandle)context, inputBuffer.Slice(consumed), out int c, ref token);
-                    consumed += c;
+                    errorCode = Interop.OpenSsl.DoSslHandshake((SafeSslHandle)context, ReadOnlySpan<byte>.Empty, ref token);
+                }
+
+                // When the handshake is done, and the context is server, check if the alpnHandle target was set to null during ALPN.
+                // If it was, then that indicates ALPN failed, send failure.
+                // We have this workaround, as openssl supports terminating handshake only from version 1.1.0,
+                // whereas ALPN is supported from version 1.0.2.
+                SafeSslHandle sslContext = (SafeSslHandle)context;
+                if (errorCode == SecurityStatusPalErrorCode.OK && sslAuthenticationOptions.IsServer
+                    && sslAuthenticationOptions.ApplicationProtocols != null && sslAuthenticationOptions.ApplicationProtocols.Count != 0
+                    && sslContext.AlpnHandle.IsAllocated && sslContext.AlpnHandle.Target == null)
+                {
+                    token.Status = new SecurityStatusPal(SecurityStatusPalErrorCode.InternalError, Interop.OpenSsl.CreateSslException(SR.net_alpn_failed));
+                    return token;
                 }
 
                 token.Status = new SecurityStatusPal(errorCode);
             }
-            catch (Exception exc) when (exc is not ArgumentException)
+            catch (Exception exc)
             {
                 token.Status = new SecurityStatusPal(SecurityStatusPalErrorCode.InternalError, exc);
             }
@@ -243,10 +242,7 @@ namespace System.Net.Security
             return token;
         }
 
-        public static SecurityStatusPal ApplyAlertToken(
-            SafeDeleteContext? securityContext,
-            TlsAlertType alertType,
-            TlsAlertMessage alertMessage)
+        public static SecurityStatusPal ApplyAlertToken(SafeDeleteContext? securityContext, TlsAlertType alertType, TlsAlertMessage alertMessage)
         {
             // There doesn't seem to be an exposed API for writing an alert,
             // the API seems to assume that all alerts are generated internally by

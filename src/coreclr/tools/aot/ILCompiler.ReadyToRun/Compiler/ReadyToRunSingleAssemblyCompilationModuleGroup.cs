@@ -22,16 +22,14 @@ namespace ILCompiler
         {
         }
 
-        protected sealed override bool ContainsMethodBodyCore(MethodDesc method, bool unboxingStub)
+        public sealed override bool ContainsMethodBody(MethodDesc method, bool unboxingStub)
         {
             if (!_profileGuidedCompileRestrictionSet)
                 throw new InternalCompilerErrorException("Called ContainsMethodBody without setting profile guided restriction");
 
             if (_profileGuidedCompileRestriction != null)
             {
-                if (!_profileGuidedCompileRestriction.IsMethodInInputProfileData(method) &&
-                    (((ReadyToRunCompilerContext)method.Context).TargetAllowsRuntimeCodeGeneration ||
-                     !HardwareIntrinsicHelpers.IsHardwareIntrinsic(method)))
+                if (!_profileGuidedCompileRestriction.IsMethodInInputProfileData(method))
                     return false;
             }
 

@@ -14,7 +14,7 @@ namespace System.Numerics.Tensors
         public static Tensor<T> Xor<T>(in ReadOnlyTensorSpan<T> x, in ReadOnlyTensorSpan<T> y)
             where T : IBitwiseOperators<T, T, T>
         {
-            TensorOperation.ValidateCompatibility(x, y, out Tensor<T> destination);
+            Tensor<T> destination = CreateFromShapeUninitialized<T>(x.Lengths);
             TensorOperation.Invoke<TensorOperation.Xor<T>, T, T>(x, y, destination);
             return destination;
         }

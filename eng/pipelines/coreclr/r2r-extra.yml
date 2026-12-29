@@ -12,7 +12,6 @@ variables:
   - template: /eng/pipelines/common/variables.yml
   - name: enableHelixJobMonitor
     value: true
-  - template: /eng/pipelines/helix-platforms.yml
 
 extends:
   template:  /eng/pipelines/common/templates/pipeline-with-resources.yml
@@ -26,6 +25,7 @@ extends:
             helixAccessToken: $(HelixApiAccessToken)
             timeoutInMinutes: 720
             allowNoHelixJobs: true
+
 
       - template: /eng/pipelines/common/platform-matrix.yml
         parameters:

@@ -5,11 +5,11 @@ namespace System.IO
 {
     public partial class FileLoadException
     {
-        internal static string FormatFileLoadExceptionMessage(string? fileName, int _ /*hResult*/)
+#pragma warning disable IDE0060
+        internal static string FormatFileLoadExceptionMessage(string? fileName, int hResult)
         {
-            return fileName != null ?
-                $"Could not load file or assembly '{fileName}' or one of its dependencies." :
-                "Could not load file or assembly or one of its dependencies.";
+            return "";
         }
+#pragma warning restore IDE0060
     }
 }

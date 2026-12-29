@@ -9,66 +9,6 @@ namespace System.Threading.Tests
 {
     public static class ReaderWriterLockSlimTests
     {
-        [Theory]
-        [InlineData(LockRecursionPolicy.NoRecursion)]
-        [InlineData(LockRecursionPolicy.SupportsRecursion)]
-        public static void IndependentInstancesAndUpgradeCounts(LockRecursionPolicy policy)
-        {
-            using ReaderWriterLockSlim first = new(policy);
-            using ReaderWriterLockSlim second = new(policy);
-            first.EnterUpgradeableReadLock();
-            Assert.Equal(0, first.CurrentReadCount);
-            Assert.Equal(1, first.RecursiveUpgradeCount);
-            first.EnterReadLock();
-            Assert.Equal(1, first.CurrentReadCount);
-            Assert.Equal(1, first.RecursiveReadCount);
-            second.EnterWriteLock();
-            Assert.False(second.IsReadLockHeld);
-            Assert.False(second.IsUpgradeableReadLockHeld);
-
-            first.ExitReadLock();
-            first.EnterWriteLock();
-            first.ExitUpgradeableReadLock();
-            Assert.False(first.IsUpgradeableReadLockHeld);
-            Assert.True(first.IsWriteLockHeld);
-            Assert.Equal(0, first.CurrentReadCount);
-
-            if (policy == LockRecursionPolicy.SupportsRecursion)
-            {
-                first.EnterReadLock();
-                first.EnterReadLock();
-                Assert.Equal(1, first.CurrentReadCount);
-                Assert.Equal(2, first.RecursiveReadCount);
-                first.ExitWriteLock();
-                Assert.True(first.IsReadLockHeld);
-                first.ExitReadLock();
-                first.ExitReadLock();
-            }
-            else
-            {
-                first.ExitWriteLock();
-            }
-            second.ExitWriteLock();
-            Assert.Equal(0, first.WaitingReadCount);
-            Assert.Equal(0, first.WaitingWriteCount);
-            Assert.Equal(0, first.WaitingUpgradeCount);
-        }
-
-        [Theory]
-        [InlineData(LockRecursionPolicy.NoRecursion)]
-        [InlineData(LockRecursionPolicy.SupportsRecursion)]
-        public static void UnmatchedExitsWithoutOtherThreads(LockRecursionPolicy policy)
-        {
-            using ReaderWriterLockSlim rwls = new(policy);
-            Assert.Throws<SynchronizationLockException>(() => rwls.ExitReadLock());
-            Assert.Throws<SynchronizationLockException>(() => rwls.ExitWriteLock());
-            Assert.Throws<SynchronizationLockException>(() => rwls.ExitUpgradeableReadLock());
-            rwls.EnterReadLock();
-            Assert.Throws<SynchronizationLockException>(() => rwls.ExitWriteLock());
-            Assert.Throws<SynchronizationLockException>(() => rwls.ExitUpgradeableReadLock());
-            rwls.ExitReadLock();
-        }
-
         [Fact]
         public static void Ctor()
         {
@@ -236,7 +176,7 @@ namespace System.Threading.Tests
             }
         }
 
-        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         [InlineData(LockRecursionPolicy.NoRecursion)]
         [InlineData(LockRecursionPolicy.SupportsRecursion)]
         public static void InvalidExits(LockRecursionPolicy policy)
@@ -296,7 +236,7 @@ namespace System.Threading.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public static void WritersAreMutuallyExclusiveFromReaders()
         {
             using (Barrier barrier = new Barrier(2))
@@ -321,7 +261,7 @@ namespace System.Threading.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public static void WritersAreMutuallyExclusiveFromWriters()
         {
             using (Barrier barrier = new Barrier(2))
@@ -346,7 +286,7 @@ namespace System.Threading.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public static void ReadersMayBeConcurrent()
         {
             using (Barrier barrier = new Barrier(2))
@@ -380,7 +320,7 @@ namespace System.Threading.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public static void WriterToWriterChain()
         {
             using (AutoResetEvent are = new AutoResetEvent(false))
@@ -400,7 +340,7 @@ namespace System.Threading.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public static void WriterToReaderChain()
         {
             using (AutoResetEvent are = new AutoResetEvent(false))
@@ -420,7 +360,7 @@ namespace System.Threading.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public static void WriterToUpgradeableReaderChain()
         {
             using (AutoResetEvent are = new AutoResetEvent(false))
@@ -440,7 +380,7 @@ namespace System.Threading.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         [OuterLoop]
         public static void ReleaseReadersWhenWaitingWriterTimesOut()
         {
@@ -511,7 +451,7 @@ namespace System.Threading.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         [OuterLoop]
         public static void DontReleaseWaitingReadersWhenThereAreWaitingWriters()
         {

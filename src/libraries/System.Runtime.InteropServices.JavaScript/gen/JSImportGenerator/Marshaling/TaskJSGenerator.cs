@@ -1,45 +1,113 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Collections.Generic;
 using System.Runtime.InteropServices.JavaScript;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 
 namespace Microsoft.Interop.JavaScript
 {
     internal sealed class TaskJSGenerator(TypePositionInfo info, StubCodeContext context, MarshalerType resultMarshalerType) : BaseJSGenerator(info, context)
     {
-        public override void Generate(IndentedTextWriter writer, StubIdentifierContext context)
+        public override IEnumerable<StatementSyntax> Generate(StubIdentifierContext context)
         {
-            base.Generate(writer, context);
-
-            MarshalDirection marshalDirection = MarshallerHelpers.GetMarshalDirection(TypeInfo, CodeContext);
-
-            if (marshalDirection == MarshalDirection.UnmanagedToManaged
-                && ((context.CurrentStage == StubIdentifierContext.Stage.UnmarshalCapture && CodeContext.Direction == MarshalDirection.ManagedToUnmanaged)
-                    || (context.CurrentStage == StubIdentifierContext.Stage.Unmarshal && CodeContext.Direction == MarshalDirection.UnmanagedToManaged)))
+            foreach (var statement in base.Generate(context))
             {
-                WriteMarshal(writer, context, toManaged: true);
+                yield return statement;
             }
 
-            if (marshalDirection == MarshalDirection.ManagedToUnmanaged
-                && ((context.CurrentStage == StubIdentifierContext.Stage.Marshal && CodeContext.Direction == MarshalDirection.UnmanagedToManaged)
-                    || (context.CurrentStage == StubIdentifierContext.Stage.PinnedMarshal && CodeContext.Direction == MarshalDirection.ManagedToUnmanaged)))
+            var jsty = (JSTaskTypeInfo)((JSMarshallingInfo)TypeInfo.MarshallingAttributeInfo).TypeInfo;
+
+            var (managed, js) = context.GetIdentifiers(TypeInfo);
+
+            if (context.CurrentStage == StubIdentifierContext.Stage.UnmarshalCapture && CodeContext.Direction == MarshalDirection.ManagedToUnmanaged && TypeInfo.IsManagedReturnPosition)
             {
-                WriteMarshal(writer, context, toManaged: false);
+                yield return jsty.ResultTypeInfo is JSSimpleTypeInfo(KnownManagedType.Void)
+                    ? ToManagedMethodVoid(js, Argument(IdentifierName(managed)))
+                    : ToManagedMethod(js, Argument(IdentifierName(managed)), jsty.ResultTypeInfo.Syntax);
+            }
+
+            if (context.CurrentStage == StubIdentifierContext.Stage.Marshal && CodeContext.Direction == MarshalDirection.UnmanagedToManaged && TypeInfo.IsManagedReturnPosition)
+            {
+                yield return jsty.ResultTypeInfo is JSSimpleTypeInfo(KnownManagedType.Void)
+                    ? ToJSMethodVoid(js, Argument(IdentifierName(managed)))
+                    : ToJSMethod(js, Argument(IdentifierName(managed)), jsty.ResultTypeInfo.Syntax);
+            }
+
+            if (context.CurrentStage == StubIdentifierContext.Stage.PinnedMarshal && CodeContext.Direction == MarshalDirection.ManagedToUnmanaged && !TypeInfo.IsManagedReturnPosition)
+            {
+                yield return jsty.ResultTypeInfo is JSSimpleTypeInfo(KnownManagedType.Void)
+                    ? ToJSMethodVoid(js, Argument(IdentifierName(managed)))
+                    : ToJSMethod(js, Argument(IdentifierName(managed)), jsty.ResultTypeInfo.Syntax);
+            }
+
+            if (context.CurrentStage == StubIdentifierContext.Stage.Unmarshal && CodeContext.Direction == MarshalDirection.UnmanagedToManaged && !TypeInfo.IsManagedReturnPosition)
+            {
+                yield return jsty.ResultTypeInfo is JSSimpleTypeInfo(KnownManagedType.Void)
+                    ? ToManagedMethodVoid(js, Argument(IdentifierName(managed)))
+                    : ToManagedMethod(js, Argument(IdentifierName(managed)), jsty.ResultTypeInfo.Syntax);
             }
         }
 
-        private void WriteMarshal(IndentedTextWriter writer, StubIdentifierContext context, bool toManaged)
+        private static ExpressionStatementSyntax ToManagedMethodVoid(string target, ArgumentSyntax source)
         {
-            var taskType = (JSTaskTypeInfo)((JSMarshallingInfo)TypeInfo.MarshallingAttributeInfo).TypeInfo;
-            var (managed, js) = context.GetIdentifiers(TypeInfo);
-            string method = toManaged ? GetToManagedMethod(MarshalerType.Task) : GetToJSMethod(MarshalerType.Task);
-            writer.Write($"{js}.{method}({(toManaged ? "out " : "")}{managed}");
-            if (taskType.ResultTypeInfo.KnownType != KnownManagedType.Void)
-            {
-                writer.Write(", ");
-                WriteMarshallingLambda(writer, taskType.ResultTypeInfo.FullTypeName, "__task_result_arg", "__task_result", resultMarshalerType, toManaged);
-            }
-            writer.WriteLine(");");
+            return ExpressionStatement(InvocationExpression(MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                    IdentifierName(target), GetToManagedMethod(MarshalerType.Task)))
+                    .WithArgumentList(ArgumentList(SingletonSeparatedList(source.WithRefOrOutKeyword(Token(SyntaxKind.OutKeyword))))));
+        }
+
+        private static ExpressionStatementSyntax ToJSMethodVoid(string target, ArgumentSyntax source)
+        {
+            return ExpressionStatement(InvocationExpression(MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                    IdentifierName(target), GetToJSMethod(MarshalerType.Task)))
+                    .WithArgumentList(ArgumentList(SingletonSeparatedList(source))));
+        }
+
+        private ExpressionStatementSyntax ToManagedMethod(string target, ArgumentSyntax source, TypeSyntax sourceType)
+        {
+            return ExpressionStatement(InvocationExpression(MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                    IdentifierName(target), GetToManagedMethod(MarshalerType.Task)))
+                .WithArgumentList(ArgumentList(SeparatedList(new[]{
+                    source.WithRefOrOutKeyword(Token(SyntaxKind.OutKeyword)),
+                    Argument(ParenthesizedLambdaExpression()
+                    .WithModifiers(TokenList(Token(SyntaxKind.StaticKeyword)))
+                    .WithParameterList(ParameterList(SeparatedList(new[]{
+                        Parameter(Identifier("__task_result_arg"))
+                        .WithModifiers(TokenList(Token(SyntaxKind.RefKeyword)))
+                        .WithType(IdentifierName(Constants.JSMarshalerArgumentGlobal)),
+                        Parameter(Identifier("__task_result"))
+                        .WithModifiers(TokenList(Token(SyntaxKind.OutKeyword)))
+                        .WithType(sourceType)})))
+                    .WithBlock(Block(SingletonList<StatementSyntax>(ExpressionStatement(
+                        InvocationExpression(MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                        IdentifierName("__task_result_arg"), GetToManagedMethod(resultMarshalerType)))
+                        .WithArgumentList(ArgumentList(SeparatedList(new[]{
+                            Argument(IdentifierName("__task_result")).WithRefOrOutKeyword(Token(SyntaxKind.OutKeyword)),
+                        }))))))))}))));
+        }
+
+        private ExpressionStatementSyntax ToJSMethod(string target, ArgumentSyntax source, TypeSyntax sourceType)
+        {
+            return ExpressionStatement(InvocationExpression(MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                    IdentifierName(target), GetToJSMethod(MarshalerType.Task)))
+                .WithArgumentList(ArgumentList(SeparatedList(new[]{
+                    source,
+                    Argument(ParenthesizedLambdaExpression()
+                    .WithModifiers(TokenList(Token(SyntaxKind.StaticKeyword)))
+                    .WithParameterList(ParameterList(SeparatedList(new[]{
+                        Parameter(Identifier("__task_result_arg"))
+                        .WithModifiers(TokenList(Token(SyntaxKind.RefKeyword)))
+                        .WithType(IdentifierName(Constants.JSMarshalerArgumentGlobal)),
+                        Parameter(Identifier("__task_result"))
+                        .WithType(sourceType)})))
+                    .WithBlock(Block(SingletonList<StatementSyntax>(ExpressionStatement(
+                        InvocationExpression(MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                        IdentifierName("__task_result_arg"), GetToJSMethod(resultMarshalerType)))
+                        .WithArgumentList(ArgumentList(SeparatedList(new[]{
+                            Argument(IdentifierName("__task_result")),
+                        }))))))))}))));
         }
     }
 }

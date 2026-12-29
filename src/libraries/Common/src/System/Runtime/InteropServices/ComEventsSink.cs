@@ -73,7 +73,10 @@ namespace System.Runtime.InteropServices
                     current = current._next;
                 }
 
-                current?._next = sink._next;
+                if (current != null)
+                {
+                    current._next = sink._next;
+                }
             }
 
             sink.Unadvise();
@@ -258,10 +261,7 @@ namespace System.Runtime.InteropServices
 
         private void Unadvise()
         {
-            // Once the last handler for a source interface is removed, the sink is unadvised and may be
-            // marked as reusable by clearing its source interface ID and keeping it in its container
-            // so a later handler can advise it again. Finalizing that container unadvises every
-            // sink it holds, so encountering an already unadvised sink here is expected.
+            Debug.Assert(_connectionPoint != null, "Can not unadvise from empty connection point");
             if (_connectionPoint == null)
                 return;
 

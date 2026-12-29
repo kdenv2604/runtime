@@ -30,13 +30,7 @@ public class GenericVirtualMethodUnloading
     [Fact]
     public static void CallGenericVirtualMethodAcrossUnloads()
     {
-        string assemblyPath = Assembly.GetExecutingAssembly().Location;
-        if (assemblyPath.Length == 0)
-        {
-            return;
-        }
-
-        string payloadPath = Path.Combine(Path.GetDirectoryName(assemblyPath), "GenericVirtualMethodUnloaded.dll");
+        string payloadPath = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "GenericVirtualMethodUnloaded.dll");
 
         for (int iteration = 0; iteration < 10; iteration++)
         {

@@ -455,8 +455,7 @@ namespace Mono.Linker.Steps
                 AssemblyDefinition? assembly;
                 try
                 {
-                    AssemblyNameReference? reference = LinkContext.TryParseAssemblyName(assemblyName);
-                    assembly = reference is null ? null : _context.TryResolve(reference);
+                    assembly = _context.TryResolve(AssemblyNameReference.Parse(assemblyName));
                     if (assembly == null)
                     {
                         LogWarning(nav, DiagnosticId.XmlCouldNotResolveAssemblyForAttribute, assemblyName, attributeFullName);

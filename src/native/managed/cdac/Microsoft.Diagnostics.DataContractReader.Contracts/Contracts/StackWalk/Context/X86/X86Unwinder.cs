@@ -5,7 +5,6 @@ using System;
 using System.Diagnostics;
 using System.Linq;
 using Microsoft.Diagnostics.DataContractReader.Contracts.Extensions;
-using Microsoft.Diagnostics.DataContractReader.Contracts.GCInfoHelpers.X86;
 using static Microsoft.Diagnostics.DataContractReader.Contracts.StackWalkHelpers.X86Context;
 
 namespace Microsoft.Diagnostics.DataContractReader.Contracts.StackWalkHelpers.X86;
@@ -19,6 +18,7 @@ public class X86Unwinder(Target target)
     private const byte X86_INSTR_PUSH_EAX = 0x50; // push eax
     private const byte X86_INSTR_XOR = 0x33; // xor
     private const byte X86_INSTR_NOP = 0x90; // nop
+    private const byte X86_INSTR_RETN = 0xC3; // ret
     private const byte X86_INSTR_PUSH_EBP = 0x55; // push ebp
     private const ushort X86_INSTR_W_MOV_EBP_ESP = 0xEC8B; // mov ebp, esp
     private const byte X86_INSTR_CALL_REL32 = 0xE8; // call rel32
@@ -34,6 +34,7 @@ public class X86Unwinder(Target target)
     private readonly Target _target = target;
     private readonly uint _pointerSize = (uint)target.PointerSize;
     private readonly bool _updateAllRegs = true;
+    private readonly bool _unixX86ABI = target.Contracts.RuntimeInfo.GetTargetOperatingSystem() == RuntimeInfoOperatingSystem.Unix;
 
     private static readonly RegMask[] registerOrder =
     [
@@ -50,17 +51,18 @@ public class X86Unwinder(Target target)
     {
         IExecutionManager eman = _target.Contracts.ExecutionManager;
 
-        if (eman.GetCodeBlockHandle(context.InstructionPointer) is not CodeBlockHandle cbh)
+        if (eman.GetCodeBlockHandle(context.InstructionPointer.Value) is not CodeBlockHandle cbh)
         {
             throw new InvalidOperationException("Unwind failed, unable to find code block for the instruction pointer.");
         }
 
         eman.GetGCInfo(cbh, out TargetPointer gcInfoAddress, out uint gcInfoVersion);
         uint relOffset = (uint)eman.GetRelativeOffset(cbh).Value;
-        TargetPointer methodStart = eman.GetStartAddress(cbh);
+        TargetPointer methodStart = eman.GetStartAddress(cbh).AsTargetPointer;
+        TargetPointer funcletStart = eman.GetFuncletStartAddress(cbh).AsTargetPointer;
         bool isFunclet = eman.IsFunclet(cbh);
 
-        X86GCInfo gcInfo = new(_target, gcInfoAddress, gcInfoVersion, relOffset);
+        GCInfo gcInfo = new(_target, gcInfoAddress, gcInfoVersion, relOffset);
 
         if (gcInfo.IsInEpilog)
         {
@@ -80,6 +82,7 @@ public class X86Unwinder(Target target)
                 ref context,
                 gcInfo,
                 methodStart,
+                funcletStart,
                 isFunclet))
             {
                 return false;
@@ -93,7 +96,7 @@ public class X86Unwinder(Target target)
     #endregion
     #region Unwind Logic
 
-    private void UnwindEpilog(ref X86Context context, X86GCInfo gcInfo, TargetPointer epilogBase)
+    private void UnwindEpilog(ref X86Context context, GCInfo gcInfo, TargetPointer epilogBase)
     {
         Debug.Assert(gcInfo.IsInEpilog);
         Debug.Assert(gcInfo.EpilogOffset > 0);
@@ -111,7 +114,7 @@ public class X86Unwinder(Target target)
         context.Esp += ESPIncrementOnReturn(gcInfo);
     }
 
-    private void UnwindEbpDoubleAlignFrameEpilog(ref X86Context context, X86GCInfo gcInfo, TargetPointer epilogBase)
+    private void UnwindEbpDoubleAlignFrameEpilog(ref X86Context context, GCInfo gcInfo, TargetPointer epilogBase)
     {
         /* See how many instructions we have executed in the
             epilog to determine which callee-saved registers
@@ -238,7 +241,7 @@ public class X86Unwinder(Target target)
         context.Esp = esp;
     }
 
-    private void UnwindEspFrameEpilog(ref X86Context context, X86GCInfo gcInfo, TargetPointer epilogBase)
+    private void UnwindEspFrameEpilog(ref X86Context context, GCInfo gcInfo, TargetPointer epilogBase)
     {
         Debug.Assert(gcInfo.IsInEpilog);
         Debug.Assert(!gcInfo.Header.EbpFrame && !gcInfo.Header.DoubleAlign);
@@ -304,10 +307,12 @@ public class X86Unwinder(Target target)
         context.Esp = esp;
     }
 
-    private void UnwindEspFrame(ref X86Context context, X86GCInfo gcInfo, TargetPointer methodStart)
+    private void UnwindEspFrame(ref X86Context context, GCInfo gcInfo, TargetPointer methodStart)
     {
         Debug.Assert(!gcInfo.Header.EbpFrame && !gcInfo.Header.DoubleAlign);
         Debug.Assert(!gcInfo.IsInEpilog);
+
+        Console.WriteLine(methodStart);
 
         uint esp = context.Esp;
 
@@ -344,7 +349,7 @@ public class X86Unwinder(Target target)
         context.Esp = esp + ESPIncrementOnReturn(gcInfo);
     }
 
-    private void UnwindEspFrameProlog(ref X86Context context, X86GCInfo gcInfo, TargetPointer methodStart)
+    private void UnwindEspFrameProlog(ref X86Context context, GCInfo gcInfo, TargetPointer methodStart)
     {
         Debug.Assert(gcInfo.IsInProlog);
         Debug.Assert(!gcInfo.Header.EbpFrame && !gcInfo.Header.DoubleAlign);
@@ -365,7 +370,7 @@ public class X86Unwinder(Target target)
         TargetPointer savedRegPtr = esp;
 
         // Find out how many callee-saved regs have already been pushed
-        foreach (RegMask regMask in registerOrder.Reverse())
+        foreach (RegMask regMask in registerOrder)
         {
             if (!gcInfo.SavedRegsMask.HasFlag(regMask))
                 continue;
@@ -423,8 +428,9 @@ public class X86Unwinder(Target target)
 
     private bool UnwindEbpDoubleAlignFrame(
         ref X86Context context,
-        X86GCInfo gcInfo,
+        GCInfo gcInfo,
         TargetPointer methodStart,
+        TargetPointer funcletStart,
         bool isFunclet)
     {
         Debug.Assert(gcInfo.Header.EbpFrame || gcInfo.Header.DoubleAlign);
@@ -443,10 +449,26 @@ public class X86Unwinder(Target target)
                 // Set baseSP as initial SP
                 baseSP += gcInfo.PushedArgSize;
 
+                if (_unixX86ABI)
+                {
+                    // 16-byte stack alignment padding (allocated in genFuncletProlog)
+                    // Current funclet frame layout (see CodeGen::genFuncletProlog() and genFuncletEpilog()):
+                    //   prolog: sub esp, 12
+                    //   epilog: add esp, 12
+                    //           ret
+                    // SP alignment padding should be added for all instructions except the first one and the last one.
+                    // Epilog may not exist (unreachable), so we need to check the instruction code.
+                    if (funcletStart != methodStart + gcInfo.RelativeOffset && ReadByteAt(methodStart + gcInfo.RelativeOffset) != X86_INSTR_RETN)
+                        baseSP += 12;
+                }
+
                 context.Eip = (uint)_target.ReadPointer(baseSP);
                 context.Esp = (uint)baseSP + _pointerSize;
                 return true;
             }
+
+            /* The cDAC only supports FEATURE_EH_FUNCLETS and therefore does not
+               support unwinding filters without funclets. */
         }
 
         //
@@ -493,7 +515,7 @@ public class X86Unwinder(Target target)
         return true;
     }
 
-    private void UnwindEbpDoubleAlignFrameProlog(ref X86Context context, X86GCInfo gcInfo, TargetPointer methodStart)
+    private void UnwindEbpDoubleAlignFrameProlog(ref X86Context context, GCInfo gcInfo, TargetPointer methodStart)
     {
         Debug.Assert(gcInfo.IsInProlog);
         Debug.Assert(gcInfo.Header.EbpFrame || gcInfo.Header.DoubleAlign);
@@ -547,7 +569,7 @@ public class X86Unwinder(Target target)
             {
                 // "and esp,-8"
                 offset = SKIP_ARITH_REG(-8, methodStart, offset);
-                if ((curEBP & 0x04) != 0) pSavedRegs -= _pointerSize;
+                if ((curEBP & 0x04) != 0) pSavedRegs--;
             }
 
             /* Increment "offset" in steps to see which callee-saved
@@ -572,7 +594,7 @@ public class X86Unwinder(Target target)
 
         /* The caller's saved EBP is pointed to by our EBP */
         context.Ebp = (uint)_target.ReadPointer(curEBP);
-        context.Esp = curEBP + _pointerSize;
+        context.Esp = (uint)_target.ReadPointer(curEBP + _pointerSize);
 
         /* Stack pointer points to return address */
         context.Eip = (uint)_target.ReadPointer(context.Esp);
@@ -593,7 +615,7 @@ public class X86Unwinder(Target target)
         return walkOffset < actualHaltOffset;
     }
 
-    private uint ESPIncrementOnReturn(X86GCInfo gcInfo)
+    private uint ESPIncrementOnReturn(GCInfo gcInfo)
     {
 
         uint stackParameterSize = gcInfo.Header.VarArgs ? 0 // varargs are caller-popped
@@ -661,7 +683,7 @@ public class X86Unwinder(Target target)
         Debug.Assert(
             CheckInstrBytePattern((byte)(ReadByteAt(baseAddress + offset) & 0xFD), 0x89, ReadByteAt(baseAddress + offset))
             &&
-            (ReadByteAt(baseAddress + offset + 1) & 0xC0) == 0xC0
+            (ReadByteAt(baseAddress + offset) & 0xC0) == 0xC0
         );
         return offset + 2;
     }
@@ -764,13 +786,13 @@ public class X86Unwinder(Target target)
                 }
                 else
                 {
-                    // In .NET 5.0 and later JIT emits a call to RhpStackProbe helper.
+                    // In .NET 5.0 and later JIT emits a call to JIT_StackProbe helper.
 
                     if (pushedStubParam)
                     {
                         // lea eax, [esp-size+4]
                         offset = SKIP_LEA_EAX_ESP(-size + 4, baseAddress, offset);
-                        // call RhpStackProbe
+                        // call JIT_StackProbe
                         offset = SKIP_HELPER_CALL(baseAddress, offset);
                         // pop eax
                         offset = SKIP_POP_REG(baseAddress, offset);
@@ -781,7 +803,7 @@ public class X86Unwinder(Target target)
                     {
                         // lea eax, [esp-size]
                         offset = SKIP_LEA_EAX_ESP(-size, baseAddress, offset);
-                        // call RhpStackProbe
+                        // call JIT_StackProbe
                         offset = SKIP_HELPER_CALL(baseAddress, offset);
                         // mov esp, eax
                         return SKIP_MOV_REG_REG(baseAddress, offset);
@@ -839,7 +861,7 @@ public class X86Unwinder(Target target)
 
     private static bool CAN_COMPRESS(int val)
     {
-        return (sbyte)val == val;
+        return ((byte)val) == val;
     }
 
     private static void SetRegValue(ref X86Context context, RegMask regMask, TargetPointer value)

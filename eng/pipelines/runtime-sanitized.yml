@@ -13,7 +13,6 @@ variables:
   - template: /eng/pipelines/common/variables.yml
   - name: enableHelixJobMonitor
     value: true
-  - template: /eng/pipelines/helix-platforms.yml
 
 extends:
   template:  /eng/pipelines/common/templates/pipeline-with-resources.yml
@@ -31,6 +30,7 @@ extends:
       #
       # Build the whole product with CoreCLR and run runtime tests with AddressSanitizer
       #
+
       - template: /eng/pipelines/common/platform-matrix.yml
         parameters:
           jobTemplate: /eng/pipelines/common/global-build-job.yml
@@ -52,9 +52,9 @@ extends:
             postBuildSteps:
               - template: /eng/pipelines/common/templates/runtimes/build-runtime-tests-and-send-to-helix.yml
                 parameters:
+                  useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
                   creator: dotnet-bot
                   testRunNamePrefixSuffix: CoreCLR_$(_BuildConfig)
-                  useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
                   scenarios:
                     - normal
                     - no_tiered_compilation
@@ -87,10 +87,10 @@ extends:
             postBuildSteps:
               - template: /eng/pipelines/coreclr/nativeaot-post-build-steps.yml
                 parameters:
+                  useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
                   creator: dotnet-bot
                   testBuildArgs: nativeaot tree nativeaot
                   liveLibrariesBuildConfig: Release
-                  useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
             extraVariablesTemplates:
               - template: /eng/pipelines/common/templates/runtimes/test-variables.yml
                 parameters:

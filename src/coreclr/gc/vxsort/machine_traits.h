@@ -14,8 +14,7 @@ enum vector_machine {
     NONE,
     AVX2,
     AVX512,
-    NEON,
-    scalar,
+    SVE,
 };
 
 template <typename T, vector_machine M>
@@ -50,7 +49,7 @@ struct vxsort_machine_traits {
     static void store_compress_vec(TV* ptr, TV v, TMASK mask) {
         static_assert(sizeof(TV) != sizeof(TV), "func must be specialized!");
     }
-    static TV partition_vector(TV v, T mask);
+    static TV partition_vector(TV v, int mask);
     static TV broadcast(T pivot);
     static TMASK get_cmpgt_mask(TV a, TV b);
 
@@ -77,10 +76,6 @@ struct vxsort_machine_traits {
     static T unshift_and_add(TPACK from, T add) {
         static_assert(sizeof(TV) != sizeof(TV), "func must be specialized!");
         return add;
-    }
-
-    static T mask_popcount(TMASK mask) {
-        static_assert(sizeof(TV) != sizeof(TV), "func must be specialized!");
     }
 };
 

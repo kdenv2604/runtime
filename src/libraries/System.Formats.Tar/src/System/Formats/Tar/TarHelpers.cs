@@ -27,8 +27,6 @@ namespace System.Formats.Tar
         {
             internal SortedDictionary<string, UnixFileMode>? PendingModes;
             internal Stack<(string, DateTimeOffset)> DirectoryModificationTimes;
-            internal TarHardLinkMode HardLinkMode;
-            internal string? ResolvedDestinationDirectoryPath;
             // Allocated lazily on the first deferred symlink; most archives have none.
             internal Dictionary<FileId, (string SymlinkPath, string LinkTarget)>? PendingLinks;
 
@@ -78,8 +76,27 @@ namespace System.Formats.Tar
             => type is TarEntryType.Directory or TarEntryType.DirectoryList ? (int)DefaultDirectoryMode : (int)DefaultFileMode;
 
         // Helps advance the stream a total number of bytes larger than int.MaxValue.
-        internal static async ValueTask AdvanceStreamCoreAsync<TAdapter>(Stream archiveStream, long bytesToDiscard, CancellationToken cancellationToken)
-            where TAdapter : IReadWriteAdapter
+        internal static void AdvanceStream(Stream archiveStream, long bytesToDiscard)
+        {
+            if (archiveStream.CanSeek)
+            {
+                archiveStream.Position += bytesToDiscard;
+            }
+            else if (bytesToDiscard > 0)
+            {
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(minimumLength: (int)Math.Min(MaxBufferLength, bytesToDiscard));
+                while (bytesToDiscard > 0)
+                {
+                    int currentLengthToRead = (int)Math.Min(MaxBufferLength, bytesToDiscard);
+                    archiveStream.ReadExactly(buffer.AsSpan(0, currentLengthToRead));
+                    bytesToDiscard -= currentLengthToRead;
+                }
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        // Asynchronously helps advance the stream a total number of bytes larger than int.MaxValue.
+        internal static async ValueTask AdvanceStreamAsync(Stream archiveStream, long bytesToDiscard, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -90,44 +107,45 @@ namespace System.Formats.Tar
             else if (bytesToDiscard > 0)
             {
                 byte[] buffer = ArrayPool<byte>.Shared.Rent(minimumLength: (int)Math.Min(MaxBufferLength, bytesToDiscard));
-                try
+                while (bytesToDiscard > 0)
                 {
-                    while (bytesToDiscard > 0)
-                    {
-                        int currentLengthToRead = (int)Math.Min(MaxBufferLength, bytesToDiscard);
-                        await TAdapter.ReadExactlyAsync(archiveStream, buffer.AsMemory(0, currentLengthToRead), cancellationToken).ConfigureAwait(false);
-                        bytesToDiscard -= currentLengthToRead;
-                    }
+                    int currentLengthToRead = (int)Math.Min(MaxBufferLength, bytesToDiscard);
+                    await archiveStream.ReadExactlyAsync(buffer, 0, currentLengthToRead, cancellationToken).ConfigureAwait(false);
+                    bytesToDiscard -= currentLengthToRead;
                 }
-                finally
-                {
-                    ArrayPool<byte>.Shared.Return(buffer);
-                }
+                ArrayPool<byte>.Shared.Return(buffer);
             }
         }
 
         // Helps copy a specific number of bytes from one stream into another.
-        internal static async ValueTask CopyBytesCoreAsync<TAdapter>(Stream origin, Stream destination, long bytesToCopy, CancellationToken cancellationToken)
-            where TAdapter : IReadWriteAdapter
+        internal static void CopyBytes(Stream origin, Stream destination, long bytesToCopy)
+        {
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(minimumLength: (int)Math.Min(MaxBufferLength, bytesToCopy));
+            while (bytesToCopy > 0)
+            {
+                int currentLengthToRead = (int)Math.Min(MaxBufferLength, bytesToCopy);
+                origin.ReadExactly(buffer.AsSpan(0, currentLengthToRead));
+                destination.Write(buffer.AsSpan(0, currentLengthToRead));
+                bytesToCopy -= currentLengthToRead;
+            }
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        // Asynchronously helps copy a specific number of bytes from one stream into another.
+        internal static async ValueTask CopyBytesAsync(Stream origin, Stream destination, long bytesToCopy, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             byte[] buffer = ArrayPool<byte>.Shared.Rent(minimumLength: (int)Math.Min(MaxBufferLength, bytesToCopy));
-            try
+            while (bytesToCopy > 0)
             {
-                while (bytesToCopy > 0)
-                {
-                    int currentLengthToRead = (int)Math.Min(MaxBufferLength, bytesToCopy);
-                    Memory<byte> memory = buffer.AsMemory(0, currentLengthToRead);
-                    await TAdapter.ReadExactlyAsync(origin, memory, cancellationToken).ConfigureAwait(false);
-                    await TAdapter.WriteAsync(destination, memory, cancellationToken).ConfigureAwait(false);
-                    bytesToCopy -= currentLengthToRead;
-                }
+                int currentLengthToRead = (int)Math.Min(MaxBufferLength, bytesToCopy);
+                Memory<byte> memory = buffer.AsMemory(0, currentLengthToRead);
+                await origin.ReadExactlyAsync(buffer, 0, currentLengthToRead, cancellationToken).ConfigureAwait(false);
+                await destination.WriteAsync(memory, cancellationToken).ConfigureAwait(false);
+                bytesToCopy -= currentLengthToRead;
             }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
-            }
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         // Returns the number of bytes until the next multiple of the record size.
@@ -142,33 +160,13 @@ namespace System.Formats.Tar
         internal static bool IsAllNullBytes(ReadOnlySpan<byte> buffer) =>
             !buffer.ContainsAnyExcept((byte)0);
 
-        // The range DateTimeOffset can represent, expressed as seconds since the Unix Epoch.
-        private const long MinSecondsSinceUnixEpoch = -62135596800; // DateTime.MinValue
-        private const long MaxSecondsSinceUnixEpochExclusive = 253402300800; // One second past DateTime.MaxValue
+        // Converts the specified number of seconds that have passed since the Unix Epoch to a DateTimeOffset.
+        internal static DateTimeOffset GetDateTimeOffsetFromSecondsSinceEpoch(long secondsSinceUnixEpoch) =>
+            new DateTimeOffset((secondsSinceUnixEpoch * TimeSpan.TicksPerSecond) + DateTime.UnixEpoch.Ticks, TimeSpan.Zero);
 
         // Converts the specified number of seconds that have passed since the Unix Epoch to a DateTimeOffset.
-        internal static DateTimeOffset GetDateTimeOffsetFromSecondsSinceEpoch(long secondsSinceUnixEpoch)
-        {
-            // Values outside this range overflow the conversion to ticks below, so they are rejected
-            // as an invalid number, the same way a timestamp field with a non octal digit is.
-            if (secondsSinceUnixEpoch is < MinSecondsSinceUnixEpoch or >= MaxSecondsSinceUnixEpochExclusive)
-            {
-                ThrowInvalidNumber();
-            }
-
-            return new DateTimeOffset((secondsSinceUnixEpoch * TimeSpan.TicksPerSecond) + DateTime.UnixEpoch.Ticks, TimeSpan.Zero);
-        }
-
-        // Converts the specified number of seconds that have passed since the Unix Epoch to a DateTimeOffset.
-        private static DateTimeOffset GetDateTimeOffsetFromSecondsSinceEpoch(decimal secondsSinceUnixEpoch)
-        {
-            if (secondsSinceUnixEpoch < MinSecondsSinceUnixEpoch || secondsSinceUnixEpoch >= MaxSecondsSinceUnixEpochExclusive)
-            {
-                ThrowInvalidNumber();
-            }
-
-            return new DateTimeOffset((long)(secondsSinceUnixEpoch * TimeSpan.TicksPerSecond) + DateTime.UnixEpoch.Ticks, TimeSpan.Zero);
-        }
+        private static DateTimeOffset GetDateTimeOffsetFromSecondsSinceEpoch(decimal secondsSinceUnixEpoch) =>
+            new DateTimeOffset((long)(secondsSinceUnixEpoch * TimeSpan.TicksPerSecond) + DateTime.UnixEpoch.Ticks, TimeSpan.Zero);
 
         // Converts the specified DateTimeOffset to the number of seconds that have passed since the Unix Epoch.
         private static decimal GetSecondsSinceEpochFromDateTimeOffset(DateTimeOffset dateTimeOffset) =>
@@ -177,20 +175,14 @@ namespace System.Formats.Tar
         // If the specified fieldName is found in the provided dictionary and it is a valid decimal number, returns true and sets the value in 'dateTimeOffset'.
         internal static bool TryGetDateTimeOffsetFromTimestampString(Dictionary<string, string>? dict, string fieldName, out DateTimeOffset dateTimeOffset)
         {
-            return TryGetDateTimeOffsetFromTimestampString(
-                dict is not null && dict.TryGetValue(fieldName, out string? value) ? value : null,
-                out dateTimeOffset);
-        }
-
-        internal static bool TryGetDateTimeOffsetFromTimestampString(string? value, out DateTimeOffset dateTimeOffset)
-        {
-            if (decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal secondsSinceEpoch))
+            dateTimeOffset = default;
+            if (dict != null &&
+                dict.TryGetValue(fieldName, out string? value) &&
+                decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal secondsSinceEpoch))
             {
                 dateTimeOffset = GetDateTimeOffsetFromSecondsSinceEpoch(secondsSinceEpoch);
                 return true;
             }
-
-            dateTimeOffset = default;
             return false;
         }
 
@@ -203,42 +195,12 @@ namespace System.Formats.Tar
             return secondsSinceEpoch.ToString("G", CultureInfo.InvariantCulture);
         }
 
-        // If the specified fieldName has a non-empty value, parses it as a base-10 integer and returns true.
-        // A value that is not a base-10 integer, or that doesn't fit the field's type, is invalid archive data.
+        // If the specified fieldName is found in the provided dictionary and is a valid string representation of a number, returns true and sets the value in 'baseTenInteger'.
         internal static bool TryGetStringAsBaseTenInteger(IReadOnlyDictionary<string, string> dict, string fieldName, out int baseTenInteger)
         {
-            return TryGetStringAsBaseTenInteger(
-                dict.TryGetValue(fieldName, out string? value) ? value : null,
-                out baseTenInteger);
-        }
-
-        /// <summary>Parses a uid or gid extended attribute value. See <see cref="ParseUidGid"/> for how out of range values are handled.</summary>
-        internal static bool TryGetStringAsUidGid(string? value, out int id)
-        {
-            if (!string.IsNullOrEmpty(value))
+            if (dict.TryGetValue(fieldName, out string? strNumber) && !string.IsNullOrEmpty(strNumber))
             {
-                if (!long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed))
-                {
-                    ThrowInvalidNumber();
-                }
-
-                id = ToUidGid(parsed);
-                return true;
-            }
-
-            id = 0;
-            return false;
-        }
-
-        internal static bool TryGetStringAsBaseTenInteger(string? value, out int baseTenInteger)
-        {
-            if (!string.IsNullOrEmpty(value))
-            {
-                if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out baseTenInteger))
-                {
-                    ThrowInvalidNumber();
-                }
-
+                baseTenInteger = int.Parse(strNumber, CultureInfo.InvariantCulture);
                 return true;
             }
 
@@ -246,24 +208,25 @@ namespace System.Formats.Tar
             return false;
         }
 
-        // If the specified fieldName has a non-empty value, parses it as a base-10 long and returns true.
-        // A value that is not a base-10 long, or that doesn't fit the field's type, is invalid archive data.
-        internal static bool TryGetStringAsBaseTenLong(IReadOnlyDictionary<string, string> dict, string fieldName, out long baseTenLong)
+        /// <summary>Parses a uid or gid extended attribute value. See <see cref="ParseUidGid"/> for how out of range values are handled.</summary>
+        internal static bool TryGetStringAsUidGid(IReadOnlyDictionary<string, string> dict, string fieldName, out int id)
         {
-            return TryGetStringAsBaseTenLong(
-                dict.TryGetValue(fieldName, out string? value) ? value : null,
-                out baseTenLong);
+            if (dict.TryGetValue(fieldName, out string? value) && !string.IsNullOrEmpty(value))
+            {
+                id = ToUidGid(long.Parse(value, CultureInfo.InvariantCulture));
+                return true;
+            }
+
+            id = 0;
+            return false;
         }
 
-        internal static bool TryGetStringAsBaseTenLong(string? value, out long baseTenLong)
+        // If the specified fieldName is found in the provided dictionary and is a valid string representation of a number, returns true and sets the value in 'baseTenLong'.
+        internal static bool TryGetStringAsBaseTenLong(IReadOnlyDictionary<string, string> dict, string fieldName, out long baseTenLong)
         {
-            if (!string.IsNullOrEmpty(value))
+            if (dict.TryGetValue(fieldName, out string? strNumber) && !string.IsNullOrEmpty(strNumber))
             {
-                if (!long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out baseTenLong))
-                {
-                    ThrowInvalidNumber();
-                }
-
+                baseTenLong = long.Parse(strNumber, CultureInfo.InvariantCulture);
                 return true;
             }
 
@@ -271,19 +234,25 @@ namespace System.Formats.Tar
             return false;
         }
 
-        // Chooses the compatible regular file entry type for the specified format.
-        internal static TarEntryType GetRegularFileEntryTypeForFormat(TarEntryFormat format) => format is TarEntryFormat.V7 ? TarEntryType.V7RegularFile : TarEntryType.RegularFile;
-
         // When writing an entry that came from an archive of a different format, if its entry type happens to
         // be an incompatible regular file entry type, convert it to the compatible one.
         // No change for all other entry types.
-        internal static TarEntryType GetCorrectTypeFlagForFormat(TarEntryFormat format, TarEntryType entryType) =>
-            (format, entryType) switch
+        internal static TarEntryType GetCorrectTypeFlagForFormat(TarEntryFormat format, TarEntryType entryType)
+        {
+            if (format is TarEntryFormat.V7)
             {
-                (TarEntryFormat.V7, TarEntryType.RegularFile) => TarEntryType.V7RegularFile,
-                (not TarEntryFormat.V7, TarEntryType.V7RegularFile) => TarEntryType.RegularFile,
-                _ => entryType,
-            };
+                if (entryType is TarEntryType.RegularFile)
+                {
+                    return TarEntryType.V7RegularFile;
+                }
+            }
+            else if (entryType is TarEntryType.V7RegularFile)
+            {
+                return TarEntryType.RegularFile;
+            }
+
+            return entryType;
+        }
 
         /// <summary>Parses a uid or gid numeric field.</summary>
         /// <remarks>
@@ -315,29 +284,16 @@ namespace System.Formats.Tar
             byte leadingByte = buffer[0];
             if (leadingByte == 0xff)
             {
-                return ReadBigEndian<T>(buffer, isUnsigned: false);
+                return T.ReadBigEndian(buffer, isUnsigned: false);
             }
             else if (leadingByte == 0x80)
             {
-                return ReadBigEndian<T>(buffer.Slice(1), isUnsigned: true);
+                return T.ReadBigEndian(buffer.Slice(1), isUnsigned: true);
             }
             else
             {
                 return ParseOctal<T>(buffer);
             }
-        }
-
-        /// <summary>Reads a GNU base-256 value that must fit <typeparamref name="T"/>.</summary>
-        private static T ReadBigEndian<T>(ReadOnlySpan<byte> buffer, bool isUnsigned) where T : struct, INumber<T>, IBinaryInteger<T>
-        {
-            // A value that doesn't fit the field's type can't be valid for that field. Report it as an
-            // invalid number, like the octal representation does, instead of letting the overflow surface.
-            if (!T.TryReadBigEndian(buffer, isUnsigned, out T value))
-            {
-                ThrowInvalidNumber();
-            }
-
-            return value;
         }
 
         /// <summary>Parses a byte span that represents an ASCII string containing a number in octal base.</summary>
@@ -371,7 +327,7 @@ namespace System.Formats.Tar
 
         [DoesNotReturn]
         private static void ThrowInvalidNumber() =>
-            throw new InvalidDataException(SR.TarInvalidNumber);
+            throw new InvalidDataException(SR.Format(SR.TarInvalidNumber));
 
         // Returns the null-terminated UTF8 string contained in the specified buffer.
         internal static string ParseUtf8String(ReadOnlySpan<byte> buffer)
@@ -393,11 +349,22 @@ namespace System.Formats.Tar
         // After the file contents, there may be zero or more null characters,
         // which exist to ensure the data is aligned to the record size. Skip them and
         // set the stream position to the first byte of the next entry.
-        internal static async ValueTask<int> SkipBlockAlignmentPaddingCoreAsync<TAdapter>(Stream archiveStream, long size, CancellationToken cancellationToken)
-            where TAdapter : IReadWriteAdapter
+        internal static int SkipBlockAlignmentPadding(Stream archiveStream, long size)
         {
             int bytesToSkip = CalculatePadding(size);
-            await AdvanceStreamCoreAsync<TAdapter>(archiveStream, bytesToSkip, cancellationToken).ConfigureAwait(false);
+            AdvanceStream(archiveStream, bytesToSkip);
+            return bytesToSkip;
+        }
+
+        // After the file contents, there may be zero or more null characters,
+        // which exist to ensure the data is aligned to the record size.
+        // Asynchronously skip them and set the stream position to the first byte of the next entry.
+        internal static async ValueTask<int> SkipBlockAlignmentPaddingAsync(Stream archiveStream, long size, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            int bytesToSkip = CalculatePadding(size);
+            await AdvanceStreamAsync(archiveStream, bytesToSkip, cancellationToken).ConfigureAwait(false);
             return bytesToSkip;
         }
 

@@ -31,7 +31,7 @@ namespace System.ComponentModel.Composition.Hosting
 
                 var proxy = new AssemblyCatalogDebuggerProxy(catalog);
 
-                EqualityExtensions.CheckSequenceEqual(catalog.Parts, proxy.Parts);
+                EqualityExtensions.CheckSequenceEquals(catalog.Parts, proxy.Parts);
             }
         }
 

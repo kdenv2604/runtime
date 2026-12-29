@@ -367,14 +367,13 @@ ErrExit:
 #endif //!FEATURE_METADATA_EMIT_IN_DEBUGGER
 } // RegMeta::DefineTypeRefByName
 
-#ifdef FEATURE_METADATA_PUBLIC_INTERFACES
 //*****************************************************************************
 // Create a reference, in an emit scope, to a TypeDef in another scope.
 //*****************************************************************************
 STDMETHODIMP RegMeta::DefineImportType(       // S_OK or error.
     IMetaDataAssemblyImport *pAssemImport,  // [IN] Assembly containing the TypeDef.
-    const void  *,                      // [IN] Hash Blob for Assembly.
-    ULONG,                              // [IN] Count of bytes.
+    const void  *pbHashValue,           // [IN] Hash Blob for Assembly.
+    ULONG    cbHashValue,           // [IN] Count of bytes.
     IMetaDataImport *pImport,           // [IN] Scope containing the TypeDef.
     mdTypeDef   tdImport,               // [IN] The imported TypeDef.
     IMetaDataAssemblyEmit *pAssemEmit,  // [IN] Assembly into which the TypeDef is imported.
@@ -388,8 +387,13 @@ STDMETHODIMP RegMeta::DefineImportType(       // S_OK or error.
     IMetaDataImport2 *pImport2 = NULL;
     IMDCommon        *pImport2MDCommon = NULL;
 
+    IMDCommon        *pAssemImportMDCommon = NULL;
+
+    RegMeta     *pAssemEmitRM = NULL;
+    CMiniMdRW   *pMiniMdAssemEmit =  NULL;
     CMiniMdRW   *pMiniMdEmit = NULL;
 
+    IMetaModelCommon *pAssemImportMetaModelCommon;
     IMetaModelCommon *pImport2MetaModelCommon;
 
     LOCKWRITE();
@@ -397,13 +401,25 @@ STDMETHODIMP RegMeta::DefineImportType(       // S_OK or error.
     IfFailGo(m_pStgdb->m_MiniMd.PreUpdate());
     IfFailGo(pImport->QueryInterface(IID_IMetaDataImport2, (void**)&pImport2));
 
+    if (pAssemImport)
+    {
+        IfFailGo(pAssemImport->QueryInterface(IID_IMDCommon, (void**)&pAssemImportMDCommon));
+    }
+
+    pAssemImportMetaModelCommon = pAssemImportMDCommon ? pAssemImportMDCommon->GetMetaModelCommon() : 0;
+
     IfFailGo(pImport2->QueryInterface(IID_IMDCommon, (void**)&pImport2MDCommon));
     pImport2MetaModelCommon = pImport2MDCommon->GetMetaModelCommon();
 
+    pAssemEmitRM = static_cast<RegMeta*>(pAssemEmit);
+    pMiniMdAssemEmit =  pAssemEmitRM ? static_cast<CMiniMdRW*>(&pAssemEmitRM->m_pStgdb->m_MiniMd) : 0;
     pMiniMdEmit = &m_pStgdb->m_MiniMd;
 
     IfFailGo(ImportHelper::ImportTypeDef(
+                        pMiniMdAssemEmit,
                         pMiniMdEmit,
+                        pAssemImportMetaModelCommon,
+                        pbHashValue, cbHashValue,
                         pImport2MetaModelCommon,
                         tdImport,
                         false,  // Do not optimize to TypeDef if import and emit scopes are identical.
@@ -414,10 +430,12 @@ ErrExit:
         pImport2->Release();
     if (pImport2MDCommon)
         pImport2MDCommon->Release();
+    if (pAssemImportMDCommon)
+        pAssemImportMDCommon->Release();
+
     return hr;
 #endif //!FEATURE_METADATA_EMIT_IN_DEBUGGER
 } // RegMeta::DefineImportType
-#endif // FEATURE_METADATA_PUBLIC_INTERFACES
 
 //*****************************************************************************
 // Create and set a MemberRef record.
@@ -503,14 +521,13 @@ ErrExit:
 #endif //!FEATURE_METADATA_EMIT_IN_DEBUGGER
 } // RegMeta::DefineMemberRef
 
-#ifdef FEATURE_METADATA_PUBLIC_INTERFACES
 //*****************************************************************************
 // Create a MemberRef record based on a member in an import scope.
 //*****************************************************************************
 STDMETHODIMP RegMeta::DefineImportMember(     // S_OK or error.
     IMetaDataAssemblyImport *pAssemImport,  // [IN] Assembly containing the Member.
-    const void  *,                      // [IN] Hash Blob for Assembly.
-    ULONG,                              // [IN] Count of bytes.
+    const void  *pbHashValue,           // [IN] Hash Blob for Assembly.
+    ULONG        cbHashValue,           // [IN] Count of bytes.
     IMetaDataImport *pImport,           // [IN] Import scope, with member.
     mdToken     mbMember,               // [IN] Member in import scope.
     IMetaDataAssemblyEmit *pAssemEmit,  // [IN] Assembly into which the Member is imported.
@@ -572,8 +589,8 @@ STDMETHODIMP RegMeta::DefineImportMember(     // S_OK or error.
 
     IfFailGo(TranslateSigWithScope(
         pAssemImport,
-        nullptr,
-        0,
+        pbHashValue,
+        cbHashValue,
         pImport,
         pvSig,
         cbSig,
@@ -608,7 +625,6 @@ ErrExit:
     return hr;
 #endif //!FEATURE_METADATA_EMIT_IN_DEBUGGER
 } // RegMeta::DefineImportMember
-#endif // FEATURE_METADATA_PUBLIC_INTERFACES
 
 //*****************************************************************************
 // Define and set a Event record.
@@ -1007,7 +1023,7 @@ STDMETHODIMP RegMeta::DefinePermissionSet(
     ULONG       cbPermission,           // [IN] count of bytes of pvPermission.
     mdPermission *ppm)                  // [OUT] returned permission token.
 {
-#if defined(FEATURE_METADATA_EMIT_ALL) && defined(FEATURE_METADATA_PERMISSION_SETS)
+#ifdef FEATURE_METADATA_EMIT_ALL
     HRESULT hr = S_OK;
 
     LOCKWRITE();
@@ -1018,9 +1034,9 @@ STDMETHODIMP RegMeta::DefinePermissionSet(
 
 ErrExit:
     return hr;
-#else // !FEATURE_METADATA_EMIT_ALL || !FEATURE_METADATA_PERMISSION_SETS
+#else //!FEATURE_METADATA_EMIT_ALL
     return E_NOTIMPL;
-#endif // !FEATURE_METADATA_EMIT_ALL || !FEATURE_METADATA_PERMISSION_SETS
+#endif //!FEATURE_METADATA_EMIT_ALL
 } // RegMeta::DefinePermissionSet
 
 
@@ -1034,7 +1050,7 @@ HRESULT RegMeta::_DefinePermissionSet(
     ULONG       cbPermission,           // [IN] count of bytes of pvPermission.
     mdPermission *ppm)                  // [OUT] returned permission token.
 {
-#if defined(FEATURE_METADATA_EMIT_ALL) && defined(FEATURE_METADATA_PERMISSION_SETS)
+#ifdef FEATURE_METADATA_EMIT_ALL
     HRESULT     hr  = S_OK;
     DeclSecurityRec *pDeclSec = NULL;
     RID         iDeclSec;
@@ -1096,9 +1112,9 @@ HRESULT RegMeta::_DefinePermissionSet(
 ErrExit:
 
     return hr;
-#else // !FEATURE_METADATA_EMIT_ALL || !FEATURE_METADATA_PERMISSION_SETS
+#else //!FEATURE_METADATA_EMIT_ALL
     return E_NOTIMPL;
-#endif // !FEATURE_METADATA_EMIT_ALL || !FEATURE_METADATA_PERMISSION_SETS
+#endif //!FEATURE_METADATA_EMIT_ALL
 } // RegMeta::_DefinePermissionSet
 
 
@@ -2274,7 +2290,7 @@ STDMETHODIMP RegMeta::SetPermissionSetProps(  // S_OK or error.
     ULONG       cbPermission,           // [IN] Count of bytes of pvPermission.
     mdPermission *ppm)                  // [OUT] Permission token.
 {
-#if defined(FEATURE_METADATA_EMIT_ALL) && defined(FEATURE_METADATA_PERMISSION_SETS)
+#ifdef FEATURE_METADATA_EMIT_ALL
     HRESULT hr = S_OK;
 
     USHORT      sAction = static_cast<USHORT>(dwAction);    // Corresponding DeclSec field is a USHORT.
@@ -2297,9 +2313,9 @@ STDMETHODIMP RegMeta::SetPermissionSetProps(  // S_OK or error.
     IfFailGo(_SetPermissionSetProps(tkPerm, dwAction, pvPermission, cbPermission));
 ErrExit:
     return hr;
-#else // !FEATURE_METADATA_EMIT_ALL || !FEATURE_METADATA_PERMISSION_SETS
+#else //!FEATURE_METADATA_EMIT_ALL
     return E_NOTIMPL;
-#endif // !FEATURE_METADATA_EMIT_ALL || !FEATURE_METADATA_PERMISSION_SETS
+#endif //!FEATURE_METADATA_EMIT_ALL
 } // RegMeta::SetPermissionSetProps
 
 //*****************************************************************************
@@ -2925,7 +2941,6 @@ HRESULT RegMeta::DefineSecurityAttributeSet(// Return code.
     return E_NOTIMPL;
 } // RegMeta::DefineSecurityAttributeSet
 
-#ifdef FEATURE_METADATA_PUBLIC_INTERFACES
 //*****************************************************************************
 // Apply edit and continue changes to this metadata.
 //*****************************************************************************
@@ -2960,6 +2975,5 @@ ErrExit:
     return E_NOTIMPL;
 #endif //!FEATURE_METADATA_EMIT_ALL
 } // RegMeta::ApplyEditAndContinue
-#endif // FEATURE_METADATA_PUBLIC_INTERFACES
 
 #endif //FEATURE_METADATA_EMIT

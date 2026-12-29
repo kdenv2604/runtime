@@ -8,7 +8,9 @@ trigger:
   branches:
     include:
     - main
-    - release/*.0
+    - release/10.0
+    - release/9.0
+    - release/8.0
   paths:
     include:
     - '*'
@@ -32,6 +34,13 @@ variables:
 - name: enableHelixJobMonitor
   value: true
 
+#
+# For the 'schedule' case, only wasm/jsc perf jobs are run.
+# And the rest are build jobs - wasm, mono, coreclr, and libraries.
+#
+# Since, we are not running *any* perf jobs, none of these builds are needed,
+# thus the whole scheduled run can be disabled.
+#
 schedules:
 - cron: "0 0 * * 1"
   displayName: Weekly Monday 12am UTC Build
@@ -50,7 +59,6 @@ extends:
       - ${{ if eq(variables['System.TeamProject'], 'internal') }}:
         - group: DotNet-HelixApi-Access
       jobs:
-
       - ${{ if eq(variables['enableHelixJobMonitor'], true) }}:
         - template: /eng/common/core-templates/job/helix-job-monitor.yml
           parameters:
@@ -58,9 +66,11 @@ extends:
             timeoutInMinutes: 540
             allowNoHelixJobs: true
 
+
       - template: /eng/pipelines/runtime-wasm-perf-jobs.yml@performance
         parameters:
-          runMono: false
+          #${{ and(ne(variables['System.TeamProject'], 'public'), in(variables['Build.Reason'], 'Schedule')) }}:
+          #  runProfile: 'non-v8'
           ${{ if eq(variables['System.TeamProject'], 'internal') }}:
             runProfile: 'v8'
           runtimeRepoAlias: self

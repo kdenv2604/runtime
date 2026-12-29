@@ -15,7 +15,6 @@ using System.Security;
 using Xunit;
 using Microsoft.DotNet.RemoteExecutor;
 using Microsoft.DotNet.XUnitExtensions;
-using Microsoft.Win32.SafeHandles;
 
 namespace System.Diagnostics.Tests
 {
@@ -79,40 +78,34 @@ namespace System.Diagnostics.Tests
             }
         }
 
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        [PlatformSpecific(TestPlatforms.Linux | TestPlatforms.FreeBSD)]
-        public void ProcessStart_UseShellExecute_OnUnix_ThrowsWhenNoOpenerOnPath()
-        {
-            RemoteInvokeOptions options = new RemoteInvokeOptions();
-            options.StartInfo.EnvironmentVariables["PATH"] = string.Empty;
-
-            RemoteExecutor.Invoke(() =>
-            {
-                Win32Exception exception = Assert.Throws<Win32Exception>(() => Process.Start(new ProcessStartInfo { UseShellExecute = true, FileName = Environment.CurrentDirectory }));
-                Assert.Equal(Interop.Errors.ERROR_NO_ASSOCIATION, exception.NativeErrorCode);
-            }, options).Dispose();
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
+        [Fact]
         [OuterLoop("Opens program")]
         [SkipOnPlatform(TestPlatforms.MacCatalyst, "In App Sandbox mode, the process doesn't have read access to the binary.")]
         [SkipOnPlatform(TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.Android | TestPlatforms.Browser, "Not supported on iOS/tvOS/Android/Browser.")]
         public void ProcessStart_DirectoryNameInCurDirectorySameAsFileNameInExecDirectory_Success()
         {
-            Directory.CreateDirectory(Path.Combine(TestDirectory, "dotnet"));
-
-            RemoteExecutor.Invoke(StartDotnet, new RemoteInvokeOptions
+            string fileToOpen = "dotnet";
+            string curDir = Environment.CurrentDirectory;
+            string dotnetFolder = Path.Combine(Path.GetTempPath(),"dotnet");
+            bool shouldDelete = !Directory.Exists(dotnetFolder);
+            try
             {
-                StartInfo = new ProcessStartInfo { WorkingDirectory = TestDirectory }
-            }).Dispose();
+                Directory.SetCurrentDirectory(Path.GetTempPath());
+                Directory.CreateDirectory(dotnetFolder);
 
-            static void StartDotnet()
-            {
-                string fileToOpen = "dotnet";
                 using (var px = Process.Start(fileToOpen))
                 {
                     Assert.NotNull(px);
                 }
+            }
+            finally
+            {
+                if (shouldDelete)
+                {
+                    Directory.Delete(dotnetFolder);
+                }
+
+                Directory.SetCurrentDirectory(curDir);
             }
         }
 
@@ -160,13 +153,7 @@ namespace System.Diagnostics.Tests
                     Assert.NotNull(px);
                     if (!OperatingSystem.IsMacOS()) // on OSX, process name is dotnet for some reason. Refer to https://github.com/dotnet/runtime/issues/23525
                     {
-                        // ProcessName may transiently reflect the parent's thread name immediately
-                        // after Process.Start if execve() hasn't finished updating it yet, so retry briefly.
-                        RetryHelper.Execute(() =>
-                        {
-                            px.Refresh();
-                            Assert.Equal(programToOpen, px.ProcessName);
-                        });
+                        Assert.Equal(programToOpen, px.ProcessName);
                     }
                     px.Kill();
                     px.WaitForExit();
@@ -176,7 +163,9 @@ namespace System.Diagnostics.Tests
         }
 
         [Fact]
-        [PlatformSpecific(TestPlatforms.Linux)] // test reads /proc/<pid>/stat and /proc/<pid>/cmdline
+        [SkipOnPlatform(TestPlatforms.OSX | TestPlatforms.MacCatalyst, "On OSX, ProcessName returns the script interpreter.")]
+        [SkipOnPlatform(TestPlatforms.iOS | TestPlatforms.tvOS, "Not supported on iOS or tvOS.")]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/13757")]
         public void ProcessNameMatchesScriptName()
         {
             string scriptName = GetTestFileName();
@@ -184,65 +173,23 @@ namespace System.Diagnostics.Tests
             File.WriteAllText(filename, $"#!/bin/sh\nsleep 600\n"); // sleep 10 min.
             File.SetUnixFileMode(filename, ExecutablePermissions);
 
-            using SafeFileHandle nullHandle = File.OpenNullHandle();
-            ProcessStartInfo psi = new(filename)
-            {
-                StandardOutputHandle = nullHandle,
-                StandardErrorHandle= nullHandle
-            };
-            using (var process = Process.Start(psi))
+            using (var process = Process.Start(new ProcessStartInfo { FileName = filename }))
             {
                 try
                 {
-                    // The child's procfs state and ProcessName may transiently reflect the parent
-                    // immediately after Process.Start if execve() hasn't finished updating them yet, so retry briefly.
-                    RetryHelper.Execute(() =>
-                    {
-                        string stat = File.ReadAllText($"/proc/{process.Id}/stat");
-                        Assert.Contains($"({scriptName.Substring(0, 15)})", stat);
-                        string cmdline = File.ReadAllText($"/proc/{process.Id}/cmdline");
-                        Assert.Equal($"/bin/sh\0{filename}\0", cmdline);
+                    string stat = File.ReadAllText($"/proc/{process.Id}/stat");
+                    Assert.Contains($"({scriptName.Substring(0, 15)})", stat);
+                    string cmdline = File.ReadAllText($"/proc/{process.Id}/cmdline");
+                    Assert.Equal($"/bin/sh\0{filename}\0", cmdline);
 
-                        process.Refresh();
-                        Assert.Equal(scriptName, process.ProcessName);
-                    });
+                    Assert.Equal(scriptName, process.ProcessName);
                 }
                 finally
                 {
-                    process.Kill(entireProcessTree: true);
+                    process.Kill();
                     process.WaitForExit();
                 }
             }
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        public void ProcessStart_SkipsNonExecutableFilesInCurrentDirectory()
-        {
-            const string ScriptName = "script";
-
-            // Create an executable script on PATH
-            string pathDir = Path.Combine(TestDirectory, "Path1");
-            Directory.CreateDirectory(pathDir);
-            WriteScriptFile(pathDir, ScriptName, returnValue: 42);
-
-            // Create a non-executable file named ScriptName in the working directory
-            string workDir = Path.Combine(TestDirectory, "WorkDir");
-            Directory.CreateDirectory(workDir);
-            File.WriteAllText(Path.Combine(workDir, ScriptName), "Not executable");
-
-            RemoteInvokeOptions options = new RemoteInvokeOptions();
-            options.StartInfo.EnvironmentVariables["PATH"] = pathDir;
-            options.StartInfo.WorkingDirectory = workDir;
-            RemoteExecutor.Invoke(() =>
-            {
-                using (var px = Process.Start(new ProcessStartInfo { FileName = ScriptName }))
-                {
-                    Assert.NotNull(px);
-                    px.WaitForExit();
-                    Assert.True(px.HasExited);
-                    Assert.Equal(42, px.ExitCode);
-                }
-            }, options).Dispose();
         }
 
         [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
@@ -404,13 +351,7 @@ namespace System.Diagnostics.Tests
             {
                 try
                 {
-                    // ProcessName may transiently reflect the parent's thread name immediately
-                    // after fork() if execve() hasn't completed yet in the child, so retry briefly.
-                    RetryHelper.Execute(() =>
-                    {
-                        px.Refresh();
-                        Assert.Equal(Program, px.ProcessName);
-                    });
+                    Assert.Equal(Program, px.ProcessName);
                 }
                 finally
                 {
@@ -433,13 +374,7 @@ namespace System.Diagnostics.Tests
             {
                 try
                 {
-                    // ProcessName may transiently reflect the parent's thread name immediately
-                    // after fork() if execve() hasn't completed yet in the child, so retry briefly.
-                    RetryHelper.Execute(() =>
-                    {
-                        px.Refresh();
-                        Assert.Equal(Program, px.ProcessName);
-                    });
+                    Assert.Equal(Program, px.ProcessName);
                 }
                 finally
                 {
@@ -572,7 +507,7 @@ namespace System.Diagnostics.Tests
         }
 
         [Fact]
-        [SkipOnPlatform(TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst, "Not supported on iOS, tvOS, or MacCatalyst.")]
+        [SkipOnPlatform(TestPlatforms.iOS | TestPlatforms.tvOS, "Not supported on iOS or tvOS.")]
         public void TestStartOnUnixWithBadPermissions()
         {
             string path = GetTestFilePath();
@@ -664,7 +599,7 @@ namespace System.Diagnostics.Tests
         /// Tests when running as root and starting a new process as a normal user,
         /// the new process doesn't have elevated privileges.
         /// </summary>
-        [ConditionalTheory(typeof(ProcessTests), nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
+        [ConditionalTheory(nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
         [InlineData(true)]
         [InlineData(false)]
         public unsafe void TestCheckChildProcessUserAndGroupIdsElevated(bool useRootGroups)
@@ -779,64 +714,6 @@ namespace System.Diagnostics.Tests
             Assert.True(processReaped);
         }
 
-        [ConditionalTheory(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        [PlatformSpecific(TestPlatforms.OSX)]
-        [InlineData(false)]
-        [InlineData(true)]
-        public void WaitForExit_StoppedChild_DoesNotPreventReapingOtherChildren(bool useAsync)
-        {
-            RemoteExecutor.Invoke(async useAsyncString =>
-            {
-                const uint StoppedProcessStatus = 4; // SSTOP in sys/proc.h.
-                using Process stopped = Process.Start("/bin/sleep", "300");
-                using Process exiting = Process.Start("/bin/sleep", "300");
-                int stoppedPid = stopped.Id;
-                int exitingPid = exiting.Id;
-                int killSignal = Interop.Sys.GetPlatformSignalNumber(PosixSignal.SIGKILL);
-                using var sigChildReceived = new ManualResetEventSlim();
-                using PosixSignalRegistration registration = PosixSignalRegistration.Create(PosixSignal.SIGCHLD, context =>
-                {
-                    context.Cancel = true;
-                    sigChildReceived.Set();
-                });
-
-                try
-                {
-                    Assert.Equal(0, Interop.Sys.Kill(stoppedPid, Interop.Sys.GetPlatformSIGSTOP()));
-
-                    Assert.True(SpinWait.SpinUntil(
-                        () => Interop.libproc.GetProcessInfoById(stoppedPid) is { } info &&
-                            info.pbsd.pbi_status == StoppedProcessStatus, WaitInMS));
-
-                    sigChildReceived.Reset();
-                    Assert.Equal(0, Interop.Sys.Kill(Environment.ProcessId, Interop.Sys.GetPlatformSignalNumber(PosixSignal.SIGCHLD)));
-                    Assert.True(sigChildReceived.Wait(WaitInMS));
-
-                    Assert.Equal(0, Interop.Sys.Kill(exitingPid, killSignal));
-                    if (bool.Parse(useAsyncString))
-                    {
-                        using var cts = new CancellationTokenSource(WaitInMS);
-                        await exiting.WaitForExitAsync(cts.Token);
-                    }
-                    else
-                    {
-                        Assert.True(exiting.WaitForExit(WaitInMS));
-                    }
-                    Assert.True(exiting.HasExited);
-                }
-                finally
-                {
-                    // Bypass managed process locks so cleanup also works if the reaper is stuck.
-                    Assert.Equal(0, Interop.Sys.Kill(stoppedPid, killSignal));
-                    Assert.True(stopped.WaitForExit(WaitInMS));
-                    exiting.Kill();
-                    Assert.True(exiting.WaitForExit(WaitInMS));
-                }
-
-                return RemoteExecutor.SuccessExitCode;
-            }, useAsync.ToString()).Dispose();
-        }
-
         private static Process CreateShortProcess()
         {
             Process process = new Process();
@@ -923,7 +800,7 @@ namespace System.Diagnostics.Tests
         /// there is still an existing Process instance. Operations on the existing instance will
         /// throw since that process has exited.
         /// </summary>
-        [ConditionalFact(typeof(ProcessTests), nameof(IsStressModeEnabledAndRemoteExecutorSupported))]
+        [ConditionalFact(nameof(IsStressModeEnabledAndRemoteExecutorSupported))]
         public void TestProcessRecycledPid()
         {
             const int LinuxPidMaxDefault = 32768;
@@ -1001,11 +878,9 @@ namespace System.Diagnostics.Tests
 
             void AssertTime(TimeSpan managed, TimeSpan native, string label)
             {
-                const double ToleranceInMicroseconds = 20;
-                double differenceUs = (managed - native).TotalMicroseconds;
                 Assert.True(
-                    differenceUs >= -ToleranceInMicroseconds,
-                    $"Time '{label}' returned by managed API ({managed}) should be greater or equal to the time returned by native API ({native}) within a tolerance of {ToleranceInMicroseconds} μs.");
+                    managed >= native,
+                    $"Time '{label}' returned by managed API ({managed}) should be greated or equal to the time returned by native API ({native}).");
             }
         }
 
@@ -1020,12 +895,18 @@ namespace System.Diagnostics.Tests
             using (Process nonChildProcess = CreateNonChildProcess())
             {
                 // Kill the process.
-                Assert.True(nonChildProcess.SafeHandle.Signal(PosixSignal.SIGKILL));
+                int rv = kill(nonChildProcess.Id, SIGKILL);
+                Assert.Equal(0, rv);
 
                 // Wait until the process is reaped.
-                while (!nonChildProcess.HasExited)
+                while (rv == 0)
                 {
-                    await Task.Delay(100);
+                    rv = kill(nonChildProcess.Id, 0);
+                    if (rv == 0)
+                    {
+                        // process still exists, wait some time.
+                        await Task.Delay(100);
+                    }
 
                     DateTime now = DateTime.UtcNow;
                     if (start.Ticks + (Helpers.PassingTestTimeoutMilliseconds * 10_000) <= now.Ticks)
@@ -1071,7 +952,8 @@ namespace System.Diagnostics.Tests
 
         private static IDictionary GetWaitStateDictionary(bool childDictionary)
         {
-            Type waitStateType = Type.GetType("System.Diagnostics.ProcessWaitState, System.Diagnostics.Process")!;
+            Assembly assembly = typeof(Process).Assembly;
+            Type waitStateType = assembly.GetType("System.Diagnostics.ProcessWaitState");
             FieldInfo dictionaryField = waitStateType.GetField(childDictionary ? "s_childProcessWaitStates" : "s_processWaitStates", BindingFlags.NonPublic | BindingFlags.Static);
             return (IDictionary)dictionaryField.GetValue(null);
         }
@@ -1084,8 +966,7 @@ namespace System.Diagnostics.Tests
 
         private static int GetWaitStateReferenceCount(object waitState)
         {
-            FieldInfo referenCountField = Type.GetType("System.Diagnostics.ProcessWaitState, System.Diagnostics.Process")!
-                .GetField("_outstandingRefCount", BindingFlags.NonPublic | BindingFlags.Instance);
+            FieldInfo referenCountField = waitState.GetType().GetField("_outstandingRefCount", BindingFlags.NonPublic | BindingFlags.Instance);
             return (int)referenCountField.GetValue(waitState);
         }
 
@@ -1129,11 +1010,17 @@ namespace System.Diagnostics.Tests
         [DllImport("libc")]
         private static extern unsafe int setgroups(int length, uint* groups);
 
+        private const int SIGKILL = 9;
+
+        [DllImport("libc", SetLastError = true)]
+        private static extern int kill(int pid, int sig);
+
         [DllImport("libc", SetLastError = true)]
         private static extern int open(string pathname, int flags);
 
         private const int O_RDONLY = 0;
         private const int O_WRONLY = 1;
+
         private static readonly string[] s_allowedProgramsToRun = new string[] { "xdg-open", "gnome-open", "kfmclient" };
 
         private string WriteScriptFile(string directory, string name, int returnValue)
@@ -1161,174 +1048,15 @@ namespace System.Diagnostics.Tests
             }
         }
 
-        private static void SendSignal(PosixSignal signal, Process process, bool entireProcessGroup = false)
+        private static void SendSignal(PosixSignal signal, int processId)
         {
-            if (entireProcessGroup)
+            int result = kill(processId, Interop.Sys.GetPlatformSignalNumber(signal));
+            if (result != 0)
             {
-                int signalNumber = Interop.Sys.GetPlatformSignalNumber(signal);
-                Assert.Equal(0, Interop.Sys.Kill(-process.Id, signalNumber));
-            }
-            else
-            {
-                Assert.True(process.SafeHandle.Signal(signal));
+                throw new Win32Exception(Marshal.GetLastWin32Error(), $"Failed to send signal {signal} to process {processId}");
             }
         }
 
         private static unsafe void ReEnableCtrlCHandlerIfNeeded(PosixSignal signal) { }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        [SkipOnPlatform(TestPlatforms.Windows, "SIGCONT is not supported on Windows.")]
-        public void ChildProcess_WithParentSignalHandler_CanReceiveSignals()
-        {
-            // This test verifies that a child process started from a parent that has
-            // registered signal handlers can still receive signals correctly.
-            // This exercises the posix_spawn path on macOS where the child must
-            // cooperate correctly with signal handling in both the parent and child.
-            const string SignalReceivedMessage = "Signal received";
-
-            using RemoteInvokeHandle remoteHandle = RemoteExecutor.Invoke(() =>
-            {
-                // Register a signal handler in the parent process to modify signal state
-                using PosixSignalRegistration parentHandler = PosixSignalRegistration.Create(PosixSignal.SIGCONT, (ctx) =>
-                {
-                    ctx.Cancel = true;
-                });
-
-                // Now start a child process from this parent (which has signal handlers registered)
-                // and verify the child can receive signals properly
-                const string ChildReadyMessage = "Child ready";
-
-                var childOptions = new RemoteInvokeOptions { CheckExitCode = false };
-                childOptions.StartInfo.RedirectStandardOutput = true;
-
-                using RemoteInvokeHandle childHandle = RemoteExecutor.Invoke(() =>
-                {
-                    using ManualResetEvent signalEvent = new ManualResetEvent(false);
-                    using PosixSignalRegistration childHandler = PosixSignalRegistration.Create(PosixSignal.SIGCONT, (ctx) =>
-                    {
-                        Console.WriteLine(SignalReceivedMessage);
-                        signalEvent.Set();
-                        ctx.Cancel = true;
-                    });
-
-                    Console.WriteLine(ChildReadyMessage);
-                    Assert.True(signalEvent.WaitOne(WaitInMS));
-                }, childOptions);
-
-                AssertRemoteProcessStandardOutputLine(childHandle, ChildReadyMessage, WaitInMS);
-
-                // Send SIGCONT to the child process
-                Assert.True(childHandle.Process.SafeHandle.Signal(PosixSignal.SIGCONT));
-
-                Assert.True(childHandle.Process.WaitForExit(WaitInMS));
-                Assert.Equal(RemotelyInvokable.SuccessExitCode, childHandle.Process.ExitCode);
-            });
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        [PlatformSpecific(TestPlatforms.Linux)]
-        public void HandleCount_OtherProcess_MatchesFileDescriptorDirectory()
-        {
-            const string ChildReadyMessage = "Child ready";
-
-            var options = new RemoteInvokeOptions
-            {
-                StartInfo = new ProcessStartInfo { RedirectStandardOutput = true, RedirectStandardInput = true }
-            };
-
-            using RemoteInvokeHandle handle = RemoteExecutor.Invoke(static () =>
-            {
-                // Open the standard streams before signaling readiness so that the child
-                // does not open or close any more file descriptors while it waits.
-                TextReader input = Console.In;
-                Console.WriteLine(ChildReadyMessage);
-                input.ReadToEnd();
-            }, options);
-
-            try
-            {
-                AssertRemoteProcessStandardOutputLine(handle, ChildReadyMessage, WaitInMS);
-
-                int expected = Directory.GetFiles($"/proc/{handle.Process.Id}/fd", "*", SearchOption.TopDirectoryOnly).Length;
-                Assert.Equal(expected, handle.Process.HandleCount);
-            }
-            finally
-            {
-                handle.Process.StandardInput.Close();
-            }
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        [PlatformSpecific(TestPlatforms.Linux)]
-        public void HandleCount_CurrentProcess_IncreasesWhenFilesAreOpened()
-        {
-            // Run in a separate process as other tests open and close files in the test process.
-            RemoteExecutor.Invoke(static () =>
-            {
-                using Process p = Process.GetCurrentProcess();
-
-                // Warm up the code paths so that nothing is lazily initialized between the measurements.
-                OpenAndCloseTwoHandles();
-                p.Refresh();
-                _ = p.HandleCount;
-
-                p.Refresh();
-                int before = p.HandleCount;
-                int during;
-
-                using (SafeFileHandle one = File.OpenNullHandle())
-                using (SafeFileHandle two = File.OpenNullHandle())
-                {
-                    p.Refresh();
-                    during = p.HandleCount;
-                }
-
-                p.Refresh();
-                int after = p.HandleCount;
-
-                // Assert only once all of the measurements have been taken. The first call to an assertion
-                // method can load assemblies, and each assembly that is loaded holds file descriptors open.
-                Assert.Equal(before + 2, during);
-                Assert.Equal(before, after);
-
-                static void OpenAndCloseTwoHandles()
-                {
-                    using SafeFileHandle one = File.OpenNullHandle();
-                    using SafeFileHandle two = File.OpenNullHandle();
-                }
-            }).Dispose();
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        [PlatformSpecific(TestPlatforms.Linux)]
-        public void HandleCount_CurrentProcess_MatchesFileDescriptorDirectory_IncludingDirectories()
-        {
-            // Run in a separate process so that other tests cannot open or close descriptors concurrently.
-            RemoteExecutor.Invoke(static () =>
-            {
-                using Process p = Process.GetCurrentProcess();
-
-                // Hold a directory descriptor open, which a count that filtered out directories would miss.
-                // The directory stream is opened by the first call to MoveNext() and kept open until disposed, but
-                // only if there are more entries to read. Use a directory that always contains files, rather than
-                // one that could be empty (such as the temporary directory), so that the descriptor is held open.
-                using IEnumerator<string> directory = Directory.EnumerateFileSystemEntries(AppContext.BaseDirectory).GetEnumerator();
-                Assert.True(directory.MoveNext());
-
-                // Warm up the code paths so that nothing is lazily initialized between the measurements.
-                _ = p.HandleCount;
-                p.Refresh();
-
-                // Enumerating /proc/self/fd opens one additional descriptor (the directory stream) that is listed
-                // in its own results, so it is subtracted here. HandleCount excludes the descriptor it opens itself.
-                // Directory.GetFiles() is deliberately not used here, unlike in the test for another process, as it
-                // does not return entries that refer to directories (including the one held open above and the
-                // one for the enumeration itself), and HandleCount now counts them, like handles on Windows.
-                int expected = Directory.GetFileSystemEntries("/proc/self/fd").Length - 1;
-                int actual = p.HandleCount;
-
-                Assert.Equal(expected, actual);
-            }).Dispose();
-        }
     }
 }

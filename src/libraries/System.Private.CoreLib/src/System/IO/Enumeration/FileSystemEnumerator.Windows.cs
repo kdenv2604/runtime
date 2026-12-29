@@ -33,7 +33,7 @@ namespace System.IO.Enumeration
         private Interop.NtDll.FILE_FULL_DIR_INFORMATION* _entry;
         private TResult? _current;
 
-        private void* _buffer;
+        private IntPtr _buffer;
         private int _bufferLength;
         private IntPtr _directoryHandle;
         private string? _currentPath;
@@ -86,11 +86,17 @@ namespace System.IO.Enumeration
 
         private void Init()
         {
-            // We need to initialize the directory handle up front to ensure
-            // we immediately throw IO exceptions for missing directory/etc.
-            _directoryHandle = CreateDirectoryHandle(_rootDirectory);
-            if (_directoryHandle == IntPtr.Zero)
-                _lastEntryFound = true;
+            // We'll only suppress the media insertion prompt on the topmost directory as that is the
+            // most likely scenario and we don't want to take the perf hit for large enumerations.
+            // (We weren't consistent with how we handled this historically.)
+            using (default(DisableMediaInsertionPrompt))
+            {
+                // We need to initialize the directory handle up front to ensure
+                // we immediately throw IO exceptions for missing directory/etc.
+                _directoryHandle = CreateDirectoryHandle(_rootDirectory);
+                if (_directoryHandle == IntPtr.Zero)
+                    _lastEntryFound = true;
+            }
 
             _currentPath = _rootDirectory;
 
@@ -101,8 +107,9 @@ namespace System.IO.Enumeration
             try
             {
                 // NtQueryDirectoryFile needs its buffer to be 64bit aligned to work
-                // successfully with FileFullDirectoryInformation.
-                _buffer = NativeMemory.Alloc((nuint)_bufferLength);
+                // successfully with FileFullDirectoryInformation on ARM32. AllocHGlobal
+                // will return pointers aligned as such, new byte[] does not.
+                _buffer = Marshal.AllocHGlobal(_bufferLength);
             }
             catch
             {
@@ -381,12 +388,12 @@ namespace System.IO.Enumeration
                         _pending = null;
                     }
 
-                    if (_buffer != null)
+                    if (_buffer != default)
                     {
-                        NativeMemory.Free(_buffer);
+                        Marshal.FreeHGlobal(_buffer);
                     }
 
-                    _buffer = null;
+                    _buffer = default;
                 }
             }
 

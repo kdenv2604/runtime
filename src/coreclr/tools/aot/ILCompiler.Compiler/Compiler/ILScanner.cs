@@ -63,7 +63,7 @@ namespace ILCompiler
                 {
                     // To compute dependencies of the shadow method that tracks dictionary
                     // dependencies we need to ensure there is code for the canonical method body.
-                    var dependencyMethod = (ShadowMethodNode)dependency;
+                    var dependencyMethod = (ShadowConcreteMethodNode)dependency;
                     methodCodeNodeNeedingCode = (ScannedMethodNode)dependencyMethod.CanonicalMethodNode;
                 }
 
@@ -150,6 +150,7 @@ namespace ILCompiler
             _dependencyGraph.AddRoot(GetHelperEntrypoint(ReadyToRunHelper.CheckInstanceInterface), "Not tracked by scanner");
             _dependencyGraph.AddRoot(GetHelperEntrypoint(ReadyToRunHelper.CheckInstanceClass), "Not tracked by scanner");
             _dependencyGraph.AddRoot(GetHelperEntrypoint(ReadyToRunHelper.IsInstanceOfException), "Not tracked by scanner");
+            _dependencyGraph.AddRoot(_nodeFactory.MethodEntrypoint(_nodeFactory.TypeSystemContext.GetHelperEntryPoint("ThrowHelpers", "ThrowFeatureBodyRemoved")), "Substitution for methods removed based on scanning");
 
             _dependencyGraph.ComputeMarkedNodes();
 
@@ -192,10 +193,16 @@ namespace ILCompiler
             protected override int GetValueHashCode(Helper value) => (int)value.HelperID;
             protected override Helper CreateValueFromKey(ReadyToRunHelper key)
             {
-                MethodDesc methodDesc = JitHelper.GetEntryPoint(_compilation.TypeSystemContext, key);
-                ISymbolNode entryPoint = methodDesc is null
-                    ? _compilation.NodeFactory.ReadyToRunHelper(key)
-                    : _compilation.NodeFactory.MethodEntrypoint(methodDesc);
+                string mangledName;
+                MethodDesc methodDesc;
+                JitHelper.GetEntryPoint(_compilation.TypeSystemContext, key, out mangledName, out methodDesc);
+                Debug.Assert(mangledName != null || methodDesc != null);
+
+                ISymbolNode entryPoint;
+                if (mangledName != null)
+                    entryPoint = _compilation.NodeFactory.ExternFunctionSymbol(mangledName);
+                else
+                    entryPoint = _compilation.NodeFactory.MethodEntrypoint(methodDesc);
 
                 return new Helper(key, entryPoint);
             }
@@ -270,6 +277,34 @@ namespace ILCompiler
             return new ScannedReadOnlyPolicy(MarkedNodes);
         }
 
+        public BodyAndFieldSubstitutions GetBodyAndFieldSubstitutions()
+        {
+            Dictionary<MethodDesc, BodySubstitution> bodySubstitutions = [];
+
+            bool hasIDynamicInterfaceCastableType = false;
+
+            foreach (var type in ConstructedEETypes)
+            {
+                if (type.IsIDynamicInterfaceCastable)
+                {
+                    hasIDynamicInterfaceCastableType = true;
+                    break;
+                }
+            }
+
+            if (!hasIDynamicInterfaceCastableType)
+            {
+                // We can't easily trim out some of the IDynamicInterfaceCastable infrastructure because
+                // the callers do type checks based on flags on the MethodTable instead of an actual type cast.
+                // Trim out the logic that we can't do easily here.
+                TypeDesc iDynamicInterfaceCastableType = _factory.TypeSystemContext.SystemModule.GetKnownType("System.Runtime.InteropServices", "IDynamicInterfaceCastable");
+                MethodDesc getDynamicInterfaceImplementationMethod = iDynamicInterfaceCastableType.GetKnownMethod("GetDynamicInterfaceImplementation", null);
+                bodySubstitutions.Add(getDynamicInterfaceImplementationMethod, BodySubstitution.ThrowingBody);
+            }
+
+            return new BodyAndFieldSubstitutions(bodySubstitutions, []);
+        }
+
         public TypeMapManager GetTypeMapManager()
         {
             return new ScannedTypeMapManager(_factory);
@@ -311,19 +346,27 @@ namespace ILCompiler
 
             internal override VTableSliceNode GetSlice(TypeDesc type)
             {
-                if (!_vtableSlices.TryGetValue(type, out MethodDesc[] slots))
+                // TODO: move ownership of compiler-generated entities to CompilerTypeSystemContext.
+                // https://github.com/dotnet/corert/issues/3873
+                if (type.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType)
                 {
-                    // If we couldn't find the vtable slice information for this type, it's because the scanner
-                    // didn't correctly predict what will be needed.
-                    // To troubleshoot, compare the dependency graph of the scanner and the compiler.
-                    // Follow the path from the node that requested this node to the root.
-                    // On the path, you'll find a node that exists in both graphs, but it's predecessor
-                    // only exists in the compiler's graph. That's the place to focus the investigation on.
-                    // Use the ILCompiler-DependencyGraph-Viewer tool to investigate.
-                    string typeName = ExceptionTypeNameFormatter.Instance.FormatName(type);
-                    throw new ScannerFailedException($"VTable of type '{typeName}' not computed by the IL scanner.");
+                    if (!_vtableSlices.TryGetValue(type, out MethodDesc[] slots))
+                    {
+                        // If we couldn't find the vtable slice information for this type, it's because the scanner
+                        // didn't correctly predict what will be needed.
+                        // To troubleshoot, compare the dependency graph of the scanner and the compiler.
+                        // Follow the path from the node that requested this node to the root.
+                        // On the path, you'll find a node that exists in both graphs, but it's predecessor
+                        // only exists in the compiler's graph. That's the place to focus the investigation on.
+                        // Use the ILCompiler-DependencyGraph-Viewer tool to investigate.
+                        Debug.Assert(false);
+                        string typeName = ExceptionTypeNameFormatter.Instance.FormatName(type);
+                        throw new ScannerFailedException($"VTable of type '{typeName}' not computed by the IL scanner.");
+                    }
+                    return new LazilyBuiltVTableSliceNode(type, slots);
                 }
-                return new LazilyBuiltVTableSliceNode(type, slots);
+                else
+                    return new LazilyBuiltVTableSliceNode(type);
             }
         }
 
@@ -418,6 +461,7 @@ namespace ILCompiler
                     // On the path, you'll find a node that exists in both graphs, but it's predecessor
                     // only exists in the compiler's graph. That's the place to focus the investigation on.
                     // Use the ILCompiler-DependencyGraph-Viewer tool to investigate.
+                    Debug.Assert(false);
                     throw new ScannerFailedException($"Dictionary layout of '{methodOrType}' was not computed by the IL scanner.");
                 }
                 return new PrecomputedDictionaryLayoutNode(methodOrType, layout.Slots, layout.DiscardedSlots);
@@ -432,13 +476,24 @@ namespace ILCompiler
 
                 if (methodOrType is TypeDesc type)
                 {
-                    return GetPrecomputedLayout(type);
+                    // TODO: move ownership of compiler-generated entities to CompilerTypeSystemContext.
+                    // https://github.com/dotnet/corert/issues/3873
+                    if (type.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType)
+                        return GetPrecomputedLayout(type);
+                    else
+                        return new LazilyBuiltDictionaryLayoutNode(type);
                 }
                 else
                 {
                     Debug.Assert(methodOrType is MethodDesc);
                     MethodDesc method = (MethodDesc)methodOrType;
-                    return GetPrecomputedLayout(method);
+
+                    // TODO: move ownership of compiler-generated entities to CompilerTypeSystemContext.
+                    // https://github.com/dotnet/corert/issues/3873
+                    if (method.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod)
+                        return GetPrecomputedLayout(method);
+                    else
+                        return new LazilyBuiltDictionaryLayoutNode(method);
                 }
             }
         }
@@ -461,14 +516,6 @@ namespace ILCompiler
             public ScannedDevirtualizationManager(NodeFactory factory, ImmutableArray<DependencyNodeCore<NodeFactory>> markedNodes)
             {
                 _context = factory.TypeSystemContext;
-
-                // Do not try to optimize around continuation types, we don't keep good track of them.
-                // Allow CoreLib not to have this type.
-                if (_context.SystemModule.GetType("System.Runtime.CompilerServices"u8, "Continuation"u8, throwIfNotFound: false) is MetadataType continuationType)
-                {
-                    _unsealedTypes.Add(continuationType);
-                    _disqualifiedTypes.Add(continuationType);
-                }
 
                 var vtables = new Dictionary<TypeDesc, List<MethodDesc>>();
                 var dynamicInterfaceCastableImplementationTargets = new HashSet<TypeDesc>();
@@ -771,10 +818,6 @@ namespace ILCompiler
             public override TypeDesc[] GetImplementingClasses(TypeDesc type)
             {
                 if (_disqualifiedTypes.Contains(type))
-                    return null;
-
-                // Dynamic interface casts can succeed without a statically declared implementation.
-                if (type.IsInterface && _canHaveDynamicInterfaceImplementations)
                     return null;
 
                 if (_context.IsArrayVariantCastable(type))

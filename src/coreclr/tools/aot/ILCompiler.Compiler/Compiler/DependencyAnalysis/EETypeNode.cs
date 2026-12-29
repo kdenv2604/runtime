@@ -12,7 +12,6 @@ using Internal.TypeSystem;
 
 using Debug = System.Diagnostics.Debug;
 using GenericVariance = Internal.Runtime.GenericVariance;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -142,7 +141,7 @@ namespace ILCompiler.DependencyAnalysis
             //
             foreach (DefType interfaceImpl in defType.RuntimeInterfaces)
             {
-                foreach (MethodDesc method in interfaceImpl.EnumAllVirtualSlots())
+                foreach (MethodDesc method in interfaceImpl.GetAllVirtualMethods())
                 {
                     if (!method.HasInstantiation)
                         continue;
@@ -161,9 +160,7 @@ namespace ILCompiler.DependencyAnalysis
                         // these all will be looked at for every unique generic virtual method call in the program.
                         // Having a long list of interesting types affects the compilation throughput heavily.
                         if (slotDecl.OwningType == defType ||
-                            (method.Signature.IsStatic
-                                ? defType.BaseType.ResolveInterfaceMethodToStaticVirtualMethodOnType(method)
-                                : defType.BaseType.ResolveInterfaceMethodTarget(method)) != slotDecl)
+                            defType.BaseType.ResolveInterfaceMethodTarget(method) != slotDecl)
                         {
                             result |= VirtualMethodAnalysisFlags.InterestingForDynamicDependencies
                                 | VirtualMethodAnalysisFlags.NeedsGvmEntries;
@@ -231,6 +228,11 @@ namespace ILCompiler.DependencyAnalysis
             => (_virtualMethodAnalysisFlags & VirtualMethodAnalysisFlags.InterestingForDynamicDependencies) != 0;
 
         public override bool StaticDependenciesAreComputed => true;
+
+        public static string GetMangledName(TypeDesc type, NameMangler nameMangler)
+        {
+            return nameMangler.NodeMangler.MethodTable(type);
+        }
 
         public virtual void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
         {
@@ -315,18 +317,20 @@ namespace ILCompiler.DependencyAnalysis
             }
         }
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
+            List<CombinedDependencyListEntry> result = new List<CombinedDependencyListEntry>();
+
             if (IsReflectionVisible)
             {
-                factory.MetadataManager.GetConditionalDependenciesDueToEETypePresence(sink, factory, _type, allocated: EmitVirtualSlots);
+                factory.MetadataManager.GetConditionalDependenciesDueToEETypePresence(ref result, factory, _type, allocated: EmitVirtualSlots);
 
                 if (!_type.IsCanonicalSubtype(CanonicalFormKind.Any))
                 {
                     foreach (DefType iface in _type.RuntimeInterfaces)
                     {
                         var ifaceDefinition = (DefType)iface.GetTypeDefinition();
-                        sink.Add(new CombinedDependencyListEntry(
+                        result.Add(new CombinedDependencyListEntry(
                             GetInterfaceTypeNode(factory, iface),
                             factory.InterfaceUse(ifaceDefinition),
                             "Interface definition was visible"));
@@ -343,81 +347,78 @@ namespace ILCompiler.DependencyAnalysis
                 // that was dynamically created at runtime).
                 if (CanonFormTypeMayExist)
                 {
-                    sink.Add(new CombinedDependencyListEntry(maximallyConstructableType, factory.MaximallyConstructableType(_type.ConvertToCanonForm(CanonicalFormKind.Specific)), "Trigger full type generation if canonical form exists"));
+                    result.Add(new CombinedDependencyListEntry(maximallyConstructableType, factory.MaximallyConstructableType(_type.ConvertToCanonForm(CanonicalFormKind.Specific)), "Trigger full type generation if canonical form exists"));
                 }
-                return;
+                return result;
             }
 
             TypeDesc canonOwningType = _type.ConvertToCanonForm(CanonicalFormKind.Specific);
             if (_type.IsDefType && _type != canonOwningType)
             {
-                sink.Add(new CombinedDependencyListEntry(
+                result.Add(new CombinedDependencyListEntry(
                     factory.GenericStaticBaseInfo((MetadataType)_type),
                     factory.NativeLayout.TemplateTypeLayout(canonOwningType),
                     "Information about static bases for type with template"));
             }
 
             if (!EmitVirtualSlots)
-                return;
+                return result;
 
             DefType defType = _type.GetClosestDefType();
 
             // If we're producing a full vtable, none of the dependencies are conditional.
             if (!factory.VTable(defType).HasKnownVirtualMethodUse)
             {
-                if (!defType.IsInterface)
+                bool isNonInterfaceAbstractType = !defType.IsInterface && ((MetadataType)defType).IsAbstract;
+
+                foreach (MethodDesc decl in defType.EnumAllVirtualSlots())
                 {
-                    bool isAbstractType = ((MetadataType)defType).IsAbstract;
+                    // Generic virtual methods are tracked by an orthogonal mechanism.
+                    if (decl.HasInstantiation)
+                        continue;
 
-                    foreach (MethodDesc decl in defType.EnumAllVirtualSlots())
+                    MethodDesc impl = defType.FindVirtualFunctionTargetMethodOnObjectType(decl);
+                    bool implOwnerIsAbstract = ((MetadataType)impl.OwningType).IsAbstract;
+
+                    // We add a conditional dependency in two situations:
+                    // 1. The implementation is on this type. This is pretty obvious.
+                    // 2. The implementation comes from an abstract base type. We do this
+                    //    because abstract types only request a TentativeMethodEntrypoint of the implementation.
+                    //    The actual method body of this entrypoint might still be trimmed away.
+                    //    We don't need to do this for implementations from non-abstract bases since
+                    //    non-abstract types will create a hard conditional reference to their virtual
+                    //    method implementations.
+                    //
+                    // We also skip abstract methods since they don't have a body to refer to.
+                    if ((impl.OwningType == defType || implOwnerIsAbstract) && !impl.IsAbstract)
                     {
-                        // Generic virtual methods are tracked by an orthogonal mechanism.
-                        if (decl.HasInstantiation)
-                            continue;
+                        MethodDesc canonImpl = impl.GetCanonMethodTarget(CanonicalFormKind.Specific);
 
-                        MethodDesc impl = defType.FindVirtualFunctionTargetMethodOnObjectType(decl);
-                        bool implOwnerIsAbstract = ((MetadataType)impl.OwningType).IsAbstract;
-
-                        // We add a conditional dependency in two situations:
-                        // 1. The implementation is on this type. This is pretty obvious.
-                        // 2. The implementation comes from an abstract base type. We do this
-                        //    because abstract types only request a TentativeMethodEntrypoint of the implementation.
-                        //    The actual method body of this entrypoint might still be trimmed away.
-                        //    We don't need to do this for implementations from non-abstract bases since
-                        //    non-abstract types will create a hard conditional reference to their virtual
-                        //    method implementations.
+                        // If this is an abstract type, only request a tentative entrypoint (whose body
+                        // might just be stubbed out). This lets us avoid generating method bodies for
+                        // virtual method on abstract types that are overridden in all their children.
                         //
-                        // We also skip abstract methods since they don't have a body to refer to.
-                        if ((impl.OwningType == defType || implOwnerIsAbstract) && !impl.IsAbstract)
-                        {
-                            MethodDesc canonImpl = impl.GetCanonMethodTarget(CanonicalFormKind.Specific);
+                        // We don't do this if the method can be placed in the sealed vtable since
+                        // those can never be overridden by children anyway.
+                        bool canUseTentativeMethod = isNonInterfaceAbstractType
+                            && !decl.CanMethodBeInSealedVTable(factory)
+                            && factory.CompilationModuleGroup.AllowVirtualMethodOnAbstractTypeOptimization(canonImpl);
+                        IMethodNode implNode = canUseTentativeMethod ?
+                            factory.TentativeMethodEntrypoint(canonImpl, impl.OwningType.IsValueType) :
+                            factory.MethodEntrypoint(canonImpl, impl.OwningType.IsValueType);
+                        result.Add(new CombinedDependencyListEntry(implNode, factory.VirtualMethodUse(decl), "Virtual method"));
 
-                            // If this is an abstract type, only request a tentative entrypoint (whose body
-                            // might just be stubbed out). This lets us avoid generating method bodies for
-                            // virtual method on abstract types that are overridden in all their children.
-                            //
-                            // We don't do this if the method can be placed in the sealed vtable since
-                            // those can never be overridden by children anyway.
-                            bool canUseTentativeMethod = isAbstractType
-                                && !decl.CanMethodBeInSealedVTable(factory)
-                                && factory.CompilationModuleGroup.AllowVirtualMethodOnAbstractTypeOptimization(canonImpl);
-                            IMethodNode implNode = canUseTentativeMethod ?
-                                factory.TentativeMethodEntrypoint(canonImpl, impl.OwningType.IsValueType) :
-                                factory.MethodEntrypoint(canonImpl, impl.OwningType.IsValueType);
-                            sink.Add(new CombinedDependencyListEntry(implNode, factory.VirtualMethodUse(decl), "Virtual method"));
-
-                            sink.Add(new CombinedDependencyListEntry(
-                                factory.AddressTakenMethodEntrypoint(canonImpl, impl.OwningType.IsValueType),
-                                factory.DelegateTargetVirtualMethod(decl.GetCanonMethodTarget(CanonicalFormKind.Specific)), "Slot is a delegate target"));
-                        }
-
-                        if (impl.OwningType == defType)
-                        {
-                            factory.MetadataManager.NoteOverridingMethod(decl, impl);
-                        }
-
-                        factory.MetadataManager.GetDependenciesForOverridingMethod(sink, factory, decl, impl);
+                        result.Add(new CombinedDependencyListEntry(
+                            factory.AddressTakenMethodEntrypoint(canonImpl, impl.OwningType.IsValueType),
+                            factory.DelegateTargetVirtualMethod(decl.GetCanonMethodTarget(CanonicalFormKind.Specific)), "Slot is a delegate target"));
                     }
+
+                    if (impl.OwningType == defType)
+                    {
+                        factory.MetadataManager.NoteOverridingMethod(decl, impl);
+                    }
+
+                    factory.MetadataManager.GetDependenciesForOverridingMethod(ref result, factory, decl, impl);
                 }
 
                 Debug.Assert(
@@ -447,7 +448,7 @@ namespace ILCompiler.DependencyAnalysis
 
                     bool isVariantInterfaceImpl = VariantInterfaceMethodUseNode.IsVariantInterfaceImplementation(factory, _type, interfaceType);
 
-                    foreach (MethodDesc interfaceMethod in interfaceType.EnumAllVirtualSlots())
+                    foreach (MethodDesc interfaceMethod in interfaceType.GetAllVirtualMethods())
                     {
                         // Generic virtual methods are tracked by an orthogonal mechanism.
                         if (interfaceMethod.HasInstantiation)
@@ -481,20 +482,20 @@ namespace ILCompiler.DependencyAnalysis
                                 MethodDesc defaultIntfMethod = implMethod.GetCanonMethodTarget(CanonicalFormKind.Specific);
 
                                 // If the interface method is used virtually, the implementation body is used
-                                sink.Add(new CombinedDependencyListEntry(factory.MethodEntrypoint(defaultIntfMethod), factory.VirtualMethodUse(interfaceMethod), "Interface method"));
+                                result.Add(new CombinedDependencyListEntry(factory.MethodEntrypoint(defaultIntfMethod), factory.VirtualMethodUse(interfaceMethod), "Interface method"));
 
                                 // If the interface method is virtual delegate target, the implementation is address taken
-                                sink.Add(new CombinedDependencyListEntry(
+                                result.Add(new CombinedDependencyListEntry(
                                     factory.AddressTakenMethodEntrypoint(defaultIntfMethod),
                                     factory.DelegateTargetVirtualMethod(interfaceMethod.GetCanonMethodTarget(CanonicalFormKind.Specific)), "Interface slot is delegate target"));
                             }
                             else
                             {
                                 // If the interface method is used virtually, the slot is used virtually
-                                sink.Add(new CombinedDependencyListEntry(factory.VirtualMethodUse(implMethod), factory.VirtualMethodUse(interfaceMethod), "Interface method"));
+                                result.Add(new CombinedDependencyListEntry(factory.VirtualMethodUse(implMethod), factory.VirtualMethodUse(interfaceMethod), "Interface method"));
 
                                 // If the interface method is virtual delegate target, the slot is virtual delegate target
-                                sink.Add(new CombinedDependencyListEntry(
+                                result.Add(new CombinedDependencyListEntry(
                                     factory.DelegateTargetVirtualMethod(implMethod.GetCanonMethodTarget(CanonicalFormKind.Specific)),
                                     factory.DelegateTargetVirtualMethod(interfaceMethod.GetCanonMethodTarget(CanonicalFormKind.Specific)),
                                     "Interface slot is delegate target"));
@@ -510,14 +511,14 @@ namespace ILCompiler.DependencyAnalysis
                                 object implMethodUseNode = isStaticInterfaceMethod ?
                                     factory.CanonicalEntrypoint(implMethod) : factory.VirtualMethodUse(implMethod);
 
-                                sink.Add(new CombinedDependencyListEntry(implMethodUseNode, factory.VariantInterfaceMethodUse(typicalInterfaceMethod), "Interface method"));
-                                sink.Add(new CombinedDependencyListEntry(factory.VirtualMethodUse(interfaceMethod), factory.VariantInterfaceMethodUse(typicalInterfaceMethod), "Interface method"));
+                                result.Add(new CombinedDependencyListEntry(implMethodUseNode, factory.VariantInterfaceMethodUse(typicalInterfaceMethod), "Interface method"));
+                                result.Add(new CombinedDependencyListEntry(factory.VirtualMethodUse(interfaceMethod), factory.VariantInterfaceMethodUse(typicalInterfaceMethod), "Interface method"));
                             }
 
                             TypeSystemEntity origin = (implMethod.OwningType != defType) ? defType : null;
                             factory.MetadataManager.NoteOverridingMethod(interfaceMethod, implMethod, origin);
 
-                            factory.MetadataManager.GetDependenciesForOverridingMethod(sink, factory, interfaceMethod, implMethod);
+                            factory.MetadataManager.GetDependenciesForOverridingMethod(ref result, factory, interfaceMethod, implMethod);
                         }
                         else
                         {
@@ -539,26 +540,28 @@ namespace ILCompiler.DependencyAnalysis
                                     // The above thunk will index into interface list to find the right context. Make sure to keep all interfaces prior to this one
                                     for (int i = 0; i <= providingInterfaceIndex; i++)
                                     {
-                                        sink.Add(new CombinedDependencyListEntry(
+                                        result.Add(new CombinedDependencyListEntry(
                                             factory.InterfaceUse(defTypeRuntimeInterfaces[i].GetTypeDefinition()),
                                             factory.VirtualMethodUse(interfaceMethod), "Interface with shared default methods folows this"));
                                     }
                                 }
-                                sink.Add(new CombinedDependencyListEntry(factory.MethodEntrypoint(defaultIntfMethod), factory.VirtualMethodUse(interfaceMethod), "Interface method"));
+                                result.Add(new CombinedDependencyListEntry(factory.MethodEntrypoint(defaultIntfMethod), factory.VirtualMethodUse(interfaceMethod), "Interface method"));
 
-                                sink.Add(new CombinedDependencyListEntry(
+                                result.Add(new CombinedDependencyListEntry(
                                     factory.AddressTakenMethodEntrypoint(defaultIntfMethod),
                                     factory.DelegateTargetVirtualMethod(interfaceMethod.GetCanonMethodTarget(CanonicalFormKind.Specific)),
                                     "Slot is delegate target"));
 
                                 factory.MetadataManager.NoteOverridingMethod(interfaceMethod, implMethod);
 
-                                factory.MetadataManager.GetDependenciesForOverridingMethod(sink, factory, interfaceMethod, implMethod);
+                                factory.MetadataManager.GetDependenciesForOverridingMethod(ref result, factory, interfaceMethod, implMethod);
                             }
                         }
                     }
                 }
             }
+
+            return result;
         }
 
         public static bool IsTypeNodeShareable(TypeDesc type)
@@ -588,10 +591,12 @@ namespace ILCompiler.DependencyAnalysis
             return true;
         }
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
+            DependencyList dependencies = new DependencyList();
+
             if (_type.IsInterface)
-                sink.Add(factory.InterfaceUse(_type.GetTypeDefinition()), "Interface is used");
+                dependencies.Add(factory.InterfaceUse(_type.GetTypeDefinition()), "Interface is used");
 
             // Array types that don't have generic interface methods can be created out of thin air
             // at runtime by the type loader. We should never emit non-constructed forms of these MethodTables.
@@ -602,7 +607,7 @@ namespace ILCompiler.DependencyAnalysis
                 IEETypeNode maximallyConstructableType = factory.MaximallyConstructableType(_type);
                 if (maximallyConstructableType != this)
                 {
-                    sink.Add(maximallyConstructableType, "Type is template-loadable");
+                    dependencies.Add(maximallyConstructableType, "Type is template-loadable");
                 }
             }
 
@@ -611,21 +616,21 @@ namespace ILCompiler.DependencyAnalysis
                 if (!_type.IsArrayTypeWithoutGenericInterfaces())
                 {
                     // Sealed vtables have relative pointers, so to minimize size, we build sealed vtables for the canonical types
-                    sink.Add(new DependencyListEntry(factory.SealedVTable(_type.ConvertToCanonForm(CanonicalFormKind.Specific)), "Sealed Vtable"));
+                    dependencies.Add(new DependencyListEntry(factory.SealedVTable(_type.ConvertToCanonForm(CanonicalFormKind.Specific)), "Sealed Vtable"));
                 }
 
                 // Also add the un-normalized vtable slices of implemented interfaces.
                 // This is important to do in the scanning phase so that the compilation phase can find
                 // vtable information for things like IEnumerator<List<__Canon>>.
                 foreach (TypeDesc intface in _type.RuntimeInterfaces)
-                    sink.Add(factory.VTable(intface), "Interface vtable slice");
+                    dependencies.Add(factory.VTable(intface), "Interface vtable slice");
 
                 // Generated type contains generic virtual methods that will get added to the GVM tables
                 if ((_virtualMethodAnalysisFlags & VirtualMethodAnalysisFlags.NeedsGvmEntries) != 0)
                 {
                     TypeDesc canonicalType = _type.ConvertToCanonForm(CanonicalFormKind.Specific);
                     if (canonicalType != _type)
-                        sink.Add(factory.ConstructedTypeSymbol(canonicalType), "Type with generic virtual methods");
+                        dependencies.Add(factory.ConstructedTypeSymbol(canonicalType), "Type with generic virtual methods");
                 }
             }
 
@@ -644,12 +649,12 @@ namespace ILCompiler.DependencyAnalysis
                     //   - As a matter of policy, the type and its methods may be exported for use in another module. The policy
                     //     may wish to specify that if a type is to be placed into a shared module, all of the methods associated with
                     //     it should be also be exported.
-                    foreach (var method in _type.GetClosestDefType().ConvertToCanonForm(CanonicalFormKind.Specific).GetAllMethodsAndAsyncVariants())
+                    foreach (var method in _type.GetClosestDefType().ConvertToCanonForm(CanonicalFormKind.Specific).GetAllMethods())
                     {
                         if (!MethodHasNonGenericILMethodBody(method))
                             continue;
 
-                        sink.Add(factory.MethodEntrypoint(method.GetCanonMethodTarget(CanonicalFormKind.Specific)),
+                        dependencies.Add(factory.MethodEntrypoint(method.GetCanonMethodTarget(CanonicalFormKind.Specific)),
                             "Ensure all methods on type due to CompilationModuleGroup policy");
                     }
                 }
@@ -659,16 +664,17 @@ namespace ILCompiler.DependencyAnalysis
             {
                 // If necessary MethodTable is the highest load level for this type, ask the metadata manager
                 // if we have any dependencies due to presence of the EEType.
-                factory.MetadataManager.GetDependenciesDueToEETypePresence(sink, factory, _type);
+                factory.MetadataManager.GetDependenciesDueToEETypePresence(ref dependencies, factory, _type);
 
                 // If necessary MethodTable is the highest load level, consider this a module use
                 if (_type is MetadataType mdType)
-                    ModuleUseBasedDependencyAlgorithm.AddDependenciesDueToModuleUse(sink, factory, mdType.Module);
+                    ModuleUseBasedDependencyAlgorithm.AddDependenciesDueToModuleUse(ref dependencies, factory, mdType.Module);
             }
 
             if (_type.IsFunctionPointer)
-                FunctionPointerMapNode.AddHashtableDependencies(sink, factory, (FunctionPointerType)_type);
+                FunctionPointerMapNode.GetHashtableDependencies(ref dependencies, factory, (FunctionPointerType)_type);
 
+            return dependencies;
         }
 
         protected override ObjectData GetDehydratableData(NodeFactory factory, bool relocsOnly)
@@ -695,7 +701,7 @@ namespace ILCompiler.DependencyAnalysis
                 // Emit VTable
                 Debug.Assert(objData.CountBytes - ((ISymbolDefinitionNode)this).Offset == GetVTableOffset(objData.TargetPointerSize));
                 SlotCounter virtualSlotCounter = SlotCounter.BeginCounting(ref /* readonly */ objData);
-                OutputVirtualSlots(factory, ref objData, _type, _type, relocsOnly);
+                OutputVirtualSlots(factory, ref objData, _type, _type, _type, relocsOnly);
 
                 // Update slot count
                 int numberOfVtableSlots = virtualSlotCounter.CountSlots(ref /* readonly */ objData);
@@ -879,19 +885,42 @@ namespace ILCompiler.DependencyAnalysis
             }
         }
 
-        private void OutputVirtualSlots(NodeFactory factory, ref ObjectDataBuilder objData, TypeDesc implType, TypeDesc declType, bool relocsOnly)
+        private void OutputVirtualSlots(NodeFactory factory, ref ObjectDataBuilder objData, TypeDesc implType, TypeDesc declType, TypeDesc templateType, bool relocsOnly)
         {
             Debug.Assert(EmitVirtualSlots);
 
             declType = declType.GetClosestDefType();
+            templateType = templateType.ConvertToCanonForm(CanonicalFormKind.Specific);
+
             var baseType = declType.BaseType;
             if (baseType != null)
             {
-                OutputVirtualSlots(factory, ref objData, implType, baseType, relocsOnly);
+                Debug.Assert(templateType.BaseType != null);
+                OutputVirtualSlots(factory, ref objData, implType, baseType, templateType.BaseType, relocsOnly);
             }
 
+            //
+            // In the universal canonical types case, we could have base types in the hierarchy that are partial universal canonical types.
+            // The presence of these types could cause incorrect vtable layouts, so we need to fully canonicalize them and walk the
+            // hierarchy of the template type of the original input type to detect these cases.
+            //
+            // Exmaple: we begin with Derived<__UniversalCanon> and walk the template hierarchy:
+            //
+            //    class Derived<T> : Middle<T, MyStruct> { }    // -> Template is Derived<__UniversalCanon> and needs a dictionary slot
+            //                                                  // -> Basetype tempalte is Middle<__UniversalCanon, MyStruct>. It's a partial
+            //                                                        Universal canonical type, so we need to fully canonicalize it.
+            //
+            //    class Middle<T, U> : Base<U> { }              // -> Template is Middle<__UniversalCanon, __UniversalCanon> and needs a dictionary slot
+            //                                                  // -> Basetype template is Base<__UniversalCanon>
+            //
+            //    class Base<T> { }                             // -> Template is Base<__UniversalCanon> and needs a dictionary slot.
+            //
+            // If we had not fully canonicalized the Middle class template, we would have ended up with Base<MyStruct>, which does not need
+            // a dictionary slot, meaning we would have created a vtable layout that the runtime does not expect.
+            //
+
             // The generic dictionary pointer occupies the first slot of each type vtable slice
-            if (declType.HasGenericDictionarySlot())
+            if (declType.HasGenericDictionarySlot() || templateType.HasGenericDictionarySlot())
             {
                 // All generic interface types have a dictionary slot, but only some of them have an actual dictionary.
                 bool isInterfaceWithAnEmptySlot = declType.IsInterface &&
@@ -945,7 +974,7 @@ namespace ILCompiler.DependencyAnalysis
                 // Object.Finalize shouldn't get a virtual slot. Finalizer is stored in an optional field
                 // instead: most MethodTable don't have a finalizer, but all EETypes contain Object's vtable.
                 // This lets us save a pointer (+reloc) on most EETypes.
-                Debug.Assert(!declType.IsObject || declMethod.Name != "Finalize"u8);
+                Debug.Assert(!declType.IsObject || declMethod.Name != "Finalize");
 
                 // No generic virtual methods can appear in the vtable!
                 Debug.Assert(!declMethod.HasInstantiation);
@@ -970,8 +999,8 @@ namespace ILCompiler.DependencyAnalysis
                 // We also null out Equals/GetHashCode - that's just a marginal size/startup optimization.
                 if (isAsyncStateMachineValueType)
                 {
-                    if ((declType.IsObject && (declMethod.Name == "Equals"u8 || declMethod.Name == "GetHashCode"u8) && implMethod.OwningType.IsWellKnownType(WellKnownType.ValueType))
-                        || (declType.IsWellKnownType(WellKnownType.ValueType) && declMethod.Name == GetFieldHelperMethodOverride.MetadataName))
+                    if ((declType.IsObject && declMethod.Name is "Equals" or "GetHashCode" && implMethod.OwningType.IsWellKnownType(WellKnownType.ValueType))
+                        || (declType.IsWellKnownType(WellKnownType.ValueType) && declMethod.Name == ValueTypeGetFieldHelperMethodOverride.MetadataName))
                     {
                         shouldEmitImpl = false;
                     }
@@ -1118,8 +1147,8 @@ namespace ILCompiler.DependencyAnalysis
                         && factory.MetadataManager.IsTypeInstantiationReflectionVisible(_type))
                     {
                         compositionNode = _type.Instantiation.Length > 1
-                            ? factory.MetadataEnabledGenericComposition(_type.Instantiation)
-                            : factory.MaximallyMetadataEnabledType(_type.Instantiation[0]);
+                            ? factory.ConstructedGenericComposition(_type.Instantiation)
+                            : factory.MaximallyConstructableType(_type.Instantiation[0]);
                     }
                     else
                     {

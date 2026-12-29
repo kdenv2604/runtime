@@ -10,7 +10,6 @@ using System.Reflection.Metadata.Ecma335;
 using System.Threading;
 
 using Internal.NativeFormat;
-using Internal.Text;
 
 namespace Internal.TypeSystem.Ecma
 {
@@ -19,17 +18,14 @@ namespace Internal.TypeSystem.Ecma
     /// </summary>
     public sealed partial class EcmaType : MetadataType, EcmaModule.IEntityHandleObject
     {
-        private const TypeAttributes TypeAttributesExtendedLayout = (TypeAttributes)0x00000018;
         private EcmaModule _module;
         private TypeDefinitionHandle _handle;
 
         private TypeDefinition _typeDefinition;
 
         // Cached values
-        private unsafe volatile byte* _namePointer;
-        private int _nameLength;
-        private unsafe volatile byte* _namespacePointer;
-        private int _namespaceLength;
+        private string _typeName;
+        private string _typeNamespace;
         private TypeDesc[] _genericParameters;
         private MetadataType _baseType;
         private int _hashcode;
@@ -42,6 +38,12 @@ namespace Internal.TypeSystem.Ecma
             _typeDefinition = module.MetadataReader.GetTypeDefinition(handle);
 
             _baseType = this; // Not yet initialized flag
+
+#if DEBUG
+            // Initialize name eagerly in debug builds for convenience
+            InitializeName();
+            InitializeNamespace();
+#endif
         }
 
         public override int GetHashCode()
@@ -53,15 +55,23 @@ namespace Internal.TypeSystem.Ecma
 
         private int InitializeHashCode()
         {
-            int hashCode = VersionResilientHashCode.NameHashCode(Namespace, Name);
-
             DefType containingType = ContainingType;
-            if (containingType != null)
+            if (containingType == null)
             {
-                hashCode = VersionResilientHashCode.NestedTypeHashCode(containingType.GetHashCode(), hashCode);
+                string ns = Namespace;
+                var hashCodeBuilder = new TypeHashingAlgorithms.HashCodeBuilder(ns);
+                if (ns.Length > 0)
+                    hashCodeBuilder.Append(".");
+                hashCodeBuilder.Append(Name);
+                _hashcode = hashCodeBuilder.ToHashCode();
+            }
+            else
+            {
+                _hashcode = TypeHashingAlgorithms.ComputeNestedTypeHashCode(
+                    containingType.GetHashCode(), TypeHashingAlgorithms.ComputeNameHashCode(Name));
             }
 
-            return _hashcode = hashCode;
+            return _hashcode;
         }
 
         EntityHandle EcmaModule.IEntityHandleObject.Handle
@@ -110,7 +120,15 @@ namespace Internal.TypeSystem.Ecma
             }
         }
 
-        public override EcmaModule Module
+        public override ModuleDesc Module
+        {
+            get
+            {
+                return _module;
+            }
+        }
+
+        public EcmaModule EcmaModule
         {
             get
             {
@@ -147,13 +165,23 @@ namespace Internal.TypeSystem.Ecma
             if (type == null)
             {
                 // PREFER: "new TypeSystemException.TypeLoadException(ExceptionStringID.ClassLoadBadFormat, this)" but the metadata is too broken
-                ThrowHelper.ThrowTypeLoadException(GetNamespace(), GetName(), Module);
+                ThrowHelper.ThrowTypeLoadException(Namespace, Name, Module);
             }
             _baseType = type;
             return type;
         }
 
-        public override MetadataType BaseType
+        public override DefType BaseType
+        {
+            get
+            {
+                if (_baseType == this)
+                    return InitializeBaseType();
+                return _baseType;
+            }
+        }
+
+        public override MetadataType MetadataBaseType
         {
             get
             {
@@ -247,49 +275,41 @@ namespace Internal.TypeSystem.Ecma
             return flags;
         }
 
-        private unsafe Utf8Span InitializeName()
+        private string InitializeName()
         {
-            StringHandle handle = _typeDefinition.Name;
-            _nameLength = MetadataReader.GetStringBytes(handle).Length;
-            _namePointer = MetadataReader.MetadataPointer + MetadataReader.GetHeapMetadataOffset(HeapIndex.String) + MetadataReader.GetHeapOffset(handle);
-            return new ReadOnlySpan<byte>(_namePointer, _nameLength);
+            var metadataReader = this.MetadataReader;
+            _typeName = metadataReader.GetString(_typeDefinition.Name);
+            return _typeName;
         }
 
-        public override unsafe Utf8Span Name
-        {
-            get
-            {
-                byte* namePointer = _namePointer;
-                if (namePointer != null)
-                {
-                    return new ReadOnlySpan<byte>(namePointer, _nameLength);
-                }
-                return InitializeName();
-            }
-        }
-
-        private unsafe Utf8Span InitializeNamespace()
-        {
-            StringHandle handle = _typeDefinition.Namespace;
-            _namespaceLength = MetadataReader.GetStringBytes(handle).Length;
-            _namespacePointer = MetadataReader.MetadataPointer + MetadataReader.GetHeapMetadataOffset(HeapIndex.String) + MetadataReader.GetHeapOffset(handle);
-            return new ReadOnlySpan<byte>(_namespacePointer, _namespaceLength);
-        }
-
-        public override unsafe Utf8Span Namespace
+        public override string Name
         {
             get
             {
-                byte* namespacePointer = _namespacePointer;
-                if (namespacePointer != null)
-                {
-                    return new ReadOnlySpan<byte>(namespacePointer, _namespaceLength);
-                }
-                return InitializeNamespace();
+                if (_typeName == null)
+                    return InitializeName();
+                return _typeName;
             }
         }
 
-        public override IEnumerable<EcmaMethod> GetMethods()
+        private string InitializeNamespace()
+        {
+            var metadataReader = this.MetadataReader;
+            _typeNamespace = metadataReader.GetString(_typeDefinition.Namespace);
+            return _typeNamespace;
+        }
+
+        public override string Namespace
+        {
+            get
+            {
+                if (_typeNamespace == null)
+                    return InitializeNamespace();
+                return _typeNamespace;
+            }
+        }
+
+        public override IEnumerable<MethodDesc> GetMethods()
         {
             foreach (var handle in _typeDefinition.GetMethods())
             {
@@ -297,7 +317,7 @@ namespace Internal.TypeSystem.Ecma
             }
         }
 
-        public override IEnumerable<EcmaMethod> GetVirtualMethods()
+        public override IEnumerable<MethodDesc> GetVirtualMethods()
         {
             MetadataReader reader = _module.MetadataReader;
             foreach (var handle in _typeDefinition.GetMethods())
@@ -308,24 +328,14 @@ namespace Internal.TypeSystem.Ecma
             }
         }
 
-        /// <summary>
-        /// Gets a named method on the type. This method only looks at methods defined
-        /// in type's metadata. The <paramref name="signature"/> parameter can be null.
-        /// If signature is not specified and there are multiple matches, the first one
-        /// is returned. Returns null if method not found.
-        /// </summary>
-        public new EcmaMethod GetMethod(Utf8Span name, MethodSignature signature)
-        {
-            return GetMethod(name, signature, default(Instantiation));
-        }
-
-        public override EcmaMethod GetMethod(Utf8Span name, MethodSignature signature, Instantiation substitution)
+        public override MethodDesc GetMethod(string name, MethodSignature signature, Instantiation substitution)
         {
             var metadataReader = this.MetadataReader;
+            var stringComparer = metadataReader.StringComparer;
 
             foreach (var handle in _typeDefinition.GetMethods())
             {
-                if (metadataReader.StringEquals(metadataReader.GetMethodDefinition(handle).Name, name))
+                if (stringComparer.Equals(metadataReader.GetMethodDefinition(handle).Name, name))
                 {
                     var method = _module.GetMethod(handle, this);
                     if (signature == null || signature.Equals(method.Signature.ApplySubstitution(substitution)))
@@ -336,13 +346,14 @@ namespace Internal.TypeSystem.Ecma
             return null;
         }
 
-        public override EcmaMethod GetMethodWithEquivalentSignature(Utf8Span name, MethodSignature signature, Instantiation substitution)
+        public override MethodDesc GetMethodWithEquivalentSignature(string name, MethodSignature signature, Instantiation substitution)
         {
             var metadataReader = this.MetadataReader;
+            var stringComparer = metadataReader.StringComparer;
 
             foreach (var handle in _typeDefinition.GetMethods())
             {
-                if (metadataReader.StringEquals(metadataReader.GetMethodDefinition(handle).Name, name))
+                if (stringComparer.Equals(metadataReader.GetMethodDefinition(handle).Name, name))
                 {
                     var method = _module.GetMethod(handle, this);
                     if (signature == null || signature.EquivalentTo(method.Signature.ApplySubstitution(substitution)))
@@ -353,7 +364,7 @@ namespace Internal.TypeSystem.Ecma
             return null;
         }
 
-        public override EcmaMethod GetStaticConstructor()
+        public override MethodDesc GetStaticConstructor()
         {
             var metadataReader = this.MetadataReader;
             var stringComparer = metadataReader.StringComparer;
@@ -372,7 +383,7 @@ namespace Internal.TypeSystem.Ecma
             return null;
         }
 
-        public override EcmaMethod GetDefaultConstructor()
+        public override MethodDesc GetDefaultConstructor()
         {
             if (IsAbstract)
                 return null;
@@ -412,7 +423,7 @@ namespace Internal.TypeSystem.Ecma
                 return null;
 
             TypeDesc objectType = Context.GetWellKnownType(WellKnownType.Object);
-            MethodDesc decl = objectType.GetMethod("Finalize"u8, null);
+            MethodDesc decl = objectType.GetMethod("Finalize", null);
 
             if (decl != null)
             {
@@ -420,7 +431,7 @@ namespace Internal.TypeSystem.Ecma
                 if (impl == null)
                 {
                     // TODO: invalid input: the type doesn't derive from our System.Object
-                    ThrowHelper.ThrowTypeLoadException(this);
+                    throw new TypeLoadException(this.GetFullName());
                 }
 
                 if (impl.OwningType != objectType)
@@ -435,7 +446,7 @@ namespace Internal.TypeSystem.Ecma
             return null;
         }
 
-        public override IEnumerable<EcmaField> GetFields()
+        public override IEnumerable<FieldDesc> GetFields()
         {
             foreach (var handle in _typeDefinition.GetFields())
             {
@@ -462,13 +473,14 @@ namespace Internal.TypeSystem.Ecma
             }
         }
 
-        public override EcmaField GetField(Utf8Span name)
+        public override FieldDesc GetField(string name)
         {
             var metadataReader = this.MetadataReader;
+            var stringComparer = metadataReader.StringComparer;
 
             foreach (var handle in _typeDefinition.GetFields())
             {
-                if (metadataReader.StringEquals(metadataReader.GetFieldDefinition(handle).Name, name))
+                if (stringComparer.Equals(metadataReader.GetFieldDefinition(handle).Name, name))
                 {
                     var field = _module.GetField(handle, this);
                     return field;
@@ -478,7 +490,7 @@ namespace Internal.TypeSystem.Ecma
             return null;
         }
 
-        public override IEnumerable<EcmaType> GetNestedTypes()
+        public override IEnumerable<MetadataType> GetNestedTypes()
         {
             foreach (var handle in _typeDefinition.GetNestedTypes())
             {
@@ -486,9 +498,10 @@ namespace Internal.TypeSystem.Ecma
             }
         }
 
-        public override EcmaType GetNestedType(Utf8Span name)
+        public override MetadataType GetNestedType(string name)
         {
             var metadataReader = this.MetadataReader;
+            var stringComparer = metadataReader.StringComparer;
 
             foreach (var handle in _typeDefinition.GetNestedTypes())
             {
@@ -496,17 +509,17 @@ namespace Internal.TypeSystem.Ecma
                 TypeDefinition type = metadataReader.GetTypeDefinition(handle);
                 if (type.Namespace.IsNil)
                 {
-                    nameMatched = metadataReader.StringEquals(type.Name, name);
+                    nameMatched = stringComparer.Equals(type.Name, name);
                 }
                 else
                 {
-                    ReadOnlySpan<byte> typeName = metadataReader.GetStringBytes(type.Name);
-                    typeName = metadataReader.GetStringBytes(type.Namespace).Append("."u8, typeName);
-                    nameMatched = typeName.SequenceEqual(name.AsSpan());
+                    string typeName = metadataReader.GetString(type.Name);
+                    typeName = metadataReader.GetString(type.Namespace) + "." + typeName;
+                    nameMatched = typeName == name;
                 }
 
                 if (nameMatched)
-                    return _module.GetType(handle);
+                    return (EcmaType)_module.GetObject(handle);
             }
 
             return null;
@@ -520,7 +533,7 @@ namespace Internal.TypeSystem.Ecma
             }
         }
 
-        public override EcmaType ContainingType
+        public override DefType ContainingType
         {
             get
             {
@@ -528,7 +541,7 @@ namespace Internal.TypeSystem.Ecma
                     return null;
 
                 var handle = _typeDefinition.GetDeclaringType();
-                return _module.GetType(handle);
+                return (DefType)_module.GetType(handle);
             }
         }
 
@@ -538,70 +551,26 @@ namespace Internal.TypeSystem.Ecma
                 attributeNamespace, attributeName).IsNil;
         }
 
+        public override int GetInlineArrayLength()
+        {
+            Debug.Assert(this.IsInlineArray);
+
+            var attr = MetadataReader.GetCustomAttribute(MetadataReader.GetCustomAttributeHandle(_typeDefinition.GetCustomAttributes(),
+                "System.Runtime.CompilerServices", "InlineArrayAttribute"));
+
+            var value = attr.DecodeValue(new CustomAttributeTypeProvider(_module)).FixedArguments[0].Value;
+
+            return value is int intValue ? intValue : 0;
+        }
+
         public override ClassLayoutMetadata GetClassLayout()
         {
             TypeLayout layout = _typeDefinition.GetLayout();
-            int inlineArrayLength = 0;
-
-            if (IsInlineArray)
-            {
-                var attr = MetadataReader.GetCustomAttribute(MetadataReader.GetCustomAttributeHandle(_typeDefinition.GetCustomAttributes(),
-                    "System.Runtime.CompilerServices", "InlineArrayAttribute"));
-
-                var value = attr.DecodeValue(new CustomAttributeTypeProvider(_module)).FixedArguments[0].Value;
-
-                inlineArrayLength = value is int intValue ? intValue : 0;
-            }
-
-            MetadataLayoutKind layoutKind = MetadataLayoutKind.Auto;
-            if ((Attributes & TypeAttributes.LayoutMask) == TypeAttributes.SequentialLayout)
-            {
-                layoutKind = MetadataLayoutKind.Sequential;
-            }
-            else if ((Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout)
-            {
-                layoutKind = MetadataLayoutKind.Explicit;
-            }
-            else if ((Attributes & TypeAttributes.LayoutMask) == TypeAttributesExtendedLayout)
-            {
-                var attrHandle = MetadataReader.GetCustomAttributeHandle(_typeDefinition.GetCustomAttributes(),
-                    "System.Runtime.InteropServices", "ExtendedLayoutAttribute");
-
-                if (attrHandle.IsNil)
-                {
-                    ThrowHelper.ThrowTypeLoadException(this);
-                }
-
-                var attr = MetadataReader.GetCustomAttribute(attrHandle);
-
-                var attrValue = attr.DecodeValue(new CustomAttributeTypeProvider(_module));
-
-                if (attrValue.FixedArguments is not [{ Value: int kind }])
-                {
-                    ThrowHelper.ThrowTypeLoadException(this);
-                    return default;
-                }
-
-                switch (kind)
-                {
-                    case 0:
-                        layoutKind = MetadataLayoutKind.CStruct;
-                        break;
-                    case 1:
-                        layoutKind = MetadataLayoutKind.CUnion;
-                        break;
-                    default:
-                        ThrowHelper.ThrowTypeLoadException(this);
-                        return default; // Invalid kind value
-                }
-            }
 
             return new ClassLayoutMetadata
             {
-                Kind = layoutKind,
                 PackingSize = layout.PackingSize,
-                Size = layout.Size,
-                InlineArrayLength = inlineArrayLength,
+                Size = layout.Size
             };
         }
 
@@ -609,7 +578,7 @@ namespace Internal.TypeSystem.Ecma
         {
             get
             {
-                return (_typeDefinition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout;
+                return (_typeDefinition.Attributes & TypeAttributes.ExplicitLayout) != 0;
             }
         }
 
@@ -617,23 +586,7 @@ namespace Internal.TypeSystem.Ecma
         {
             get
             {
-                return (_typeDefinition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.SequentialLayout;
-            }
-        }
-
-        public override bool IsExtendedLayout
-        {
-            get
-            {
-                return (_typeDefinition.Attributes & TypeAttributes.LayoutMask) == TypeAttributesExtendedLayout;
-            }
-        }
-
-        public override bool IsAutoLayout
-        {
-            get
-            {
-                return (_typeDefinition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.AutoLayout;
+                return (_typeDefinition.Attributes & TypeAttributes.SequentialLayout) != 0;
             }
         }
 

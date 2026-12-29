@@ -153,10 +153,6 @@ namespace System.DirectoryServices.AccountManagement
             {
                 switch (c)
                 {
-                    case '\0':
-                        sb.Append(@"\00");
-                        break;
-
                     case '(':
                         sb.Append(@"\28");
                         break;
@@ -217,7 +213,7 @@ namespace System.DirectoryServices.AccountManagement
 
             foreach (char c in papiString)
             {
-                if (!escapeMode)
+                if (escapeMode == false)
                 {
                     switch (c)
                     {

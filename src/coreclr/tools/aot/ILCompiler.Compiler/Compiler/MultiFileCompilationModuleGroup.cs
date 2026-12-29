@@ -29,7 +29,7 @@ namespace ILCompiler
             if (ecmaType == null)
                 return true;
 
-            if (!IsModuleInCompilationGroup(ecmaType.Module))
+            if (!IsModuleInCompilationGroup(ecmaType.EcmaModule))
             {
                 return false;
             }

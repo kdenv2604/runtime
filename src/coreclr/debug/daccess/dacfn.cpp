@@ -49,14 +49,12 @@ DacExceptionFilter(Exception* ex, ClrDataAccess* access,
     // other than an unexpected SEH exception.
     // If we're not debugging, handle SEH exceptions also
     // so that dac absorbs all exceptions by default.
-#ifdef TARGET_WINDOWS
     if ((access && access->m_debugMode) &&
         ex->IsType(SEHException::GetType()))
     {
         // Indicate this exception should be rethrown.
         return FALSE;
     }
-#endif // TARGET_WINDOWS
 
     // Indicate this exception is handled.
     // XXX Microsoft - The C++-based EH has broken the ability
@@ -1397,10 +1395,10 @@ void DacPatchCache::Populate()
     // Clear any stale entries from previous failed population attempts
     m_entries.Clear();
 
-    ULONG patchIndex;
+    HASHFIND info;
 
     DebuggerPatchTable *      pTable = DebuggerController::GetPatchTable();
-    DebuggerControllerPatch * pPatch = pTable->GetFirstPatch(&patchIndex);
+    DebuggerControllerPatch * pPatch = pTable->GetFirstPatch(&info);
 
     while (pPatch != NULL)
     {
@@ -1414,7 +1412,7 @@ void DacPatchCache::Populate()
             m_entries.Append(entry);
         }
 
-        pPatch = pTable->GetNextPatch(&patchIndex);
+        pPatch = pTable->GetNextPatch(&info);
     }
 
     m_isPopulated = true;

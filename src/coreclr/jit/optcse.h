@@ -18,7 +18,7 @@ class CSE_HeuristicCommon
 protected:
     CSE_HeuristicCommon(Compiler*);
 
-    Compiler*              m_compiler;
+    Compiler*              m_pCompiler;
     unsigned               m_addCSEcount;
     CSEdsc**               sortTab;
     size_t                 sortSiz;
@@ -403,9 +403,6 @@ struct CSEdsc
 
     // true if this CSE is a shared const
     bool csdIsSharedConst;
-
-    // true if some occurrences of this CSE have different exception sets
-    bool csdMixedExcSets;
 
     // true if this CSE is live across a call
     bool csdLiveAcrossCall;

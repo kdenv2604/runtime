@@ -79,13 +79,6 @@ namespace System.Net.Mime
             {
                 ArgumentException.ThrowIfNullOrEmpty(value);
 
-                // RFC allows IANA registered token or X- extension token. We do not validate extensively.
-                // For backward compatibility we restrict only chars which can interfere with other part of syntax.
-                if (!MimeBasePart.IsAscii(value, false) || value.AsSpan().ContainsAny(';', '"'))
-                {
-                    throw new ArgumentException(SR.DispositionTypeInvalid, nameof(value));
-                }
-
                 _isChanged = true;
                 _dispositionType = value;
             }
@@ -230,7 +223,8 @@ namespace System.Net.Mime
 
         private static void EncodeToBuffer(string value, StringBuilder builder, bool allowUnicode)
         {
-            if (MimeBasePart.IsFullyEncoded(value)) // Manually encoded elsewhere, pass through
+            Encoding? encoding = MimeBasePart.DecodeEncoding(value);
+            if (encoding != null) // Manually encoded elsewhere, pass through
             {
                 builder.Append('"').Append(value).Append('"');
             }
@@ -242,7 +236,7 @@ namespace System.Net.Mime
             else
             {
                 // MIME Encoding required
-                Encoding encoding = Encoding.GetEncoding(MimeBasePart.DefaultCharSet);
+                encoding = Encoding.GetEncoding(MimeBasePart.DefaultCharSet);
                 builder.Append('"').Append(MimeBasePart.EncodeHeaderValue(value, encoding, MimeBasePart.ShouldUseBase64Encoding(encoding))).Append('"');
             }
         }

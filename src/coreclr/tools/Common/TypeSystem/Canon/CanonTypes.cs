@@ -5,13 +5,8 @@ using System;
 using System.Collections.Generic;
 
 using Internal.NativeFormat;
-using Internal.Text;
 
 using Debug = System.Diagnostics.Debug;
-
-#if TYPE_LOADER_IMPLEMENTATION
-using MetadataType = Internal.TypeSystem.DefType;
-#endif
 
 namespace Internal.TypeSystem
 {
@@ -56,7 +51,7 @@ namespace Internal.TypeSystem
             }
         }
 
-        public override MetadataType ContainingType => null;
+        public override DefType ContainingType => null;
     }
 
     /// <summary>
@@ -64,21 +59,25 @@ namespace Internal.TypeSystem
     /// </summary>
     internal sealed partial class CanonType : CanonBaseType
     {
+        private const string _Namespace = "System";
+        private const string _Name = "__Canon";
+        public const string FullName = _Namespace + "." + _Name;
+
         private int _hashcode;
 
-        public override Utf8Span Namespace
+        public override string Namespace
         {
             get
             {
-                return "System"u8;
+                return _Namespace;
             }
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "__Canon"u8;
+                return _Name;
             }
         }
 
@@ -92,11 +91,11 @@ namespace Internal.TypeSystem
         // consumer-specific initialization.
         partial void Initialize();
 
-        public override MetadataType BaseType
+        public override DefType BaseType
         {
             get
             {
-                return (MetadataType)Context.GetWellKnownType(WellKnownType.Object);
+                return Context.GetWellKnownType(WellKnownType.Object);
             }
         }
 
@@ -136,7 +135,7 @@ namespace Internal.TypeSystem
         {
             if (_hashcode == 0)
             {
-                _hashcode = VersionResilientHashCode.NameHashCode(Namespace, Name);
+                _hashcode = TypeHashingAlgorithms.ComputeNameHashCode(FullName);
             }
 
             return _hashcode;
@@ -148,21 +147,25 @@ namespace Internal.TypeSystem
     /// </summary>
     internal sealed partial class UniversalCanonType : CanonBaseType
     {
+        private const string _Namespace = "System";
+        private const string _Name = "__UniversalCanon";
+        public const string FullName = _Namespace + "." + _Name;
+
         private int _hashcode;
 
-        public override Utf8Span Namespace
+        public override string Namespace
         {
             get
             {
-                return "System"u8;
+                return _Namespace;
             }
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "__UniversalCanon"u8;
+                return _Name;
             }
         }
 
@@ -176,12 +179,12 @@ namespace Internal.TypeSystem
         // consumer-specific initialization.
         partial void Initialize();
 
-        public override MetadataType BaseType
+        public override DefType BaseType
         {
             get
             {
                 // UniversalCanon is "a struct of indeterminate size and GC layout"
-                return (MetadataType)Context.GetWellKnownType(WellKnownType.ValueType);
+                return Context.GetWellKnownType(WellKnownType.ValueType);
             }
         }
 
@@ -218,7 +221,7 @@ namespace Internal.TypeSystem
         {
             if (_hashcode == 0)
             {
-                _hashcode = VersionResilientHashCode.NameHashCode(Namespace, Name);
+                _hashcode = TypeHashingAlgorithms.ComputeNameHashCode(FullName);
             }
 
             return _hashcode;

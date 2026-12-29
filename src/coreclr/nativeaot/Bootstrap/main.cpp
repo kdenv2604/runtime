@@ -3,8 +3,6 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <stdlib.h>
-#include <minipal/descriptorlimit.h>
 
 #if defined(DEBUG) && defined(_WIN32)
 #include <process.h>
@@ -19,17 +17,6 @@
 // It defines sentinel symbols that are used to get the addresses of the start and end of global data
 // at runtime. The section names are platform-specific to match platform-specific linker conventions.
 //
-#ifdef TARGET_WASM
-
-// Wasm currently supports a single compilation unit.
-extern "C" void* __Module;
-extern "C" char __pdata_start;
-extern "C" char __pdata_end;
-extern "C" bool RhRegisterWasmModule(void* pFunctions, uint32_t cbFunctions,
-    void** pClasslibFunctions, uint32_t nClasslibFunctions);
-
-#else // TARGET_WASM
-
 #if defined(_MSC_VER)
 
 #pragma section(".modules$A", read)
@@ -112,9 +99,7 @@ static char& __unbox_z = __stop___unbox;
 
 #endif // _MSC_VER
 
-#endif // TARGET_WASM
-
-extern "C" bool RhInitialize(bool isLibrary);
+extern "C" bool RhInitialize(bool isDll);
 extern "C" void RhSetRuntimeInitializationCallback(int (*fPtr)());
 
 extern "C" bool RhRegisterOSModule(void * pModule,
@@ -122,7 +107,7 @@ extern "C" bool RhRegisterOSModule(void * pModule,
     void * pvUnboxingStubsStartRange, uint32_t cbUnboxingStubsRange,
     void ** pClasslibFunctions, uint32_t nClasslibFunctions);
 
-void* PalGetModuleHandleFromPointer(void* pointer, bool pinModule = false);
+void* PalGetModuleHandleFromPointer(void* pointer);
 
 #if defined(HOST_X86) && defined(HOST_WINDOWS)
 #define STRINGIFY(s) #s
@@ -142,7 +127,6 @@ void* PalGetModuleHandleFromPointer(void* pointer, bool pinModule = false);
 MANAGED_RUNTIME_EXPORT(GetRuntimeException)
 MANAGED_RUNTIME_EXPORT(RuntimeFailFast)
 MANAGED_RUNTIME_EXPORT(AppendExceptionStackFrame)
-MANAGED_RUNTIME_EXPORT(ResolveDispatch)
 MANAGED_RUNTIME_EXPORT(GetSystemArrayEEType)
 MANAGED_RUNTIME_EXPORT(OnFirstChanceException)
 MANAGED_RUNTIME_EXPORT(OnUnhandledException)
@@ -155,24 +139,18 @@ MANAGED_RUNTIME_EXPORT(ObjectiveCMarshalGetUnhandledExceptionPropagationHandler)
 
 typedef void (MANAGED_RUNTIME_EXPORT_CALLCONV *pfn)();
 
-#ifdef FEATURE_MULTITHREADING
 #if defined(_WIN32)
 extern "C" int ThreadEntryPoint(void* pContext);
 #else
 extern "C" size_t ThreadEntryPoint(void* pContext);
 #endif
-#endif // FEATURE_MULTITHREADING
 
 static const pfn c_classlibFunctions[] = {
     &MANAGED_RUNTIME_EXPORT_NAME(GetRuntimeException),
     &MANAGED_RUNTIME_EXPORT_NAME(RuntimeFailFast),
-#ifdef FEATURE_MULTITHREADING
     (pfn)&ThreadEntryPoint,
-#else
-    nullptr,
-#endif
     &MANAGED_RUNTIME_EXPORT_NAME(AppendExceptionStackFrame),
-    &MANAGED_RUNTIME_EXPORT_NAME(ResolveDispatch),
+    nullptr, // &CheckStaticClassConstruction,
     &MANAGED_RUNTIME_EXPORT_NAME(GetSystemArrayEEType),
     &MANAGED_RUNTIME_EXPORT_NAME(OnFirstChanceException),
     &MANAGED_RUNTIME_EXPORT_NAME(OnUnhandledException),
@@ -211,16 +189,15 @@ static int InitializeRuntime()
 {
     if (!RhInitialize(
 #ifdef NATIVEAOT_DLL
-        /* isLibrary */ true
+        /* isDll */ true
 #else
-        /* isLibrary */ false
+        /* isDll */ false
 #endif
         ))
         return -1;
 
     void * osModule = PalGetModuleHandleFromPointer((void*)&NATIVEAOT_ENTRYPOINT);
 
-#ifndef TARGET_WASM
     // TODO: pass struct with parameters instead of the large signature of RhRegisterOSModule
     if (!RhRegisterOSModule(
         osModule,
@@ -230,20 +207,8 @@ static int InitializeRuntime()
     {
         return -1;
     }
-#else // TARGET_WASM
-    if (!RhRegisterWasmModule(
-        &__pdata_start, (uint32_t)(&__pdata_end - &__pdata_start),
-        (void**)&c_classlibFunctions, _countof(c_classlibFunctions)))
-    {
-        return -1;
-    }
-#endif // !TARGET_WASM
 
-#ifdef TARGET_WASM
-    InitializeModules(osModule, &__Module, 1, (void **)&c_classlibFunctions, _countof(c_classlibFunctions));
-#else
     InitializeModules(osModule, __modules_a, (int)((__modules_z - __modules_a)), (void **)&c_classlibFunctions, _countof(c_classlibFunctions));
-#endif
 
 #ifdef NATIVEAOT_DLL
     // Run startup method immediately for a native library
@@ -265,16 +230,11 @@ int main(int argc, char* argv[])
     if (initval != 0)
         return initval;
 
-    minipal_increase_descriptor_limit();
-
 #if defined(DEBUG) && defined(_WIN32)
     // work around Debug UCRT shutdown issues: https://github.com/dotnet/runtime/issues/108640
     int exitCode = __managed__Main(argc, argv);
     _cexit();
     ExitProcess(exitCode);
-#elif defined(TARGET_WASI)
-    // Returning from WASI Preview 2 main reduces the exit code to a boolean result.
-    exit(__managed__Main(argc, argv));
 #else
     return __managed__Main(argc, argv);
 #endif

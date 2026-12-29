@@ -22,15 +22,7 @@ namespace System.Net.Security
                 return null;
             }
 
-            try
-            {
-                return new SafeCredentialReference(target);
-            }
-            catch (ObjectDisposedException)
-            {
-                // Another owner may release the last reference after the checks above.
-                return null;
-            }
+            return new SafeCredentialReference(target);
         }
 
         private SafeCredentialReference(SafeFreeCredentials target)

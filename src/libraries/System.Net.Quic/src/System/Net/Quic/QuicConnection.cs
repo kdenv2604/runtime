@@ -7,7 +7,6 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.Marshalling;
 using System.Runtime.Versioning;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
@@ -426,10 +425,10 @@ public sealed partial class QuicConnection : IAsyncDisposable
             // IDN mapping is handled by MsQuic.
             string? sni = (IPAddress.IsValid(options.ClientAuthenticationOptions.TargetHost) ? null : options.ClientAuthenticationOptions.TargetHost) ?? host;
 
-            unsafe
+            IntPtr targetHostPtr = !string.IsNullOrEmpty(sni) ? Marshal.StringToCoTaskMemUTF8(sni) : IntPtr.Zero;
+            try
             {
-                byte* targetHostPtr = !string.IsNullOrEmpty(sni) ? Utf8StringMarshaller.ConvertToUnmanaged(sni) : null;
-                try
+                unsafe
                 {
                     ThrowHelper.ThrowIfMsQuicError(MsQuicApi.Api.ConnectionStart(
                         _handle,
@@ -439,12 +438,12 @@ public sealed partial class QuicConnection : IAsyncDisposable
                         (ushort)port),
                         "ConnectionStart failed");
                 }
-                finally
+            }
+            finally
+            {
+                if (targetHostPtr != IntPtr.Zero)
                 {
-                    if (targetHostPtr != null)
-                    {
-                        Utf8StringMarshaller.Free(targetHostPtr);
-                    }
+                    Marshal.FreeCoTaskMem(targetHostPtr);
                 }
             }
         }
@@ -780,7 +779,7 @@ public sealed partial class QuicConnection : IAsyncDisposable
         };
 
 #pragma warning disable CS3016
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    [UnmanagedCallersOnly(CallConvs = new Type[] { typeof(CallConvCdecl) })]
 #pragma warning restore CS3016
     private static unsafe int NativeCallback(QUIC_HANDLE* connection, void* context, QUIC_CONNECTION_EVENT* connectionEvent)
     {

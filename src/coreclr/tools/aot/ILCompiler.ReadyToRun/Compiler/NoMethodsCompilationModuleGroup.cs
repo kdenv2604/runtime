@@ -20,7 +20,7 @@ namespace ILCompiler
         {
         }
 
-        protected override bool ContainsMethodBodyCore(MethodDesc method, bool unboxingStub)
+        public override bool ContainsMethodBody(MethodDesc method, bool unboxingStub)
         {
             return false;
         }

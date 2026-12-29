@@ -7,7 +7,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.DotNet.RemoteExecutor;
-using Microsoft.Win32.SafeHandles;
 using Xunit;
 
 namespace System.Diagnostics.Tests
@@ -209,37 +208,6 @@ namespace System.Diagnostics.Tests
             Assert.Equal(TaskStatus.RanToCompletion, task.Status);
         }
 
-        [ConditionalTheory(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        [InlineData(1)]
-        [InlineData(4)]
-        public async Task SingleProcess_ConcurrentWaitForExitAsync(int waiterCount)
-        {
-            Process p = CreateProcessLong();
-            p.Start();
-            // Keep watcher initialization out of the concurrent registration being tested.
-            p.EnableRaisingEvents = true;
-            Assert.False(p.HasExited);
-
-            // Calls made on this thread would register handlers sequentially. Dedicated threads
-            // and a barrier encourage overlap, but do not force the faulty interleaving.
-            using var start = new Barrier(waiterCount);
-            Task<Task>[] registrations = Enumerable.Range(0, waiterCount).Select(_ => Task.Factory.StartNew(() =>
-            {
-                Assert.True(start.SignalAndWait(WaitInMS));
-                return p.WaitForExitAsync();
-            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
-
-            // Finish registration while the child is alive so early-exit checks cannot mask a lost handler.
-            Task[] waits = await Task.WhenAll(registrations).WaitAsync(TimeSpan.FromMilliseconds(WaitInMS));
-            Assert.All(waits, wait => Assert.False(wait.IsCompleted));
-            Assert.False(p.HasExited);
-
-            p.Kill();
-            // Confirm process exit independently before checking that every async wait completes.
-            Assert.True(p.WaitForExit(WaitInMS));
-            await Task.WhenAll(waits).WaitAsync(TimeSpan.FromMilliseconds(WaitInMS));
-        }
-
         [SkipOnMono("Hangs on Mono, https://github.com/dotnet/runtime/issues/38943")]
         [ConditionalTheory(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
         [InlineData(false)]
@@ -382,7 +350,7 @@ namespace System.Diagnostics.Tests
             child2.StartInfo.RedirectStandardOutput = true;
             child2.Start();
             char[] output = new char[6];
-            child2.StandardOutput.ReadBlock(output, 0, output.Length);
+            child2.StandardOutput.Read(output, 0, output.Length);
             Assert.Equal("Signal", new string(output)); // wait for the signal before killing the peer
 
             child1.Kill();
@@ -412,7 +380,7 @@ namespace System.Diagnostics.Tests
             child2.StartInfo.RedirectStandardOutput = true;
             child2.Start();
             char[] output = new char[6];
-            child2.StandardOutput.ReadBlock(output, 0, output.Length);
+            child2.StandardOutput.Read(output, 0, output.Length);
             Assert.Equal("Signal", new string(output)); // wait for the signal before killing the peer
 
             child1.Kill();
@@ -573,10 +541,6 @@ namespace System.Diagnostics.Tests
             Assert.Equal(1, linesReceived);
         }
 
-        // A waiter in a nested process chain covers the start-up, work and exit of every process beneath it, so its
-        // budget grows with the number of processes below.
-        private static int ChainWaitInMS(int processesBelow) => WaitInMS * processesBelow;
-
         [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
         public void WaitChain()
         {
@@ -588,19 +552,19 @@ namespace System.Diagnostics.Tests
                     {
                         Process child3 = CreateProcess(() => RemoteExecutor.SuccessExitCode);
                         child3.Start();
-                        Assert.True(child3.WaitForExit(ChainWaitInMS(1)));
+                        Assert.True(child3.WaitForExit(WaitInMS));
                         return child3.ExitCode;
                     });
                     child2.Start();
-                    Assert.True(child2.WaitForExit(ChainWaitInMS(2)));
+                    Assert.True(child2.WaitForExit(WaitInMS));
                     return child2.ExitCode;
                 });
                 child1.Start();
-                Assert.True(child1.WaitForExit(ChainWaitInMS(3)));
+                Assert.True(child1.WaitForExit(WaitInMS));
                 return child1.ExitCode;
             });
             root.Start();
-            Assert.True(root.WaitForExit(ChainWaitInMS(4)));
+            Assert.True(root.WaitForExit(WaitInMS));
             Assert.Equal(RemoteExecutor.SuccessExitCode, root.ExitCode);
         }
 
@@ -615,7 +579,7 @@ namespace System.Diagnostics.Tests
                     {
                         Process child3 = CreateProcess(() => RemoteExecutor.SuccessExitCode);
                         child3.Start();
-                        using (var cts = new CancellationTokenSource(ChainWaitInMS(1)))
+                        using (var cts = new CancellationTokenSource(WaitInMS))
                         {
                             await child3.WaitForExitAsync(cts.Token);
                             Assert.True(child3.HasExited);
@@ -624,7 +588,7 @@ namespace System.Diagnostics.Tests
                         return child3.ExitCode;
                     });
                     child2.Start();
-                    using (var cts = new CancellationTokenSource(ChainWaitInMS(2)))
+                    using (var cts = new CancellationTokenSource(WaitInMS))
                     {
                         await child2.WaitForExitAsync(cts.Token);
                         Assert.True(child2.HasExited);
@@ -633,7 +597,7 @@ namespace System.Diagnostics.Tests
                     return child2.ExitCode;
                 });
                 child1.Start();
-                using (var cts = new CancellationTokenSource(ChainWaitInMS(3)))
+                using (var cts = new CancellationTokenSource(WaitInMS))
                 {
                     await child1.WaitForExitAsync(cts.Token);
                     Assert.True(child1.HasExited);
@@ -642,7 +606,7 @@ namespace System.Diagnostics.Tests
                 return child1.ExitCode;
             });
             root.Start();
-            using (var cts = new CancellationTokenSource(ChainWaitInMS(4)))
+            using (var cts = new CancellationTokenSource(WaitInMS))
             {
                 await root.WaitForExitAsync(cts.Token);
                 Assert.True(root.HasExited);
@@ -706,64 +670,6 @@ namespace System.Diagnostics.Tests
         {
             var process = new Process();
             await Assert.ThrowsAsync<InvalidOperationException>(() => process.WaitForExitAsync());
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        public void ProcessSafeHandle_WaitForExit_ReturnsExitCode()
-        {
-            Process process = CreateProcess(static () => RemoteExecutor.SuccessExitCode);
-            process.Start();
-
-            ProcessExitStatus exitStatus = process.SafeHandle.WaitForExit();
-
-            Assert.Equal(RemoteExecutor.SuccessExitCode, exitStatus.ExitCode);
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        public void ProcessSafeHandle_TryWaitForExit_ReturnsExitCode()
-        {
-            Process process = CreateProcess(static () => RemoteExecutor.SuccessExitCode);
-            process.Start();
-
-            bool exited = process.SafeHandle.TryWaitForExit(TimeSpan.FromMilliseconds(WaitInMS), out ProcessExitStatus? exitStatus);
-
-            Assert.True(exited);
-            Assert.NotNull(exitStatus);
-            Assert.Equal(RemoteExecutor.SuccessExitCode, exitStatus.ExitCode);
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        public async Task ProcessSafeHandle_WaitForExitAsync_ReturnsExitCode()
-        {
-            Process process = CreateProcess(static () => RemoteExecutor.SuccessExitCode);
-            process.Start();
-
-            ProcessExitStatus exitStatus = await process.SafeHandle.WaitForExitAsync();
-
-            Assert.Equal(RemoteExecutor.SuccessExitCode, exitStatus.ExitCode);
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        public void ProcessSafeHandle_WaitForExitOrKillOnTimeout_KillsOnTimeout()
-        {
-            Process process = CreateProcessLong();
-            process.Start();
-
-            ProcessExitStatus exitStatus = process.SafeHandle.WaitForExitOrKillOnTimeout(TimeSpan.FromMilliseconds(0));
-
-            Assert.True(exitStatus.Canceled);
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        public async Task ProcessSafeHandle_WaitForExitOrKillOnCancellationAsync_KillsOnCancellation()
-        {
-            Process process = CreateProcessLong();
-            process.Start();
-
-            using CancellationTokenSource cts = new CancellationTokenSource(0);
-            ProcessExitStatus exitStatus = await process.SafeHandle.WaitForExitOrKillOnCancellationAsync(cts.Token);
-
-            Assert.True(exitStatus.Canceled);
         }
     }
 }

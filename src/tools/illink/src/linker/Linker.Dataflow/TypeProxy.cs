@@ -27,7 +27,7 @@ namespace ILLink.Shared.TypeSystemProxy
                 builder.Add(new GenericParameterProxy(genericParameter));
             }
 
-            return builder.MoveToImmutable();
+            return builder.ToImmutableArray();
         }
 
         private readonly ITryResolveMetadata resolver;

@@ -8,7 +8,6 @@ using Internal.Text;
 using Internal.TypeSystem;
 
 using Debug = System.Diagnostics.Debug;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -38,7 +37,7 @@ namespace ILCompiler.DependencyAnalysis
         MethodDictionary,
         TypeDictionary,
         MethodEntry,
-        DispatchCell,
+        VirtualDispatchCell,
         DefaultConstructor,
         TypeHandleForCasting,
         ObjectAllocator,
@@ -118,53 +117,63 @@ namespace ILCompiler.DependencyAnalysis
 
         public override bool IsShareable => true;
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
             if (_id == ReadyToRunHelperId.ResolveVirtualFunction)
             {
                 var targetMethod = (MethodDesc)_target;
 
+                DependencyList dependencyList = new DependencyList();
+
 #if !SUPPORT_JIT
-                factory.MetadataManager.AddDependenciesDueToVirtualMethodReflectability(sink, factory, targetMethod);
+                factory.MetadataManager.GetDependenciesDueToVirtualMethodReflectability(ref dependencyList, factory, targetMethod);
 
                 if (!factory.VTable(targetMethod.OwningType).HasKnownVirtualMethodUse)
 
                 {
-                    sink.Add(factory.VirtualMethodUse((MethodDesc)_target), "ReadyToRun Virtual Method Call");
+                    dependencyList.Add(factory.VirtualMethodUse((MethodDesc)_target), "ReadyToRun Virtual Method Call");
                 }
 #endif
 
+                return dependencyList;
             }
             else if (_id == ReadyToRunHelperId.DelegateCtor)
             {
+                DependencyList dependencyList = null;
+
                 var info = (DelegateCreationInfo)_target;
                 if (info.NeedsVirtualMethodUseTracking)
                 {
                     MethodDesc targetMethod = info.TargetMethod;
 
 #if !SUPPORT_JIT
-                    factory.MetadataManager.AddDependenciesDueToVirtualMethodReflectability(sink, factory, targetMethod);
+                    factory.MetadataManager.GetDependenciesDueToVirtualMethodReflectability(ref dependencyList, factory, targetMethod);
 
                     if (!factory.VTable(info.TargetMethod.OwningType).HasKnownVirtualMethodUse)
                     {
-
-                        sink.Add(factory.VirtualMethodUse(info.TargetMethod), "ReadyToRun Delegate to virtual method");
+                        dependencyList ??= new DependencyList();
+                        dependencyList.Add(factory.VirtualMethodUse(info.TargetMethod), "ReadyToRun Delegate to virtual method");
                     }
 #endif
                 }
 
-                factory.MetadataManager.GetDependenciesDueToDelegateCreation(sink, factory, info.DelegateType,
+                factory.MetadataManager.GetDependenciesDueToDelegateCreation(ref dependencyList, factory, info.DelegateType,
                     info.PossiblyUnresolvedTargetMethod.GetCanonMethodTarget(CanonicalFormKind.Specific));
 
+                return dependencyList;
             }
+
+            return null;
         }
 
         public override bool HasConditionalStaticDependencies => _id == ReadyToRunHelperId.DelegateCtor;
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
+            List<CombinedDependencyListEntry> dependencyList = new List<CombinedDependencyListEntry>();
             var info = (DelegateCreationInfo)_target;
-            factory.MetadataManager.GetConditionalDependenciesDueToDelegateCreation(sink, factory, info.DelegateType, info.PossiblyUnresolvedTargetMethod);
+            factory.MetadataManager.GetDependenciesDueToDelegateCreation(ref dependencyList, factory, info.DelegateType, info.PossiblyUnresolvedTargetMethod);
+            return dependencyList;
         }
 
 #if !SUPPORT_JIT

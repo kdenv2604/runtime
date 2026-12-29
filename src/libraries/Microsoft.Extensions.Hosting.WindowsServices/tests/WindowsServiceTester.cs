@@ -33,33 +33,19 @@ namespace Microsoft.Extensions.Hosting
         {
             base.Start(args);
 
-            _remoteInvokeHandle.Process?.Dispose();
+            // get the process
+            _remoteInvokeHandle.Process.Dispose();
             _remoteInvokeHandle.Process = null;
 
             var statusEx = QueryServiceStatusEx();
-
-            Process p;
             try
             {
-                p = Process.GetProcessById(statusEx.dwProcessId);
+                _remoteInvokeHandle.Process = Process.GetProcessById(statusEx.dwProcessId);
+                // fetch the process handle so that we can get the exit code later.
+                var _ = _remoteInvokeHandle.Process.SafeHandle;
             }
             catch (ArgumentException)
-            {
-                return;
-            }
-
-            try
-            {
-                // fetch the process handle so that we can get the exit code later.
-                var _ = p.SafeHandle;
-            }
-            catch (InvalidOperationException)
-            {
-                p.Dispose();
-                return;
-            }
-
-            _remoteInvokeHandle.Process = p;
+            { }
         }
 
         public static TimeSpan WaitForStatusTimeout { get; set; } = TimeSpan.FromMinutes(3);
@@ -90,10 +76,6 @@ namespace Microsoft.Extensions.Hosting
             // create remote executor commandline arguments
             var startInfo = remoteInvokeHandle.Process.StartInfo;
             string commandLine = startInfo.FileName + " " + startInfo.Arguments;
-
-            // SCM starts the real process; the unstarted placeholder must not be waited on during disposal.
-            remoteInvokeHandle.Process.Dispose();
-            remoteInvokeHandle.Process = null;
 
             // install the service
             using (var serviceManagerHandle = new SafeServiceHandle(Interop.Advapi32.OpenSCManager(null, null, Interop.Advapi32.ServiceControllerOptions.SC_MANAGER_ALL)))
@@ -160,32 +142,16 @@ namespace Microsoft.Extensions.Hosting
 
         protected override void Dispose(bool disposing)
         {
-            try
+            if (_remoteInvokeHandle != null)
             {
-                if (disposing)
-                {
-                    _remoteInvokeHandle.Dispose();
-                }
+                _remoteInvokeHandle.Dispose();               
             }
-            finally
+
+            if (!_serviceHandle.IsInvalid)
             {
-                try
-                {
-                    if (!_serviceHandle.IsClosed)
-                    {
-                        using (_serviceHandle)
-                        {
-                            if (!_serviceHandle.IsInvalid && !Interop.Advapi32.DeleteService(_serviceHandle))
-                            {
-                                throw new Win32Exception();
-                            }
-                        }
-                    }
-                }
-                finally
-                {
-                    base.Dispose(disposing);
-                }
+                // delete the temporary test service
+                Interop.Advapi32.DeleteService(_serviceHandle);
+                _serviceHandle.Close();
             }
         }
     }

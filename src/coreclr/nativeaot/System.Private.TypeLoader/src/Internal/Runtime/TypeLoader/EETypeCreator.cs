@@ -3,6 +3,7 @@
 
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
@@ -89,6 +90,7 @@ namespace Internal.Runtime.TypeLoader
         {
             Debug.Assert(componentSize > 0);
             Debug.Assert(rtth.ToEETypePtr()->IsArray || rtth.ToEETypePtr()->IsString);
+            rtth.ToEETypePtr()->HasComponentSize = true;
             rtth.ToEETypePtr()->ComponentSize = componentSize;
         }
     }
@@ -143,24 +145,46 @@ namespace Internal.Runtime.TypeLoader
                     pTemplateEEType = pTemplateEEType->DynamicTemplateType;
                 }
 
-                int baseSize = (int)pTemplateEEType->RawBaseSize;
-                bool hasFinalizer = pTemplateEEType->IsFinalizable;
-                bool hasDispatchMap = pTemplateEEType->HasDispatchMap;
-                bool isGeneric = pTemplateEEType->IsGeneric;
-                bool hasSealedVTable = pTemplateEEType->HasSealedVTableEntries;
-                ushort runtimeInterfacesLength = pTemplateEEType->NumInterfaces;
-                Debug.Assert(runtimeInterfacesLength == state.TypeBeingBuilt.RuntimeInterfaces.Length);
-                uint flags = pTemplateEEType->Flags | (uint)EETypeFlags.IsDynamicTypeFlag;
-                bool isMdArray = state.TypeBeingBuilt.IsMdArray;
+                int baseSize = 0;
+
+                bool isValueType;
+                bool hasDispatchMap;
+                bool hasFinalizer;
+                bool isNullable;
+                bool isArray;
+                bool isGeneric;
+                bool hasSealedVTable;
+                uint flags;
+                ushort runtimeInterfacesLength = 0;
+                IntPtr typeManager = IntPtr.Zero;
+
+                if (state.RuntimeInterfaces != null)
+                {
+                    runtimeInterfacesLength = checked((ushort)state.RuntimeInterfaces.Length);
+                }
+
+                baseSize = (int)pTemplateEEType->RawBaseSize;
+                isValueType = pTemplateEEType->IsValueType;
+                hasFinalizer = pTemplateEEType->IsFinalizable;
+                hasDispatchMap = pTemplateEEType->HasDispatchMap;
+                isNullable = pTemplateEEType->IsNullable;
+                flags = pTemplateEEType->Flags;
+                isArray = pTemplateEEType->IsArray;
+                isGeneric = pTemplateEEType->IsGeneric;
+                hasSealedVTable = pTemplateEEType->HasSealedVTableEntries;
+                typeManager = pTemplateEEType->PointerToTypeManager;
+                Debug.Assert(pTemplateEEType->NumInterfaces == runtimeInterfacesLength);
+
+                flags |= (uint)EETypeFlags.IsDynamicTypeFlag;
 
                 int numFunctionPointerTypeParameters = 0;
-                if (isMdArray)
+                if (state.TypeBeingBuilt.IsMdArray)
                 {
                     // If we're building an MDArray, the template is object[,] and we
                     // need to recompute the base size.
                     baseSize = IntPtr.Size + // sync block
                         2 * IntPtr.Size + // EETypePtr + Length
-                        ((ArrayType)state.TypeBeingBuilt).Rank * sizeof(int) * 2; // 2 ints per rank for bounds
+                        state.ArrayRank.Value * sizeof(int) * 2; // 2 ints per rank for bounds
                 }
                 else if (state.TypeBeingBuilt.IsFunctionPointer)
                 {
@@ -186,17 +210,23 @@ namespace Internal.Runtime.TypeLoader
                 if (allocatedNonGCDataSize != 0)
                     dynamicTypeFlags |= DynamicTypeFlags.HasNonGCStatics;
 
-                if (state.GcStaticDesc != IntPtr.Zero)
+                if (state.GcDataSize != 0)
                     dynamicTypeFlags |= DynamicTypeFlags.HasGCStatics;
 
-                if (state.ThreadStaticDesc != IntPtr.Zero)
+                if (state.ThreadDataSize != 0)
                     dynamicTypeFlags |= DynamicTypeFlags.HasThreadStatics;
 
-                ushort numVtableSlots = pTemplateEEType->NumVtableSlots;
+                ushort numVtableSlots = state.NumVTableSlots;
 
                 // Compute the MethodTable size and allocate it
                 MethodTable* pEEType;
                 {
+                    // In order to get the size of the MethodTable to allocate we need the following information
+                    // 1) The number of VTable slots (from the TypeBuilderState)
+                    // 2) The number of Interfaces (from the template)
+                    // 3) Whether or not there is a finalizer (from the template)
+                    // 4) Optional fields size
+                    // 5) Whether or not the type has sealed virtuals (from the TypeBuilderState)
                     int cbEEType = (int)MethodTable.GetSizeofEEType(
                         numVtableSlots,
                         runtimeInterfacesLength,
@@ -206,16 +236,13 @@ namespace Internal.Runtime.TypeLoader
                         isGeneric,
                         numFunctionPointerTypeParameters,
                         allocatedNonGCDataSize != 0,
-                        state.GcStaticDesc != IntPtr.Zero,
-                        state.ThreadStaticDesc != IntPtr.Zero);
+                        state.GcDataSize != 0,
+                        state.ThreadDataSize != 0);
 
                     // Dynamic types have an extra pointer-sized field that contains a pointer to their template type
                     cbEEType += IntPtr.Size;
 
-                    MethodTable* elementEEType = null;
-                    int cbGCDesc = isMdArray
-                        ? GetMdArrayGCDescSize((ArrayType)state.TypeBeingBuilt, out elementEEType)
-                        : RuntimeAugments.GetGCDescSize(pTemplateEEType->ToRuntimeTypeHandle());
+                    int cbGCDesc = GetInstanceGCDescSize(state, pTemplateEEType, isValueType, isArray);
                     int cbGCDescAligned = MemoryHelpers.AlignUp(cbGCDesc, IntPtr.Size);
 
                     // Allocate enough space for the MethodTable + gcDescSize
@@ -231,18 +258,13 @@ namespace Internal.Runtime.TypeLoader
                     pEEType->NumVtableSlots = numVtableSlots;
                     pEEType->NumInterfaces = runtimeInterfacesLength;
                     pEEType->HashCode = hashCodeOfNewType;
-                    pEEType->PointerToTypeManager = pTemplateEEType->PointerToTypeManager;
+                    pEEType->PointerToTypeManager = typeManager;
 
-                    if (isMdArray)
-                    {
-                        CreateMdArrayGCDesc(elementEEType, pEEType, cbGCDesc);
-                    }
-                    else
-                    {
-                        // Specific-canonical templates have the same instance layout, including SZ-array elements.
-                        Buffer.MemoryCopy((byte*)pTemplateEEType - cbGCDesc, (byte*)pEEType - cbGCDesc, cbGCDesc, cbGCDesc);
-                    }
-                    Debug.Assert(RuntimeAugments.GetGCDescSize(pEEType->ToRuntimeTypeHandle()) == cbGCDesc);
+                    // Write the GCDesc
+                    bool isSzArray = isArray ? state.ArrayRank < 1 : false;
+                    int arrayRank = isArray ? state.ArrayRank.Value : 0;
+                    CreateInstanceGCDesc(state, pTemplateEEType, pEEType, baseSize, cbGCDesc, isValueType, isArray, isSzArray, arrayRank);
+                    Debug.Assert(pEEType->ContainsGCPointers == (cbGCDesc != 0));
 
                     // Copy VTable entries from template type
                     IntPtr* pVtable = (IntPtr*)((byte*)pEEType + sizeof(MethodTable));
@@ -277,7 +299,15 @@ namespace Internal.Runtime.TypeLoader
                 pEEType->DynamicTemplateType = pTemplateEEType;
                 pEEType->DynamicTypeFlags = dynamicTypeFlags;
 
-                int nonGCStaticDataOffset = state.HasStaticConstructor ? -TypeBuilder.ClassConstructorOffset : 0;
+                int nonGCStaticDataOffset = 0;
+
+                if (!isArray)
+                {
+                    nonGCStaticDataOffset = state.HasStaticConstructor ? -TypeBuilder.ClassConstructorOffset : 0;
+
+                    // If we have a class constructor, our NonGcDataSize MUST be non-zero
+                    Debug.Assert(!state.HasStaticConstructor || (allocatedNonGCDataSize != 0));
+                }
 
                 if (isGeneric)
                 {
@@ -296,7 +326,7 @@ namespace Internal.Runtime.TypeLoader
                     }
                 }
 
-                if (state.ThreadStaticDesc != IntPtr.Zero)
+                if (state.ThreadDataSize != 0)
                 {
                     state.ThreadStaticOffset = TypeLoaderEnvironment.Instance.GetNextThreadStaticsOffsetValue(pEEType->TypeManager);
 
@@ -306,7 +336,7 @@ namespace Internal.Runtime.TypeLoader
                     pEEType->DynamicThreadStaticsIndex = (IntPtr)threadStaticIndex;
                 }
 
-                if (state.GcStaticDesc != IntPtr.Zero)
+                if (state.GcDataSize != 0)
                 {
                     // Statics are allocated on GC heap
                     object obj = RuntimeAugments.RawNewObject(((MethodTable*)state.GcStaticDesc)->ToRuntimeTypeHandle());
@@ -341,74 +371,168 @@ namespace Internal.Runtime.TypeLoader
             }
         }
 
-        private static void CreateMdArrayGCDesc(MethodTable* elementEEType, MethodTable* pEEType, int cbGCDesc)
+        private static void CreateInstanceGCDesc(TypeBuilderState state, MethodTable* pTemplateEEType, MethodTable* pEEType, int baseSize, int cbGCDesc, bool isValueType, bool isArray, bool isSzArray, int arrayRank)
         {
-            pEEType->ContainsGCPointers = cbGCDesc != 0;
-            if (cbGCDesc == 0)
-                return;
-
-            int baseSize = (int)pEEType->BaseSize;
-            nint* gcDesc = (nint*)pEEType;
-            nint* elementGCDesc = (nint*)elementEEType;
-            // A series spanning the entire boxed payload has only the two header words subtracted.
-            if (elementEEType == null || elementGCDesc[-3] == -2 * sizeof(nint))
+            var gcBitfield = state.InstanceGCLayout;
+            if (isArray)
             {
-                Debug.Assert(cbGCDesc == 3 * sizeof(nint));
-                gcDesc[-3] = -baseSize;
-                gcDesc[-2] = baseSize - sizeof(nint);
-                gcDesc[-1] = 1;
-                return;
+                if (cbGCDesc != 0)
+                {
+                    pEEType->ContainsGCPointers = true;
+                    if (state.IsArrayOfReferenceTypes || IsAllGCPointers(gcBitfield))
+                    {
+                        IntPtr* gcDescStart = (IntPtr*)((byte*)pEEType - cbGCDesc);
+                        // Series size
+                        gcDescStart[0] = new IntPtr(-baseSize);
+                        // Series offset
+                        gcDescStart[1] = new IntPtr(baseSize - sizeof(IntPtr));
+                        // NumSeries
+                        gcDescStart[2] = new IntPtr(1);
+                    }
+                    else
+                    {
+                        CreateArrayGCDesc(gcBitfield, arrayRank, isSzArray, ((void**)pEEType) - 1);
+                    }
+                }
+                else
+                {
+                    pEEType->ContainsGCPointers = false;
+                }
             }
-
-            int elementBaseSize = (int)elementEEType->BaseSize;
-            int series = (int)elementGCDesc[-1];
-            int firstOffset = (int)elementGCDesc[-2];
-            gcDesc[-1] = -series;
-            gcDesc[-2] = baseSize - 2 * sizeof(nint) + firstOffset;
-            elementGCDesc -= 2;
-
-#if TARGET_64BIT
-            uint* ptr = (uint*)(gcDesc - 2) - 1;
-#else
-            ushort* ptr = (ushort*)(gcDesc - 2) - 1;
-#endif
-            for (int i = 0; i < series; i++)
+            else
             {
-                int offset = (int)*elementGCDesc--;
-                int length = (int)*elementGCDesc-- + elementBaseSize;
-                // The last skip wraps to the first GC pointer in the next unboxed element.
-                int nextOffset = i + 1 < series
-                    ? (int)*elementGCDesc
-                    : firstOffset + elementBaseSize - 2 * sizeof(nint);
-                Debug.Assert(length > 0 && nextOffset >= offset + length);
-                *ptr-- = (ushort)(nextOffset - offset - length);
-                *ptr-- = (ushort)(length / sizeof(nint));
+                Debug.Assert(gcBitfield == null);
+
+                if (pTemplateEEType != null)
+                {
+                    Buffer.MemoryCopy((byte*)pTemplateEEType - cbGCDesc, (byte*)pEEType - cbGCDesc, cbGCDesc, cbGCDesc);
+                    pEEType->ContainsGCPointers = pTemplateEEType->ContainsGCPointers;
+                }
+                else
+                {
+                    pEEType->ContainsGCPointers = false;
+                }
             }
-            Debug.Assert(cbGCDesc == (byte*)gcDesc - (byte*)(ptr + 1));
         }
 
-        private static int GetMdArrayGCDescSize(ArrayType arrayType, out MethodTable* elementEEType)
+        private static unsafe int GetInstanceGCDescSize(TypeBuilderState state, MethodTable* pTemplateEEType, bool isValueType, bool isArray)
         {
-            Debug.Assert(arrayType.IsMdArray);
-            elementEEType = null;
-            TypeDesc elementType = arrayType.ElementType;
-            if (!elementType.IsValueType)
+            var gcBitfield = state.InstanceGCLayout;
+            if (isArray)
             {
-                Debug.Assert(!elementType.IsByRef);
-                return elementType.IsPointer || elementType.IsFunctionPointer ? 0 : 3 * sizeof(nint);
+                if (state.IsArrayOfReferenceTypes ||
+                    (gcBitfield != null && IsAllGCPointers(gcBitfield)))
+                {
+                    // For efficiency this is special cased and encoded as one serie
+                    return 3 * sizeof(IntPtr);
+                }
+                else
+                {
+                    int series = 0;
+                    if (gcBitfield != null)
+                        series = CreateArrayGCDesc(gcBitfield, 1, true, null);
+
+                    return series > 0 ? (series + 2) * IntPtr.Size : 0;
+                }
+            }
+            else
+            {
+                Debug.Assert(gcBitfield == null);
+
+                if (pTemplateEEType != null)
+                {
+                    return RuntimeAugments.GetGCDescSize(pTemplateEEType->ToRuntimeTypeHandle());
+                }
+                else
+                {
+                    return 0;
+                }
+            }
+        }
+
+        private static bool IsAllGCPointers(bool[] bitfield)
+        {
+            int count = bitfield.Length;
+            Debug.Assert(count > 0);
+
+            for (int i = 0; i < count; i++)
+            {
+                if (!bitfield[i])
+                    return false;
             }
 
-            RuntimeTypeHandle elementHandle = elementType.GetRuntimeTypeHandle();
-            if (elementHandle.IsNull())
-                elementHandle = elementType.ComputeTemplate().RuntimeTypeHandle;
+            return true;
+        }
 
-            elementEEType = elementHandle.ToEETypePtr();
-            if (!elementEEType->ContainsGCPointers)
+        private static unsafe int CreateArrayGCDesc(bool[] bitfield, int rank, bool isSzArray, void* gcdesc)
+        {
+            if (bitfield == null)
                 return 0;
 
-            int series = (int)((nint*)elementEEType)[-1];
-            Debug.Assert(series > 0);
-            return (series + 2) * sizeof(nint);
+            void** baseOffsetPtr = (void**)gcdesc - 1;
+
+#if TARGET_64BIT
+            int* ptr = (int*)baseOffsetPtr - 1;
+#else
+            short* ptr = (short*)baseOffsetPtr - 1;
+#endif
+            int baseOffset = 2;
+            if (!isSzArray)
+            {
+                baseOffset += 2 * rank / (sizeof(IntPtr) / sizeof(int));
+            }
+
+            int numSeries = 0;
+            int i = 0;
+
+            int first = -1;
+            int last = 0;
+            short numPtrs = 0;
+            while (i < bitfield.Length)
+            {
+                if (bitfield[i])
+                {
+                    if (first == -1)
+                    {
+                        first = i;
+                        baseOffset += first;
+                    }
+                    else if (gcdesc != null)
+                    {
+                        *ptr-- = (short)((i - last) * IntPtr.Size);
+                        *ptr-- = numPtrs;
+                    }
+
+                    numSeries++;
+                    numPtrs = 0;
+
+                    while ((i < bitfield.Length) && (bitfield[i]))
+                    {
+                        numPtrs++;
+                        i++;
+                    }
+
+                    last = i;
+                }
+                else
+                {
+                    i++;
+                }
+            }
+
+            if (gcdesc != null)
+            {
+                if (numSeries > 0)
+                {
+                    *ptr-- = (short)((first + bitfield.Length - last) * IntPtr.Size);
+                    *ptr-- = numPtrs;
+
+                    *(void**)gcdesc = (void*)-numSeries;
+                    *baseOffsetPtr = (void*)(baseOffset * IntPtr.Size);
+                }
+            }
+
+            return numSeries;
         }
 
         public static RuntimeTypeHandle CreateFunctionPointerEEType(uint hashCodeOfNewType, RuntimeTypeHandle returnTypeHandle, RuntimeTypeHandle[] parameterHandles, FunctionPointerType functionPointerType)
@@ -474,7 +598,8 @@ namespace Internal.Runtime.TypeLoader
             if (type is PointerType || type is ByRefType || type is FunctionPointerType)
             {
                 Debug.Assert(0 == state.NonGcDataSize);
-                Debug.Assert(!state.HasStaticConstructor);
+                Debug.Assert(false == state.HasStaticConstructor);
+                Debug.Assert(0 == state.GcDataSize);
                 Debug.Assert(0 == state.ThreadStaticOffset);
                 Debug.Assert(IntPtr.Zero == state.GcStaticDesc);
                 Debug.Assert(IntPtr.Zero == state.ThreadStaticDesc);
@@ -535,15 +660,7 @@ namespace Internal.Runtime.TypeLoader
                 return -1;
 
             // Dictionary slot is the first slot in the vtable after the base type's vtable entries
-            DefType baseType = type.BaseType;
-            if (baseType is null)
-                return 0;
-
-            RuntimeTypeHandle baseTypeHandle = baseType.GetRuntimeTypeHandle();
-            if (baseTypeHandle.IsNull())
-                baseTypeHandle = baseType.ComputeTemplate().RuntimeTypeHandle;
-
-            return baseTypeHandle.ToEETypePtr()->NumVtableSlots;
+            return type.BaseType != null ? type.BaseType.GetOrCreateTypeBuilderState().NumVTableSlots : 0;
         }
     }
 }

@@ -3,9 +3,7 @@
 
 using System;
 using System.Diagnostics;
-using System.Linq;
 using ILLink.RoslynAnalyzer.DataFlow;
-using ILLink.Shared;
 using ILLink.Shared.TrimAnalysis;
 using Microsoft.CodeAnalysis;
 
@@ -47,25 +45,24 @@ namespace ILLink.RoslynAnalyzer.TrimAnalysis
 
         public void ReportDiagnostics(DataFlowAnalyzerContext context, Action<Diagnostic> reportDiagnostic)
         {
-            var location = Operation.Syntax.GetLocation();
-            var typeNameResolver = new TypeNameResolver(context.Compilation);
-
-            foreach (var analyzer in context.EnabledRequiresAnalyzers)
+            if (context.EnableTrimAnalyzer &&
+                !OwningSymbol.IsInRequiresUnreferencedCodeAttributeScope(out _) &&
+                !FeatureContext.IsEnabled(RequiresUnreferencedCodeAnalyzer.FullyQualifiedRequiresUnreferencedCodeAttribute))
             {
-                var genericArgumentDataFlow = new GenericArgumentDataFlow(analyzer, FeatureContext, typeNameResolver, OwningSymbol, location, reportDiagnostic);
-
+                var location = Operation.Syntax.GetLocation();
+                var typeNameResolver = new TypeNameResolver(context.Compilation);
                 switch (GenericInstantiation)
                 {
                     case INamedTypeSymbol type:
-                        genericArgumentDataFlow.ProcessGenericArgumentDataFlow(type);
+                        GenericArgumentDataFlow.ProcessGenericArgumentDataFlow(typeNameResolver, location, type, reportDiagnostic);
                         break;
 
                     case IMethodSymbol method:
-                        genericArgumentDataFlow.ProcessGenericArgumentDataFlow(method);
+                        GenericArgumentDataFlow.ProcessGenericArgumentDataFlow(typeNameResolver, location, method, reportDiagnostic);
                         break;
 
                     case IFieldSymbol field:
-                        genericArgumentDataFlow.ProcessGenericArgumentDataFlow(field);
+                        GenericArgumentDataFlow.ProcessGenericArgumentDataFlow(typeNameResolver, location, field, reportDiagnostic);
                         break;
                 }
             }

@@ -68,12 +68,10 @@ namespace System.Formats.Cbor
         /// </remarks>
         public void WriteStartIndefiniteLengthByteString()
         {
-            if (!ConvertIndefiniteLengthEncodings && _requiresDefiniteLengthItems)
+            if (!ConvertIndefiniteLengthEncodings && CborConformanceModeHelpers.RequiresDefiniteLengthItems(ConformanceMode))
             {
                 throw new InvalidOperationException(SR.Format(SR.Cbor_ConformanceMode_IndefiniteLengthItemsNotSupported, ConformanceMode));
             }
-
-            EnsureMaxDepthNotExceeded();
 
             if (ConvertIndefiniteLengthEncodings)
             {
@@ -122,12 +120,12 @@ namespace System.Formats.Cbor
         /// <para>The written data is not accepted under the current conformance mode.</para></exception>
         public void WriteTextString(ReadOnlySpan<char> value)
         {
-            Encoding utf8Encoding = _encoding;
+            Encoding utf8Encoding = CborConformanceModeHelpers.GetUtf8Encoding(ConformanceMode);
 
             int length;
             try
             {
-                length = utf8Encoding.GetByteCount(value);
+                length = CborHelpers.GetByteCount(utf8Encoding, value);
             }
             catch (EncoderFallbackException e)
             {
@@ -143,10 +141,10 @@ namespace System.Formats.Cbor
                 // the string will be converted to a definite-length encoding later,
                 // so we need to record the ranges of each chunk
                 Debug.Assert(_currentIndefiniteLengthStringRanges != null);
-                _currentIndefiniteLengthStringRanges.Add((_offset, length));
+                _currentIndefiniteLengthStringRanges.Add((_offset, value.Length));
             }
 
-            utf8Encoding.GetBytes(value, _buffer.AsSpan(_offset, length));
+            CborHelpers.GetBytes(utf8Encoding, value, _buffer.AsSpan(_offset, length));
             _offset += length;
             AdvanceDataItemCounters();
         }
@@ -164,12 +162,10 @@ namespace System.Formats.Cbor
         /// </remarks>
         public void WriteStartIndefiniteLengthTextString()
         {
-            if (!ConvertIndefiniteLengthEncodings && _requiresDefiniteLengthItems)
+            if (!ConvertIndefiniteLengthEncodings && CborConformanceModeHelpers.RequiresDefiniteLengthItems(ConformanceMode))
             {
                 throw new InvalidOperationException(SR.Format(SR.Cbor_ConformanceMode_IndefiniteLengthItemsNotSupported, ConformanceMode));
             }
-
-            EnsureMaxDepthNotExceeded();
 
             if (ConvertIndefiniteLengthEncodings)
             {

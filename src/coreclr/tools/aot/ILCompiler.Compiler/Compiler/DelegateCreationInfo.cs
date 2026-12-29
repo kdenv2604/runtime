@@ -22,8 +22,9 @@ namespace ILCompiler
         {
             CanonicalEntrypoint,
             ExactCallableAddress,
-            Dispatch,
+            InterfaceDispatch,
             VTableLookup,
+            MethodHandle,
             ConstrainedMethod,
         }
 
@@ -73,7 +74,7 @@ namespace ILCompiler
         {
             get
             {
-                return _targetKind == TargetKind.VTableLookup || (_targetKind == TargetKind.Dispatch && !TargetMethod.HasInstantiation);
+                return _targetKind == TargetKind.VTableLookup || _targetKind == TargetKind.InterfaceDispatch;
             }
         }
 
@@ -88,7 +89,8 @@ namespace ILCompiler
 
                     case TargetKind.CanonicalEntrypoint:
                     case TargetKind.ExactCallableAddress:
-                    case TargetKind.Dispatch:
+                    case TargetKind.InterfaceDispatch:
+                    case TargetKind.MethodHandle:
                         return TargetMethod.IsRuntimeDeterminedExactMethod;
 
                     case TargetKind.ConstrainedMethod:
@@ -114,8 +116,11 @@ namespace ILCompiler
                 case TargetKind.ExactCallableAddress:
                     return factory.GenericLookup.MethodEntry(TargetMethod, TargetMethodIsUnboxingThunk);
 
-                case TargetKind.Dispatch:
-                    return factory.GenericLookup.DispatchCell(TargetMethod);
+                case TargetKind.InterfaceDispatch:
+                    return factory.GenericLookup.VirtualDispatchCell(TargetMethod);
+
+                case TargetKind.MethodHandle:
+                    return factory.GenericLookup.MethodHandle(TargetMethod);
 
                 case TargetKind.ConstrainedMethod:
                     return factory.GenericLookup.ConstrainedMethodUse(_targetMethod, _constrainedType, directCall: !_targetMethod.HasInstantiation);
@@ -141,8 +146,11 @@ namespace ILCompiler
                 case TargetKind.ExactCallableAddress:
                     return factory.ExactCallableAddressTakenAddress(TargetMethod, TargetMethodIsUnboxingThunk);
 
-                case TargetKind.Dispatch:
-                    return factory.DispatchCell(TargetMethod);
+                case TargetKind.InterfaceDispatch:
+                    return factory.InterfaceDispatchCell(TargetMethod);
+
+                case TargetKind.MethodHandle:
+                    return factory.RuntimeMethodHandle(TargetMethod);
 
                 case TargetKind.VTableLookup:
                     Debug.Fail("Need to do runtime lookup");
@@ -213,14 +221,14 @@ namespace ILCompiler
 
                 if (!closed)
                 {
-                    initMethod = systemDelegate.GetKnownMethod("InitializeOpenStaticThunk"u8, null);
+                    initMethod = systemDelegate.GetKnownMethod("InitializeOpenStaticThunk", null);
                     invokeThunk = delegateInfo.Thunks[DelegateThunkKind.OpenStaticThunk];
                 }
                 else
                 {
                     // Closed delegate to a static method (i.e. delegate to an extension method that locks the first parameter)
                     invokeThunk = delegateInfo.Thunks[DelegateThunkKind.ClosedStaticThunk];
-                    initMethod = systemDelegate.GetKnownMethod("InitializeClosedStaticThunk"u8, null);
+                    initMethod = systemDelegate.GetKnownMethod("InitializeClosedStaticThunk", null);
                 }
 
                 var instantiatedDelegateType = delegateType as InstantiatedType;
@@ -240,15 +248,15 @@ namespace ILCompiler
                 if (!closed)
                     throw new NotImplementedException("Open instance delegates");
 
-                ReadOnlySpan<byte> initializeMethodName = "InitializeClosedInstance"u8;
+                string initializeMethodName = "InitializeClosedInstance";
                 MethodDesc targetCanonMethod = targetMethod.GetCanonMethodTarget(CanonicalFormKind.Specific);
                 TargetKind kind;
                 if (targetMethod.HasInstantiation)
                 {
                     if (followVirtualDispatch && targetMethod.IsVirtual)
                     {
-                        initializeMethodName = "InitializeClosedInstanceWithGVMResolution"u8;
-                        kind = TargetKind.Dispatch;
+                        initializeMethodName = "InitializeClosedInstanceWithGVMResolution";
+                        kind = TargetKind.MethodHandle;
                     }
                     else
                     {
@@ -258,7 +266,7 @@ namespace ILCompiler
                             // checks for the fat function pointer case (function pointer + instantiation argument in a single
                             // pointer) and injects an invocation thunk to unwrap the fat function pointer as part of
                             // the invocation if necessary.
-                            initializeMethodName = "InitializeClosedInstanceSlow"u8;
+                            initializeMethodName = "InitializeClosedInstanceSlow";
                         }
 
                         kind = TargetKind.ExactCallableAddress;
@@ -270,8 +278,8 @@ namespace ILCompiler
                     {
                         if (targetMethod.OwningType.IsInterface)
                         {
-                            kind = TargetKind.Dispatch;
-                            initializeMethodName = "InitializeClosedInstanceToInterface"u8;
+                            kind = TargetKind.InterfaceDispatch;
+                            initializeMethodName = "InitializeClosedInstanceToInterface";
                         }
                         else
                         {

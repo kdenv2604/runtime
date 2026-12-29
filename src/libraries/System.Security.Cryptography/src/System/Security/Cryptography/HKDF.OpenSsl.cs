@@ -9,8 +9,9 @@ namespace System.Security.Cryptography
     {
         private static readonly bool s_hasOpenSslImplementation = Interop.Crypto.EvpKdfAlgs.Hkdf is not null;
 
-        private static void ExtractCore(
+        private static void Extract(
             HashAlgorithmName hashAlgorithmName,
+            int hashLength,
             ReadOnlySpan<byte> ikm,
             ReadOnlySpan<byte> salt,
             Span<byte> prk)
@@ -24,7 +25,7 @@ namespace System.Security.Cryptography
             }
             else
             {
-                HKDFManagedImplementation.Extract(hashAlgorithmName, ikm, salt, prk);
+                HKDFManagedImplementation.Extract(hashAlgorithmName, hashLength, ikm, salt, prk);
             }
         }
 

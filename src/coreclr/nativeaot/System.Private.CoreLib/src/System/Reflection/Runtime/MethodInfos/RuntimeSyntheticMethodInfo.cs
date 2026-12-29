@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Runtime.General;
+using System.Reflection.Runtime.ParameterInfos;
 using System.Reflection.Runtime.TypeInfos;
 
 using Internal.Reflection.Core.Execution;
@@ -45,6 +46,14 @@ namespace System.Reflection.Runtime.MethodInfos
             }
         }
 
+        public sealed override IEnumerable<CustomAttributeData> CustomAttributes
+        {
+            get
+            {
+                return Array.Empty<CustomAttributeData>();
+            }
+        }
+
         public sealed override bool HasSameMetadataDefinitionAs(MemberInfo other)
         {
             ArgumentNullException.ThrowIfNull(other);
@@ -71,7 +80,7 @@ namespace System.Reflection.Runtime.MethodInfos
 
         public sealed override int GetHashCode()
         {
-            return HashCode.Combine(_syntheticMethodId, _declaringType);
+            return _declaringType.GetHashCode();
         }
 
         public sealed override bool IsConstructedGenericMethod
@@ -188,20 +197,16 @@ namespace System.Reflection.Runtime.MethodInfos
             }
         }
 
-        internal sealed override RuntimeParameterInfo[] GetRuntimeParameters(RuntimeMethodInfo contextMethod)
+        internal sealed override RuntimeParameterInfo[] GetRuntimeParameters(RuntimeMethodInfo contextMethod, out RuntimeParameterInfo returnParameter)
         {
             RuntimeTypeInfo[] runtimeParameterTypes = _runtimeParameterTypes;
             RuntimeParameterInfo[] parameters = new RuntimeParameterInfo[runtimeParameterTypes.Length];
             for (int i = 0; i < parameters.Length; i++)
             {
-                parameters[i] = new RuntimeParameterInfo(this, runtimeParameterTypes[i].ToType(), i);
+                parameters[i] = RuntimeSyntheticParameterInfo.GetRuntimeSyntheticParameterInfo(this, i, runtimeParameterTypes[i]);
             }
+            returnParameter = RuntimeSyntheticParameterInfo.GetRuntimeSyntheticParameterInfo(this, -1, _returnType);
             return parameters;
-        }
-
-        internal sealed override RuntimeParameterInfo GetRuntimeReturnParameter(RuntimeMethodInfo contextMethod)
-        {
-            return new RuntimeParameterInfo(this, _returnType.ToType(), -1);
         }
 
         internal sealed override RuntimeMethodInfo WithReflectedTypeSetToDeclaringType

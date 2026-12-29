@@ -207,7 +207,7 @@ namespace ILCompiler
             {
                 return 0;
             }
-            return unchecked(GetHashCode(field.OwningType) + 97 * GetHashCode(field.FieldType) + 31 * field.GetName().GetHashCode());
+            return unchecked(GetHashCode(field.OwningType) + 97 * GetHashCode(field.FieldType) + 31 * field.Name.GetHashCode());
         }
 
         public static int GetHashCode(FieldWithToken field)

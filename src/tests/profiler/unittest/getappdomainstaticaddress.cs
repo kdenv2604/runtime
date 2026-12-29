@@ -29,21 +29,14 @@ namespace Profiler.Tests
 
         static int RunTest()
         {
-            WeakReference collectibleContext = LoadCollectibleAssembly();
-
-            for (int i = 0; collectibleContext.IsAlive && (i < 10); i++)
-            {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-            }
+            LoadCollectibleAssembly();
 
             Thread.Sleep(TimeSpan.FromSeconds(3));
 
             return 100;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static WeakReference LoadCollectibleAssembly()
+        private static void LoadCollectibleAssembly()
         {
             var collectibleContext = new AssemblyLoadContext("Collectible", true);
 
@@ -56,8 +49,6 @@ namespace Profiler.Tests
             Console.WriteLine(instance.GetHashCode());
             GC.Collect();
             collectibleContext.Unload();
-
-            return new WeakReference(collectibleContext);
         }
     }
 }

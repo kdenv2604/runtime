@@ -682,7 +682,10 @@ namespace System.Collections.Generic
                 successor.Left = match.Left;
             }
 
-            successor?.Color = match.Color;
+            if (successor != null)
+            {
+                successor.Color = match.Color;
+            }
 
             ReplaceChildOrRoot(parentOfMatch, match, successor!);
         }
@@ -1066,7 +1069,7 @@ namespace System.Collections.Generic
         {
             ArgumentNullException.ThrowIfNull(other);
 
-            if (Count == 0)
+            if (count == 0)
                 return;
 
             if (other == this)
@@ -1363,7 +1366,7 @@ namespace System.Collections.Generic
         /// An earlier implementation used delegates to perform these checks rather than returning
         /// an ElementCount struct; however this was changed due to the perf overhead of delegates.
         /// </summary>
-        private unsafe ElementCount CheckUniqueAndUnfoundElements(IEnumerable<T> other, bool returnIfUnfound)
+        private ElementCount CheckUniqueAndUnfoundElements(IEnumerable<T> other, bool returnIfUnfound)
         {
             ElementCount result;
 

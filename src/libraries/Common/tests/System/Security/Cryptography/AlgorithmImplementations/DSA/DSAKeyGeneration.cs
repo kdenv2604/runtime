@@ -1,19 +1,18 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Microsoft.DotNet.XUnitExtensions;
-using Test.Cryptography;
 using Xunit;
 
 namespace System.Security.Cryptography.Dsa.Tests
 {
-    [ConditionalClass(typeof(PlatformSupport), nameof(PlatformSupport.IsDSASupported))]
-    public abstract class DSAKeyGeneration
+    [SkipOnPlatform(TestPlatforms.Browser | TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst, "Not supported on Browser/iOS/tvOS/MacCatalyst")]
+    public partial class DSAKeyGeneration
     {
-        protected abstract DSAProvider DSAFactory { get; }
+        public static bool SupportsKeyGeneration => DSAFactory.SupportsKeyGeneration;
+        public static bool HasSecondMinSize { get; } = GetHasSecondMinSize();
 
         [Fact]
-        public void VerifyDefaultKeySize_Fips186_2()
+        public static void VerifyDefaultKeySize_Fips186_2()
         {
             if (!DSAFactory.SupportsFips186_3)
             {
@@ -24,35 +23,30 @@ namespace System.Security.Cryptography.Dsa.Tests
             }
         }
 
-        [Fact]
-        public void GenerateMinKey()
+        [ConditionalFact(nameof(SupportsKeyGeneration))]
+        public static void GenerateMinKey()
         {
             GenerateKey(dsa => GetMin(dsa.LegalKeySizes));
         }
 
-        [ConditionalFact]
-        public void GenerateSecondMinKey()
+        [ConditionalFact(nameof(SupportsKeyGeneration), nameof(HasSecondMinSize))]
+        public static void GenerateSecondMinKey()
         {
-            if (!HasSecondMinSize())
-            {
-                throw new SkipTestException("Provider does not have a second minimum key size.");
-            }
-
             GenerateKey(dsa => GetSecondMin(dsa.LegalKeySizes));
         }
 
-        [Fact]
-        public void GenerateKey_1024()
+        [ConditionalFact(nameof(SupportsKeyGeneration))]
+        public static void GenerateKey_1024()
         {
             GenerateKey(1024);
         }
 
-        private void GenerateKey(int size)
+        private static void GenerateKey(int size)
         {
             GenerateKey(dsa => size);
         }
 
-        private void GenerateKey(Func<DSA, int> getSize)
+        private static void GenerateKey(Func<DSA, int> getSize)
         {
             int keySize;
 
@@ -126,7 +120,7 @@ namespace System.Security.Cryptography.Dsa.Tests
             return secondMin;
         }
 
-        private bool HasSecondMinSize()
+        private static bool GetHasSecondMinSize()
         {
             try
             {

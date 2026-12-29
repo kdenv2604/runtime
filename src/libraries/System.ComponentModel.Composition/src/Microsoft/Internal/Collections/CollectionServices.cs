@@ -12,13 +12,18 @@ namespace Microsoft.Internal.Collections
 {
     internal static partial class CollectionServices
     {
+        private static readonly Type StringType = typeof(string);
+        private static readonly Type IEnumerableType = typeof(IEnumerable);
+        private static readonly Type IEnumerableOfTType = typeof(IEnumerable<>);
+        private static readonly Type ICollectionOfTType = typeof(ICollection<>);
+
         public static bool IsEnumerableOfT(Type type)
         {
             if (type.IsGenericType)
             {
                 Type genericType = type.GetGenericTypeDefinition().UnderlyingSystemType;
 
-                if (genericType == typeof(IEnumerable<>))
+                if (genericType == IEnumerableOfTType)
                 {
                     return true;
                 }
@@ -28,12 +33,12 @@ namespace Microsoft.Internal.Collections
 
         public static Type? GetEnumerableElementType(Type type)
         {
-            if (type.UnderlyingSystemType == typeof(string) || !typeof(IEnumerable).IsAssignableFrom(type))
+            if (type.UnderlyingSystemType == StringType || !IEnumerableType.IsAssignableFrom(type))
             {
                 return null;
             }
 
-            if (ReflectionServices.TryGetGenericInterfaceType(type, typeof(IEnumerable<>), out Type? closedType))
+            if (ReflectionServices.TryGetGenericInterfaceType(type, IEnumerableOfTType, out Type? closedType))
             {
                 return closedType.GetGenericArguments()[0];
             }
@@ -43,7 +48,7 @@ namespace Microsoft.Internal.Collections
 
         public static Type? GetCollectionElementType(Type type)
         {
-            if (ReflectionServices.TryGetGenericInterfaceType(type, typeof(ICollection<>), out Type? closedType))
+            if (ReflectionServices.TryGetGenericInterfaceType(type, ICollectionOfTType, out Type? closedType))
             {
                 return closedType.GetGenericArguments()[0];
             }

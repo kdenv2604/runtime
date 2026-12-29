@@ -422,9 +422,7 @@ namespace Mono.Linker.Dataflow
                         break;
 
                     case Code.Ldftn:
-                        MethodReference methodReference = (MethodReference)operation.Operand;
-                        HandleMethodTokenAccess(methodIL, operation.Offset, methodReference);
-                        TrackNestedFunctionReference(methodReference, ref interproceduralState);
+                        TrackNestedFunctionReference((MethodReference)operation.Operand, ref interproceduralState);
                         PushUnknown(currentStack);
                         break;
 
@@ -459,7 +457,7 @@ namespace Mono.Linker.Dataflow
                     break;
 
                     case Code.Ldtoken:
-                        ScanLdtoken(methodIL, operation, currentStack);
+                        ScanLdtoken(operation, currentStack);
                         break;
 
                     case Code.Ldind_I:
@@ -512,17 +510,12 @@ namespace Mono.Linker.Dataflow
                     case Code.Conv_R8:
                     case Code.Ldind_Ref:
                     case Code.Ldobj:
+                    case Code.Mkrefany:
                     case Code.Unbox:
                     case Code.Unbox_Any:
+                    case Code.Box:
                     case Code.Neg:
                     case Code.Not:
-                        PopUnknown(currentStack, 1, methodIL, operation.Offset);
-                        PushUnknown(currentStack);
-                        break;
-
-                    case Code.Box:
-                    case Code.Mkrefany:
-                        HandleTypeTokenAccess(methodIL, operation.Offset, (TypeReference)operation.Operand);
                         PopUnknown(currentStack, 1, methodIL, operation.Offset);
                         PushUnknown(currentStack);
                         break;
@@ -544,9 +537,7 @@ namespace Mono.Linker.Dataflow
                     case Code.Newarr:
                     {
                         StackSlot count = PopUnknown(currentStack, 1, methodIL, operation.Offset);
-                        var arrayElementType = (TypeReference)operation.Operand;
-                        HandleTypeTokenAccess(methodIL, operation.Offset, arrayElementType);
-                        currentStack.Push(new StackSlot(ArrayValue.Create(count.Value, arrayElementType)));
+                        currentStack.Push(new StackSlot(ArrayValue.Create(count.Value, (TypeReference)operation.Operand)));
                     }
                     break;
 
@@ -694,15 +685,14 @@ namespace Mono.Linker.Dataflow
 
                     case Code.Ret:
                     {
-                        if (!methodBody.Method.IsRuntimeAsync())
+
+                        bool hasReturnValue = !methodBody.Method.ReturnsVoid();
+
+                        if (currentStack.Count != (hasReturnValue ? 1 : 0))
                         {
-                            bool ilHasReturnValue = !methodBody.Method.ReturnsVoid();
-                            if (currentStack.Count != (ilHasReturnValue ? 1 : 0))
-                            {
-                                WarnAboutInvalidILInMethod(methodIL, operation.Offset);
-                            }
+                            WarnAboutInvalidILInMethod(methodIL, operation.Offset);
                         }
-                        if (currentStack.Count == 1)
+                        if (hasReturnValue)
                         {
                             StackSlot retStackSlot = PopUnknown(currentStack, 1, methodIL, operation.Offset);
                             // If the return value is a reference, treat it as the value itself for now
@@ -838,7 +828,7 @@ namespace Mono.Linker.Dataflow
             currentStack.Push(newSlot);
         }
 
-        void ScanLdtoken(MethodIL methodIL, Instruction operation, Stack<StackSlot> currentStack)
+        void ScanLdtoken(Instruction operation, Stack<StackSlot> currentStack)
         {
             switch (operation.Operand)
             {
@@ -856,36 +846,25 @@ namespace Mono.Linker.Dataflow
                                 var nullableDam = new RuntimeTypeHandleForNullableValueWithDynamicallyAccessedMembers(new TypeProxy(resolvedDefinition, _context),
                                     new RuntimeTypeHandleForGenericParameterValue(genericParam));
                                 currentStack.Push(new StackSlot(nullableDam));
-                                break;
+                                return;
                             case TypeReference underlyingTypeReference when ResolveToTypeDefinition(underlyingTypeReference) is TypeDefinition underlyingType:
                                 var nullableType = new RuntimeTypeHandleForNullableSystemTypeValue(new TypeProxy(resolvedDefinition, _context), new SystemTypeValue(new(underlyingType, _context)));
                                 currentStack.Push(new StackSlot(nullableType));
-                                break;
+                                return;
                             default:
                                 PushUnknown(currentStack);
-                                break;
+                                return;
                         }
                     }
                     else
                     {
                         var typeHandle = new RuntimeTypeHandleValue(new TypeProxy(resolvedDefinition, _context));
                         currentStack.Push(new StackSlot(typeHandle));
+                        return;
                     }
-
-                    HandleTypeTokenAccess(methodIL, operation.Offset, typeReference);
-                    return;
-
                 case MethodReference methodReference when _context.TryResolve(methodReference) is MethodDefinition resolvedMethod:
                     var method = new RuntimeMethodHandleValue(resolvedMethod);
                     currentStack.Push(new StackSlot(method));
-
-                    HandleMethodTokenAccess(methodIL, operation.Offset, methodReference);
-                    return;
-
-                case FieldReference fieldReference:
-                    PushUnknown(currentStack);
-
-                    HandleFieldTokenAccess(methodIL, operation.Offset, fieldReference);
                     return;
                 default:
                     PushUnknown(currentStack);
@@ -1024,12 +1003,6 @@ namespace Mono.Linker.Dataflow
         {
         }
 
-        protected abstract void HandleTypeTokenAccess(MethodIL methodIL, int offset, TypeReference accessedType);
-
-        protected abstract void HandleMethodTokenAccess(MethodIL methodIL, int offset, MethodReference accessedMethod);
-
-        protected abstract void HandleFieldTokenAccess(MethodIL methodIL, int offset, FieldReference accessedField);
-
         private void ScanStfld(
             MethodIL methodIL,
             Instruction operation,
@@ -1041,13 +1014,12 @@ namespace Mono.Linker.Dataflow
             if (operation.OpCode.Code == Code.Stfld)
                 PopUnknown(currentStack, 1, methodIL, operation.Offset);
 
-            var field = (FieldReference)operation.Operand;
-            FieldDefinition? fieldDefinition = _context.TryResolve(field);
-            if (fieldDefinition != null)
+            FieldDefinition? field = _context.TryResolve((FieldReference)operation.Operand);
+            if (field != null)
             {
-                if (CompilerGeneratedState.IsHoistedLocal(fieldDefinition))
+                if (CompilerGeneratedState.IsHoistedLocal(field))
                 {
-                    interproceduralState.SetHoistedLocal(new HoistedLocalKey(fieldDefinition), valueToStoreSlot.Value);
+                    interproceduralState.SetHoistedLocal(new HoistedLocalKey(field), valueToStoreSlot.Value);
                     return;
                 }
 

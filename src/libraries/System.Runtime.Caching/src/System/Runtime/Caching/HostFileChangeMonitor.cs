@@ -5,7 +5,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.Caching.Hosting;
@@ -19,27 +18,26 @@ namespace System.Runtime.Caching
     public sealed class HostFileChangeMonitor : FileChangeMonitor
     {
         private const int MAX_CHAR_COUNT_OF_LONG_CONVERTED_TO_HEXADECIMAL_STRING = 16;
-        private static IFileChangeNotificationSystem? s_fcn;
+        private static IFileChangeNotificationSystem s_fcn;
         private readonly ReadOnlyCollection<string> _filePaths;
         private string _uniqueId;
-        private object? _fcnState;
+        private object _fcnState;
         private DateTimeOffset _lastModified;
 
-        [MemberNotNull(nameof(_uniqueId))]
+        private HostFileChangeMonitor() { } // hide default .ctor
+
         private void InitDisposableMembers()
         {
-            Debug.Assert(s_fcn != null);
-            IFileChangeNotificationSystem fcn = s_fcn;
             bool dispose = true;
             try
             {
-                string? uniqueId = null;
+                string uniqueId = null;
                 if (_filePaths.Count == 1)
                 {
                     string path = _filePaths[0];
                     DateTimeOffset lastWrite;
                     long fileSize;
-                    fcn.StartMonitoring(path, new OnChangedCallback(OnChanged), out _fcnState, out lastWrite, out fileSize);
+                    s_fcn.StartMonitoring(path, new OnChangedCallback(OnChanged), out _fcnState, out lastWrite, out fileSize);
                     uniqueId = $"{path}{lastWrite.UtcDateTime.Ticks:X}{fileSize:X}";
                     _lastModified = lastWrite;
                 }
@@ -61,8 +59,8 @@ namespace System.Runtime.Caching
                         }
                         DateTimeOffset lastWrite;
                         long fileSize;
-                        object? state;
-                        fcn.StartMonitoring(path, new OnChangedCallback(OnChanged), out state, out lastWrite, out fileSize);
+                        object state;
+                        s_fcn.StartMonitoring(path, new OnChangedCallback(OnChanged), out state, out lastWrite, out fileSize);
                         fcnState[path] = state;
                         sb.Append(path);
                         sb.Append(lastWrite.UtcDateTime.Ticks.ToString("X", CultureInfo.InvariantCulture));
@@ -87,13 +85,12 @@ namespace System.Runtime.Caching
             }
         }
 
-        [MemberNotNull(nameof(s_fcn))]
         private static void InitFCN()
         {
             if (s_fcn == null)
             {
-                IFileChangeNotificationSystem? fcn = null;
-                IServiceProvider? host = ObjectCache.Host;
+                IFileChangeNotificationSystem fcn = null;
+                IServiceProvider host = ObjectCache.Host;
                 if (host != null)
                 {
                     fcn = host.GetService(typeof(IFileChangeNotificationSystem)) as IFileChangeNotificationSystem;
@@ -113,7 +110,6 @@ namespace System.Runtime.Caching
 #pragma warning restore IDE0074
                 Interlocked.CompareExchange(ref s_fcn, fcn, null);
             }
-            Debug.Assert(s_fcn != null);
         }
 
         //
@@ -122,22 +118,21 @@ namespace System.Runtime.Caching
 
         protected override void Dispose(bool disposing)
         {
-            IFileChangeNotificationSystem? fcn = s_fcn;
-            if (disposing && fcn != null)
+            if (disposing && s_fcn != null)
             {
                 if (_filePaths != null && _fcnState != null)
                 {
                     if (_filePaths.Count > 1)
                     {
-                        Hashtable? fcnState = _fcnState as Hashtable;
+                        Hashtable fcnState = _fcnState as Hashtable;
                         foreach (string path in _filePaths)
                         {
                             if (path != null)
                             {
-                                object? state = fcnState?[path];
+                                object state = fcnState[path];
                                 if (state != null)
                                 {
-                                    fcn.StopMonitoring(path, state);
+                                    s_fcn.StopMonitoring(path, state);
                                 }
                             }
                         }
@@ -147,7 +142,7 @@ namespace System.Runtime.Caching
                         string path = _filePaths[0];
                         if (path != null && _fcnState != null)
                         {
-                            fcn.StopMonitoring(path, _fcnState);
+                            s_fcn.StopMonitoring(path, _fcnState);
                         }
                     }
                 }

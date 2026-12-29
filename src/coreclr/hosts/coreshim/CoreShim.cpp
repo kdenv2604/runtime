@@ -7,7 +7,6 @@
 #include <sstream>
 #include <vector>
 #include <mutex>
-#include <minipal/environ.h>
 
 namespace
 {
@@ -66,13 +65,13 @@ namespace
 
     bool TryGetEnvVar(_In_z_ const WCHAR* env, _Inout_ std::wstring& value)
     {
-        DWORD len = minipal_environ_get_variable_u16((const CHAR16_T*)env, nullptr, 0);
+        DWORD len = ::GetEnvironmentVariableW(env, nullptr, 0);
         if (len == 0)
             return false;
 
         PathBuffer<WCHAR> buffer;
         buffer.SetLength(len);
-        (void)minipal_environ_get_variable_u16((const CHAR16_T*)env, (CHAR16_T*)(WCHAR*)buffer, buffer);
+        (void)::GetEnvironmentVariableW(env, buffer, buffer);
 
         value = static_cast<WCHAR *>(buffer.Buf);
         return true;
@@ -252,7 +251,9 @@ HRESULT coreclr::CreateTpaList(_Inout_ std::string &tpaList, _In_opt_z_ const WC
     // Represents priority order
     static const WCHAR * const tpaExtensions[] =
     {
+        W(".ni.dll"),
         W(".dll"),
+        W(".ni.exe"),
         W(".exe"),
     };
 

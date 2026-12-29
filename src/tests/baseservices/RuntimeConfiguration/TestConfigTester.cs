@@ -7,14 +7,12 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime;
+using System.Text;
 
 using Xunit;
-using TestLibrary;
 
 public class TestConfigTester
 {
-    [ActiveIssue("Test expects being run with corerun", typeof(Utilities), nameof(Utilities.IsNativeAot))]
-    [SkipOnCoreClr("This test provides no interesting scenarios for GC stress.", RuntimeTestModes.AnyGCStress)]
     [Fact]
     public static void RunTests()
     {
@@ -36,31 +34,39 @@ public class TestConfigTester
                 continue;
             }
 
-            ProcessStartInfo startInfo = new(corerunPath);
-            startInfo.InheritedHandles = [];
+            using Process process = new();
+
+            StringBuilder arguments = new();
 
             foreach (Attribute cp in configProperties)
             {
                 TestConfig.ConfigPropertyAttribute configProp = (TestConfig.ConfigPropertyAttribute)cp;
-                startInfo.ArgumentList.Add("-p");
-                startInfo.ArgumentList.Add($"{configProp.Name}={configProp.Value}");
+                arguments.Append($"-p {configProp.Name}={configProp.Value} ");
             }
 
-            startInfo.ArgumentList.Add(testConfigApp);
-            startInfo.ArgumentList.Add(mi.Name);
+            arguments.Append($"\"{testConfigApp}\" {mi.Name}");
 
-            Console.WriteLine($"Running: {string.Join(" ", startInfo.ArgumentList)}");
+            process.StartInfo.FileName = corerunPath;
+            process.StartInfo.Arguments = arguments.ToString();
+
+            foreach (string key in Environment.GetEnvironmentVariables().Keys)
+            {
+                process.StartInfo.EnvironmentVariables[key] = Environment.GetEnvironmentVariable(key);
+            }
+
+            Console.WriteLine($"Running: {process.StartInfo.Arguments}");
             foreach (Attribute ev in envVariables)
             {
                 TestConfig.EnvVarAttribute envVar = (TestConfig.EnvVarAttribute)ev;
-                startInfo.EnvironmentVariables[envVar.Name] = envVar.Value;
+                process.StartInfo.EnvironmentVariables[envVar.Name] = envVar.Value;
                 Console.WriteLine($"    set {envVar.Name}={envVar.Value}");
             }
 
-            ProcessExitStatus status = Process.Run(startInfo);
-            if (status.ExitCode != TestConfig.Success)
+            process.Start();
+            process.WaitForExit();
+            if (process.ExitCode != TestConfig.Success)
             {
-                throw new Exception($"Failed: {mi.Name}: exit code = {status.ExitCode}");
+                throw new Exception($"Failed: {mi.Name}: exit code = {process.ExitCode}");
             }
         }
     }

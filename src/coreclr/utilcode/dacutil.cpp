@@ -12,7 +12,6 @@
 #include <winwrap.h>
 #include <utilcode.h>
 #include <dacprivate.h>
-#include <pedecoder.h>
 
 //----------------------------------------------------------------------------
 //
@@ -75,7 +74,15 @@ LiveProcDataTarget::GetMachineType(
 {
     LIMITED_METHOD_CONTRACT;
 
-    *machine = IMAGE_FILE_MACHINE_NATIVE;
+#if defined(TARGET_X86)
+    *machine = IMAGE_FILE_MACHINE_I386;
+#elif defined(TARGET_AMD64)
+    *machine = IMAGE_FILE_MACHINE_AMD64;
+#elif defined(TARGET_ARM)
+    *machine = IMAGE_FILE_MACHINE_ARMNT;
+#else
+    PORTABILITY_ASSERT("Unknown Processor");
+#endif
     return S_OK;
 }
 
@@ -140,7 +147,7 @@ LiveProcDataTarget::ReadVirtual(
     {
         // Calculate bytes to read and don't let read cross
         // a page boundary.
-        readSize = minipal_getpagesize() - (ULONG32)(address & (minipal_getpagesize() - 1));
+        readSize = GetOsPageSize() - (ULONG32)(address & (GetOsPageSize() - 1));
         readSize = min(request, readSize);
 
         if (!ReadProcessMemory(m_process, (PVOID)(ULONG_PTR)address,

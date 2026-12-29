@@ -10,7 +10,11 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics.Metrics;
-#if TARGET_BROWSER
+#if TARGET_WASI
+using System.Diagnostics;
+using System.Net.Http.Metrics;
+using HttpHandlerType = System.Net.Http.WasiHttpHandler;
+#elif TARGET_BROWSER
 using System.Diagnostics;
 using System.Net.Http.Metrics;
 using HttpHandlerType = System.Net.Http.BrowserHttpHandler;
@@ -24,7 +28,7 @@ namespace System.Net.Http
     {
         private readonly HttpHandlerType _underlyingHandler;
 
-#if TARGET_BROWSER
+#if TARGET_BROWSER || TARGET_WASI
         private IMeterFactory? _meterFactory;
         private HttpMessageHandler? _firstHandler; // DiagnosticsHandler or MetricsHandler, depending on global configuration.
 
@@ -98,7 +102,7 @@ namespace System.Net.Http
         [CLSCompliant(false)]
         public IMeterFactory? MeterFactory
         {
-#if TARGET_BROWSER
+#if TARGET_BROWSER || TARGET_WASI
             get => _meterFactory;
             set
             {
@@ -266,14 +270,14 @@ namespace System.Net.Http
                 switch (value)
                 {
                     case ClientCertificateOption.Manual:
-#if !TARGET_BROWSER
+#if !(TARGET_BROWSER || TARGET_WASI)
                         ThrowForModifiedManagedSslOptionsIfStarted();
                         _underlyingHandler.SslOptions.LocalCertificateSelectionCallback = (sender, targetHost, localCertificates, remoteCertificate, acceptableIssuers) => CertificateHelper.GetEligibleClientCertificate(_underlyingHandler.SslOptions.ClientCertificates)!;
 #endif
                         break;
 
                     case ClientCertificateOption.Automatic:
-#if !TARGET_BROWSER
+#if !(TARGET_BROWSER || TARGET_WASI)
                         ThrowForModifiedManagedSslOptionsIfStarted();
                         _underlyingHandler.SslOptions.LocalCertificateSelectionCallback = (sender, targetHost, localCertificates, remoteCertificate, acceptableIssuers) => CertificateHelper.GetEligibleClientCertificate()!;
 #endif
@@ -304,7 +308,7 @@ namespace System.Net.Http
         [UnsupportedOSPlatform("browser")]
         public Func<HttpRequestMessage, X509Certificate2?, X509Chain?, SslPolicyErrors, bool>? ServerCertificateCustomValidationCallback
         {
-#if TARGET_BROWSER
+#if TARGET_BROWSER || TARGET_WASI
             get => throw new PlatformNotSupportedException();
             set => throw new PlatformNotSupportedException();
 #else
@@ -343,13 +347,17 @@ namespace System.Net.Http
 
         public IDictionary<string, object?> Properties => _underlyingHandler.Properties;
 
-        [UnsupportedOSPlatform("android")]
+        //
+        // Attributes are commented out due to https://github.com/dotnet/arcade/issues/7585
+        // API compat will fail until this is fixed
+        //
+        //[UnsupportedOSPlatform("android")]
         [UnsupportedOSPlatform("browser")]
-        [UnsupportedOSPlatform("ios")]
-        [UnsupportedOSPlatform("tvos")]
+        //[UnsupportedOSPlatform("ios")]
+        //[UnsupportedOSPlatform("tvos")]
         protected internal override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-#if TARGET_BROWSER
+#if TARGET_BROWSER || TARGET_WASI
             throw new PlatformNotSupportedException();
 #else
             ArgumentNullException.ThrowIfNull(request);

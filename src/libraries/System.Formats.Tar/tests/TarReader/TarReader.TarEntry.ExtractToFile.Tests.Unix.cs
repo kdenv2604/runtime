@@ -9,39 +9,38 @@ namespace System.Formats.Tar.Tests
 {
     public partial class TarReader_TarEntry_ExtractToFile_Tests : TarTestsBase
     {
-        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsNotPrivilegedProcess))]
-        [MemberData(nameof(GetBooleanData))]
         [SkipOnPlatform(TestPlatforms.tvOS, "https://github.com/dotnet/runtime/issues/68360")]
         [SkipOnPlatform(TestPlatforms.LinuxBionic, "Not supported on Bionic")]
-        public async Task SpecialFile_Unelevated_Throws(bool async)
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNotPrivilegedProcess))]
+        public void SpecialFile_Unelevated_Throws()
         {
             using TempDirectory root = new TempDirectory();
             using MemoryStream ms = GetTarMemoryStream(CompressionMethod.Uncompressed, TestTarFormat.ustar, "specialfiles");
 
-            await using TarReaderHolder readerHolder = CreateTarReader(ms, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using (TarReader reader = new TarReader(ms))
+            {
+                string path = Path.Join(root.Path, "output");
 
-            string path = Path.Join(root.Path, "output");
-            // Block device requires elevation for writing
+                // Block device requires elevation for writing
+                PosixTarEntry blockDevice = reader.GetNextEntry() as PosixTarEntry;
+                Assert.NotNull(blockDevice);
+                Assert.Throws<UnauthorizedAccessException>(() => blockDevice.ExtractToFile(path, overwrite: false));
+                Assert.False(File.Exists(path));
 
-            PosixTarEntry blockDevice = await GetNextEntry(reader, async: async) as PosixTarEntry;
-            Assert.NotNull(blockDevice);
-            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => ExtractToFile(blockDevice, path, overwrite: false, async));
-            Assert.False(File.Exists(path));
+                // Character device requires elevation for writing
+                PosixTarEntry characterDevice = reader.GetNextEntry() as PosixTarEntry;
+                Assert.NotNull(characterDevice);
+                Assert.Throws<UnauthorizedAccessException>(() => characterDevice.ExtractToFile(path, overwrite: false));
+                Assert.False(File.Exists(path));
 
-            // Character device requires elevation for writing
-            PosixTarEntry characterDevice = await GetNextEntry(reader, async: async) as PosixTarEntry;
-            Assert.NotNull(characterDevice);
-            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => ExtractToFile(characterDevice, path, overwrite: false, async));
-            Assert.False(File.Exists(path));
+                // Fifo does not require elevation, should succeed
+                PosixTarEntry fifo = reader.GetNextEntry() as PosixTarEntry;
+                Assert.NotNull(fifo);
+                fifo.ExtractToFile(path, overwrite: false);
+                Assert.True(File.Exists(path));
 
-            // Fifo does not require elevation, should succeed
-            PosixTarEntry fifo = await GetNextEntry(reader, async: async) as PosixTarEntry;
-            Assert.NotNull(fifo);
-            await ExtractToFile(fifo, path, overwrite: false, async);
-            Assert.True(File.Exists(path));
-
-            Assert.Null(await GetNextEntry(reader, async: async));
+                Assert.Null(reader.GetNextEntry());
+            }
         }
     }
 }

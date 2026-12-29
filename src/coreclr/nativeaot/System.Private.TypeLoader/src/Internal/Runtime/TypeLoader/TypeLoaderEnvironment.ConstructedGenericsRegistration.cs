@@ -102,16 +102,19 @@ namespace Internal.Runtime.TypeLoader
                             var typeEntry = registeredTypes[i];
                             // There is no Remove feature in the LockFreeReaderHashtable...
                             GenericTypeEntry failedEntry = _dynamicGenericTypes.GetValueIfExists(typeEntry);
-                            failedEntry?._isRegisteredSuccessfully = false;
+                            if (failedEntry != null)
+                                failedEntry._isRegisteredSuccessfully = false;
                         }
                         for (int i = 0; i < registeredMethodsCount; i++)
                         {
                             // There is no Remove feature in the LockFreeReaderHashtable...
                             GenericMethodEntry failedEntry = _dynamicGenericMethods.GetValueIfExists(registeredMethods[i]);
-                            failedEntry?._isRegisteredSuccessfully = false;
+                            if (failedEntry != null)
+                                failedEntry._isRegisteredSuccessfully = false;
 
                             failedEntry = _dynamicGenericMethodComponents.GetValueIfExists(registeredMethods[i]);
-                            failedEntry?._isRegisteredSuccessfully = false;
+                            if (failedEntry != null)
+                                failedEntry._isRegisteredSuccessfully = false;
                         }
                     }
                     catch (Exception e)

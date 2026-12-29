@@ -1,23 +1,23 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
+// ===========================================================================
+// File: JITinterface.H
+//
+
+// ===========================================================================
+
 
 #ifndef JITINTERFACE_H
 #define JITINTERFACE_H
 
 #include "corjit.h"
 
-#if defined (TARGET_WASM)
-// TODO: Set this value to 0 for Wasm
-#define MAX_UNCHECKED_OFFSET_FOR_NULL_OBJECT (1024 - 1)
-#elif defined (TARGET_UNIX)
-#define MAX_UNCHECKED_OFFSET_FOR_NULL_OBJECT ((minipal_getpagesize() / 2) - 1)
-#else
+#ifndef TARGET_UNIX
 #define MAX_UNCHECKED_OFFSET_FOR_NULL_OBJECT ((32*1024)-1)   // when generating JIT code
-#endif
-
+#else // !TARGET_UNIX
+#define MAX_UNCHECKED_OFFSET_FOR_NULL_OBJECT ((GetOsPageSize() / 2) - 1)
+#endif // !TARGET_UNIX
 #include "pgo.h"
-
-class ILCodeStream;
 
 enum StompWriteBarrierCompletionAction
 {
@@ -34,10 +34,12 @@ enum SignatureKind
     SK_STATIC_VIRTUAL_CODEPOINTER_CALLSITE,
 };
 
+class Stub;
 class MethodDesc;
 class NativeCodeVersion;
 class FieldDesc;
 enum RuntimeExceptionKind;
+class AwareLock;
 class PtrArray;
 #if defined(FEATURE_GDBJIT)
 class CalledMethod;
@@ -85,8 +87,8 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
                           BOOL mayUsePrecompiledPInvokeMethods = TRUE);
 
 // These must be implemented in assembly and generate a TransitionBlock then calling JIT_PatchpointWorkerWithPolicy in order to actually be used.
-EXTERN_C FCDECL2(PCODE, JIT_Patchpoint, int* counter, int ilOffset);
-EXTERN_C FCDECL1(PCODE, JIT_PatchpointForced, int ilOffset);
+EXTERN_C FCDECL2(void, JIT_Patchpoint, int* counter, int ilOffset);
+EXTERN_C FCDECL1(void, JIT_PatchpointForced, int ilOffset);
 
 //
 // JIT HELPER ALIASING FOR PORTABILITY.
@@ -94,16 +96,19 @@ EXTERN_C FCDECL1(PCODE, JIT_PatchpointForced, int ilOffset);
 // The portable helper is used if the platform does not provide optimized implementation.
 //
 
-EXTERN_C FCDECL0(void, RhpGcPoll);
+EXTERN_C FCDECL0(void, JIT_PollGC);
 
-#ifdef TARGET_WASM
-// WASM EventPipe CPU-sampling samplepoint helper (defined in vm/wasm/helpers.cpp).
-EXTERN_C FCDECL0(void, JIT_WasmProfSamplepoint);
-#endif // TARGET_WASM
+#ifndef JIT_GetGCStaticBase
+#define JIT_GetGCStaticBase NULL
+#else
+EXTERN_C FCDECL1(void*, JIT_GetGCStaticBase, DynamicStaticsInfo* pStaticsInfo);
+#endif
 
-#ifdef FEATURE_IJW
-EXTERN_C FCDECL1(void*, JIT_GetStaticFieldAddr_Tls, FieldDesc* pField);
-#endif // FEATURE_IJW
+#ifndef JIT_GetNonGCStaticBase
+#define JIT_GetNonGCStaticBase NULL
+#else
+EXTERN_C FCDECL1(void*, JIT_GetNonGCStaticBase, DynamicStaticsInfo* pStaticsInfo);
+#endif
 
 #ifndef JIT_GetGCStaticBaseNoCtor
 #define JIT_GetGCStaticBaseNoCtor JIT_GetGCStaticBaseNoCtor_Portable
@@ -117,6 +122,18 @@ EXTERN_C FCDECL1(void*, JIT_GetGCStaticBaseNoCtor_Portable, MethodTable *pMT);
 EXTERN_C FCDECL1(void*, JIT_GetNonGCStaticBaseNoCtor, MethodTable *pMT);
 EXTERN_C FCDECL1(void*, JIT_GetNonGCStaticBaseNoCtor_Portable, MethodTable *pMT);
 
+#ifndef JIT_GetDynamicGCStaticBase
+#define JIT_GetDynamicGCStaticBase NULL
+#else
+EXTERN_C FCDECL1(void*, JIT_GetDynamicGCStaticBase, DynamicStaticsInfo* pStaticsInfo);
+#endif
+
+#ifndef JIT_GetDynamicNonGCStaticBase
+#define JIT_GetDynamicNonGCStaticBase NULL
+#else
+EXTERN_C FCDECL1(void*, JIT_GetDynamicNonGCStaticBase, DynamicStaticsInfo* pStaticsInfo);
+#endif
+
 #ifndef JIT_GetDynamicGCStaticBaseNoCtor
 #define JIT_GetDynamicGCStaticBaseNoCtor JIT_GetDynamicGCStaticBaseNoCtor_Portable
 #endif
@@ -129,35 +146,51 @@ EXTERN_C FCDECL1(void*, JIT_GetDynamicGCStaticBaseNoCtor_Portable, DynamicStatic
 EXTERN_C FCDECL1(void*, JIT_GetDynamicNonGCStaticBaseNoCtor, DynamicStaticsInfo* pStaticsInfo);
 EXTERN_C FCDECL1(void*, JIT_GetDynamicNonGCStaticBaseNoCtor_Portable, DynamicStaticsInfo* pStaticsInfo);
 
-EXTERN_C FCDECL1(Object*, RhpNewFast, MethodTable* pMT);
-EXTERN_C FCDECL2(Object*, RhpNewArrayFast, MethodTable* pMT, INT_PTR size);
-EXTERN_C FCDECL2(Object*, RhpNewPtrArrayFast, MethodTable* pMT, INT_PTR size);
-EXTERN_C FCDECL2(Object*, RhNewString, MethodTable* pMT, INT_PTR stringLength);
+EXTERN_C FCDECL1(Object*, RhpNewFast, CORINFO_CLASS_HANDLE typeHnd_);
+EXTERN_C FCDECL2(Object*, RhpNewArrayFast, CORINFO_CLASS_HANDLE typeHnd_, INT_PTR size);
+EXTERN_C FCDECL2(Object*, RhpNewPtrArrayFast, CORINFO_CLASS_HANDLE typeHnd_, INT_PTR size);
+EXTERN_C FCDECL2(Object*, RhNewString, CORINFO_CLASS_HANDLE typeHnd_, INT_PTR stringLength);
 
 #if defined(FEATURE_64BIT_ALIGNMENT)
-EXTERN_C FCDECL1(Object*, RhpNewFastAlign8, MethodTable* pMT);
-EXTERN_C FCDECL1(Object*, RhpNewFastMisalign, MethodTable* pMT);
-EXTERN_C FCDECL2(Object*, RhpNewArrayFastAlign8, MethodTable* pMT, INT_PTR size);
+EXTERN_C FCDECL1(Object*, RhpNewFastAlign8, CORINFO_CLASS_HANDLE typeHnd_);
+EXTERN_C FCDECL1(Object*, RhpNewFastMisalign, CORINFO_CLASS_HANDLE typeHnd_);
+EXTERN_C FCDECL2(Object*, RhpNewArrayFastAlign8, CORINFO_CLASS_HANDLE typeHnd_, INT_PTR size);
 #endif
 
-EXTERN_C FCDECL1(Object*, RhpNew, MethodTable* pMT);
-EXTERN_C FCDECL2(Object*, RhpNewVariableSizeObject, MethodTable* pMT, INT_PTR size);
-EXTERN_C FCDECL1(Object*, RhpNewMaybeFrozen, MethodTable* pMT);
-EXTERN_C FCDECL2(Object*, RhpNewArrayMaybeFrozen, MethodTable* pMT, INT_PTR size);
+#if defined(TARGET_WINDOWS) && (defined(TARGET_AMD64) || defined(TARGET_X86))
+EXTERN_C FCDECL1(Object*, RhpNewFast_UP, CORINFO_CLASS_HANDLE typeHnd_);
+EXTERN_C FCDECL2(Object*, RhpNewArrayFast_UP, CORINFO_CLASS_HANDLE typeHnd_, INT_PTR size);
+EXTERN_C FCDECL2(Object*, RhpNewPtrArrayFast_UP, CORINFO_CLASS_HANDLE typeHnd_, INT_PTR size);
+EXTERN_C FCDECL2(Object*, RhNewString_UP, CORINFO_CLASS_HANDLE typeHnd_, INT_PTR stringLength);
+#endif
+
+EXTERN_C FCDECL1(Object*, RhpNew, CORINFO_CLASS_HANDLE typeHnd_);
+EXTERN_C FCDECL2(Object*, RhpNewVariableSizeObject, CORINFO_CLASS_HANDLE typeHnd_, INT_PTR size);
+EXTERN_C FCDECL1(Object*, RhpNewMaybeFrozen, CORINFO_CLASS_HANDLE typeHnd_);
+EXTERN_C FCDECL2(Object*, RhpNewArrayMaybeFrozen, CORINFO_CLASS_HANDLE typeHnd_, INT_PTR size);
+
+EXTERN_C FCDECL2(void, JITutil_MonReliableEnter, Object* obj, BYTE* pbLockTaken);
+EXTERN_C FCDECL3(void, JITutil_MonTryEnter, Object* obj, INT32 timeOut, BYTE* pbLockTaken);
+EXTERN_C FCDECL2(void, JITutil_MonReliableContention, AwareLock* awarelock, BYTE* pbLockTaken);
 
 EXTERN_C FCDECL1(void*, JIT_GetNonGCStaticBase_Helper, MethodTable *pMT);
 EXTERN_C FCDECL1(void*, JIT_GetGCStaticBase_Helper, MethodTable *pMT);
 
-EXTERN_C void DoJITFailFast();
+EXTERN_C void DoJITFailFast ();
 EXTERN_C FCDECL0(void, JIT_FailFast);
 
-EXTERN_C void ReversePInvokeBadTransition();
+FCDECL0(int, JIT_GetCurrentManagedThreadId);
 
+#if !defined(FEATURE_USE_ASM_GC_WRITE_BARRIERS) && defined(FEATURE_COUNT_GC_WRITE_BARRIERS)
+// Extra argument for the classification of the checked barriers.
+extern "C" FCDECL3(VOID, JIT_CheckedWriteBarrier, Object **dst, Object *ref, CheckedWriteBarrierKinds kind);
+#else
 // Regular checked write barrier.
-extern "C" FCDECL2_RAW(VOID, JIT_CheckedWriteBarrier, Object **dst, Object *ref);
+extern "C" FCDECL2(VOID, JIT_CheckedWriteBarrier, Object **dst, Object *ref);
 
 #ifdef TARGET_ARM64
 #define RhpCheckedAssignRef RhpCheckedAssignRefArm64
+#define RhpByRefAssignRef RhpByRefAssignRefArm64
 #define RhpAssignRef RhpAssignRefArm64
 #elif defined (TARGET_LOONGARCH64)
 #define RhpAssignRef RhpAssignRefLoongArch64
@@ -165,101 +198,35 @@ extern "C" FCDECL2_RAW(VOID, JIT_CheckedWriteBarrier, Object **dst, Object *ref)
 #define RhpAssignRef RhpAssignRefRiscV64
 #endif // TARGET_*
 
-extern "C" FCDECL2_RAW(VOID, RhpCheckedAssignRef, Object **dst, Object *ref);
-extern "C" FCDECL2_RAW(VOID, RhpAssignRef, Object **dst, Object *ref);
+#endif // FEATURE_USE_ASM_GC_WRITE_BARRIERS && defined(FEATURE_COUNT_GC_WRITE_BARRIERS)
 
-extern "C" FCDECL2_RAW(VOID, JIT_WriteBarrier, Object **dst, Object *ref);
+extern "C" FCDECL2(VOID, RhpCheckedAssignRef, Object **dst, Object *ref);
+extern "C" FCDECL2(VOID, RhpByRefAssignRef, Object **dst, Object *ref);
+extern "C" FCDECL2(VOID, RhpAssignRef, Object **dst, Object *ref);
 
-// Math helpers implemented in runtime/MathHelpers.cpp
-EXTERN_C FCDECL1_D(uint64_t, RhpDbl2ULng, double val);
-EXTERN_C FCDECL1_D(int64_t, RhpDbl2Lng, double val);
-EXTERN_C FCDECL2_DD(double, Math_FMod, double x, double y);
-EXTERN_C FCDECL2_FF(float, MathF_FMod, float x, float y);
+extern "C" FCDECL2(VOID, JIT_WriteBarrier, Object **dst, Object *ref);
+extern "C" FCDECL2(VOID, JIT_WriteBarrierEnsureNonHeapTarget, Object **dst, Object *ref);
 
-EXTERN_C FCDECL1_D(double, Math_Acos, double x);
-EXTERN_C FCDECL1_F(float, MathF_Acos, float x);
-EXTERN_C FCDECL1_D(double, Math_Acosh, double x);
-EXTERN_C FCDECL1_F(float, MathF_Acosh, float x);
-EXTERN_C FCDECL1_D(double, Math_Asin, double x);
-EXTERN_C FCDECL1_F(float, MathF_Asin, float x);
-EXTERN_C FCDECL1_D(double, Math_Asinh, double x);
-EXTERN_C FCDECL1_F(float, MathF_Asinh, float x);
-EXTERN_C FCDECL1_D(double, Math_Atan, double x);
-EXTERN_C FCDECL1_F(float, MathF_Atan, float x);
-EXTERN_C FCDECL2_DD(double, Math_Atan2, double y, double x);
-EXTERN_C FCDECL2_FF(float, MathF_Atan2, float y, float x);
-EXTERN_C FCDECL1_D(double, Math_Atanh, double x);
-EXTERN_C FCDECL1_F(float, MathF_Atanh, float x);
-EXTERN_C FCDECL1_D(double, Math_Cbrt, double x);
-EXTERN_C FCDECL1_F(float, MathF_Cbrt, float x);
-EXTERN_C FCDECL1_D(double, Math_Ceiling, double x);
-EXTERN_C FCDECL1_F(float, MathF_Ceiling, float x);
-EXTERN_C FCDECL1_D(double, Math_Cos, double x);
-EXTERN_C FCDECL1_F(float, MathF_Cos, float x);
-EXTERN_C FCDECL1_D(double, Math_Cosh, double x);
-EXTERN_C FCDECL1_F(float, MathF_Cosh, float x);
-EXTERN_C FCDECL1_D(double, Math_Exp, double x);
-EXTERN_C FCDECL1_F(float, MathF_Exp, float x);
-EXTERN_C FCDECL1_D(double, Math_Floor, double x);
-EXTERN_C FCDECL1_F(float, MathF_Floor, float x);
-EXTERN_C FCDECL1_D(double, Math_Log, double x);
-EXTERN_C FCDECL1_F(float, MathF_Log, float x);
-EXTERN_C FCDECL1_D(double, Math_Log2, double x);
-EXTERN_C FCDECL1_F(float, MathF_Log2, float x);
-EXTERN_C FCDECL1_D(double, Math_Log10, double x);
-EXTERN_C FCDECL1_F(float, MathF_Log10, float x);
-EXTERN_C FCDECL2_DD(double, Math_Pow, double x, double y);
-EXTERN_C FCDECL2_FF(float, MathF_Pow, float x, float y);
-EXTERN_C FCDECL1_D(double, Math_Sin, double x);
-EXTERN_C FCDECL1_F(float, MathF_Sin, float x);
-EXTERN_C FCDECL1_D(double, Math_Sinh, double x);
-EXTERN_C FCDECL1_F(float, MathF_Sinh, float x);
-EXTERN_C FCDECL1_D(double, Math_Sqrt, double x);
-EXTERN_C FCDECL1_F(float, MathF_Sqrt, float x);
-EXTERN_C FCDECL1_D(double, Math_Tan, double x);
-EXTERN_C FCDECL1_F(float, MathF_Tan, float x);
-EXTERN_C FCDECL1_D(double, Math_Tanh, double x);
-EXTERN_C FCDECL1_F(float, MathF_Tanh, float x);
-EXTERN_C FCDECL3_DDD(double, Math_FusedMultiplyAdd, double x, double y, double z);
-EXTERN_C FCDECL3_FFF(float, MathF_FusedMultiplyAdd, float x, float y, float z);
-EXTERN_C FCDECL2_DI(double, Math_ModF, double x, double* intptr);
-EXTERN_C FCDECL2_FI(float, MathF_ModF, float x, float* intptr);
-EXTERN_C FCDECL3_DII(void, Math_SinCos, double x, double* pSin, double* pCos);
-EXTERN_C FCDECL3_FII(void, MathF_SinCos, float x, float* pSin, float* pCos);
+// ARM64 JIT_WriteBarrier uses special ABI and thus is not callable directly
+// Copied write barriers must be called at a different location
+extern "C" FCDECL2(VOID, JIT_WriteBarrier_Callable, Object **dst, Object *ref);
 
-#ifdef TARGET_32BIT
-EXTERN_C FCDECL2_LL(int64_t, Math_DivInt64Internal, int64_t i, int64_t j);
-EXTERN_C FCDECL2_LL(uint64_t, Math_DivUInt64Internal, uint64_t i, uint64_t j);
-EXTERN_C FCDECL2_LL(int64_t, Math_ModInt64Internal, int64_t i, int64_t j);
-EXTERN_C FCDECL2_LL(uint64_t, Math_ModUInt64Internal, uint64_t i, uint64_t j);
-EXTERN_C FCDECL2(int32_t, Math_DivInt32Internal, int32_t i, int32_t j);
-EXTERN_C FCDECL2(uint32_t, Math_DivUInt32Internal, uint32_t i, uint32_t j);
-EXTERN_C FCDECL2(int32_t, Math_ModInt32Internal, int32_t i, int32_t j);
-EXTERN_C FCDECL2(uint32_t, Math_ModUInt32Internal, uint32_t i, uint32_t j);
+#define WriteBarrier_Helper JIT_WriteBarrier_Callable
 
-EXTERN_C FCDECL1_L(double, RhpLng2Dbl, int64_t val);
-EXTERN_C FCDECL1_L(double, RhpULng2Dbl, uint64_t val);
-EXTERN_C FCDECL1_L(float, RhpLng2Flt, int64_t val);
-EXTERN_C FCDECL1_L(float, RhpULng2Flt, uint64_t val);
+EXTERN_C FCDECL2_VV(INT64, JIT_LMul, INT64 val1, INT64 val2);
 
-EXTERN_C FCDECL2_LL(int64_t, RhpLMul, int64_t val1, int64_t val2);
-
+#ifndef HOST_64BIT
 #ifdef TARGET_X86
-EXTERN_C void STDCALL RhpLLsh();
-EXTERN_C void STDCALL RhpLRsh();
-EXTERN_C void STDCALL RhpLRsz();
-#ifdef TARGET_WINDOWS
-EXTERN_C FCDECL2_VV(INT64, JIT_LDiv, INT64 dividend, INT64 divisor);
-EXTERN_C FCDECL2_VV(INT64, JIT_LMod, INT64 dividend, INT64 divisor);
-EXTERN_C FCDECL2_VV(UINT64, JIT_ULDiv, UINT64 dividend, UINT64 divisor);
-EXTERN_C FCDECL2_VV(UINT64, JIT_ULMod, UINT64 dividend, UINT64 divisor);
-#endif // TARGET_WINDOWS
+// JIThelp.asm
+EXTERN_C void STDCALL JIT_LLsh();
+EXTERN_C void STDCALL JIT_LRsh();
+EXTERN_C void STDCALL JIT_LRsz();
 #else // TARGET_X86
-EXTERN_C FCDECL2(uint64_t, RhpLLsh, uint64_t num, int32_t shift);
-EXTERN_C FCDECL2(int64_t, RhpLRsh, int64_t num, int32_t shift);
-EXTERN_C FCDECL2(uint64_t, RhpLRsz, uint64_t num, int32_t shift);
+EXTERN_C FCDECL2_VV(UINT64, JIT_LLsh, UINT64 num, int shift);
+EXTERN_C FCDECL2_VV(INT64, JIT_LRsh, INT64 num, int shift);
+EXTERN_C FCDECL2_VV(UINT64, JIT_LRsz, UINT64 num, int shift);
 #endif // !TARGET_X86
-#endif // TARGET_32BIT
+#endif // !HOST_64BIT
 
 #ifdef TARGET_X86
 
@@ -297,16 +264,20 @@ void ValidateWriteBarrierHelpers();
 
 extern "C"
 {
-#ifdef TARGET_X86
-    void STDCALL JIT_TailCall();                    // JIThelp.asm
-#endif // TARGET_X86
+#ifndef FEATURE_EH_FUNCLETS
+    void STDCALL JIT_EndCatch();               // JIThelp.asm/JIThelp.s
+#endif // FEATURE_EH_FUNCLETS
 
-#ifdef PROFILING_SUPPORTED
+    void STDCALL JIT_ByRefWriteBarrier();      // JIThelp.asm/JIThelp.s
+
+#if defined(TARGET_X86) && !defined(UNIX_X86_ABI)
+    void STDCALL JIT_TailCall();                    // JIThelp.asm
+#endif // defined(TARGET_X86) && !defined(UNIX_X86_ABI)
+
     void STDMETHODCALLTYPE JIT_ProfilerEnterLeaveTailcallStub(UINT_PTR ProfilerHandle);
-#endif // PROFILING_SUPPORTED
 #if !defined(TARGET_ARM64) && !defined(TARGET_LOONGARCH64) && !defined(TARGET_RISCV64)
     // TODO: implement stack probing for other architectures https://github.com/dotnet/runtime/issues/13519
-    void STDCALL RhpStackProbe();
+    void STDCALL JIT_StackProbe();
 #endif // !defined(TARGET_ARM64) && !defined(TARGET_LOONGARCH64) && !defined(TARGET_RISCV64)
 };
 
@@ -341,7 +312,6 @@ class CEEInfo : public ICorJitInfo
     void GetTypeContext(CORINFO_CONTEXT_HANDLE context, SigTypeContext* pTypeContext);
 
     void HandleException(struct _EXCEPTION_POINTERS* pExceptionPointers);
-
 public:
 #include "icorjitinfoimpl_generated.h"
     uint32_t getClassAttribsInternal (CORINFO_CLASS_HANDLE cls);
@@ -402,12 +372,11 @@ public:
                                       TypeHandle typeHnd = TypeHandle() /* optional in */,
                                       CORINFO_CLASS_HANDLE *clsRet = NULL /* optional out */ );
 
-    CEEInfo(MethodDesc * fd, PrepareCodeConfig *config)
+    CEEInfo(MethodDesc * fd = NULL)
         : m_pJitHandles(nullptr)
         , m_pMethodBeingCompiled(fd)
         , m_transientDetails(NULL)
         , m_pThread(GetThreadNULLOk())
-        , m_pPrepareCodeConfig(config)
         , m_hMethodForSecurity_Key(NULL)
         , m_pMethodForSecurity_Value(NULL)
 #if defined(FEATURE_GDBJIT)
@@ -417,7 +386,7 @@ public:
         LIMITED_METHOD_CONTRACT;
     }
 
-    CORINFO_VIRTUAL ~CEEInfo()
+    virtual ~CEEInfo()
     {
         LIMITED_METHOD_CONTRACT;
 
@@ -452,12 +421,6 @@ public:
                                                    MethodDesc * pTemplateMD /* for method-based slots */,
                                                    MethodDesc * pCallerMD,
                                                    CORINFO_LOOKUP *pResultLookup);
-    void FinishComputeRuntimeLookup(
-        SigBuilder& sig,
-        MethodDesc* pCallerMD,
-        CORINFO_LOOKUP* pResultLookup);
-
-    void ComputeRuntimeLookupForAwaitCall(MethodDesc* pCallerMD, MethodDesc* pTypicalAwaitMD, CORINFO_LOOKUP* lookup);
 
 #if defined(FEATURE_GDBJIT)
     CalledMethod * GetCalledMethods() { return m_pCalledMethods; }
@@ -465,12 +428,12 @@ public:
 
     // Add/Remove/Find transient method details.
     void AddTransientMethodDetails(TransientMethodDetails details);
+    TransientMethodDetails RemoveTransientMethodDetails(MethodDesc* pMD);
     bool FindTransientMethodDetails(MethodDesc* pMD, TransientMethodDetails** details);
 
 protected:
     COR_ILMETHOD_DECODER* getMethodInfoWorker(
         MethodDesc* ftn,
-        MethodDesc* ilFtn,
         COR_ILMETHOD_DECODER* header,
         CORINFO_METHOD_INFO* methInfo,
         CORINFO_CONTEXT_HANDLE exactContext = NULL);
@@ -480,7 +443,6 @@ protected:
     MethodDesc*             m_pMethodBeingCompiled; // Top-level method being compiled
     SArray<TransientMethodDetails, FALSE>* m_transientDetails;   // Transient details for dynamic codegen scenarios.
     Thread *                m_pThread;              // Cached current thread for faster JIT-EE transitions
-    PrepareCodeConfig*      m_pPrepareCodeConfig;
     CORJIT_FLAGS            m_jitFlags;
 
     CORINFO_METHOD_HANDLE getMethodBeingCompiled()
@@ -527,23 +489,17 @@ public:
             MODE_ANY;
         } CONTRACTL_END;
 
-        CEECodeGenInfo::ResetForJitRetry();
+        if (m_CodeHeaderRW != m_CodeHeader)
+            freeArrayInternal(m_CodeHeaderRW);
 
-#ifdef FEATURE_PGO
-        if (m_foundPgoData != NULL)
-        {
-            ComputedPgoData* current = m_foundPgoData;
-            while (current != NULL)
-            {
-                ComputedPgoData* next = current->m_next;
-                delete current;
-                current = next;
-            }
-        }
-#endif
+        if (m_pOffsetMapping != NULL)
+            freeArrayInternal(m_pOffsetMapping);
+
+        if (m_pNativeVarInfo != NULL)
+            freeArrayInternal(m_pNativeVarInfo);
     }
 
-    CORINFO_VIRTUAL void ResetForJitRetry()
+    virtual void ResetForJitRetry()
     {
         CONTRACTL {
             NOTHROW;
@@ -575,36 +531,27 @@ public:
             freeArrayInternal(m_inlineTreeNodes);
         if (m_richOffsetMappings != NULL)
             freeArrayInternal(m_richOffsetMappings);
-        if (m_dbgAsyncSuspensionPoints != NULL)
-            freeArrayInternal(m_dbgAsyncSuspensionPoints);
-        if (m_dbgAsyncContinuationVars != NULL)
-            freeArrayInternal(m_dbgAsyncContinuationVars);
 
         m_inlineTreeNodes = NULL;
         m_numInlineTreeNodes = 0;
         m_richOffsetMappings = NULL;
         m_numRichOffsetMappings = 0;
-        m_dbgAsyncSuspensionPoints = NULL;
-        m_dbgAsyncContinuationVars = NULL;
-        m_numAsyncContinuationVars = 0;
     }
 
     // ICorDebugInfo stuff.
-    void getVars(CORINFO_METHOD_HANDLE ftn, ULONG32 *cVars, ICorDebugInfo::ILVarInfo **vars,
-                 bool *extendOthers) CORINFO_OVERRIDE_FINAL;
     void setBoundaries(CORINFO_METHOD_HANDLE ftn,
-                       ULONG32 cMap, ICorDebugInfo::OffsetMapping *pMap) CORINFO_OVERRIDE_FINAL;
+                       ULONG32 cMap, ICorDebugInfo::OffsetMapping *pMap) override final;
     void setVars(CORINFO_METHOD_HANDLE ftn, ULONG32 cVars,
-                 ICorDebugInfo::NativeVarInfo *vars) CORINFO_OVERRIDE_FINAL;
+                 ICorDebugInfo::NativeVarInfo *vars) override final;
     void CompressDebugInfo(PCODE nativeEntry, NativeCodeVersion nativeCodeVersion);
-    CORINFO_VIRTUAL void SetDebugInfo(PTR_BYTE pDebugInfo) CORINFO_PURE;
+    virtual void SetDebugInfo(PTR_BYTE pDebugInfo) = 0;
 
-    CORINFO_VIRTUAL PatchpointInfo* GetPatchpointInfo()
+    virtual PatchpointInfo* GetPatchpointInfo()
     {
         return NULL;
     }
 
-    CORINFO_VIRTUAL BOOL JitAgain()
+    virtual BOOL JitAgain()
     {
         return FALSE;
     }
@@ -613,45 +560,23 @@ public:
         ICorDebugInfo::InlineTreeNode*    inlineTreeNodes,
         uint32_t                          numInlineTreeNodes,
         ICorDebugInfo::RichOffsetMapping* mappings,
-        uint32_t                          numMappings) CORINFO_OVERRIDE_FINAL;
+        uint32_t                          numMappings) override final;
 
-    void reportAsyncDebugInfo(
-        ICorDebugInfo::AsyncInfo*             asyncInfo,
-        ICorDebugInfo::AsyncSuspensionPoint*  suspensionPoints,
-        ICorDebugInfo::AsyncContinuationVarInfo* vars,
-        uint32_t                              numVars) CORINFO_OVERRIDE_FINAL;
+    void reportMetadata(const char* key, const void* value, size_t length) override final;
 
-    void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
-
-    CORINFO_VIRTUAL void WriteCode(EECodeGenManager * jitMgr) CORINFO_PURE;
+    virtual void WriteCode(EECodeGenManager * jitMgr) = 0;
 
     void getHelperFtn(CorInfoHelpFunc         tnNum,                     /* IN  */
                       CORINFO_CONST_LOOKUP *  pNativeEntrypoint,         /* OUT */
-                      CORINFO_METHOD_HANDLE * pMethodHandle) CORINFO_OVERRIDE;   /* OUT */
+                      CORINFO_METHOD_HANDLE * pMethodHandle) override;   /* OUT */
     static PCODE getHelperFtnStatic(CorInfoHelpFunc ftnNum);
 
-    InfoAccessType constructStringLiteral(CORINFO_MODULE_HANDLE scopeHnd, mdToken metaTok, void **ppValue) CORINFO_OVERRIDE;
-    InfoAccessType emptyStringLiteral(void ** ppValue) CORINFO_OVERRIDE;
-    CORINFO_CLASS_HANDLE getStaticFieldCurrentClass(CORINFO_FIELD_HANDLE field, bool* pIsSpeculative) CORINFO_OVERRIDE;
+    InfoAccessType constructStringLiteral(CORINFO_MODULE_HANDLE scopeHnd, mdToken metaTok, void **ppValue) override;
+    InfoAccessType emptyStringLiteral(void ** ppValue) override;
+    CORINFO_CLASS_HANDLE getStaticFieldCurrentClass(CORINFO_FIELD_HANDLE field, bool* pIsSpeculative) override;
 
     CORINFO_METHOD_INFO* getMethodInfoInternal();
     CORJIT_FLAGS* getJitFlagsInternal();
-
-    HRESULT allocPgoInstrumentationBySchema(
-            CORINFO_METHOD_HANDLE ftnHnd, /* IN */
-            PgoInstrumentationSchema* pSchema, /* IN/OUT */
-            uint32_t countSchemaItems, /* IN */
-            uint8_t** pInstrumentationData /* OUT */
-            ) CORINFO_OVERRIDE;
-
-    HRESULT getPgoInstrumentationResults(
-            CORINFO_METHOD_HANDLE ftnHnd, /* IN */
-            PgoInstrumentationSchema** pSchema, /* OUT */
-            uint32_t* pCountSchemaItems, /* OUT */
-            uint8_t**pInstrumentationData, /* OUT */
-            PgoSource *pPgoSource, /* OUT */
-            bool* pDynamicPgo /* OUT */
-            ) CORINFO_OVERRIDE;
 
 protected:
 
@@ -664,14 +589,12 @@ protected:
     template<class TCodeHeader>
     void NibbleMapSet();
 
-public:
     void getEHinfo(
                     CORINFO_METHOD_HANDLE ftn,              /* IN  */
                     unsigned      EHnumber,                 /* IN */
                     CORINFO_EH_CLAUSE* clause               /* OUT */
-                  ) CORINFO_OVERRIDE_FINAL;
+                  ) override final;
 
-protected:
     void setEHinfoWorker(
                           EE_ILEXCEPTION* pEHInfo,
                           unsigned      EHnumber,
@@ -687,24 +610,6 @@ protected:
     COR_ILMETHOD_DECODER*   m_ILHeader;     // the code header to use. This may have been generated due to dynamic IL generation.
     CORINFO_METHOD_INFO     m_MethodInfo;
 
-#ifdef FEATURE_PGO
-    // PGO data
-    struct ComputedPgoData
-    {
-        ComputedPgoData(MethodDesc* pMD) : m_pMD(pMD) {}
-
-        ComputedPgoData* m_next = nullptr;
-        MethodDesc *m_pMD;
-        NewArrayHolder<BYTE> m_allocatedData;
-        PgoInstrumentationSchema* m_schema = nullptr;
-        UINT32 m_cSchemaElems;
-        BYTE *m_pInstrumentationData = nullptr;
-        HRESULT m_hr = E_NOTIMPL;
-        PgoSource m_pgoSource = PgoSource::Unknown;
-    };
-    ComputedPgoData*        m_foundPgoData = nullptr;
-#endif
-
 #if defined(_DEBUG)
     ULONG                   m_codeSize;     // Code size requested via allocMem
 #endif
@@ -719,11 +624,6 @@ protected:
     ULONG32                           m_numInlineTreeNodes;
     ICorDebugInfo::RichOffsetMapping *m_richOffsetMappings;
     ULONG32                           m_numRichOffsetMappings;
-
-    ICorDebugInfo::AsyncInfo                 m_dbgAsyncInfo;
-    ICorDebugInfo::AsyncSuspensionPoint     *m_dbgAsyncSuspensionPoints;
-    ICorDebugInfo::AsyncContinuationVarInfo *m_dbgAsyncContinuationVars;
-    ULONG32                                  m_numAsyncContinuationVars;
 
     // The first time a call is made to CEEJitInfo::GetProfilingHandle() from this thread
     // for this method, these values are filled in.   Thereafter, these values are used
@@ -752,18 +652,18 @@ class CEEJitInfo final : public CEECodeGenInfo
 public:
     // ICorJitInfo stuff
 
-    void allocMem (AllocMemArgs *pArgs) CORINFO_OVERRIDE;
-    void * allocGCInfo(size_t  size) CORINFO_OVERRIDE;
-    void setEHcount (unsigned cEH) CORINFO_OVERRIDE;
+    void allocMem (AllocMemArgs *pArgs) override;
+    void * allocGCInfo(size_t  size) override;
+    void setEHcount (unsigned cEH) override;
     void setEHinfo (
         unsigned      EHnumber,
         const CORINFO_EH_CLAUSE* clause
-       ) CORINFO_OVERRIDE;
+       ) override;
 
     void WriteCodeBytes();
-    void WriteCode(EECodeGenManager * jitMgr) CORINFO_OVERRIDE;
+    void WriteCode(EECodeGenManager * jitMgr) override;
 
-    void reserveUnwindInfo(bool isFunclet, bool isColdCode, uint32_t unwindSize) CORINFO_OVERRIDE;
+    void reserveUnwindInfo(bool isFunclet, bool isColdCode, uint32_t unwindSize) override;
 
     void allocUnwindInfo (
             uint8_t * pHotCode,              /* IN */
@@ -773,26 +673,44 @@ public:
             uint32_t  unwindSize,            /* IN */
             uint8_t * pUnwindBlock,          /* IN */
             CorJitFuncKind funcKind       /* IN */
-            ) CORINFO_OVERRIDE;
+            ) override;
+
+    HRESULT allocPgoInstrumentationBySchema(
+            CORINFO_METHOD_HANDLE ftnHnd, /* IN */
+            PgoInstrumentationSchema* pSchema, /* IN/OUT */
+            uint32_t countSchemaItems, /* IN */
+            uint8_t** pInstrumentationData /* OUT */
+            ) override;
+
+    HRESULT getPgoInstrumentationResults(
+            CORINFO_METHOD_HANDLE ftnHnd, /* IN */
+            PgoInstrumentationSchema** pSchema, /* OUT */
+            uint32_t* pCountSchemaItems, /* OUT */
+            uint8_t**pInstrumentationData, /* OUT */
+            PgoSource *pPgoSource, /* OUT */
+            bool* pDynamicPgo /* OUT */
+            ) override;
 
     void recordCallSite(
             uint32_t                     instrOffset,  /* IN */
             CORINFO_SIG_INFO *        callSig,      /* IN */
             CORINFO_METHOD_HANDLE     methodHandle  /* IN */
-            ) CORINFO_OVERRIDE;
+            ) override;
 
     void recordRelocation(
             void                    *location,
             void                    *locationRW,
             void                    *target,
-            CorInfoReloc             fRelocType,
-            int32_t                  addlDelta) CORINFO_OVERRIDE;
+            uint16_t                 fRelocType,
+            int32_t                  addlDelta) override;
 
-    CorInfoReloc getRelocTypeHint(void * target) CORINFO_OVERRIDE;
+    uint16_t getRelocTypeHint(void * target) override;
 
-    void SetDebugInfo(PTR_BYTE pDebugInfo) CORINFO_OVERRIDE;
+    uint32_t getExpectedTargetArchitecture() override;
 
-    void ResetForJitRetry() CORINFO_OVERRIDE
+    void SetDebugInfo(PTR_BYTE pDebugInfo) override;
+
+    void ResetForJitRetry() override
     {
         CONTRACTL {
             NOTHROW;
@@ -808,15 +726,17 @@ public:
         m_pPatchpointInfoFromJit = NULL;
 #endif
 
+#ifdef FEATURE_EH_FUNCLETS
         m_moduleBase = (TADDR)0;
         m_totalUnwindSize = 0;
         m_usedUnwindSize = 0;
         m_theUnwindBlock = NULL;
         m_totalUnwindInfos = 0;
         m_usedUnwindInfos = 0;
+#endif // FEATURE_EH_FUNCLETS
     }
 
-#if defined(TARGET_AMD64) || defined(TARGET_RISCV64)
+#ifdef TARGET_AMD64
     void SetAllowRel32(BOOL fAllowRel32)
     {
         LIMITED_METHOD_CONTRACT;
@@ -824,7 +744,7 @@ public:
     }
 #endif
 
-#if defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#if defined(TARGET_AMD64) || defined(TARGET_ARM64)
     void SetJumpStubOverflow(BOOL fJumpStubOverflow)
     {
         LIMITED_METHOD_CONTRACT;
@@ -837,7 +757,7 @@ public:
         return m_fJumpStubOverflow;
     }
 
-    BOOL JitAgain() CORINFO_OVERRIDE
+    BOOL JitAgain() override
     {
         LIMITED_METHOD_CONTRACT;
         return m_fJumpStubOverflow;
@@ -855,7 +775,7 @@ public:
         m_reserveForJumpStubs = value;
     }
 
-    PatchpointInfo* GetPatchpointInfo() CORINFO_OVERRIDE
+    PatchpointInfo* GetPatchpointInfo() override
     {
 #ifdef FEATURE_ON_STACK_REPLACEMENT
         return m_pPatchpointInfoFromJit;
@@ -865,7 +785,7 @@ public:
     }
 
 #else
-    BOOL JitAgain() CORINFO_OVERRIDE
+    BOOL JitAgain() override
     {
         LIMITED_METHOD_CONTRACT;
         return FALSE;
@@ -876,7 +796,7 @@ public:
         LIMITED_METHOD_CONTRACT;
         return 0;
     }
-#endif // defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#endif // defined(TARGET_AMD64) || defined(TARGET_ARM64)
 
 #ifdef FEATURE_ON_STACK_REPLACEMENT
     // Called by the runtime to supply patchpoint information to the jit.
@@ -894,16 +814,18 @@ public:
     CEEJitInfo(PrepareCodeConfig* config, MethodDesc* fd, COR_ILMETHOD_DECODER* header,
                EECodeGenManager* jm)
         : CEECodeGenInfo(config, fd, header, jm)
+#ifdef FEATURE_EH_FUNCLETS
         , m_moduleBase(0),
           m_totalUnwindSize(0),
           m_usedUnwindSize(0),
           m_theUnwindBlock(NULL),
           m_totalUnwindInfos(0),
           m_usedUnwindInfos(0)
-#if defined(TARGET_AMD64) || defined(TARGET_RISCV64)
+#endif
+#ifdef TARGET_AMD64
         , m_fAllowRel32(FALSE)
 #endif
-#if defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#if defined(TARGET_AMD64) || defined(TARGET_ARM64)
         , m_fJumpStubOverflow(FALSE),
           m_reserveForJumpStubs(0)
 #endif
@@ -935,6 +857,18 @@ public:
         if (m_pPatchpointInfoFromJit != NULL)
             freeArrayInternal(m_pPatchpointInfoFromJit);
 #endif
+#ifdef FEATURE_PGO
+        if (m_foundPgoData != NULL)
+        {
+            ComputedPgoData* current = m_foundPgoData;
+            while (current != NULL)
+            {
+                ComputedPgoData* next = current->m_next;
+                delete current;
+                current = next;
+            }
+        }
+#endif
     }
 
     // Override of CEEInfo::GetProfilingHandle.  The first time this is called for a
@@ -946,26 +880,47 @@ public:
                     bool                      *pbHookFunction,
                     void                     **pProfilerHandle,
                     bool                      *pbIndirectedHandles
-                    ) CORINFO_OVERRIDE;
+                    ) override;
 
-    void setPatchpointInfo(PatchpointInfo* patchpointInfo) CORINFO_OVERRIDE;
-    PatchpointInfo* getOSRInfo(unsigned* ilOffset) CORINFO_OVERRIDE;
+    void setPatchpointInfo(PatchpointInfo* patchpointInfo) override;
+    PatchpointInfo* getOSRInfo(unsigned* ilOffset) override;
 
-    CORINFO_VIRTUAL CORINFO_METHOD_HANDLE getAsyncResumptionStub(void** entryPoint) CORINFO_OVERRIDE_FINAL;
+    virtual CORINFO_METHOD_HANDLE getAsyncResumptionStub() override final;
 
 protected :
 
+#ifdef FEATURE_PGO
+    // PGO data
+    struct ComputedPgoData
+    {
+        ComputedPgoData(MethodDesc* pMD) : m_pMD(pMD) {}
+
+        ComputedPgoData* m_next = nullptr;
+        MethodDesc *m_pMD;
+        NewArrayHolder<BYTE> m_allocatedData;
+        PgoInstrumentationSchema* m_schema = nullptr;
+        UINT32 m_cSchemaElems;
+        BYTE *m_pInstrumentationData = nullptr;
+        HRESULT m_hr = E_NOTIMPL;
+        PgoSource m_pgoSource = PgoSource::Unknown;
+    };
+    ComputedPgoData*        m_foundPgoData = nullptr;
+#endif
+
+
+#ifdef FEATURE_EH_FUNCLETS
     TADDR                   m_moduleBase;       // Base for unwind Infos
     ULONG                   m_totalUnwindSize;  // Total reserved unwind space
     uint32_t                m_usedUnwindSize;   // used space in m_theUnwindBlock
     BYTE *                  m_theUnwindBlock;   // start of the unwind memory block
     ULONG                   m_totalUnwindInfos; // Number of RUNTIME_FUNCTION needed
     ULONG                   m_usedUnwindInfos;
+#endif
 
-#if defined(TARGET_AMD64) || defined(TARGET_RISCV64)
+#ifdef TARGET_AMD64
     BOOL                    m_fAllowRel32;      // Use 32-bit PC relative address modes
 #endif
-#if defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#if defined(TARGET_AMD64) || defined(TARGET_ARM64)
     BOOL                    m_fJumpStubOverflow;   // Overflow while trying to alocate jump stub slot within PC relative branch region
                                                    // The code will need to be regenerated (with m_fRel32Allowed == FALSE for AMD64).
     size_t                  m_reserveForJumpStubs; // Space to reserve for jump stubs when allocating code
@@ -998,27 +953,42 @@ public:
         } CONTRACTL_END;
     }
 
-    void allocMem(AllocMemArgs *pArgs) CORINFO_OVERRIDE;
-    void * allocGCInfo(size_t  size) CORINFO_OVERRIDE;
-    void setEHcount (unsigned cEH) CORINFO_OVERRIDE;
+    void allocMem(AllocMemArgs *pArgs) override;
+    void * allocGCInfo(size_t  size) override;
+    void setEHcount (unsigned cEH) override;
     void setEHinfo (
         unsigned      EHnumber,
         const CORINFO_EH_CLAUSE* clause
-       ) CORINFO_OVERRIDE;
+       ) override;
 
     void WriteCodeBytes();
-    void WriteCode(EECodeGenManager * jitMgr) CORINFO_OVERRIDE;
+    void WriteCode(EECodeGenManager * jitMgr) override;
 
-    void SetDebugInfo(PTR_BYTE pDebugInfo) CORINFO_OVERRIDE;
+    void SetDebugInfo(PTR_BYTE pDebugInfo) override;
 
-    LPVOID GetCookieForInterpreterCalliSig(CORINFO_SIG_INFO* szMetaSig) CORINFO_OVERRIDE;
-
-    CORINFO_VIRTUAL CORINFO_METHOD_HANDLE getAsyncResumptionStub(void** entryPoint) CORINFO_OVERRIDE_FINAL;
+    LPVOID GetCookieForInterpreterCalliSig(CORINFO_SIG_INFO* szMetaSig) override;
 };
 #endif // FEATURE_INTERPRETER
 
 /*********************************************************************/
 /*********************************************************************/
+
+typedef struct {
+    void * pfnHelper;
+#ifdef _DEBUG
+    const char* name;
+#endif
+} VMHELPDEF;
+
+#if defined(DACCESS_COMPILE)
+
+GARY_DECL(VMHELPDEF, hlpFuncTable, CORINFO_HELP_COUNT);
+
+#else
+
+extern "C" const VMHELPDEF hlpFuncTable[CORINFO_HELP_COUNT];
+
+#endif
 
 // enum for dynamically assigned helper calls
 enum DynamicCorInfoHelpFunc {
@@ -1028,47 +998,6 @@ enum DynamicCorInfoHelpFunc {
     DYNAMIC_CORINFO_HELP_COUNT
 };
 
-struct VMHELPDEF
-{
-    PCODE pfnHelper;
-
-#ifdef _DEBUG
-    const char* name;
-#endif // _DEBUG
-
-#if defined(_DEBUG) || defined(TARGET_WASM)
-    bool _isDynamicHelper;
-#endif // _DEBUG || TARGET_WASM
-
-    bool IsDynamicHelper(DynamicCorInfoHelpFunc* dynamicFtnNum) const;
-};
-
-struct VMAUXILIARYSYMBOLDEF
-{
-    PCODE pfnAuxiliarySymbol;
-    PTR_CSTR name;
-};
-
-#define MAX_AUXILIARY_SYMBOLS 17
-
-#if defined(DACCESS_COMPILE)
-
-GARY_DECL(VMHELPDEF, hlpFuncTable, CORINFO_HELP_COUNT);
-GARY_DECL(VMAUXILIARYSYMBOLDEF, hlpAuxiliarySymbolTable, MAX_AUXILIARY_SYMBOLS);
-GVAL_DECL(DWORD, g_auxiliarySymbolCount);
-
-#else
-
-extern "C" const VMHELPDEF hlpFuncTable[CORINFO_HELP_COUNT];
-extern "C" VMAUXILIARYSYMBOLDEF hlpAuxiliarySymbolTable[MAX_AUXILIARY_SYMBOLS];
-extern "C" DWORD g_auxiliarySymbolCount;
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-extern "C" PCODE hlpFuncEntryPoints[CORINFO_HELP_COUNT];
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-
-#endif
-
 #ifdef _MSC_VER
 // GCC complains about duplicate "extern". And it is not needed for the GCC build
 extern "C"
@@ -1077,11 +1006,9 @@ GARY_DECL(VMHELPDEF, hlpDynamicFuncTable, DYNAMIC_CORINFO_HELP_COUNT);
 
 #define SetJitHelperFunction(ftnNum, pFunc) _SetJitHelperFunction(DYNAMIC_##ftnNum, (void*)(pFunc))
 void    _SetJitHelperFunction(DynamicCorInfoHelpFunc ftnNum, void * pFunc);
-void SetAuxiliarySymbol(void* pFunc, const char* name);
 
-PCODE LoadDynamicJitHelper(DynamicCorInfoHelpFunc ftnNum);
+VMHELPDEF LoadDynamicJitHelper(DynamicCorInfoHelpFunc ftnNum, MethodDesc** methodDesc = NULL);
 bool HasILBasedDynamicJitHelper(DynamicCorInfoHelpFunc ftnNum);
-MethodDesc* GetMethodDescForILBasedDynamicJitHelper(DynamicCorInfoHelpFunc ftnNum);
 bool IndirectionAllowedForJitHelper(CorInfoHelpFunc ftnNum);
 
 void *GenFastGetSharedStaticBase(bool bCheckCCtor);
@@ -1134,11 +1061,8 @@ extern thread_local int64_t t_cbILJittedForThread;
 extern thread_local int64_t t_cMethodsJittedForThread;
 extern thread_local int64_t t_c100nsTicksInJitForThread;
 
-extern "C"
-{
-    FCDECL1(INT64, JitInfo_GetCompiledILBytes, FC_BOOL_ARG currentThread);
-    FCDECL1(INT64, JitInfo_GetCompiledMethodCount, FC_BOOL_ARG currentThread);
-    FCDECL1(INT64, JitInfo_GetCompilationTimeInTicks, FC_BOOL_ARG currentThread);
-}
+FCDECL1(INT64, GetCompiledILBytes, FC_BOOL_ARG currentThread);
+FCDECL1(INT64, GetCompiledMethodCount, FC_BOOL_ARG currentThread);
+FCDECL1(INT64, GetCompilationTimeInTicks, FC_BOOL_ARG currentThread);
 
 #endif // JITINTERFACE_H

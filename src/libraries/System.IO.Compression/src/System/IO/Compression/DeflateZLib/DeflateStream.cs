@@ -22,7 +22,7 @@ namespace System.IO.Compression
         private Deflater? _deflater;
         private byte[]? _buffer;
         private volatile bool _activeAsyncOperation;
-        private volatile bool _decompressionFinished;
+        private bool _wroteBytes;
 
         internal DeflateStream(Stream stream, CompressionMode mode, long uncompressedSize) : this(stream, mode, leaveOpen: false, ZLibNative.Deflate_DefaultWindowBits, uncompressedSize)
         {
@@ -53,14 +53,8 @@ namespace System.IO.Compression
         /// <param name="compressionOptions">The options for fine tuning the compression stream.</param>
         /// <param name="leaveOpen"><see langword="true" /> to leave the stream object open after disposing the <see cref="DeflateStream"/> object; otherwise, <see langword="false" /></param>
         /// <exception cref="ArgumentNullException"><paramref name="stream"/> or <paramref name="compressionOptions"/> is <see langword="null" />.</exception>
-        public DeflateStream(Stream stream, ZLibCompressionOptions compressionOptions, bool leaveOpen = false)
+        public DeflateStream(Stream stream, ZLibCompressionOptions compressionOptions, bool leaveOpen = false) : this(stream, compressionOptions, leaveOpen, ZLibNative.Deflate_DefaultWindowBits)
         {
-            ArgumentNullException.ThrowIfNull(stream);
-            ArgumentNullException.ThrowIfNull(compressionOptions);
-
-            int windowBits = CompressionFormatHelper.ResolveWindowBits(compressionOptions.WindowLog2, CompressionFormat.Deflate);
-
-            InitializeDeflater(stream, (ZLibNative.CompressionLevel)compressionOptions.CompressionLevel, (CompressionStrategy)compressionOptions.CompressionStrategy, leaveOpen, windowBits);
         }
 
         internal DeflateStream(Stream stream, ZLibCompressionOptions compressionOptions, bool leaveOpen, int windowBits)
@@ -68,7 +62,7 @@ namespace System.IO.Compression
             ArgumentNullException.ThrowIfNull(stream);
             ArgumentNullException.ThrowIfNull(compressionOptions);
 
-            InitializeDeflater(stream, (ZLibNative.CompressionLevel)compressionOptions.CompressionLevel, (CompressionStrategy)compressionOptions.CompressionStrategy, leaveOpen, windowBits);
+            InitializeDeflater(stream, (ZLibNative.CompressionLevel)compressionOptions.CompressionLevel, (CompressionStrategy)compressionOptions.CompressionStrategy, leaveOpen,  windowBits);
         }
 
         /// <summary>
@@ -85,7 +79,7 @@ namespace System.IO.Compression
                     if (!stream.CanRead)
                         throw new ArgumentException(SR.NotSupported_UnreadableStream, nameof(stream));
 
-                    _inflater = Inflater.CreateInflater(windowBits, uncompressedSize);
+                    _inflater = new Inflater(windowBits, uncompressedSize);
                     _stream = stream;
                     _mode = CompressionMode.Decompress;
                     _leaveOpen = leaveOpen;
@@ -120,7 +114,7 @@ namespace System.IO.Compression
             if (!stream.CanWrite)
                 throw new ArgumentException(SR.NotSupported_UnwritableStream, nameof(stream));
 
-            _deflater = Deflater.CreateDeflater(compressionLevel, strategy, windowBits, GetMemLevel(compressionLevel));
+            _deflater = new Deflater(compressionLevel, strategy, windowBits, GetMemLevel(compressionLevel));
 
             _stream = stream;
             _mode = CompressionMode.Compress;
@@ -159,14 +153,7 @@ namespace System.IO.Compression
             }
         }
 
-        public Stream BaseStream
-        {
-            get
-            {
-                EnsureNotDisposed();
-                return _stream;
-            }
-        }
+        public Stream BaseStream => _stream;
 
         public override bool CanRead
         {
@@ -332,15 +319,7 @@ namespace System.IO.Compression
                         // - Inflation is not finished yet.
                         // - Provided input wasn't completely empty
                         // In such case, we are dealing with a truncated input stream.
-                        if (_inflater.HasUnconfirmedGZipProbe && _stream.CanSeek)
-                        {
-                            // A lone trailing GZip ID1 (0x1F) byte was speculatively consumed as a
-                            // possible concatenated member, but no further data followed. It was actually
-                            // trailing content: mark the inflater finished so the byte is rewound below and
-                            // not re-read on subsequent calls.
-                            _inflater.MarkEndOfStream();
-                        }
-                        else if (s_useStrictValidation && !buffer.IsEmpty && !_inflater.Finished() && _inflater.NonEmptyInput())
+                        if (s_useStrictValidation && !buffer.IsEmpty && !_inflater.Finished() && _inflater.NonEmptyInput())
                         {
                             ThrowTruncatedInvalidData();
                         }
@@ -369,13 +348,6 @@ namespace System.IO.Compression
                 }
             }
 
-            // When decompression finishes, rewind the stream to the exact end of compressed data
-            if (bytesRead == 0 && InflatorIsFinished && !_decompressionFinished && _stream.CanSeek)
-            {
-                TryRewindStream(_stream);
-                _decompressionFinished = true;
-            }
-
             return bytesRead;
         }
 
@@ -384,10 +356,8 @@ namespace System.IO.Compression
             // 1. DeflateStream => return
             // 2. GZipStream that is finished but may have an additional GZipStream appended => feed more input
             // 3. GZipStream that is finished and appended with garbage => return
-            (_inflater!.Finished() &&
-            (!_inflater.IsGzipStream() || !_inflater.NeedsInput()))
-            // 4. GZipStream whose lone trailing 0x1F probe has been resolved as end-of-stream => return
-            || _inflater.EndOfStreamReached;
+            _inflater!.Finished() &&
+            (!_inflater.IsGzipStream() || !_inflater.NeedsInput());
 
         private void EnsureNotDisposed()
         {
@@ -494,15 +464,7 @@ namespace System.IO.Compression
                                 // - Inflation is not finished yet.
                                 // - Provided input wasn't completely empty
                                 // In such case, we are dealing with a truncated input stream.
-                                if (_inflater.HasUnconfirmedGZipProbe && _stream.CanSeek)
-                                {
-                                    // A lone trailing GZip ID1 (0x1F) byte was speculatively consumed as a
-                                    // possible concatenated member, but no further data followed. It was
-                                    // actually trailing content: mark the inflater finished so the byte is
-                                    // rewound below and not re-read on subsequent calls.
-                                    _inflater.MarkEndOfStream();
-                                }
-                                else if (s_useStrictValidation && !_inflater.Finished() && _inflater.NonEmptyInput() && !buffer.IsEmpty)
+                                if (s_useStrictValidation && !_inflater.Finished() && _inflater.NonEmptyInput() && !buffer.IsEmpty)
                                 {
                                     ThrowTruncatedInvalidData();
                                 }
@@ -528,13 +490,6 @@ namespace System.IO.Compression
                             // subsequent call may end up getting one earlier than otherwise preferred.
                             break;
                         }
-                    }
-
-                    // When decompression finishes, rewind the stream to the exact end of compressed data
-                    if (bytesRead == 0 && InflatorIsFinished && !_decompressionFinished && _stream.CanSeek)
-                    {
-                        TryRewindStream(_stream);
-                        _decompressionFinished = true;
                     }
 
                     return bytesRead;
@@ -602,17 +557,8 @@ namespace System.IO.Compression
                 fixed (byte* bufferPtr = &MemoryMarshal.GetReference(buffer))
                 {
                     _deflater.SetInput(bufferPtr, buffer.Length);
-                    try
-                    {
-                        WriteDeflaterOutput();
-                    }
-                    finally
-                    {
-                        // Discard any stale input reference so a later call (e.g. Dispose) doesn't read from a
-                        // buffer the caller may have since mutated, reused, or freed. On the success path the
-                        // input has already been fully consumed, so this is a no-op.
-                        _deflater.UnsetInput();
-                    }
+                    WriteDeflaterOutput();
+                    _wroteBytes = true;
                 }
             }
         }
@@ -633,22 +579,25 @@ namespace System.IO.Compression
         // This is called by Flush:
         private void FlushBuffers()
         {
-            // Compress any bytes left:
-            WriteDeflaterOutput();
-
-            Debug.Assert(_deflater != null && _buffer != null);
-            // Pull out any bytes left inside deflater:
-            bool flushSuccessful;
-            do
+            if (_wroteBytes)
             {
-                int compressedBytes;
-                flushSuccessful = _deflater.Flush(_buffer, out compressedBytes);
-                if (flushSuccessful)
+                // Compress any bytes left:
+                WriteDeflaterOutput();
+
+                Debug.Assert(_deflater != null && _buffer != null);
+                // Pull out any bytes left inside deflater:
+                bool flushSuccessful;
+                do
                 {
-                    _stream.Write(_buffer, 0, compressedBytes);
-                }
-                Debug.Assert(flushSuccessful == (compressedBytes > 0));
-            } while (flushSuccessful);
+                    int compressedBytes;
+                    flushSuccessful = _deflater.Flush(_buffer, out compressedBytes);
+                    if (flushSuccessful)
+                    {
+                        _stream.Write(_buffer, 0, compressedBytes);
+                    }
+                    Debug.Assert(flushSuccessful == (compressedBytes > 0));
+                } while (flushSuccessful);
+            }
 
             // Always flush on the underlying stream
             _stream.Flush();
@@ -667,19 +616,40 @@ namespace System.IO.Compression
                 return;
 
             Debug.Assert(_deflater != null && _buffer != null);
-            // Compress any bytes left
-            WriteDeflaterOutput();
-
-            // Pull out any bytes left inside deflater:
-            bool finished;
-            do
+            // Some deflaters (e.g. ZLib) write more than zero bytes for zero byte inputs.
+            // This round-trips and we should be ok with this, but our legacy managed deflater
+            // always wrote zero output for zero input and upstack code (e.g. ZipArchiveEntry)
+            // took dependencies on it. Thus, make sure to only "flush" when we actually had
+            // some input:
+            if (_wroteBytes)
             {
-                int compressedBytes;
-                finished = _deflater.Finish(_buffer, out compressedBytes);
+                // Compress any bytes left
+                WriteDeflaterOutput();
 
-                if (compressedBytes > 0)
-                    _stream.Write(_buffer, 0, compressedBytes);
-            } while (!finished);
+                // Pull out any bytes left inside deflater:
+                bool finished;
+                do
+                {
+                    int compressedBytes;
+                    finished = _deflater.Finish(_buffer, out compressedBytes);
+
+                    if (compressedBytes > 0)
+                        _stream.Write(_buffer, 0, compressedBytes);
+                } while (!finished);
+            }
+            else
+            {
+                // In case of zero length buffer, we still need to clean up the native created stream before
+                // the object get disposed because eventually ZLibNative.ReleaseHandle will get called during
+                // the dispose operation and although it frees the stream but it return error code because the
+                // stream state was still marked as in use. The symptoms of this problem will not be seen except
+                // if running any diagnostic tools which check for disposing safe handle objects
+                bool finished;
+                do
+                {
+                    finished = _deflater.Finish(_buffer, out _);
+                } while (!finished);
+            }
         }
 
         private async ValueTask PurgeBuffersAsync()
@@ -693,47 +663,39 @@ namespace System.IO.Compression
                 return;
 
             Debug.Assert(_deflater != null && _buffer != null);
-            // Compress any bytes left
-            await WriteDeflaterOutputAsync(default).ConfigureAwait(false);
-
-            // Pull out any bytes left inside deflater:
-            bool finished;
-            do
+            // Some deflaters (e.g. ZLib) write more than zero bytes for zero byte inputs.
+            // This round-trips and we should be ok with this, but our legacy managed deflater
+            // always wrote zero output for zero input and upstack code (e.g. ZipArchiveEntry)
+            // took dependencies on it. Thus, make sure to only "flush" when we actually had
+            // some input.
+            if (_wroteBytes)
             {
-                int compressedBytes;
-                finished = _deflater.Finish(_buffer, out compressedBytes);
+                // Compress any bytes left
+                await WriteDeflaterOutputAsync(default).ConfigureAwait(false);
 
-                if (compressedBytes > 0)
-                    await _stream.WriteAsync(new ReadOnlyMemory<byte>(_buffer, 0, compressedBytes)).ConfigureAwait(false);
-            } while (!finished);
-        }
+                // Pull out any bytes left inside deflater:
+                bool finished;
+                do
+                {
+                    int compressedBytes;
+                    finished = _deflater.Finish(_buffer, out compressedBytes);
 
-        /// <summary>
-        /// Rewinds the underlying stream to the exact end of the compressed data if there are unconsumed bytes.
-        /// This is called when decompression finishes to reset the stream position.
-        /// </summary>
-        private void TryRewindStream(Stream stream)
-        {
-            Debug.Assert(stream != null);
-            Debug.Assert(_mode == CompressionMode.Decompress);
-            Debug.Assert(stream.CanSeek);
-            Debug.Assert(_inflater != null);
-
-            // Check if there are unconsumed bytes in the inflater's input buffer, plus any lone GZip ID1
-            // (0x1F) byte that was speculatively consumed as an unconfirmed concatenated-member probe but
-            // turned out to be trailing data.
-            int unconsumedBytes = _inflater.GetAvailableInput() + _inflater.UnconfirmedGZipProbeBytes;
-            if (unconsumedBytes > 0)
+                    if (compressedBytes > 0)
+                        await _stream.WriteAsync(new ReadOnlyMemory<byte>(_buffer, 0, compressedBytes)).ConfigureAwait(false);
+                } while (!finished);
+            }
+            else
             {
-                try
+                // In case of zero length buffer, we still need to clean up the native created stream before
+                // the object get disposed because eventually ZLibNative.ReleaseHandle will get called during
+                // the dispose operation and although it frees the stream, it returns an error code because the
+                // stream state was still marked as in use. The symptoms of this problem will not be seen except
+                // if running any diagnostic tools which check for disposing safe handle objects.
+                bool finished;
+                do
                 {
-                    // Rewind the stream to the exact end of the compressed data
-                    stream.Seek(-unconsumedBytes, SeekOrigin.Current);
-                }
-                catch
-                {
-                    // If seeking fails, we don't want to throw during disposal
-                }
+                    finished = _deflater.Finish(_buffer, out _);
+                } while (!finished);
             }
         }
 
@@ -751,9 +713,7 @@ namespace System.IO.Compression
                 try
                 {
                     if (disposing && !_leaveOpen)
-                    {
                         _stream?.Dispose();
-                    }
                 }
                 finally
                 {
@@ -808,9 +768,7 @@ namespace System.IO.Compression
                     try
                     {
                         if (!_leaveOpen && stream != null)
-                        {
                             await stream.DisposeAsync().ConfigureAwait(false);
-                        }
                     }
                     finally
                     {
@@ -890,17 +848,10 @@ namespace System.IO.Compression
                     // Pass new bytes through deflater
                     Debug.Assert(_deflater != null);
                     _deflater.SetInput(buffer);
-                    try
-                    {
-                        await WriteDeflaterOutputAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        // Discard any stale input reference so a later call (e.g. Dispose) doesn't read from a
-                        // buffer the caller may have since mutated, reused, or freed. On the success path the
-                        // input has already been fully consumed, so this is a no-op.
-                        _deflater.UnsetInput();
-                    }
+
+                    await WriteDeflaterOutputAsync(cancellationToken).ConfigureAwait(false);
+
+                    _wroteBytes = true;
                 }
                 finally
                 {
@@ -983,16 +934,6 @@ namespace System.IO.Compression
                 try
                 {
                     Debug.Assert(_deflateStream._inflater != null);
-
-                    // If a lone trailing GZip ID1 (0x1F) probe was already resolved as end-of-stream and the
-                    // base stream rewound, the inflater is terminally finished. A subsequent CopyToAsync would
-                    // otherwise re-read the rewound byte from the base stream and spin (the inflater returns 0
-                    // without consuming input while NeedsInput stays false), so return without re-reading.
-                    if (_deflateStream._inflater.EndOfStreamReached)
-                    {
-                        return;
-                    }
-
                     // Flush any existing data in the inflater to the destination stream.
                     while (!_deflateStream._inflater.Finished())
                     {
@@ -1010,26 +951,9 @@ namespace System.IO.Compression
 
                     // Now, use the source stream's CopyToAsync to push directly to our inflater via this helper stream
                     await _deflateStream._stream.CopyToAsync(this, _arrayPoolBuffer.Length, _cancellationToken).ConfigureAwait(false);
-                    // A lone trailing GZip ID1 (0x1F) probe only suppresses the truncated-data error when the
-                    // base stream is seekable, since only then can the byte be rewound below. On non-seekable
-                    // streams strict validation still throws, preserving the existing behavior.
-                    if (s_useStrictValidation && !_deflateStream._inflater.Finished() &&
-                        !(_deflateStream._inflater.HasUnconfirmedGZipProbe && _deflateStream._stream.CanSeek))
+                    if (s_useStrictValidation && !_deflateStream._inflater.Finished())
                     {
                         ThrowTruncatedInvalidData();
-                    }
-
-                    // Rewind the stream if decompression has finished and the stream supports seeking. A lone
-                    // trailing GZip ID1 (0x1F) byte that was speculatively consumed as a possible concatenated
-                    // member also counts as finished here: it was actually trailing data.
-                    if ((_deflateStream._inflater.Finished() || _deflateStream._inflater.HasUnconfirmedGZipProbe) && !_deflateStream._decompressionFinished && _deflateStream._stream.CanSeek)
-                    {
-                        if (_deflateStream._inflater.HasUnconfirmedGZipProbe)
-                        {
-                            _deflateStream._inflater.MarkEndOfStream();
-                        }
-                        _deflateStream.TryRewindStream(_deflateStream._stream);
-                        _deflateStream._decompressionFinished = true;
                     }
                 }
                 finally
@@ -1046,16 +970,6 @@ namespace System.IO.Compression
                 try
                 {
                     Debug.Assert(_deflateStream._inflater != null);
-
-                    // If a lone trailing GZip ID1 (0x1F) probe was already resolved as end-of-stream and the
-                    // base stream rewound, the inflater is terminally finished. A subsequent CopyTo would
-                    // otherwise re-read the rewound byte from the base stream and spin (the inflater returns 0
-                    // without consuming input while NeedsInput stays false), so return without re-reading.
-                    if (_deflateStream._inflater.EndOfStreamReached)
-                    {
-                        return;
-                    }
-
                     // Flush any existing data in the inflater to the destination stream.
                     while (!_deflateStream._inflater.Finished())
                     {
@@ -1073,26 +987,9 @@ namespace System.IO.Compression
 
                     // Now, use the source stream's CopyToAsync to push directly to our inflater via this helper stream
                     _deflateStream._stream.CopyTo(this, _arrayPoolBuffer.Length);
-                    // A lone trailing GZip ID1 (0x1F) probe only suppresses the truncated-data error when the
-                    // base stream is seekable, since only then can the byte be rewound below. On non-seekable
-                    // streams strict validation still throws, preserving the existing behavior.
-                    if (s_useStrictValidation && !_deflateStream._inflater.Finished() &&
-                        !(_deflateStream._inflater.HasUnconfirmedGZipProbe && _deflateStream._stream.CanSeek))
+                    if (s_useStrictValidation && !_deflateStream._inflater.Finished())
                     {
                         ThrowTruncatedInvalidData();
-                    }
-
-                    // Rewind the stream if decompression has finished and the stream supports seeking. A lone
-                    // trailing GZip ID1 (0x1F) byte that was speculatively consumed as a possible concatenated
-                    // member also counts as finished here: it was actually trailing data.
-                    if ((_deflateStream._inflater.Finished() || _deflateStream._inflater.HasUnconfirmedGZipProbe) && !_deflateStream._decompressionFinished && _deflateStream._stream.CanSeek)
-                    {
-                        if (_deflateStream._inflater.HasUnconfirmedGZipProbe)
-                        {
-                            _deflateStream._inflater.MarkEndOfStream();
-                        }
-                        _deflateStream.TryRewindStream(_deflateStream._stream);
-                        _deflateStream._decompressionFinished = true;
                     }
                 }
                 finally
@@ -1134,29 +1031,19 @@ namespace System.IO.Compression
                 // Feed the data from base stream into decompression engine.
                 _deflateStream._inflater.SetInput(buffer);
 
-                try
+                // While there's more decompressed data available, forward it to the buffer stream.
+                while (!_deflateStream._inflater.Finished())
                 {
-                    // While there's more decompressed data available, forward it to the buffer stream.
-                    while (!_deflateStream._inflater.Finished())
+                    int bytesRead = _deflateStream._inflater.Inflate(new Span<byte>(_arrayPoolBuffer));
+                    if (bytesRead > 0)
                     {
-                        int bytesRead = _deflateStream._inflater.Inflate(new Span<byte>(_arrayPoolBuffer));
-                        if (bytesRead > 0)
-                        {
-                            await _destination.WriteAsync(new ReadOnlyMemory<byte>(_arrayPoolBuffer, 0, bytesRead), cancellationToken).ConfigureAwait(false);
-                        }
-                        else if (_deflateStream._inflater.NeedsInput())
-                        {
-                            // only break if we read 0 and ran out of input, if input is still available it may be another GZip payload
-                            break;
-                        }
+                        await _destination.WriteAsync(new ReadOnlyMemory<byte>(_arrayPoolBuffer, 0, bytesRead), cancellationToken).ConfigureAwait(false);
                     }
-                }
-                catch
-                {
-                    // Discard any stale input reference to "buffer" so the inflater doesn't retain a
-                    // dangling reference once this exception propagates.
-                    _deflateStream._inflater.UnsetInput();
-                    throw;
+                    else if (_deflateStream._inflater.NeedsInput())
+                    {
+                        // only break if we read 0 and ran out of input, if input is still available it may be another GZip payload
+                        break;
+                    }
                 }
             }
 
@@ -1180,29 +1067,19 @@ namespace System.IO.Compression
                 // Feed the data from base stream into the decompression engine.
                 _deflateStream._inflater.SetInput(buffer, offset, count);
 
-                try
+                // While there's more decompressed data available, forward it to the buffer stream.
+                while (!_deflateStream._inflater.Finished())
                 {
-                    // While there's more decompressed data available, forward it to the buffer stream.
-                    while (!_deflateStream._inflater.Finished())
+                    int bytesRead = _deflateStream._inflater.Inflate(new Span<byte>(_arrayPoolBuffer));
+                    if (bytesRead > 0)
                     {
-                        int bytesRead = _deflateStream._inflater.Inflate(new Span<byte>(_arrayPoolBuffer));
-                        if (bytesRead > 0)
-                        {
-                            _destination.Write(_arrayPoolBuffer, 0, bytesRead);
-                        }
-                        else if (_deflateStream._inflater.NeedsInput())
-                        {
-                            // only break if we read 0 and ran out of input, if input is still available it may be another GZip payload
-                            break;
-                        }
+                        _destination.Write(_arrayPoolBuffer, 0, bytesRead);
                     }
-                }
-                catch
-                {
-                    // Discard any stale input reference to "buffer" so the inflater doesn't retain a
-                    // dangling reference once this exception propagates.
-                    _deflateStream._inflater.UnsetInput();
-                    throw;
+                    else if (_deflateStream._inflater.NeedsInput())
+                    {
+                        // only break if we read 0 and ran out of input, if input is still available it may be another GZip payload
+                        break;
+                    }
                 }
             }
 

@@ -1,3 +1,39 @@
+# .NET 10.0.16 ports
+
+This fork's `main` is the stable .NET **10.0.16** source line for our FreeBSD and Linux ports. Keep runtime work on supported, published .NET 10 releases and their servicing fixes. The former .NET 12 alpha `main` is preserved in [`archive/main-dotnet12-20261229`](https://github.com/kdenv2604/runtime/tree/archive/main-dotnet12-20261229).
+
+- [FreeBSD amd64, ARM64 and i386 sources and build records](eng/freebsd/README.md).
+- [FreeBSD PowerPC64LE source recipes and provenance](eng/freebsd/powerpc64le/README.md).
+- [Published FreeBSD 10.0.16 artifacts](https://github.com/kdenv2604/runtime/releases/tag/freebsd-v10.0.16).
+- [Published Linux PowerPC64LE artifacts](https://github.com/kdenv2604/runtime/releases/tag/linux-ppc64le-10.0.16).
+
+PowerPC64LE validation is currently **QEMU-only**. Physical IBM POWER validation remains pending. Preserve the `QEMU` labels on these artifacts and reports. Little-endian changes stay in this fork until the owner explicitly authorizes upstream proposals.
+
+## Integrated source inputs
+
+The stable source tree starts at `efd51881c251d18dfed53f5370d65f0a2e468ea8`, including the FreeBSD ports and their release provenance. It also incorporates:
+
+- The accepted FreeBSD inotify configuration from `07fb9234a0cc77f8526c5d76c89630e5f8378f87`.
+- The Mono PowerPC conversions and handler-stack fixes, with regression tests, from `72a8a42daf48641706d57a83cb7c1b6f5e2eb8fe`.
+- The console-test scene lifecycle from Microsoft [#136566](https://github.com/dotnet/runtime/pull/136566), plus its CMake application deployment minimum of 15.0, for Xcode 27 test runs.
+
+The Mono conversion and handler fixes are applied to the source files in `main`; their historical patch files in the release recipes remain as provenance for older build revisions.
+
+## Apple harness validation
+
+On Apple M4 with macOS/Xcode 27.3, the same .NET 10.x test harness and unchanged runtime binaries passed `System.Runtime.Tests`:
+
+| Target | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Mac Catalyst ARM64 | 66,860 | 0 | 84 |
+| tvOS 27.3 Simulator ARM64 | 66,687 | 0 | 106 |
+
+These results are from source `c90d850517c4cab0fba0a1c382c85572974d355f` with the local Apple wrapper backport. The source tree before that wrapper change equals `62b784d70a495062cbcde02c6c7b2bc75f094e80`. The results cover the CI smoke selection (`System.Runtime.Tests`), with the stock test exclusions. Simulator testing does not establish physical Apple TV or PowerPC hardware validation. No new distribution release was created by this source consolidation.
+
+---
+
+## Upstream project information
+
 # .NET Runtime
 
 [![Build Status](https://dev.azure.com/dnceng-public/public/_apis/build/status/dotnet/runtime/runtime?branchName=main)](https://dev.azure.com/dnceng-public/public/_build/latest?definitionId=129&branchName=main)
@@ -37,7 +73,7 @@ We welcome contributions! Many people all over the world have helped make this p
 
 ## Reporting security issues and security bugs
 
-Security issues and bugs should be reported privately to the Microsoft Security Response Center (MSRC) via the [MSRC Researcher Portal](https://msrc.microsoft.com/report/vulnerability/new). You should receive a response within 24 hours. Further information can be found in the [Security TechCenter](https://www.microsoft.com/msrc/faqs-report-an-issue). You can also find these instructions in this repo's [Security doc](SECURITY.md).
+Security issues and bugs should be reported privately, via email, to the Microsoft Security Response Center (MSRC) <secure@microsoft.com>. You should receive a response within 24 hours. If for some reason you do not, please follow up via email to ensure we received your original message. Further information, including the MSRC PGP key, can be found in the [Security TechCenter](https://www.microsoft.com/msrc/faqs-report-an-issue). You can also find these instructions in this repo's [Security doc](SECURITY.md).
 
 Also see info about related [Microsoft .NET Bounty Program](https://www.microsoft.com/msrc/bounty-dot-net-core).
 

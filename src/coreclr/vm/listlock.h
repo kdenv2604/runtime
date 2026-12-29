@@ -163,7 +163,7 @@ public:
         }
         CONTRACTL_END;
 
-        ListLockHolder lock = m_pList->TakeLock();
+        ListLockHolder lock(m_pList);
 
         if (InterlockedDecrement((LONG*)&m_dwRefCount) == 0)
         {
@@ -181,7 +181,20 @@ public:
     }
 #endif
 
-private:
+    // LockHolder holds the lock of the element, not the element itself
+
+    DEBUG_NOINLINE static void LockHolderEnter(Entry_t *pThis)
+    {
+        WRAPPER_NO_CONTRACT;
+        pThis->Enter();
+    }
+
+    DEBUG_NOINLINE static void LockHolderLeave(Entry_t *pThis)
+    {
+        WRAPPER_NO_CONTRACT;
+        pThis->Leave();
+    }
+
     DEBUG_NOINLINE void FinishDeadlockAwareEnter()
     {
         DeadlockAwareLock::BlockingLockHolder dlLock;
@@ -189,51 +202,32 @@ private:
         m_deadlock.EndEnterLock();
     }
 
-public:
-    // LockHolder releases an acquired entry lock but does not own the entry.
-    class LockHolder final
+    typedef Wrapper<Entry_t *, LockHolderEnter, LockHolderLeave> LockHolderBase;
+
+    class LockHolder : public LockHolderBase
     {
-        struct LockHolderTraits final
-        {
-            using Type = Entry_t*;
-            static constexpr Type Default() { return NULL; }
-            static void Free(Type value) noexcept
-            {
-                WRAPPER_NO_CONTRACT;
-                if (value != NULL)
-                    value->Leave();
-            }
-        };
-
-        LifetimeHolder<LockHolderTraits> m_lock;
-
     public:
-        LockHolder() = default;
 
-        LockHolder(const LockHolder&) = delete;
-        LockHolder& operator=(const LockHolder&) = delete;
-
-        void Free()
+        LockHolder()
+          : LockHolderBase(NULL, FALSE)
         {
-            WRAPPER_NO_CONTRACT;
-
-            m_lock.Free();
         }
 
-        bool DeadlockAwareAcquire(Entry_t* value)
+        LockHolder(Entry_t *value, BOOL take = TRUE)
+          : LockHolderBase(value, take)
         {
-            WRAPPER_NO_CONTRACT;
+        }
 
-            _ASSERTE(m_lock == NULL || m_lock == value);
-
-            if (m_lock == NULL && value != NULL)
+        BOOL DeadlockAwareAcquire()
+        {
+            if (!this->m_acquired && this->m_value != NULL)
             {
-                if (!value->m_deadlock.TryBeginEnterLock())
-                    return false;
-                value->FinishDeadlockAwareEnter();
-                m_lock = value;
+                if (!this->m_value->m_deadlock.TryBeginEnterLock())
+                    return FALSE;
+                this->m_value->FinishDeadlockAwareEnter();
+                this->m_acquired = TRUE;
             }
-            return true;
+            return TRUE;
         }
     };
 };
@@ -412,27 +406,19 @@ class ListLockBase
     }
 #endif
 
-    struct LockHolderTraits final
-    {
-        using Type = List_t*;
-        static constexpr Type Default() { return NULL; }
-        static void Free(Type value) noexcept
-        {
-            WRAPPER_NO_CONTRACT;
-            if (value != NULL)
-                value->Leave();
-        }
-    };
-
-    using LockHolder = LifetimeHolder<LockHolderTraits>;
-
-    LockHolder TakeLock()
+    DEBUG_NOINLINE static void HolderEnter(List_t *pThis)
     {
         WRAPPER_NO_CONTRACT;
-
-        Enter();
-        return LockHolder(this);
+        pThis->Enter();
     }
+
+    DEBUG_NOINLINE static void HolderLeave(List_t *pThis)
+    {
+        WRAPPER_NO_CONTRACT;
+        pThis->Leave();
+    }
+
+    typedef Wrapper<List_t*, List_t::HolderEnter, List_t::HolderLeave> LockHolder;
 };
 
 class WaitingThreadListElement
@@ -448,26 +434,8 @@ typedef class ListLockEntryBase<void*> ListLockEntry;
 // Holds the lock of the ListLock
 typedef ListLock::LockHolder ListLockHolder;
 
-struct ListLockEntryHolderTraits final
-{
-    using Type = ListLockEntry*;
-    static constexpr Type Default() { return NULL; }
-    static void Free(Type value)
-    {
-        CONTRACTL
-        {
-            NOTHROW;
-            GC_TRIGGERS;
-            MODE_ANY;
-        } CONTRACTL_END;
-
-        if (value != NULL)
-            value->Release();
-    }
-};
-
 // Holds the ownership of the lock element
-typedef LifetimeHolder<ListLockEntryHolderTraits> ListLockEntryHolder;
+typedef ReleaseHolder<ListLockEntry> ListLockEntryHolder;
 
 // Holds the lock of the lock element
 typedef ListLockEntry::LockHolder ListLockEntryLockHolder;

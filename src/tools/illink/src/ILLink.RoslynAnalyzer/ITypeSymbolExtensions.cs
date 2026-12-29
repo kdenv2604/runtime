@@ -61,30 +61,24 @@ namespace ILLink.RoslynAnalyzer
 
         public static bool IsTypeOf(this ITypeSymbol symbol, string @namespace, string name)
         {
-            return symbol.MetadataName == name && symbol.ContainingNamespace?.GetDisplayName() == @namespace;
+            return symbol.ContainingNamespace?.GetDisplayName() == @namespace && symbol.MetadataName == name;
         }
 
         public static bool IsTypeOf(this ITypeSymbol symbol, WellKnownType wellKnownType)
         {
-            switch (symbol.SpecialType)
-            {
-                case SpecialType.System_String:
-                    return wellKnownType == WellKnownType.System_String;
-                case SpecialType.System_Nullable_T:
-                    return wellKnownType == WellKnownType.System_Nullable_T;
-                case SpecialType.System_Array:
-                    return wellKnownType == WellKnownType.System_Array;
-                case SpecialType.System_Object:
-                    return wellKnownType == WellKnownType.System_Object;
-            }
+            return symbol.TryGetWellKnownType() == wellKnownType;
+        }
 
-            if ((uint)wellKnownType >= (uint)WellKnownType.NextAvailable)
+        public static WellKnownType? TryGetWellKnownType(this ITypeSymbol symbol)
+        {
+            return symbol.SpecialType switch
             {
-                return false;
-            }
-
-            (string @namespace, string name) = wellKnownType.GetNamespaceAndName();
-            return symbol.IsTypeOf(@namespace, name);
+                SpecialType.System_String => WellKnownType.System_String,
+                SpecialType.System_Nullable_T => WellKnownType.System_Nullable_T,
+                SpecialType.System_Array => WellKnownType.System_Array,
+                SpecialType.System_Object => WellKnownType.System_Object,
+                _ => WellKnownTypeExtensions.GetWellKnownType(symbol.ContainingNamespace?.GetDisplayName() ?? "", symbol.MetadataName)
+            };
         }
     }
 }

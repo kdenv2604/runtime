@@ -746,7 +746,7 @@ namespace System.Management
         /// </example>
         public SelectQuery(bool isSchemaQuery, string condition) : base()
         {
-            if (!isSchemaQuery)
+            if (isSchemaQuery == false)
                 throw new ArgumentException(SR.InvalidQuery, nameof(isSchemaQuery));
 
             this.isSchemaQuery = true;
@@ -910,7 +910,7 @@ namespace System.Management
         {
             string s;
 
-            if (!isSchemaQuery) //this is an instances query
+            if (isSchemaQuery == false) //this is an instances query
             {
                 //If the class name is not set we can't build a query
                 //Shouldn't throw here because the user may be in the process of filling in the properties...
@@ -970,11 +970,11 @@ namespace System.Management
             string q = query.Trim();
             bool bFound = false; string tempProp; int i;
 
-            if (!isSchemaQuery) //instances query
+            if (isSchemaQuery == false) //instances query
             {
                 //Find "select" clause and get the property list if exists
                 string keyword = TokenSelect;
-                if (q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase)) //select clause found
+                if ((q.Length >= keyword.Length) && (string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0)) //select clause found
                 {
                     ParseToken(ref q, keyword, ref bFound);
                     if (q[0] != '*') //we have properties
@@ -1017,14 +1017,14 @@ namespace System.Management
 
                 //Find "from" clause, get the class name and remove the clause
                 keyword = "from "; bFound = false;
-                if (q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase)) //from clause found
+                if ((q.Length >= keyword.Length) && (string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0)) //from clause found
                     ParseToken(ref q, keyword, null, ref bFound, ref className);
                 else //from clause has to be there, otherwise the parsing fails
                     throw new ArgumentException(SR.InvalidQuery);
 
                 //Find "where" clause, get the condition out and remove the clause
                 keyword = "where ";
-                if (q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase)) //where clause exists
+                if ((q.Length >= keyword.Length) && (string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0)) //where clause exists
                 {
                     condition = q.Substring(keyword.Length).Trim();
                 }
@@ -1035,7 +1035,8 @@ namespace System.Management
                 string keyword = "select";
 
                 // Should start with "select"
-                if (!q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+                if ((q.Length < keyword.Length) ||
+                    (0 != string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, keyword), nameof(query));
 
                 q = q.Remove(0, keyword.Length).TrimStart(null);
@@ -1049,7 +1050,8 @@ namespace System.Management
                 // Next should be "from"
                 keyword = "from";
 
-                if (!q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+                if ((q.Length < keyword.Length) ||
+                    (0 != string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, keyword), nameof(query));
 
                 q = q.Remove(0, keyword.Length).TrimStart(null);
@@ -1057,7 +1059,8 @@ namespace System.Management
                 // Next should be "meta_class"
                 keyword = "meta_class";
 
-                if (!q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+                if ((q.Length < keyword.Length) ||
+                    (0 != string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, keyword), nameof(query));
 
                 q = q.Remove(0, keyword.Length).TrimStart(null);
@@ -1068,7 +1071,8 @@ namespace System.Management
                     //Find "where" clause, and get the condition out
                     keyword = "where";
 
-                    if (!q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+                    if ((q.Length < keyword.Length) ||
+                        (0 != string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase)))
                         throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, keyword), nameof(query));
 
                     q = q.Remove(0, keyword.Length);
@@ -1111,7 +1115,7 @@ namespace System.Management
                 }
             }
 
-            if (!isSchemaQuery)
+            if (isSchemaQuery == false)
                 return new SelectQuery(className, condition, strArray);
             else
                 return new SelectQuery(true, condition);
@@ -1346,7 +1350,7 @@ namespace System.Management
             string relatedRole,
             string thisRole)
         {
-            if (!isSchemaQuery)
+            if (isSchemaQuery == false)
                 throw new ArgumentException(SR.InvalidQuery, nameof(isSchemaQuery));
 
             this.isSchemaQuery = true;
@@ -1642,7 +1646,7 @@ namespace System.Management
             int i;
 
             //Find "associators" clause
-            if (!q.StartsWith(TokenAssociators, StringComparison.OrdinalIgnoreCase))
+            if (0 != string.Compare(q, 0, TokenAssociators, 0, TokenAssociators.Length, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, TokenAssociators), nameof(query));    // Invalid query
 
             // Strip off the clause
@@ -1655,7 +1659,7 @@ namespace System.Management
             q = q.TrimStart(null);    // Remove the leading whitespace
 
             // Next token should be "of"
-            if (!q.StartsWith(TokenOf, StringComparison.OrdinalIgnoreCase))
+            if (0 != string.Compare(q, 0, TokenOf, 0, TokenOf.Length, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, TokenOf), nameof(query));    // Invalid query
 
             // Strip off the clause and leading WS
@@ -1679,7 +1683,7 @@ namespace System.Management
             if (0 < q.Length)
             {
                 // Next should be the "where" clause
-                if (!q.StartsWith(TokenWhere, StringComparison.OrdinalIgnoreCase))
+                if (0 != string.Compare(q, 0, TokenWhere, 0, TokenWhere.Length, StringComparison.OrdinalIgnoreCase))
                     throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, TokenWhere), nameof(query));    // Invalid query
 
                 q = q.Remove(0, TokenWhere.Length);
@@ -1703,24 +1707,24 @@ namespace System.Management
                 // Keep looking for tokens until we are done
                 while (true)
                 {
-                    if (q.StartsWith(TokenResultClass, StringComparison.OrdinalIgnoreCase))
+                    if ((q.Length >= TokenResultClass.Length) && (0 == string.Compare(q, 0, TokenResultClass, 0, TokenResultClass.Length, StringComparison.OrdinalIgnoreCase)))
                         ParseToken(ref q, TokenResultClass, "=", ref bResultClassFound, ref tempRelatedClass);
-                    else if (q.StartsWith(TokenAssocClass, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenAssocClass.Length) && (0 == string.Compare(q, 0, TokenAssocClass, 0, TokenAssocClass.Length, StringComparison.OrdinalIgnoreCase)))
                         ParseToken(ref q, TokenAssocClass, "=", ref bAssocClassFound, ref tempRelationshipClass);
-                    else if (q.StartsWith(TokenResultRole, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenResultRole.Length) && (0 == string.Compare(q, 0, TokenResultRole, 0, TokenResultRole.Length, StringComparison.OrdinalIgnoreCase)))
                         ParseToken(ref q, TokenResultRole, "=", ref bResultRoleFound, ref tempRelatedRole);
-                    else if (q.StartsWith(TokenRole, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenRole.Length) && (0 == string.Compare(q, 0, TokenRole, 0, TokenRole.Length, StringComparison.OrdinalIgnoreCase)))
                         ParseToken(ref q, TokenRole, "=", ref bRoleFound, ref tempThisRole);
-                    else if (q.StartsWith(TokenRequiredQualifier, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenRequiredQualifier.Length) && (0 == string.Compare(q, 0, TokenRequiredQualifier, 0, TokenRequiredQualifier.Length, StringComparison.OrdinalIgnoreCase)))
                         ParseToken(ref q, TokenRequiredQualifier, "=", ref bRequiredQualifierFound, ref tempRelatedQualifier);
-                    else if (q.StartsWith(TokenRequiredAssocQualifier, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenRequiredAssocQualifier.Length) && (0 == string.Compare(q, 0, TokenRequiredAssocQualifier, 0, TokenRequiredAssocQualifier.Length, StringComparison.OrdinalIgnoreCase)))
                         ParseToken(ref q, TokenRequiredAssocQualifier, "=", ref bRequiredAssocQualifierFound, ref tempRelationshipQualifier);
-                    else if (q.StartsWith(TokenSchemaOnly, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenSchemaOnly.Length) && (0 == string.Compare(q, 0, TokenSchemaOnly, 0, TokenSchemaOnly.Length, StringComparison.OrdinalIgnoreCase)))
                     {
                         ParseToken(ref q, TokenSchemaOnly, ref bSchemaOnlyFound);
                         tempIsSchemaQuery = true;
                     }
-                    else if (q.StartsWith(TokenClassDefsOnly, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenClassDefsOnly.Length) && (0 == string.Compare(q, 0, TokenClassDefsOnly, 0, TokenClassDefsOnly.Length, StringComparison.OrdinalIgnoreCase)))
                     {
                         ParseToken(ref q, TokenClassDefsOnly, ref bClassDefsOnlyFound);
                         tempClassDefsOnly = true;
@@ -1759,7 +1763,7 @@ namespace System.Management
         /// </returns>
         public override object Clone()
         {
-            if (!isSchemaQuery)
+            if (isSchemaQuery == false)
                 return new RelatedObjectQuery(sourceObject, relatedClass, relationshipClass,
                                             relatedQualifier, relationshipQualifier, relatedRole,
                                             thisRole, classDefinitionsOnly);
@@ -1958,7 +1962,7 @@ namespace System.Management
             string relationshipQualifier,
             string thisRole)
         {
-            if (!isSchemaQuery)
+            if (isSchemaQuery == false)
                 throw new ArgumentException(SR.InvalidQuery, nameof(isSchemaQuery));
 
             this.isSchemaQuery = true;
@@ -2159,7 +2163,7 @@ namespace System.Management
             int i;
 
             //Find "references" clause
-            if (!q.StartsWith(TokenReferences, StringComparison.OrdinalIgnoreCase))
+            if (0 != string.Compare(q, 0, TokenReferences, 0, TokenReferences.Length, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, TokenReferences), nameof(query));    // Invalid query
 
             // Strip off the clause
@@ -2172,7 +2176,7 @@ namespace System.Management
             q = q.TrimStart(null);    // Remove the leading whitespace
 
             // Next token should be "of"
-            if (!q.StartsWith(TokenOf, StringComparison.OrdinalIgnoreCase))
+            if (0 != string.Compare(q, 0, TokenOf, 0, TokenOf.Length, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, TokenOf), nameof(query));    // Invalid query
 
             // Strip off the clause and leading WS
@@ -2196,7 +2200,7 @@ namespace System.Management
             if (0 < q.Length)
             {
                 // Next should be the "where" clause
-                if (!q.StartsWith(TokenWhere, StringComparison.OrdinalIgnoreCase))
+                if (0 != string.Compare(q, 0, TokenWhere, 0, TokenWhere.Length, StringComparison.OrdinalIgnoreCase))
                     throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, TokenWhere), nameof(query));    // Invalid query
 
                 q = q.Remove(0, TokenWhere.Length);
@@ -2217,18 +2221,18 @@ namespace System.Management
                 // Keep looking for tokens until we are done
                 while (true)
                 {
-                    if (q.StartsWith(TokenResultClass, StringComparison.OrdinalIgnoreCase))
+                    if ((q.Length >= TokenResultClass.Length) && (0 == string.Compare(q, 0, TokenResultClass, 0, TokenResultClass.Length, StringComparison.OrdinalIgnoreCase)))
                         ParseToken(ref q, TokenResultClass, "=", ref bResultClassFound, ref tempRelationshipClass);
-                    else if (q.StartsWith(TokenRole, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenRole.Length) && (0 == string.Compare(q, 0, TokenRole, 0, TokenRole.Length, StringComparison.OrdinalIgnoreCase)))
                         ParseToken(ref q, TokenRole, "=", ref bRoleFound, ref tempThisRole);
-                    else if (q.StartsWith(TokenRequiredQualifier, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenRequiredQualifier.Length) && (0 == string.Compare(q, 0, TokenRequiredQualifier, 0, TokenRequiredQualifier.Length, StringComparison.OrdinalIgnoreCase)))
                         ParseToken(ref q, TokenRequiredQualifier, "=", ref bRequiredQualifierFound, ref tempRelationshipQualifier);
-                    else if (q.StartsWith(TokenClassDefsOnly, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenClassDefsOnly.Length) && (0 == string.Compare(q, 0, TokenClassDefsOnly, 0, TokenClassDefsOnly.Length, StringComparison.OrdinalIgnoreCase)))
                     {
                         ParseToken(ref q, TokenClassDefsOnly, ref bClassDefsOnlyFound);
                         tempClassDefsOnly = true;
                     }
-                    else if (q.StartsWith(TokenSchemaOnly, StringComparison.OrdinalIgnoreCase))
+                    else if ((q.Length >= TokenSchemaOnly.Length) && (0 == string.Compare(q, 0, TokenSchemaOnly, 0, TokenSchemaOnly.Length, StringComparison.OrdinalIgnoreCase)))
                     {
                         ParseToken(ref q, TokenSchemaOnly, ref bSchemaOnlyFound);
                         tempSchemaOnly = true;
@@ -2265,7 +2269,7 @@ namespace System.Management
         /// </returns>
         public override object Clone()
         {
-            if (!isSchemaQuery)
+            if (isSchemaQuery == false)
                 return new RelationshipQuery(sourceObject, relationshipClass,
                                             relationshipQualifier, thisRole, classDefinitionsOnly);
             else
@@ -3030,23 +3034,23 @@ namespace System.Management
 
             //Find "select" clause and make sure it's a select *
             string keyword = TokenSelect;
-            if (!q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+            if ((q.Length < keyword.Length) || (0 != string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException(SR.InvalidQuery);
             q = q.Remove(0, keyword.Length).TrimStart(null);
 
-            if (!q.StartsWith('*'))
+            if (!q.StartsWith("*", StringComparison.Ordinal))
                 throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, "*"), nameof(query));
             q = q.Remove(0, 1).TrimStart(null);
 
             //Find "from" clause
             keyword = "from ";
-            if (!q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+            if ((q.Length < keyword.Length) || (0 != string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException(SR.Format(SR.InvalidQueryTokenExpected, keyword), nameof(query));
             ParseToken(ref q, keyword, null, ref bFound, ref eventClassName);
 
             //Find "within" clause
             keyword = "within ";
-            if (q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+            if ((q.Length >= keyword.Length) && (0 == string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase)))
             {
                 string intervalString = null; bFound = false;
                 ParseToken(ref q, keyword, null, ref bFound, ref intervalString);
@@ -3067,7 +3071,7 @@ namespace System.Management
 
                 //Find "By" subclause
                 keyword = "by ";
-                if (q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+                if ((q.Length >= keyword.Length) && (0 == string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase)))
                 {
                     q = q.Remove(0, keyword.Length);
                     if (null != groupByPropertyList)
@@ -3106,7 +3110,7 @@ namespace System.Management
 
                 //Find "Having" subclause
                 keyword = "having "; bFound = false;
-                if (q.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+                if ((q.Length >= keyword.Length) && (0 == string.Compare(q, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase)))
                 {   //the rest until the end is assumed to be the having condition
                     q = q.Remove(0, keyword.Length);
 
@@ -3122,7 +3126,7 @@ namespace System.Management
 
             //Find "where" clause
             keyword = "where ";
-            if (w.StartsWith(keyword, StringComparison.OrdinalIgnoreCase)) //where clause exists
+            if ((w.Length >= keyword.Length) && (0 == string.Compare(w, 0, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase))) //where clause exists
             {
                 condition = w.Substring(keyword.Length);
             }

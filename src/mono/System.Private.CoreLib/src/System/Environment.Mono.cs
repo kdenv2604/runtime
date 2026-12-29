@@ -22,7 +22,7 @@ namespace System
         }
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
-        internal static extern int GetProcessorCount();
+        private static extern int GetProcessorCount();
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         [DoesNotReturn]

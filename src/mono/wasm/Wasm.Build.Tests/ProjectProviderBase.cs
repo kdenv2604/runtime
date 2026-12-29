@@ -112,6 +112,9 @@ public abstract class ProjectProviderBase(ITestOutputHelper _testOutput, string?
 
         foreach ((string expectedFilename, bool expectFingerprint) in superSet.OrderByDescending(kvp => kvp.Key))
         {
+            string prefix = Path.GetFileNameWithoutExtension(expectedFilename);
+            string extension = Path.GetExtension(expectedFilename).Substring(1);
+
             dotnetFiles = dotnetFiles
                 .Where(actualFile =>
                 {
@@ -124,7 +127,7 @@ public abstract class ProjectProviderBase(ITestOutputHelper _testOutput, string?
                                                expectFingerprintOnDotnetJs: expectFingerprintOnDotnetJs,
                                                expectFingerprintForThisFile: expectFingerprint))
                     {
-                        string pattern = GetFingerprintRegexPattern(expectedFilename);
+                        string pattern = $"^{prefix}{s_dotnetVersionHashRegex}{extension}$";
                         var match = Regex.Match(actualFilename, pattern);
                         if (!match.Success)
                             return true;
@@ -345,56 +348,34 @@ public abstract class ProjectProviderBase(ITestOutputHelper _testOutput, string?
         return dict;
     }
 
-    public IDictionary<string, (string fullPath, bool unchanged)> GetFilesTable(string projectName, bool isAOT, BuildPaths paths, bool unchanged, string? bootConfigDir = null)
+    public IDictionary<string, (string fullPath, bool unchanged)> GetFilesTable(string projectName, bool isAOT, BuildPaths paths, bool unchanged)
     {
-        List<string> files =
-        [
+        List<string> files = new()
+        {
             Path.Combine(paths.BinDir, "publish", BundleDirName, "_framework", $"{projectName}{WasmAssemblyExtension}"),
+            Path.Combine(paths.ObjWasmDir, "driver.o"),
+            Path.Combine(paths.ObjWasmDir, "runtime.o"),
+            Path.Combine(paths.ObjWasmDir, "corebindings.o"),
+            Path.Combine(paths.ObjWasmDir, "pinvoke.o"),
+
+            Path.Combine(paths.ObjWasmDir, "icall-table.h"),
+            Path.Combine(paths.ObjWasmDir, "pinvoke-table.h"),
+            Path.Combine(paths.ObjWasmDir, "driver-gen.c"),
+
             Path.Combine(paths.BinFrameworkDir, "dotnet.native.wasm"),
             Path.Combine(paths.BinFrameworkDir, "dotnet.native.js"),
-        ];
+        };
 
-        if (BuildTestBase.IsCoreClrRuntime)
-        {
-            string[] generatedFiles =
-            [
-                "callhelpers-generator.rsp",
-                "callhelpers-interp-to-managed.cpp",
-                "callhelpers-interp-to-managed.o",
-                "callhelpers-pinvoke.cpp",
-                "callhelpers-pinvoke.o",
-                "callhelpers-reverse.cpp",
-                "callhelpers-reverse.o",
-                "dotnet.native.js.symbols",
-                "emcc-compile-generated.rsp",
-                "emcc-link.rsp",
-            ];
-            TestUtils.AssertFilesExist(paths.ObjWasmDir, generatedFiles);
-            files.AddRange(generatedFiles.Select(file => Path.Combine(paths.ObjWasmDir, file)));
-        }
-        else
+        if (isAOT)
         {
             files.AddRange(new[]
             {
-                Path.Combine(paths.ObjWasmDir, "driver.o"),
-                Path.Combine(paths.ObjWasmDir, "runtime.o"),
-                Path.Combine(paths.ObjWasmDir, "corebindings.o"),
-                Path.Combine(paths.ObjWasmDir, "pinvoke.o"),
-                Path.Combine(paths.ObjWasmDir, "icall-table.h"),
-                Path.Combine(paths.ObjWasmDir, "pinvoke-table.h"),
-                Path.Combine(paths.ObjWasmDir, "driver-gen.c"),
-            });
+                Path.Combine(paths.ObjWasmDir, $"{projectName}.dll.bc"),
+                Path.Combine(paths.ObjWasmDir, $"{projectName}.dll.o"),
 
-            if (isAOT)
-            {
-                files.AddRange(new[]
-                {
-                    Path.Combine(paths.ObjWasmDir, $"{projectName}.dll.bc"),
-                    Path.Combine(paths.ObjWasmDir, $"{projectName}.dll.o"),
-                    Path.Combine(paths.ObjWasmDir, $"System.Private.CoreLib.dll.bc"),
-                    Path.Combine(paths.ObjWasmDir, $"System.Private.CoreLib.dll.o"),
-                });
-            }
+                Path.Combine(paths.ObjWasmDir, $"System.Private.CoreLib.dll.bc"),
+                Path.Combine(paths.ObjWasmDir, $"System.Private.CoreLib.dll.o"),
+            });
         }
 
         var dict = new Dictionary<string, (string fullPath, bool unchanged)>();
@@ -408,7 +389,7 @@ public abstract class ProjectProviderBase(ITestOutputHelper _testOutput, string?
 
         if (IsFingerprintingEnabled)
         {
-            string bootJsonPath = GetBootConfigPath(bootConfigDir ?? paths.BinFrameworkDir, "dotnet.js");
+            string bootJsonPath = GetBootConfigPath(paths.BinFrameworkDir, "dotnet.js");
             BootJsonData bootJson = GetBootJson(bootJsonPath);
             AssetsData assets = (AssetsData)bootJson.resources;
             var keysToUpdate = new List<string>();
@@ -447,25 +428,8 @@ public abstract class ProjectProviderBase(ITestOutputHelper _testOutput, string?
     public bool ShouldCheckFingerprint(string expectedFilename, bool? expectFingerprintOnDotnetJs, bool expectFingerprintForThisFile)
         => IsFingerprintingEnabled && ((expectedFilename == "dotnet.js" && expectFingerprintOnDotnetJs == true) || expectFingerprintForThisFile);
 
-    private static string GetFingerprintRegexPattern(string expectedFilename)
-    {
-        const string jsSymbolsSuffix = ".js.symbols";
-        if (expectedFilename.EndsWith(jsSymbolsSuffix, StringComparison.Ordinal))
-        {
-            string prefix = expectedFilename[..^jsSymbolsSuffix.Length];
-            return $"^{Regex.Escape(prefix)}{s_dotnetVersionHashRegex}js\\.symbols$";
-        }
 
-        string defaultPrefix = Path.GetFileNameWithoutExtension(expectedFilename);
-        string extension = Path.GetExtension(expectedFilename).Substring(1);
-        return $"^{Regex.Escape(defaultPrefix)}{s_dotnetVersionHashRegex}{Regex.Escape(extension)}$";
-    }
-
-    public static void AssertRuntimePackPath(
-        string buildOutput,
-        string targetFramework,
-        RuntimeVariant runtimeType = RuntimeVariant.SingleThreaded,
-        string? compatibleTargetFramework = null)
+    public static void AssertRuntimePackPath(string buildOutput, string targetFramework, RuntimeVariant runtimeType = RuntimeVariant.SingleThreaded)
     {
         var match = s_runtimePackPathRegex.Match(buildOutput);
         if (!match.Success || match.Groups.Count != 2)
@@ -473,53 +437,8 @@ public abstract class ProjectProviderBase(ITestOutputHelper _testOutput, string?
 
         string expectedRuntimePackDir = BuildTestBase.s_buildEnv.GetRuntimePackDir(targetFramework, runtimeType);
         string actualPath = match.Groups[1].Value;
-        if (Directory.Exists(expectedRuntimePackDir) &&
-            string.Compare(actualPath, expectedRuntimePackDir) != 0 &&
-            !IsCompatibleRuntimePack(actualPath))
-        {
+        if (string.Compare(actualPath, expectedRuntimePackDir) != 0)
             throw new XunitException($"Runtime pack path doesn't match.{Environment.NewLine}Expected: '{expectedRuntimePackDir}'{Environment.NewLine}Actual:   '{actualPath}'");
-        }
-
-        if (!Directory.Exists(expectedRuntimePackDir))
-        {
-            var expectedPackDirectory = new DirectoryInfo(expectedRuntimePackDir);
-            var actualPackDirectory = new DirectoryInfo(actualPath);
-            string expectedPackName = expectedPackDirectory.Parent!.Name;
-            string expectedPackVersion = expectedPackDirectory.Name;
-            string actualPackName = actualPackDirectory.Parent!.Name;
-            string actualPackVersion = actualPackDirectory.Name;
-
-            if ((!string.Equals(actualPackName, expectedPackName, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(actualPackVersion, expectedPackVersion, StringComparison.Ordinal)) &&
-                !IsCompatibleRuntimePack(actualPath))
-            {
-                throw new XunitException($"Runtime pack doesn't match.{Environment.NewLine}Expected: '{expectedPackName}/{expectedPackVersion}'{Environment.NewLine}Actual:   '{actualPackName}/{actualPackVersion}'");
-            }
-        }
-
-        bool IsCompatibleRuntimePack(string runtimePackPath)
-        {
-            if (compatibleTargetFramework is null)
-                return false;
-
-            var expectedPackDirectory = new DirectoryInfo(expectedRuntimePackDir);
-            var actualPackDirectory = new DirectoryInfo(runtimePackPath);
-            string compatibleTargetFrameworkVersion = compatibleTargetFramework["net".Length..];
-            return string.Equals(actualPackDirectory.Parent!.Name, expectedPackDirectory.Parent!.Name, StringComparison.OrdinalIgnoreCase) &&
-                actualPackDirectory.Name.StartsWith($"{compatibleTargetFrameworkVersion}.", StringComparison.Ordinal);
-        }
-    }
-
-    // Extract the runtime pack root that the build actually resolved (printed by
-    // BrowserWasmApp.targets / BrowserWasmApp.CoreCLR.targets as
-    // "** MicrosoftNetCoreAppRuntimePackDir : '<path>'"). Returns null when the line is
-    // not present (e.g. assertions running off a cached output that didn't capture it).
-    public static string? TryGetRuntimePackDirFromBuildOutput(string? buildOutput)
-    {
-        if (string.IsNullOrEmpty(buildOutput))
-            return null;
-        var match = s_runtimePackPathRegex.Match(buildOutput);
-        return match.Success && match.Groups.Count == 2 ? match.Groups[1].Value : null;
     }
 
     public static void AssertDotNetJsSymbols(AssertBundleOptions assertOptions)
@@ -585,13 +504,7 @@ public abstract class ProjectProviderBase(ITestOutputHelper _testOutput, string?
         if (assertOptions.BuildOptions.GlobalizationMode is GlobalizationMode.Custom)
         {
             string srcPath = assertOptions.BuildOptions.CustomIcuFile!;
-            // Prefer the runtime-pack root the build actually resolved (from MSBuild output),
-            // since that is the same pack the publish output was produced from. The SDK's
-            // workload-pack dir (GetRuntimeNativeDir) can diverge from it on CoreCLR no-workload
-            // runs where the publish-time pack comes from a per-test NuGet cache.
-            string runtimePackDir = !string.IsNullOrEmpty(assertOptions.RuntimePackDir)
-                ? Path.Combine(assertOptions.RuntimePackDir, "runtimes", BuildEnvironment.DefaultRuntimeIdentifier, "native")
-                : BuildTestBase.s_buildEnv.GetRuntimeNativeDir(assertOptions.BuildOptions.TargetFramework, assertOptions.BuildOptions.RuntimeType);
+            string runtimePackDir = BuildTestBase.s_buildEnv.GetRuntimeNativeDir(assertOptions.BuildOptions.TargetFramework, assertOptions.BuildOptions.RuntimeType);
             if (!Path.IsPathRooted(srcPath))
                 srcPath = Path.Combine(runtimePackDir, assertOptions.BuildOptions.CustomIcuFile!);
             TestUtils.AssertSameFile(srcPath, actual.Single());
@@ -647,22 +560,11 @@ public abstract class ProjectProviderBase(ITestOutputHelper _testOutput, string?
         }
     }
 
-    private static string GetDefaultBootConfigFileName(string binFrameworkDir)
-    {
-        // Probe for the boot config file to support different TFMs:
-        // - blazor.boot.json for pre-net10
-        // - dotnet.js with embedded config for net10+ (inline boot config)
-        if (File.Exists(Path.Combine(binFrameworkDir, "blazor.boot.json")))
-            return "blazor.boot.json";
-
-        return "dotnet.js";
-    }
-
     public BootJsonData AssertBootJson(AssertBundleOptions options)
     {
 
         EnsureProjectDirIsSet();
-        string bootJsonPath = GetBootConfigPath(options.BinFrameworkDir, GetDefaultBootConfigFileName(options.BinFrameworkDir));
+        string bootJsonPath = GetBootConfigPath(options.BinFrameworkDir, options.BuildOptions.BootConfigFileName);
         BootJsonData bootJson = GetBootJson(bootJsonPath);
         AssetsData assets = (AssetsData)bootJson.resources;
 
@@ -675,6 +577,7 @@ public abstract class ProjectProviderBase(ITestOutputHelper _testOutput, string?
         var bootJsonEntries = assets.jsModuleNative.Select(a => a.name)
             .Union(assets.wasmNative.Select(a => a.name))
             .Union(assets.jsModuleRuntime.Select(a => a.name))
+            .Union(assets.jsModuleWorker?.Select(a => a.name) ?? Enumerable.Empty<string>())
             .Union(assets.jsModuleDiagnostics?.Select(a => a.name) ?? Enumerable.Empty<string>())
             .Union(assets.wasmSymbols?.Select(a => a.name) ?? Enumerable.Empty<string>())
             .ToArray();
@@ -692,11 +595,14 @@ public abstract class ProjectProviderBase(ITestOutputHelper _testOutput, string?
             bool expectFingerprint = knownSet[expectedFilename];
             expectedEntries[expectedFilename] = item =>
             {
+                string prefix = Path.GetFileNameWithoutExtension(expectedFilename);
+                string extension = Path.GetExtension(expectedFilename).Substring(1);
+
                 if (ShouldCheckFingerprint(expectedFilename: expectedFilename,
                                            expectFingerprintOnDotnetJs: options.ExpectDotnetJsFingerprinting,
                                            expectFingerprintForThisFile: expectFingerprint))
                 {
-                    return Regex.Match(item, GetFingerprintRegexPattern(expectedFilename)).Success;
+                    return Regex.Match(item, $"{prefix}{s_dotnetVersionHashRegex}{extension}").Success;
                 }
                 else
                 {

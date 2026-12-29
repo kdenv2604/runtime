@@ -6,7 +6,6 @@ using System.Runtime.InteropServices;
 using System;
 using Xunit;
 
-namespace box_unbox_interface006;
 public class NullableTest
 {
     private static bool BoxUnboxToNQ(IComparable o)
@@ -20,7 +19,6 @@ public class NullableTest
     }
 
     [Fact]
-    [OuterLoop]
     public static int TestEntryPoint()
     {
         char? s = Helper.Create(default(char));

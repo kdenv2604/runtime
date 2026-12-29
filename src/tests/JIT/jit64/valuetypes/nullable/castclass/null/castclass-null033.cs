@@ -15,7 +15,6 @@ using System.Runtime.InteropServices;
 using System;
 using Xunit;
 
-namespace castclass_null033;
 public class NullableTest
 {
     private static bool BoxUnboxToNQGen<T>(T o)
@@ -39,7 +38,6 @@ public class NullableTest
     }
 
     [Fact]
-    [OuterLoop]
     public static int TestEntryPoint()
     {
         NestedStructGen<int>? s = null;

@@ -1,11 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
 using System.Diagnostics;
-
 using Internal.NativeFormat;
-using Internal.Text;
 
 namespace Internal.TypeSystem
 {
@@ -36,7 +33,7 @@ namespace Internal.TypeSystem
 
         protected override int ComputeHashCode()
         {
-            return OwningType.GetHashCode() ^ VersionResilientHashCode.GenericInstanceHashCode(VersionResilientHashCode.NameHashCode(Name), Instantiation);
+            return TypeHashingAlgorithms.ComputeMethodHashCode(OwningType.GetHashCode(), Instantiation.ComputeGenericInstanceHashCode(TypeHashingAlgorithms.ComputeNameHashCode(Name)));
         }
 
         public override TypeSystemContext Context
@@ -128,15 +125,6 @@ namespace Internal.TypeSystem
             }
         }
 
-        public override bool IsAsync
-        {
-            get
-            {
-                return _methodDef.IsAsync;
-            }
-        }
-
-
         public override bool HasCustomAttribute(string attributeNamespace, string attributeName)
         {
             return _methodDef.HasCustomAttribute(attributeNamespace, attributeName);
@@ -168,7 +156,7 @@ namespace Internal.TypeSystem
             return _methodDef.GetTypicalMethodDefinition();
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {

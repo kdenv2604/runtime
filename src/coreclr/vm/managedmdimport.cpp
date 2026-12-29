@@ -79,7 +79,7 @@ extern "C" BOOL QCALLTYPE MetadataImport_GetMarshalAs(
     return TRUE;
 }
 
-FCIMPL1(IMDInternalImport*, MetadataImport_GetMetadataImport, ReflectModuleBaseObject * pModuleUNSAFE)
+FCIMPL1(IMDInternalImport*, MetaDataImport::GetMetadataImport, ReflectModuleBaseObject * pModuleUNSAFE)
 {
     FCALL_CONTRACT;
 
@@ -89,7 +89,7 @@ FCIMPL1(IMDInternalImport*, MetadataImport_GetMetadataImport, ReflectModuleBaseO
 }
 FCIMPLEND
 
-FCIMPL6(HRESULT, MetadataImport_GetDefaultValue, IMDInternalImport* pScope, mdToken tk, INT64* pDefaultValue, LPCWSTR* pStringValue, INT32* pLength, INT32* pCorElementType)
+FCIMPL6(HRESULT, MetaDataImport::GetDefaultValue, IMDInternalImport* pScope, mdToken tk, INT64* pDefaultValue, LPCWSTR* pStringValue, INT32* pLength, INT32* pCorElementType)
 {
     FCALL_CONTRACT;
 
@@ -117,7 +117,7 @@ ErrExit:
 }
 FCIMPLEND
 
-FCIMPL4(HRESULT, MetadataImport_GetCustomAttributeProps, IMDInternalImport* pScope, mdCustomAttribute cv, mdToken* ptkType, ConstArray* ppBlob)
+FCIMPL4(HRESULT, MetaDataImport::GetCustomAttributeProps, IMDInternalImport* pScope, mdCustomAttribute cv, mdToken* ptkType, ConstArray* ppBlob)
 {
     FCALL_CONTRACT;
 
@@ -133,7 +133,7 @@ FCIMPLEND
 #pragma optimize("y", on)   // Small critical routines, don't put in EBP frame
 #endif
 
-FCIMPL2(FC_BOOL_RET, MetadataImport_IsValidToken, IMDInternalImport* pScope, mdToken tk)
+FCIMPL2(FC_BOOL_RET, MetaDataImport::IsValidToken, IMDInternalImport* pScope, mdToken tk)
 {
     FCALL_CONTRACT;
 
@@ -141,7 +141,7 @@ FCIMPL2(FC_BOOL_RET, MetadataImport_IsValidToken, IMDInternalImport* pScope, mdT
 }
 FCIMPLEND
 
-FCIMPL4(HRESULT, MetadataImport_GetClassLayout, IMDInternalImport* pScope, mdTypeDef td, DWORD* pdwPackSize, ULONG* pulClassSize)
+FCIMPL4(HRESULT, MetaDataImport::GetClassLayout, IMDInternalImport* pScope, mdTypeDef td, DWORD* pdwPackSize, ULONG* pulClassSize)
 {
     FCALL_CONTRACT;
 
@@ -173,7 +173,7 @@ ErrExit:
 }
 FCIMPLEND
 
-FCIMPL5(HRESULT, MetadataImport_GetFieldOffset, IMDInternalImport* pScope, mdTypeDef td, mdFieldDef target, DWORD* pdwFieldOffset, CLR_BOOL* found)
+FCIMPL5(HRESULT, MetaDataImport::GetFieldOffset, IMDInternalImport* pScope, mdTypeDef td, mdFieldDef target, DWORD* pdwFieldOffset, CLR_BOOL* found)
 {
     FCALL_CONTRACT;
 
@@ -204,15 +204,16 @@ ErrExit:
 }
 FCIMPLEND
 
-FCIMPL4(HRESULT, MetadataImport_GetUserString, IMDInternalImport* pScope, mdToken tk, LPCWSTR* pszName, ULONG* pCount)
+FCIMPL4(HRESULT, MetaDataImport::GetUserString, IMDInternalImport* pScope, mdToken tk, LPCWSTR* pszName, ULONG* pCount)
 {
     FCALL_CONTRACT;
 
-    return pScope->GetUserString(tk, pCount, pszName);
+    BOOL bHasExtendedChars;
+    return pScope->GetUserString(tk, pCount, &bHasExtendedChars, pszName);
 }
 FCIMPLEND
 
-FCIMPL3(HRESULT, MetadataImport_GetName, IMDInternalImport* pScope, mdToken tk, LPCSTR* pszName)
+FCIMPL3(HRESULT, MetaDataImport::GetName, IMDInternalImport* pScope, mdToken tk, LPCSTR* pszName)
 {
     FCALL_CONTRACT;
 
@@ -258,7 +259,7 @@ FCIMPL3(HRESULT, MetadataImport_GetName, IMDInternalImport* pScope, mdToken tk, 
 }
 FCIMPLEND
 
-FCIMPL3(HRESULT, MetadataImport_GetNamespace, IMDInternalImport* pScope, mdToken tk, LPCSTR* pszName)
+FCIMPL3(HRESULT, MetaDataImport::GetNamespace, IMDInternalImport* pScope, mdToken tk, LPCSTR* pszName)
 {
     FCALL_CONTRACT;
 
@@ -267,7 +268,7 @@ FCIMPL3(HRESULT, MetadataImport_GetNamespace, IMDInternalImport* pScope, mdToken
 }
 FCIMPLEND
 
-FCIMPL3(HRESULT, MetadataImport_GetGenericParamProps, IMDInternalImport* pScope, mdToken tk, DWORD* pAttributes)
+FCIMPL3(HRESULT, MetaDataImport::GetGenericParamProps, IMDInternalImport* pScope, mdToken tk, DWORD* pAttributes)
 {
     FCALL_CONTRACT;
 
@@ -275,7 +276,7 @@ FCIMPL3(HRESULT, MetadataImport_GetGenericParamProps, IMDInternalImport* pScope,
 }
 FCIMPLEND
 
-FCIMPL4(HRESULT, MetadataImport_GetEventProps, IMDInternalImport* pScope, mdToken tk, LPCSTR* pszName, INT32 *pdwEventFlags)
+FCIMPL4(HRESULT, MetaDataImport::GetEventProps, IMDInternalImport* pScope, mdToken tk, LPCSTR* pszName, INT32 *pdwEventFlags)
 {
     FCALL_CONTRACT;
 
@@ -283,7 +284,7 @@ FCIMPL4(HRESULT, MetadataImport_GetEventProps, IMDInternalImport* pScope, mdToke
 }
 FCIMPLEND
 
-FCIMPL5(HRESULT, MetadataImport_GetPInvokeMap, IMDInternalImport* pScope, mdToken tk, DWORD* pMappingFlags, LPCSTR* pszImportName, LPCSTR* pszImportDll)
+FCIMPL5(HRESULT, MetaDataImport::GetPInvokeMap, IMDInternalImport* pScope, mdToken tk, DWORD* pMappingFlags, LPCSTR* pszImportName, LPCSTR* pszImportDll)
 {
     FCALL_CONTRACT;
 
@@ -306,7 +307,7 @@ FCIMPL5(HRESULT, MetadataImport_GetPInvokeMap, IMDInternalImport* pScope, mdToke
 }
 FCIMPLEND
 
-FCIMPL4(HRESULT, MetadataImport_GetParamDefProps, IMDInternalImport* pScope, mdToken tk, INT32* pSequence, INT32* pAttributes)
+FCIMPL4(HRESULT, MetaDataImport::GetParamDefProps, IMDInternalImport* pScope, mdToken tk, INT32* pSequence, INT32* pAttributes)
 {
     FCALL_CONTRACT;
 
@@ -330,7 +331,7 @@ FCIMPL4(HRESULT, MetadataImport_GetParamDefProps, IMDInternalImport* pScope, mdT
 }
 FCIMPLEND
 
-FCIMPL3(HRESULT, MetadataImport_GetFieldDefProps, IMDInternalImport* pScope, mdToken tk, INT32 *pdwFieldFlags)
+FCIMPL3(HRESULT, MetaDataImport::GetFieldDefProps, IMDInternalImport* pScope, mdToken tk, INT32 *pdwFieldFlags)
 {
     FCALL_CONTRACT;
 
@@ -338,7 +339,7 @@ FCIMPL3(HRESULT, MetadataImport_GetFieldDefProps, IMDInternalImport* pScope, mdT
 }
 FCIMPLEND
 
-FCIMPL5(HRESULT, MetadataImport_GetPropertyProps, IMDInternalImport* pScope, mdToken tk, LPCSTR* pszName, INT32 *pdwPropertyFlags, ConstArray* ppValue)
+FCIMPL5(HRESULT, MetaDataImport::GetPropertyProps, IMDInternalImport* pScope, mdToken tk, LPCSTR* pszName, INT32 *pdwPropertyFlags, ConstArray* ppValue)
 {
     FCALL_CONTRACT;
 
@@ -346,7 +347,7 @@ FCIMPL5(HRESULT, MetadataImport_GetPropertyProps, IMDInternalImport* pScope, mdT
  }
  FCIMPLEND
 
-FCIMPL3(HRESULT, MetadataImport_GetFieldMarshal, IMDInternalImport* pScope, mdToken tk, ConstArray* ppValue)
+FCIMPL3(HRESULT, MetaDataImport::GetFieldMarshal, IMDInternalImport* pScope, mdToken tk, ConstArray* ppValue)
 {
     FCALL_CONTRACT;
 
@@ -364,7 +365,7 @@ FCIMPL3(HRESULT, MetadataImport_GetFieldMarshal, IMDInternalImport* pScope, mdTo
 }
 FCIMPLEND
 
-FCIMPL3(HRESULT, MetadataImport_GetSigOfMethodDef, IMDInternalImport* pScope, mdToken tk, ConstArray* ppValue)
+FCIMPL3(HRESULT, MetaDataImport::GetSigOfMethodDef, IMDInternalImport* pScope, mdToken tk, ConstArray* ppValue)
 {
     FCALL_CONTRACT;
 
@@ -372,7 +373,7 @@ FCIMPL3(HRESULT, MetadataImport_GetSigOfMethodDef, IMDInternalImport* pScope, md
 }
 FCIMPLEND
 
-FCIMPL3(HRESULT, MetadataImport_GetSignatureFromToken, IMDInternalImport* pScope, mdToken tk, ConstArray* ppValue)
+FCIMPL3(HRESULT, MetaDataImport::GetSignatureFromToken, IMDInternalImport* pScope, mdToken tk, ConstArray* ppValue)
 {
     FCALL_CONTRACT;
 
@@ -380,7 +381,7 @@ FCIMPL3(HRESULT, MetadataImport_GetSignatureFromToken, IMDInternalImport* pScope
 }
 FCIMPLEND
 
-FCIMPL3(HRESULT, MetadataImport_GetSigOfFieldDef, IMDInternalImport* pScope, mdToken tk, ConstArray* ppValue)
+FCIMPL3(HRESULT, MetaDataImport::GetSigOfFieldDef, IMDInternalImport* pScope, mdToken tk, ConstArray* ppValue)
 {
     FCALL_CONTRACT;
 
@@ -388,7 +389,7 @@ FCIMPL3(HRESULT, MetadataImport_GetSigOfFieldDef, IMDInternalImport* pScope, mdT
 }
 FCIMPLEND
 
-FCIMPL3(HRESULT, MetadataImport_GetParentToken, IMDInternalImport* pScope, mdToken tk, mdToken* ptk)
+FCIMPL3(HRESULT, MetaDataImport::GetParentToken, IMDInternalImport* pScope, mdToken tk, mdToken* ptk)
 {
     FCALL_CONTRACT;
 
@@ -429,7 +430,7 @@ FCIMPL3(HRESULT, MetadataImport_GetParentToken, IMDInternalImport* pScope, mdTok
 }
 FCIMPLEND
 
-FCIMPL2(HRESULT, MetadataImport_GetScopeProps, IMDInternalImport* pScope, GUID* pmvid)
+FCIMPL2(HRESULT, MetaDataImport::GetScopeProps, IMDInternalImport* pScope, GUID* pmvid)
 {
     FCALL_CONTRACT;
 
@@ -439,7 +440,7 @@ FCIMPL2(HRESULT, MetadataImport_GetScopeProps, IMDInternalImport* pScope, GUID* 
 FCIMPLEND
 
 
-FCIMPL3(HRESULT, MetadataImport_GetMemberRefProps,
+FCIMPL3(HRESULT, MetaDataImport::GetMemberRefProps,
     IMDInternalImport* pScope,
     mdMemberRef mr,
     ConstArray* ppvSigBlob)
@@ -471,23 +472,27 @@ public:
 
     INT32* AllocateUnmanagedArray(INT32 length)
     {
-        CONTRACTL
+        CONTRACT(INT32*)
         {
-            STANDARD_VM_CHECK;
+            THROWS;
+            MODE_PREEMPTIVE;
             PRECONDITION(_alloc == NULL);
+            POSTCONDITION((length == _length));
+            POSTCONDITION((RETVAL != NULL));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
         _alloc = new INT32[length];
         _length = length;
-        return _alloc;
+        RETURN _alloc;
     }
 
     void AllocateManagedArray(QCall::ObjectHandleOnStack& longResult)
     {
         CONTRACTL
         {
-            STANDARD_VM_CHECK;
+            THROWS;
+            MODE_PREEMPTIVE;
             PRECONDITION(_alloc != NULL);
         }
         CONTRACTL_END;
@@ -507,13 +512,15 @@ static void* EnsureResultSize(
     INT32* shortResult,
     ResultMemory& resultMemory)
 {
-    CONTRACTL
+    CONTRACT(void*)
     {
-        STANDARD_VM_CHECK;
+        THROWS;
+        MODE_PREEMPTIVE;
         PRECONDITION(shortResultLen > 0);
         PRECONDITION(shortResult != NULL);
+        POSTCONDITION((RETVAL != NULL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     void* p;
     if (resultLength <= shortResultLen)
@@ -526,8 +533,7 @@ static void* EnsureResultSize(
         p = resultMemory.AllocateUnmanagedArray(resultLength);
     }
     ZeroMemory(p, (size_t)resultLength * sizeof(INT32));
-    _ASSERTE((p != NULL));
-    return p;
+    RETURN p;
 }
 
 extern "C" void QCALLTYPE MetadataImport_Enum(
@@ -536,8 +542,7 @@ extern "C" void QCALLTYPE MetadataImport_Enum(
     mdToken tkParent,
     /* in/out */ INT32* length,
     INT32* shortResult,
-    QCall::ObjectHandleOnStack longResult,
-    QCallExceptionStatus* qcallError)
+    QCall::ObjectHandleOnStack longResult)
 {
     CONTRACTL
     {
@@ -570,7 +575,7 @@ extern "C" void QCALLTYPE MetadataImport_Enum(
         // The ASSOCIATE_RECORD is a pair of integers.
         // This means we require a size of 2x the returned length.
         resultLength = associatesCount * 2;
-        static_assert(sizeof(ASSOCIATE_RECORD) == 2 * sizeof(INT32));
+        static_assert_no_msg(sizeof(ASSOCIATE_RECORD) == 2 * sizeof(INT32));
 
         ASSOCIATE_RECORD* arAssocRecord = (ASSOCIATE_RECORD*)EnsureResultSize(resultLength, shortResultLen, shortResult, memory);
         IfFailThrow(pScope->GetAllAssociates(&hEnum, arAssocRecord, associatesCount));

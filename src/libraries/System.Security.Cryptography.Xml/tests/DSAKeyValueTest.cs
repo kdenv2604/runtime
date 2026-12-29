@@ -18,7 +18,7 @@ using Xunit;
 
 namespace System.Security.Cryptography.Xml.Tests
 {
-    [ConditionalClass(typeof(PlatformSupport), nameof(PlatformSupport.IsDSASupported))]
+    [SkipOnPlatform(PlatformSupport.MobileAppleCrypto, "DSA is not available")]
     public class DSAKeyValueTest
     {
         [Fact]

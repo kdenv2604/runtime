@@ -1,123 +1,52 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
-using System.IO;
-using System.Linq;
-using System.Runtime;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime;
+using System;
+using System.Runtime.CompilerServices;
 
 using JObject = nint;
 using JString = nint;
 using JObjectArray = nint;
-using JSize = int;
 
 namespace MonoDroid.NativeAOT;
 
 #pragma warning disable IDE0060 // Remove unused parameter
-internal static partial class MonoDroidExports
+internal static unsafe partial class MonoDroidExports
 {
     // void Java_net_dot_MonoRunner_setEnv (JNIEnv* env, jobject thiz, jstring j_key, jstring j_value);
-    [UnmanagedCallersOnly(EntryPoint = "Java_net_dot_MonoRunner_setEnv", CallConvs = [typeof(CallConvCdecl)])]
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) }, EntryPoint = "Java_net_dot_MonoRunner_setEnv")]
     public static void SetEnv(JNIEnv* env, JObject thiz, JString j_key, JString j_value)
     {
-        string? key;
-        string? value;
-        unsafe
-        {
-            key = env->GetStringUTFChars(j_key);
-            value = env->GetStringUTFChars(j_value);
-        }
-
-        Console.WriteLine($"SetEnv: {key ?? "null"} = {value ?? "null"}");
+        string? key = env->GetStringUTFChars(j_key);
+        string? value = env->GetStringUTFChars(j_value);
         if (key != null && value != null)
-        {
             Environment.SetEnvironmentVariable(key, value);
-        }
     }
 
     // int Java_net_dot_MonoRunner_initRuntime (JNIEnv* env, jobject thiz, jstring j_files_dir, jstring j_entryPointLibName, long current_local_time);
-    [UnmanagedCallersOnly(EntryPoint = "Java_net_dot_MonoRunner_initRuntime", CallConvs = [typeof(CallConvCdecl)])]
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) }, EntryPoint = "Java_net_dot_MonoRunner_initRuntime")]
     public static int InitRuntime(JNIEnv* env, JObject thiz, JString j_files_dir, JString j_entryPointLibName, long current_local_time)
     {
-        Console.WriteLine("Initializing Android crypto native library");
-
-        string filesDir;
-        unsafe
-        {
-            // The NativeAOT runtime does not need to be initialized, but the crypto library does.
-            JavaVM* javaVM = env->GetJavaVM();
-            AndroidCryptoNative_InitLibraryOnLoad(javaVM, null);
-            filesDir = env->GetStringUTFChars(j_files_dir) ?? string.Empty;
-        }
-
-        AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", filesDir);
-        Environment.CurrentDirectory = filesDir;
+        // The NativeAOT runtime does not need to be initialized, but the crypto library does.
+        JavaVM* javaVM = env->GetJavaVM();
+        AndroidCryptoNative_InitLibraryOnLoad(javaVM, null);
         return 0;
     }
 
     [LibraryImport("System.Security.Cryptography.Native.Android")]
-    internal static unsafe partial int AndroidCryptoNative_InitLibraryOnLoad(JavaVM* vm, void* reserved);
-
-#if !SINGLE_FILE_TEST_RUNNER
-    [DllImport("*", EntryPoint = "__managed__Main")]
-    static extern unsafe int ManagedMain(int argc, void** argv);
-#endif
+    internal static partial int AndroidCryptoNative_InitLibraryOnLoad(JavaVM* vm, void* reserved);
 
     // int Java_net_dot_MonoRunner_execEntryPoint (JNIEnv* env, jobject thiz, jstring j_entryPointLibName, jobjectArray j_args);
-    [UnmanagedCallersOnly(EntryPoint = "Java_net_dot_MonoRunner_execEntryPoint", CallConvs = [typeof(CallConvCdecl)])]
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) }, EntryPoint = "Java_net_dot_MonoRunner_execEntryPoint")]
     public static int ExecEntryPoint(JNIEnv* env, JObject thiz, JString j_entryPointLibName, JObjectArray j_args)
     {
-        unsafe
-        {
-            int argc = env->GetArrayLength(j_args);
-            string[] args = new string[argc];
-            for (int i = 0; i < argc; i++)
-            {
-                JObject j_arg = env->GetObjectArrayElement(j_args, i);
-                args[i] = env->GetStringUTFChars((JString)j_arg)!;
-            }
-
-#if SINGLE_FILE_TEST_RUNNER
-            if (Environment.GetEnvironmentVariable("HOME") is string homeDir)
-            {
-                string excludesFile = Path.Combine(homeDir, "xunit-excludes.txt");
-                if (File.Exists(excludesFile))
-                {
-                    args = args.Concat(File.ReadAllLines(excludesFile).SelectMany(trait => new string[]{"-notrait", trait})).ToArray();
-                }
-            }
-            // SingleFile unit tests
-            return SingleFileTestRunner.Main(args);
-#else
-            string entryPointName = env->GetStringUTFChars(j_entryPointLibName)!;
-            IntPtr[] managedMainArgs = new IntPtr[argc + 1];
-            managedMainArgs[0] = Marshal.StringToCoTaskMemUTF8(entryPointName);
-            for (int i = 0; i < argc; i++)
-            {
-                managedMainArgs[i + 1] = Marshal.StringToCoTaskMemUTF8(args[i]);
-            }
-
-            int ret;
-            fixed (IntPtr* argvPtrs = managedMainArgs)
-            {
-                void** argv = (void**)argvPtrs;
-                ret = ManagedMain(argc + 1, argv);
-            }
-
-            for (int i = 0; i < managedMainArgs.Length; i++)
-            {
-                Marshal.FreeCoTaskMem(managedMainArgs[i]);
-            }
-
-            return ret;
-#endif
-        }
+        return Program.Main();
     }
 
     // void Java_net_dot_MonoRunner_freeNativeResources (JNIEnv* env, jobject thiz);
-    [UnmanagedCallersOnly(EntryPoint = "Java_net_dot_MonoRunner_freeNativeResources", CallConvs = [typeof(CallConvCdecl)])]
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) }, EntryPoint = "Java_net_dot_MonoRunner_freeNativeResources")]
     public static void FreeNativeResources(JNIEnv* env, JObject thiz)
     {
         // Placeholder for actual implementation
@@ -127,71 +56,40 @@ internal static partial class MonoDroidExports
 
 
 [StructLayout(LayoutKind.Sequential)]
-internal struct JNIEnv
+internal unsafe struct JNIEnv
 {
     JNINativeInterface* NativeInterface;
     public string? GetStringUTFChars(JString str)
     {
-        unsafe
+        fixed (JNIEnv* thisptr = &this)
         {
-            fixed (JNIEnv* thisptr = &this)
-            {
-                byte* chars = NativeInterface->GetStringUTFChars(thisptr, str, null);
-                if (chars is null)
-                    return null;
+            byte* chars = NativeInterface->GetStringUTFChars(thisptr, str, out byte isCopy);
+            if (chars is null)
+                return null;
 
-                try
-                {
-                    return Marshal.PtrToStringUTF8((nint)chars)!;
-                }
-                finally
-                {
-                    NativeInterface->ReleaseStringUTFChars(thisptr, str, chars);
-                }
-            }
+            string result = Marshal.PtrToStringUTF8((nint)chars);
+            if (isCopy != 0)
+                NativeInterface->ReleaseStringUTFChars(thisptr, str, chars);
+
+            return result;
         }
     }
 
     public JavaVM* GetJavaVM()
     {
-        unsafe
+        fixed (JNIEnv* thisptr = &this)
         {
-            fixed (JNIEnv* thisptr = &this)
-            {
-                JavaVM* vm;
-                int result = NativeInterface->GetJavaVM(thisptr, &vm);
-                if (result != 0)
-                    return null;
+            JavaVM* vm;
+            int result = NativeInterface->GetJavaVM(thisptr, &vm);
+            if (result != 0)
+                return null;
 
-                return vm;
-            }
-        }
-    }
-
-    public JSize GetArrayLength(JObjectArray array)
-    {
-        unsafe
-        {
-            fixed (JNIEnv* thisptr = &this)
-            {
-                return NativeInterface->GetArrayLength(thisptr, array);
-            }
-        }
-    }
-
-    public JObject GetObjectArrayElement(JObjectArray array, JSize index)
-    {
-        unsafe
-        {
-            fixed (JNIEnv* thisptr = &this)
-            {
-                return NativeInterface->GetObjectArrayElement(thisptr, array, index);
-            }
+            return vm;
         }
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct JNINativeInterface
+    unsafe struct JNINativeInterface
     {
         void* reserved0;
         void* reserved1;
@@ -412,12 +310,13 @@ internal struct JNIEnv
 
         void* NewStringUTF;
         delegate* unmanaged[Cdecl]<JNIEnv*, JString, int> GetStringUTFLength;
-        public delegate* unmanaged[Cdecl]<JNIEnv*, JString, byte*, byte*> GetStringUTFChars;
+        public delegate* unmanaged[Cdecl]<JNIEnv*, JString, out byte, byte*> GetStringUTFChars;
         public delegate* unmanaged[Cdecl]<JNIEnv*, JString, byte*, void> ReleaseStringUTFChars;
-        public delegate* unmanaged[Cdecl]<JNIEnv*, JObjectArray, JSize> GetArrayLength;
+
+        void* GetArrayLength;
 
         void* NewObjectArray;
-        public delegate* unmanaged[Cdecl]<JNIEnv*, JObjectArray, JSize, JObject> GetObjectArrayElement;
+        void* GetObjectArrayElement;
         void* SetObjectArrayElement;
 
         void* NewBooleanArray;
@@ -510,7 +409,7 @@ internal struct JNIEnv
 }
 
 [StructLayout(LayoutKind.Sequential)]
-internal struct JavaVM
+internal unsafe struct JavaVM
 {
     JNIInvokeInterface* InvokeInterface;
 

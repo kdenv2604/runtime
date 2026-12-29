@@ -1,33 +1,30 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Internal.ReadyToRunConstants;
 using Internal.Text;
-using Internal.TypeSystem;
+using Internal.ReadyToRunConstants;
 using System.Diagnostics;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
-    public enum ImportThunkKind
-    {
-        Eager,
-        Lazy,
-        DelayLoadHelper,
-        DelayLoadHelperWithExistingIndirectionCell,
-        VirtualStubDispatch,
-    }
-
-
     /// <summary>
     /// This node emits a thunk calling DelayLoad_Helper with a given instance signature
     /// to populate its indirection cell.
     /// </summary>
-    public partial class ImportThunk : AssemblyStubNode, ISymbolDefinitionNode, ISortableSymbolNode
+    public partial class ImportThunk : AssemblyStubNode, ISymbolDefinitionNode
     {
+        enum Kind
+        {
+            Eager,
+            Lazy,
+            DelayLoadHelper,
+            DelayLoadHelperWithExistingIndirectionCell,
+            VirtualStubDispatch,
+        }
+
         private readonly Import _helperCell;
 
-        private readonly ImportThunkKind _thunkKind;
+        private readonly Kind _thunkKind;
 
         private readonly ImportSectionNode _containingImportSection;
 
@@ -42,26 +39,26 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
             if (useVirtualCall)
             {
-                _thunkKind = ImportThunkKind.VirtualStubDispatch;
+                _thunkKind = Kind.VirtualStubDispatch;
             }
             else if (useJumpableStub)
             {
-                _thunkKind = ImportThunkKind.DelayLoadHelperWithExistingIndirectionCell;
+                _thunkKind = Kind.DelayLoadHelperWithExistingIndirectionCell;
             }
             else if (helperId == ReadyToRunHelper.GetString)
             {
-                _thunkKind = ImportThunkKind.Lazy;
+                _thunkKind = Kind.Lazy;
             }
             else if (helperId == ReadyToRunHelper.DelayLoad_MethodCall ||
                 helperId == ReadyToRunHelper.DelayLoad_Helper ||
                 helperId == ReadyToRunHelper.DelayLoad_Helper_Obj ||
                 helperId == ReadyToRunHelper.DelayLoad_Helper_ObjObj)
             {
-                _thunkKind = ImportThunkKind.DelayLoadHelper;
+                _thunkKind = Kind.DelayLoadHelper;
             }
             else
             {
-                _thunkKind = ImportThunkKind.Eager;
+                _thunkKind = Kind.Eager;
             }
         }
 
@@ -95,15 +92,12 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             return comparer.Compare(_helperCell, otherNode._helperCell);
         }
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
-            base.ComputeNonRelocationBasedDependencies(sink, factory);
-            sink.Add(factory.DelayLoadMethodCallThunks, "MethodCallThunksList");
-        }
-
-        protected override void OnMarked(NodeFactory factory)
-        {
-            factory.DelayLoadMethodCallThunks.OnNodeInRangeMarked(this);
+            Debug.Assert(base.ComputeNonRelocationBasedDependencies(factory) == null);
+            DependencyList dependencies = new DependencyList();
+            dependencies.Add(factory.DelayLoadMethodCallThunks, "MethodCallThunksList");
+            return dependencies;
         }
     }
 }

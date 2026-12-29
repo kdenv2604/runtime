@@ -13,7 +13,7 @@ This file contains the logic for generating command scripts for special GC tests
 WARNING:   When setting properties based on their current state (for example:
            <Foo Condition="'$(Foo)'==''>Bar</Foo>).  Be very careful.  Another script generation
            target might be trying to do the same thing.  It's better to avoid this by instead setting a new property.
-
+           
            Additionally, be careful with itemgroups.  Include will propagate outside of the target too!
 
 ***********************************************************************************************
@@ -57,8 +57,10 @@ export RunningIlasmRoundTrip=
 
       <IlasmRoundTripBashScript Condition="'$(CLRTestKind)' == 'BuildAndRun'"><![CDATA[
 # IlasmRoundTrip Script
+# Disable Ilasm round-tripping for Linker tests.
+# Todo: Ilasm round-trip on linked binaries.
 
-if [ -n "$RunningIlasmRoundTrip" ];
+if [ -z "$DoLink" -a ! -z "$RunningIlasmRoundTrip" ];
 then
   python3 $(AssemblyName)_ilasmroundtrip.py
   ERRORLEVEL=$?
@@ -93,11 +95,13 @@ REM IlasmRoundTrip Script
 REM Disable Ilasm round-tripping for Linker tests.
 REM Todo: Ilasm round-trip on linked binaries.
 
-IF DEFINED RunningIlasmRoundTrip (
-  python $(AssemblyName)_ilasmroundtrip.py
-  IF NOT "!ERRORLEVEL!"=="0" (
-    ECHO ILASM ROUND-TRIP - FAILED !ERRORLEVEL!
-    Exit /b 1
+IF NOT DEFINED DoLink (
+  IF DEFINED RunningIlasmRoundTrip (
+    python $(AssemblyName)_ilasmroundtrip.py
+    IF NOT "!ERRORLEVEL!"=="0" (
+      ECHO ILASM ROUND-TRIP - FAILED !ERRORLEVEL!
+      Exit /b 1
+    )
   )
 )
 ]]>
@@ -114,6 +118,7 @@ IF DEFINED RunningIlasmRoundTrip (
       <HasDisasmCheck Condition="@(DisasmCheckFiles->Count()) &gt; 0 And '$(CLRTestKind)' == 'BuildAndRun'">true</HasDisasmCheck>
 
       <GCStressIncompatible Condition="'$(HasDisasmCheck)' == 'true'">true</GCStressIncompatible>
+      <HeapVerifyIncompatible Condition="'$(HasDisasmCheck)' == 'true'">true</HeapVerifyIncompatible>
     </PropertyGroup>
   </Target>
 
@@ -142,7 +147,7 @@ IF DEFINED RunningIlasmRoundTrip (
 
       <CLRTestBashPreCommands Condition="'$(HasBashDisasmCheck)' == 'true'"><![CDATA[
 $(CLRTestBashPreCommands)
-if [[ ( -z "$DOTNET_JitStress" ) && ( -z "$DOTNET_JitStressRegs" ) && ( -z "$DOTNET_TailcallStress" ) && ( "$DOTNET_TieredPGO" != "1" ) && ( -z "$RunCrossGen2" ) && ( -z "$RunInterpreter" ) && ( -z "$DOTNET_JitForceControlFlowGuard" ) ]]; then
+if [[ ( -z "$DOTNET_JitStress" ) && ( -z "$DOTNET_JitStressRegs" ) && ( -z "$DOTNET_TailcallStress" ) && ( "$DOTNET_TieredPGO" != "1" ) && ( -z "$RunCrossGen2" ) && ( -z "$DOTNET_JitForceControlFlowGuard" ) ]]; then
   @(DisasmCheckFiles -> '  dotnet $CORE_ROOT/SuperFileCheck/SuperFileCheck.dll --csharp-list-method-names "%(Identity)" --allow-unused-prefixes --check-prefixes=CHECK,$(TargetArchitecture.ToUpperInvariant()),$(TargetArchitecture.ToUpperInvariant())-$(TargetOS.ToUpperInvariant()) > "$(BashDisasmListOutputFile)"
     ERRORLEVEL=$?
     export DOTNET_JitDisasm=`cat $(BashDisasmListOutputFile)`
@@ -187,7 +192,7 @@ fi
       <CLRTestBatchPreCommands Condition="'$(HasBatchDisasmCheck)' == 'true'">
 <![CDATA[
 $(CLRTestBatchPreCommands)
-IF "%DOTNET_JitStress%"=="" IF "%DOTNET_JitStressRegs%"=="" IF "%DOTNET_TailcallStress%"=="" IF NOT "%DOTNET_TieredPGO%" == "1" IF NOT "%RunCrossGen2%" == "1" IF NOT "%RunInterpreter%" == "1" IF "%DOTNET_JitForceControlFlowGuard%"=="" (
+IF "%DOTNET_JitStress%"=="" IF "%DOTNET_JitStressRegs%"=="" IF "%DOTNET_TailcallStress%"=="" IF NOT "%DOTNET_TieredPGO%" == "1" IF NOT "%RunCrossGen2%" == "1" IF "%DOTNET_JitForceControlFlowGuard%"=="" (
   @(DisasmCheckFiles -> '  dotnet %CORE_ROOT%\SuperFileCheck\SuperFileCheck.dll --csharp-list-method-names "%(Identity)" --check-prefixes=CHECK,$(TargetArchitecture.ToUpperInvariant()),$(TargetArchitecture.ToUpperInvariant())-$(TargetOS.ToUpperInvariant()) > "$(BatchDisasmListOutputFile)"
     IF NOT "!ERRORLEVEL!" == "0" (
       ECHO EXECUTION OF FILECHECK LISTING METHOD NAMES - FAILED !ERRORLEVEL!
@@ -220,7 +225,7 @@ IF NOT "%DOTNET_JitDisasm%" == "" (
   ***********************************************************************************************
   SuperPMI collection of CoreCLR tests
   ***********************************************************************************************
-
+  
   You shouldn't have to escape characters in a CDATA block, but it appears that you do actually need
   to escape semicolons with %3B here.
   -->
@@ -336,22 +341,10 @@ def is_managed_exe_assembly(file):
 print("")
 print("ILASM RoundTrips")
 
-use_managed_ilasm = os.environ.get("IlasmRoundTripUseManagedIlasm") == "1"
-if use_managed_ilasm:
-  ilasm_path = os.path.join(os.environ["CORE_ROOT"], "managed-ilasm", "ilasm")
-else:
-  ilasm_path = os.path.join(os.environ["CORE_ROOT"], "ilasm")
-
 if not os.path.exists("IL-RT"):
   os.mkdir("IL-RT")
 
 for inputAssemblyName in glob.glob("*.dll"):
-  assemblyNameWithoutExtension = os.path.splitext(inputAssemblyName)[0]
-  ilasm_incompatible_marker = assemblyNameWithoutExtension + ".IlasmRoundTripIncompatible"
-  if os.path.isfile(ilasm_incompatible_marker):
-      print("Skipping ILASM round trip for " + inputAssemblyName)
-      continue
-
   if is_managed_assembly(inputAssemblyName):
       print("ILASM RoundTrip for " + inputAssemblyName)
 
@@ -378,11 +371,7 @@ for inputAssemblyName in glob.glob("*.dll"):
           proc.kill()
           sys.exit(1)
 
-      if proc.returncode != 0:
-          print(f"ILDASM failed with exit code {proc.returncode}")
-          sys.exit(1)
-
-      ilasm_args = f'{ilasm_path} -output={inputAssemblyName} {ilasmSwitches} {disassemblyName}'
+      ilasm_args = f'{os.environ["CORE_ROOT"]}/ilasm -output={inputAssemblyName} {ilasmSwitches} {disassemblyName}'
       print(ilasm_args)
       proc = subprocess.Popen(ilasm_args, shell=True)
 
@@ -392,83 +381,63 @@ for inputAssemblyName in glob.glob("*.dll"):
           proc.kill()
           sys.exit(1)
 
-      if proc.returncode != 0:
-          print(f"ILASM failed with exit code {proc.returncode}")
-          sys.exit(1)
+      test_det = proc.returncode == 0
 
       # Test determinism
+      if test_det:
 
-      hash = hash_file(inputAssemblyName)
+        hash = hash_file(inputAssemblyName)
 
-      ilasm_args = f'{ilasm_path} -output={inputAssemblyName} {ilasmSwitches} {disassemblyName}'
-      print(ilasm_args)
-      proc = subprocess.Popen(ilasm_args, shell=True)
+        ilasm_args = f'{os.environ["CORE_ROOT"]}/ilasm -output={inputAssemblyName} {ilasmSwitches} {disassemblyName}'
+        print(ilasm_args)
+        proc = subprocess.Popen(ilasm_args, shell=True)
 
-      try:
-          proc.communicate()
-      except:
-          proc.kill()
+        try:
+            proc.communicate()
+        except:
+            proc.kill()
+            sys.exit(1)
+
+        if hash != hash_file(inputAssemblyName):
+          print("ILASM determinism failed")
           sys.exit(1)
+        else:
+          print("ILASM determinism succeeded")
 
-      if proc.returncode != 0:
-          print(f"ILASM failed with exit code {proc.returncode}")
+        # Test PDB determinism
+
+        if not is_managed_debug_assembly(inputAssemblyName):
+          ilasmSwitches = ilasmSwitches + " -DEBUG"
+
+        pdbName = inputAssemblyName.replace('.dll', '.pdb')
+
+        ilasm_args = f'{os.environ["CORE_ROOT"]}/ilasm -output={pdbName} {ilasmSwitches} {disassemblyName}'
+        print(ilasm_args)
+        proc = subprocess.Popen(ilasm_args, shell=True)
+
+        try:
+            proc.communicate()
+        except:
+            proc.kill()
+            sys.exit(1)
+
+        hash = hash_file(pdbName)
+
+        ilasm_args = f'{os.environ["CORE_ROOT"]}/ilasm -output={pdbName} {ilasmSwitches} {disassemblyName}'
+        print(ilasm_args)
+        proc = subprocess.Popen(ilasm_args, shell=True)
+
+        try:
+            proc.communicate()
+        except:
+            proc.kill()
+            sys.exit(1)
+
+        if hash != hash_file(pdbName):
+          print("ILASM PDB determinism failed")
           sys.exit(1)
-
-      if hash != hash_file(inputAssemblyName):
-        print("ILASM determinism failed")
-        sys.exit(1)
-      else:
-        print("ILASM determinism succeeded")
-
-      # Test PDB determinism
-
-      if not is_managed_debug_assembly(inputAssemblyName):
-        ilasmSwitches = ilasmSwitches + " -DEBUG"
-
-      # Assemble to an image of its own and hash that image and the PDB that ilasm writes beside it.
-      pdbCheckAssemblyName = os.path.join("IL-RT", assemblyNameWithoutExtension + ".pdbcheck.dll")
-      pdbName = os.path.join("IL-RT", assemblyNameWithoutExtension + ".pdbcheck.pdb")
-
-      ilasm_args = f'{ilasm_path} -output={pdbCheckAssemblyName} {ilasmSwitches} {disassemblyName}'
-      print(ilasm_args)
-      proc = subprocess.Popen(ilasm_args, shell=True)
-
-      try:
-          proc.communicate()
-      except:
-          proc.kill()
-          sys.exit(1)
-
-      if proc.returncode != 0:
-          print(f"ILASM failed with exit code {proc.returncode}")
-          sys.exit(1)
-
-      imageHash = hash_file(pdbCheckAssemblyName)
-      hash = hash_file(pdbName)
-
-      ilasm_args = f'{ilasm_path} -output={pdbCheckAssemblyName} {ilasmSwitches} {disassemblyName}'
-      print(ilasm_args)
-      proc = subprocess.Popen(ilasm_args, shell=True)
-
-      try:
-          proc.communicate()
-      except:
-          proc.kill()
-          sys.exit(1)
-
-      if proc.returncode != 0:
-          print(f"ILASM failed with exit code {proc.returncode}")
-          sys.exit(1)
-
-      if imageHash != hash_file(pdbCheckAssemblyName):
-        print("ILASM determinism with -DEBUG failed")
-        sys.exit(1)
-
-      if hash != hash_file(pdbName):
-        print("ILASM PDB determinism failed")
-        sys.exit(1)
-      else:
-        print("ILASM PDB determinism succeeded")
+        else:
+          print("ILASM PDB determinism succeeded")
 
       print("")
 
@@ -493,4 +462,4 @@ print("")
       Include="DOTNET_GCStress" Value="$(RunWithGcStress)" />
   </ItemGroup>
 
-</Project>
+</Project> 

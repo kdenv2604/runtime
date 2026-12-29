@@ -41,6 +41,10 @@ void
 session_create_streaming_thread (EventPipeSession *session);
 
 static
+void
+ep_session_remove_dangling_session_states (EventPipeSession *session);
+
+static
 bool
 session_user_events_tracepoints_init (
 	EventPipeSession *session,
@@ -49,10 +53,6 @@ session_user_events_tracepoints_init (
 static
 void
 session_disable_user_events (EventPipeSession *session);
-
-static
-void
-session_free (EventPipeSession *session);
 
 static
 bool
@@ -100,11 +100,16 @@ EP_RT_DEFINE_THREAD_FUNC (streaming_thread)
 	if (!ep_session_type_uses_streaming_thread (session->session_type))
 		return 1;
 
+	if (!thread_params->thread || !ep_rt_thread_has_started (thread_params->thread))
+		return 1;
+
+	session->streaming_thread = thread_params->thread;
+
 	bool success = true;
 
 	ep_rt_volatile_store_uint32_t (&session->started, 1);
 
-	{ // The drain runs on a native thread, so no GC-mode transition is needed here.
+	EP_GCX_PREEMP_ENTER
 		if (ep_session_type_uses_buffer_manager (session->session_type)) {
 			ep_rt_wait_event_handle_t *wait_event = ep_session_get_wait_event (session);
 			while (ep_session_get_streaming_enabled (session)) {
@@ -139,8 +144,9 @@ EP_RT_DEFINE_THREAD_FUNC (streaming_thread)
 		} else {
 			EP_UNREACHABLE ("Unsupported session type for streaming thread.");
 		}
+		session->streaming_thread = NULL;
 		ep_rt_wait_event_set (&session->rt_thread_shutdown_event);
-	}
+	EP_GCX_PREEMP_EXIT
 
 	if (!success)
 		ep_disable ((EventPipeSessionID)session);
@@ -153,9 +159,8 @@ EP_RT_DEFINE_THREAD_FUNC (streaming_thread)
 static size_t streaming_loop_tick(EventPipeSession *const session) {
 	bool events_written = false;
 	bool ok;
-	if (!ep_session_has_started (session))
-		ep_rt_volatile_store_uint32_t (&session->started, 1);
 	if (!ep_session_get_streaming_enabled (session)){
+		session->streaming_thread = NULL;
 		ep_session_dec_ref (session);
 		return 1; // done
 	}
@@ -163,8 +168,8 @@ static size_t streaming_loop_tick(EventPipeSession *const session) {
 	ok = ep_session_write_all_buffers_to_file (session, &events_written);
 	EP_GCX_PREEMP_EXIT
 	if (!ok) {
-		// Keep the job so the next tick sees streaming disabled and releases its reference.
 		ep_disable ((EventPipeSessionID)session);
+		return 1; // done
 	}
 	return 0; // continue
 }
@@ -191,10 +196,8 @@ session_create_streaming_thread (EventPipeSession *session)
 		EP_UNREACHABLE ("Unable to create streaming thread.");
 #else
 	ep_session_inc_ref (session);
-	if (!ep_rt_queue_job ((void *)streaming_loop_tick, (void *)session)) {
-		// The session's own reference keeps it alive, so this only drops the job's reference.
-		ep_session_dec_ref (session);
-	}
+	ep_rt_volatile_store_uint32_t (&session->started, 1);
+	ep_rt_queue_job ((void *)streaming_loop_tick, (void *)session);
 #endif
 }
 
@@ -282,8 +285,7 @@ ep_session_alloc (
 	uint32_t providers_len,
 	EventPipeSessionSynchronousCallback sync_callback,
 	void *callback_additional_data,
-	int user_events_data_fd,
-	EventPipeBufferingMode buffering_mode)
+	int user_events_data_fd)
 {
 	EP_ASSERT (index < EP_MAX_NUMBER_OF_SESSIONS);
 	EP_ASSERT (format < EP_SERIALIZATION_FORMAT_COUNT);
@@ -321,23 +323,8 @@ ep_session_alloc (
 		sequence_point_alloc_budget = 10 * 1024 * 1024;
 	}
 
-#ifndef PERFTRACING_DISABLE_THREADS
-	// Block buffering parks a producer until the drain thread frees buffer capacity, so it only works for
-	// session types that have a continuous drain - the ones with a streaming thread (IPCSTREAM, FILESTREAM).
-	// FILE and LISTENER have a buffer manager but no streaming thread (FILE flushes only at disable; LISTENER
-	// is pumped by an in-proc managed poll), so a parked producer would stall until teardown. Reject the
-	// unsupported combination rather than silently changing the caller's requested configuration.
-	ep_raise_error_if_nok (buffering_mode != EP_BUFFERING_MODE_BLOCK || ep_session_type_uses_streaming_thread (session_type));
-#else
-	// Single-threaded builds have no drain thread to free buffer capacity and wake parked producers (the drain
-	// runs as a cooperative in-proc poll), so a Block-mode producer would park forever. Reject Block here, at the
-	// single point a session adopts a buffering mode, aligning with failing other unsupported buffering-mode
-	// configurations rather than silently downgrading.
-	ep_raise_error_if_nok (buffering_mode != EP_BUFFERING_MODE_BLOCK);
-#endif // PERFTRACING_DISABLE_THREADS
-
 	if (ep_session_type_uses_buffer_manager (session_type)) {
-		instance->buffer_manager = ep_buffer_manager_alloc (instance, ((size_t)circular_buffer_size_in_mb) << 20, sequence_point_alloc_budget, buffering_mode);
+		instance->buffer_manager = ep_buffer_manager_alloc (instance, ((size_t)circular_buffer_size_in_mb) << 20, sequence_point_alloc_budget);
 		ep_raise_error_if_nok (instance->buffer_manager != NULL);
 	}
 
@@ -394,6 +381,48 @@ ep_on_error:
 }
 
 void
+ep_session_remove_dangling_session_states (EventPipeSession *session)
+{
+	ep_return_void_if_nok (session != NULL);
+
+	DN_DEFAULT_LOCAL_ALLOCATOR (allocator, dn_vector_ptr_default_local_allocator_byte_size);
+
+	dn_vector_ptr_custom_init_params_t params = {0, };
+	params.allocator = (dn_allocator_t *)&allocator;
+	params.capacity = dn_vector_ptr_default_local_allocator_capacity_size;
+
+	dn_vector_ptr_t threads;
+
+	if (dn_vector_ptr_custom_init (&threads, &params)) {
+		ep_thread_get_threads (&threads);
+		DN_VECTOR_PTR_FOREACH_BEGIN (EventPipeThread *, thread, &threads) {
+			if (thread) {
+				EP_SPIN_LOCK_ENTER (ep_thread_get_rt_lock_ref (thread), section1);
+				EventPipeThreadSessionState *session_state = ep_thread_get_session_state(thread, session);
+				if (session_state) {
+					// If a buffer tries to write event(s) but never gets a buffer because the maximum total buffer size
+					// has been exceeded, we can leak the EventPipeThreadSessionState* and crash later trying to access 
+					// the session from the thread session state. Whenever we terminate a session we check to make sure
+					// we haven't leaked any thread session states.
+					ep_thread_delete_session_state(thread, session);
+				}
+				EP_SPIN_LOCK_EXIT (ep_thread_get_rt_lock_ref (thread), section1);
+
+				ep_thread_release (thread);
+			}
+		} DN_VECTOR_PTR_FOREACH_END;
+
+		dn_vector_ptr_dispose (&threads);
+	}
+
+ep_on_exit:
+	return;
+
+ep_on_error:
+	ep_exit_error_handler ();
+}
+
+void
 ep_session_inc_ref (EventPipeSession *session)
 {
 	ep_rt_atomic_inc_uint32_t (&session->ref_count);
@@ -404,18 +433,10 @@ ep_session_dec_ref (EventPipeSession *session)
 {
 	ep_return_void_if_nok (session != NULL);
 
-	if (ep_rt_atomic_dec_uint32_t (&session->ref_count) == 0) {
-		// Streaming must be stopped before the last reference goes away.
-		EP_ASSERT (!ep_session_get_streaming_enabled (session));
-		session_free (session);
-	}
-}
+	EP_ASSERT (!ep_session_get_streaming_enabled (session));
 
-static
-void
-session_free (EventPipeSession *session)
-{
-	EP_ASSERT (session != NULL);
+	if (ep_rt_atomic_dec_uint32_t (&session->ref_count) != 0)
+		return;
 
 	ep_rt_wait_event_free (&session->rt_thread_shutdown_event);
 
@@ -424,28 +445,9 @@ session_free (EventPipeSession *session)
 	ep_buffer_manager_free (session->buffer_manager);
 	ep_file_free (session->file);
 
-	// Close the user_events data fd if still open. For a USEREVENTS session that was enabled,
-	// ep_session_disable already closed it and set it to -1 (making this a no-op); this also releases it for
-	// inert or alloc-error teardowns that never run ep_session_disable. Closing the fd drops the kernel
-	// tracepoint registrations bound to it, and the per-provider tracepoint state is freed with the provider
-	// list above. Non-USEREVENTS sessions keep the fd at its -1 default (set in ep_session_alloc).
-	if (session->session_type == EP_SESSION_TYPE_USEREVENTS && session->user_events_data_fd != -1) {
-#if HAVE_UNISTD_H
-		close (session->user_events_data_fd);
-#endif
-		session->user_events_data_fd = -1;
-	}
+	ep_session_remove_dangling_session_states (session);
 
 	ep_rt_object_free (session);
-}
-
-void
-ep_session_close (EventPipeSession *session)
-{
-	EP_ASSERT (session != NULL);
-
-	if (ep_session_type_uses_buffer_manager (session->session_type))
-		ep_buffer_manager_close (session->buffer_manager);
 }
 
 EventPipeSessionProvider *
@@ -522,22 +524,13 @@ ep_session_execute_rundown (
 	ep_rt_execute_rundown (execution_checkpoints);
 }
 
-// Coordinates an EventPipeSession being freed in disable_holding_lock with
-// threads operating on session pointer slots in the _ep_sessions session array.
-// It assumes 1) callers have already cleared the session pointer slot from the
-// _ep_sessions so all threads that already loaded the session pointer slot will
-// be properly awaited and 2) the config lock is held to prevent a new session
-// being allocated and inheriting the session pointer slot index, which would
-// cause threads to mistakenly operate on the wrong session.
 void
-ep_session_wait_for_inflight_thread_ops (EventPipeSession *session)
+ep_session_suspend_write_event (EventPipeSession *session)
 {
 	EP_ASSERT (session != NULL);
 
 	// Need to disable the session before calling this method.
 	EP_ASSERT (!ep_is_session_enabled ((EventPipeSessionID)session));
-
-	ep_requires_lock_held ();
 
 	DN_DEFAULT_LOCAL_ALLOCATOR (allocator, dn_vector_ptr_default_local_allocator_byte_size);
 
@@ -550,17 +543,9 @@ ep_session_wait_for_inflight_thread_ops (EventPipeSession *session)
 	if (dn_vector_ptr_custom_init (&threads, &params)) {
 		ep_thread_get_threads (&threads);
 		DN_VECTOR_PTR_FOREACH_BEGIN (EventPipeThread *, thread, &threads) {
-			// The session slot must remain cleared from the _ep_sessions array from holding the config lock.
-			// Otherwise, if the config lock is removed, a newly allocated session could inherit the same slot
-			// and cause operating threads to mistake the new session for this one.
-			EP_ASSERT (!ep_is_session_enabled ((EventPipeSessionID)session));
 			if (thread) {
-				// The session is disabled, so wait for any in-progress writes to complete. A producer keeps
-				// this session's index set while writing (WRITE_BUFFER_IN_USE bit set) and while parked for
-				// capacity in Block mode (bit clear); mask the bit to wait out both. A Block-mode teardown
-				// already woke and removed every parked producer (ep_buffer_manager_abort_blocked_writers),
-				// so each will observe the abort, drop, and clear its index - here we only wait it out.
-				EP_YIELD_WHILE ((ep_thread_get_session_use_in_progress (thread) & ~EP_SESSION_USE_WRITE_BUFFER_IN_USE) == session->index);
+				// Wait for the thread to finish any writes to this session
+				EP_YIELD_WHILE (ep_thread_get_session_write_in_progress (thread) == session->index);
 
 				// Since we've already disabled the session, the thread won't call back in to this
 				// session once its done with the current write
@@ -571,7 +556,9 @@ ep_session_wait_for_inflight_thread_ops (EventPipeSession *session)
 		dn_vector_ptr_dispose (&threads);
 	}
 
-	ep_requires_lock_held ();
+	if (session->buffer_manager)
+		// Convert all buffers to read only to ensure they get flushed
+		ep_buffer_manager_suspend_write_event (session->buffer_manager, session->index);
 }
 
 void
@@ -779,7 +766,7 @@ session_tracepoint_write_event (
 
 	// Setup iovec array
 	const int max_non_parameter_iov = 9;
-	enum { max_static_io_capacity = 30 };
+	const int max_static_io_capacity = 30; // Should account for most events that use EventData structs
 	struct iovec static_io[max_static_io_capacity];
 	struct iovec *io = static_io;
 	ssize_t io_bytes_to_write = 0;
@@ -867,7 +854,7 @@ session_tracepoint_write_event (
 	}
 
 	// Extension Activity IDs
-	enum { extension_activity_ids_max_len = 2 * (1 + EP_ACTIVITY_ID_SIZE) };
+	const int extension_activity_ids_max_len = 2 * (1 + EP_ACTIVITY_ID_SIZE);
 	uint8_t extension_activity_ids[extension_activity_ids_max_len];
 	uint16_t extension_activity_ids_len = construct_extension_activity_ids_buffer (extension_activity_ids, extension_activity_ids_max_len, activity_id, related_activity_id);
 	EP_ASSERT (extension_activity_ids_len <= extension_activity_ids_max_len);
@@ -938,7 +925,7 @@ session_tracepoint_write_event (
 }
 #endif // HAVE_SYS_UIO_H && HAVE_ERRNO_H
 
-EventPipeWriteEventResult
+bool
 ep_session_write_event (
 	EventPipeSession *session,
 	ep_rt_thread_handle_t thread,
@@ -952,13 +939,10 @@ ep_session_write_event (
 	EP_ASSERT (session != NULL);
 	EP_ASSERT (ep_event != NULL);
 
-	// A paused session (toggled by ep_session_pause) skips the write and drops the event. Today only the GC
-	// gen-analysis session pauses: it is created paused and the GC resumes it only for the gen-analysis heap
-	// walk, dropping everything outside that window. The result is inert here - the only caller acts on BLOCKED.
 	if (session->paused)
-		return EP_WRITE_EVENT_RESULT_NOT_WRITTEN;
+		return true;
 
-	EventPipeWriteEventResult result = EP_WRITE_EVENT_RESULT_NOT_WRITTEN;
+	bool result = false;
 
 	// Filter events specific to "this" session based on precomputed flag on provider/events.
 	if (ep_event_is_enabled_by_mask (ep_event, ep_session_get_mask (session))) {
@@ -995,7 +979,7 @@ ep_session_write_event (
 				stack == NULL ? 0 : ep_stack_contents_get_size (stack),
 				stack == NULL ? NULL : (uintptr_t *)ep_stack_contents_get_pointer (stack),
 				session->callback_additional_data);
-			result = EP_WRITE_EVENT_RESULT_WRITTEN;
+			result = true;
 			break;
 		case EP_SESSION_TYPE_USEREVENTS:
 			EP_ASSERT (session->user_events_data_fd != -1);
@@ -1007,7 +991,7 @@ ep_session_write_event (
 				activity_id,
 				related_activity_id,
 				event_thread,
-				stack) ? EP_WRITE_EVENT_RESULT_WRITTEN : EP_WRITE_EVENT_RESULT_NOT_WRITTEN;
+				stack);
 			break;
 		default:
 			EP_UNREACHABLE ("Unknown session type.");

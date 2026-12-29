@@ -31,7 +31,7 @@ namespace System.Net.Http
 
         internal static class SocketsHttpHandler
         {
-#if !TARGET_BROWSER
+#if !TARGET_BROWSER && !TARGET_WASI
             // Default to allowing HTTP/2, but enable that to be overridden by an
             // AppContext switch, or by an environment variable being set to false/0.
             public static bool AllowHttp2 { get; } = RuntimeSettingParser.QueryRuntimeSettingSwitch(
@@ -97,13 +97,6 @@ namespace System.Net.Http
                 return value;
             }
 #endif
-
-            // When enabled, send Basic proxy auth proactively on the first request without waiting
-            // for a 407 challenge. Useful for proxies that don't send 407 responses.
-            public static bool ProxyPreAuthenticate { get; } = RuntimeSettingParser.QueryRuntimeSettingSwitch(
-                "System.Net.Http.SocketsHttpHandler.ProxyPreAuthenticate",
-                "DOTNET_SYSTEM_NET_HTTP_SOCKETSHTTPHANDLER_PROXYPREAUTHENTICATE",
-                false);
 
             public static int MaxConnectionsPerServer { get; } = GetMaxConnectionsPerServer();
 

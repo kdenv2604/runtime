@@ -44,21 +44,19 @@ extern "C" UINT64 QCALLTYPE EventPipeInternal_Enable(
     EventPipeSerializationFormat format,
     UINT32 circularBufferSizeInMB,
     /* COR_PRF_EVENTPIPE_PROVIDER_CONFIG */ LPCVOID pProviders,
-    UINT32 numProviders,
-    QCallExceptionStatus* qcallError);
+    UINT32 numProviders);
 
 //!
 //! Disables the specified session Id.
 //!
-extern "C" void QCALLTYPE EventPipeInternal_Disable(UINT64 sessionID, QCallExceptionStatus* qcallError);
+extern "C" void QCALLTYPE EventPipeInternal_Disable(UINT64 sessionID);
 
-extern "C" BOOL QCALLTYPE EventPipeInternal_GetSessionInfo(UINT64 sessionID, EventPipeSessionInfo *pSessionInfo, QCallExceptionStatus* qcallError);
+extern "C" BOOL QCALLTYPE EventPipeInternal_GetSessionInfo(UINT64 sessionID, EventPipeSessionInfo *pSessionInfo);
 
 extern "C" INT_PTR QCALLTYPE EventPipeInternal_CreateProvider(
     _In_z_ LPCWSTR providerName,
     EventPipeCallback pCallbackFunc,
-    void* pCallbackContext,
-    QCallExceptionStatus* qcallError);
+    void* pCallbackContext);
 
 extern "C" INT_PTR QCALLTYPE EventPipeInternal_DefineEvent(
     INT_PTR provHandle,
@@ -67,46 +65,34 @@ extern "C" INT_PTR QCALLTYPE EventPipeInternal_DefineEvent(
     UINT32 eventVersion,
     UINT32 level,
     void *pMetadata,
-    UINT32 metadataLength,
-    QCallExceptionStatus* qcallError);
+    UINT32 metadataLength);
 
 extern "C" INT_PTR QCALLTYPE EventPipeInternal_GetProvider(
-    _In_z_ LPCWSTR providerName,
-    QCallExceptionStatus* qcallError);
+    _In_z_ LPCWSTR providerName);
 
 extern "C" void QCALLTYPE EventPipeInternal_DeleteProvider(
-    INT_PTR provHandle,
-    QCallExceptionStatus* qcallError);
+    INT_PTR provHandle);
 
 extern "C" int QCALLTYPE EventPipeInternal_EventActivityIdControl(
     UINT32 controlCode,
-    GUID *pActivityId,
-    QCallExceptionStatus* qcallError);
+    GUID *pActivityId);
 
 extern "C" void QCALLTYPE EventPipeInternal_WriteEventData(
     INT_PTR eventHandle,
     EventData *pEventData,
     UINT32 eventDataCount,
-    LPCGUID pActivityId, LPCGUID pRelatedActivityId,
-    QCallExceptionStatus* qcallError);
+    LPCGUID pActivityId, LPCGUID pRelatedActivityId);
 
 extern "C" BOOL QCALLTYPE EventPipeInternal_GetNextEvent(
     UINT64 sessionID,
-    EventPipeEventInstanceData *pInstance,
-    QCallExceptionStatus* qcallError);
+    EventPipeEventInstanceData *pInstance);
 
 extern "C" BOOL QCALLTYPE EventPipeInternal_SignalSession(
-    UINT64 sessionID,
-    QCallExceptionStatus* qcallError);
+    UINT64 sessionID);
 
 extern "C" BOOL QCALLTYPE EventPipeInternal_WaitForSessionSignal(
     UINT64 sessionID,
-    INT32 timeoutMs,
-    QCallExceptionStatus* qcallError);
-
-#if defined(TARGET_WASI) && defined(PERFTRACING_DISABLE_THREADS)
-extern "C" CLR_BOOL QCALLTYPE EventPipeInternal_WasiRunJobs(QCallExceptionStatus* qcallError);
-#endif // TARGET_WASI && PERFTRACING_DISABLE_THREADS
+    INT32 timeoutMs);
 
 #endif // FEATURE_PERFTRACING
 

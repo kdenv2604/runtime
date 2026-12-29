@@ -28,8 +28,8 @@ struct MaskConversionsWeight
 #endif
 
     // The simd types of the Lcl Store after conversion to vector.
-    var_types simdBaseType = TYP_UNDEF;
-    unsigned  simdSize     = 0;
+    CorInfoType simdBaseJitType = CORINFO_TYPE_UNDEF;
+    unsigned    simdSize        = 0;
 
     void UpdateWeight(bool isStore, bool hasConvert, weight_t blockWeight);
 
@@ -90,22 +90,22 @@ void MaskConversionsWeight::UpdateWeight(bool isStore, bool hasConvert, weight_t
 //
 void MaskConversionsWeight::CacheSimdTypes(GenTreeHWIntrinsic* op, unsigned lclnum)
 {
-    var_types newSimdBaseType = op->GetSimdBaseType();
-    unsigned  newSimdSize     = op->GetSimdSize();
+    CorInfoType newSimdBaseJitType = op->GetSimdBaseJitType();
+    unsigned    newSimdSize        = op->GetSimdSize();
 
-    assert((newSimdBaseType != TYP_UNDEF));
+    assert((newSimdBaseJitType != CORINFO_TYPE_UNDEF));
 
-    if (simdBaseType == TYP_UNDEF)
+    if (simdBaseJitType == CORINFO_TYPE_UNDEF)
     {
         // Types have not already been cached. Set them.
-        simdBaseType = newSimdBaseType;
-        simdSize     = newSimdSize;
+        simdBaseJitType = newSimdBaseJitType;
+        simdSize        = newSimdSize;
     }
-    else if ((simdBaseType != newSimdBaseType) || (simdSize != newSimdSize))
+    else if ((simdBaseJitType != newSimdBaseJitType) || (simdSize != newSimdSize))
     {
         // Type mismatch with existing cached type.
-        JITDUMP("Local V%02d has different types: (%d, %d) vs (%d, %d). ", lclnum, simdBaseType, simdSize,
-                newSimdBaseType, newSimdSize);
+        JITDUMP("Local V%02d has different types: (%d, %d) vs (%d, %d). ", lclnum, simdBaseJitType, simdSize,
+                newSimdBaseJitType, newSimdSize);
         InvalidateWeight();
     }
 }
@@ -385,8 +385,8 @@ public:
 
             // There is not enough information in the lcl to get simd types. Instead reuse the cached
             // simd types from the removed convert nodes.
-            assert(weight->simdBaseType != TYP_UNDEF);
-            lclOp->Data() = m_compiler->gtNewSimdCvtVectorToMaskNode(TYP_MASK, lclOp->Data(), weight->simdBaseType,
+            assert(weight->simdBaseJitType != CORINFO_TYPE_UNDEF);
+            lclOp->Data() = m_compiler->gtNewSimdCvtVectorToMaskNode(TYP_MASK, lclOp->Data(), weight->simdBaseJitType,
                                                                      weight->simdSize);
         }
         else if (isLocalUse && removeConversion)
@@ -407,8 +407,9 @@ public:
 
             // There is not enough information in the lcl to get simd types. Instead reuse the cached simd
             // types from the removed convert nodes.
-            assert(weight->simdBaseType != TYP_UNDEF);
-            *use = m_compiler->gtNewSimdCvtMaskToVectorNode(lclOrigType, lclOp, weight->simdBaseType, weight->simdSize);
+            assert(weight->simdBaseJitType != CORINFO_TYPE_UNDEF);
+            *use =
+                m_compiler->gtNewSimdCvtMaskToVectorNode(lclOrigType, lclOp, weight->simdBaseJitType, weight->simdSize);
         }
 
         JITDUMP("Updated %s V%02d at [%06u] to mask (%s conversion)\n", isLocalStore ? "store" : "use",
@@ -510,18 +511,18 @@ PhaseStatus Compiler::fgOptimizeMaskConversions()
         for (Statement* const stmt : block->Statements())
         {
             // Only check statements where there is a local of type TYP_SIMD/TYP_MASK.
-            stmt->VisitLogicalLocalOccurrencesViaLocalsTreeList([&](const auto& occurrence) {
-                if (varTypeIsSIMDOrMask(lvaGetDesc(occurrence.GetLclNum())))
+            for (GenTreeLclVarCommon* lcl : stmt->LocalsTreeList())
+            {
+                if (varTypeIsSIMDOrMask(lvaGetDesc(lcl)))
                 {
                     // Parse the entire statement.
                     MaskConversionsCheckVisitor ev(this, block->getBBWeight(this), &weightsTable);
                     GenTree*                    root = stmt->GetRootNode();
                     ev.WalkTree(&root, nullptr);
                     foundConversion |= ev.foundConversions;
-                    return GenTree::VisitResult::Abort;
+                    break;
                 }
-                return GenTree::VisitResult::Continue;
-            });
+            }
         }
     }
 
@@ -538,8 +539,9 @@ PhaseStatus Compiler::fgOptimizeMaskConversions()
         for (Statement* const stmt : block->Statements())
         {
             // Only check statements where there is a local of type TYP_SIMD/TYP_MASK.
-            stmt->VisitLogicalLocalOccurrencesViaLocalsTreeList([&](const auto& occurrence) {
-                if (!occurrence.GetNode()->OperIs(GT_LCL_ADDR) && varTypeIsSIMDOrMask(occurrence.GetAccessType(this)))
+            for (GenTreeLclVarCommon* lcl : stmt->LocalsTreeList())
+            {
+                if (varTypeIsSIMDOrMask(lcl))
                 {
                     // Parse the entire statement.
                     MaskConversionsUpdateVisitor ev(this, stmt, &weightsTable);
@@ -549,10 +551,9 @@ PhaseStatus Compiler::fgOptimizeMaskConversions()
                     {
                         fgSequenceLocals(stmt);
                     }
-                    return GenTree::VisitResult::Abort;
+                    break;
                 }
-                return GenTree::VisitResult::Continue;
-            });
+            }
         }
     }
 

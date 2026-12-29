@@ -601,7 +601,7 @@ namespace System.Security.Cryptography.Xml.Tests
             Assert.Throws<NullReferenceException>(() => new XmlDsigExcC14NTransform().GetDigestedOutput(null));
         }
 
-#if NET
+#if NET // Remove once netfx has been serviced
         [Theory]
         [InlineData(64, false)]   // at the default limit - should pass
         [InlineData(65, true)]    // one over the default limit - should fail

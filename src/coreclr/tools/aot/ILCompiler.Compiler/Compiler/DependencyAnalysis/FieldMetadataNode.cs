@@ -35,32 +35,37 @@ namespace ILCompiler.DependencyAnalysis
 
         public FieldDesc Field => _field;
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            sink.Add(factory.TypeMetadata(_field.OwningType), "Owning type metadata");
+            DependencyList dependencies = new DependencyList();
+            dependencies.Add(factory.TypeMetadata((MetadataType)_field.OwningType), "Owning type metadata");
 
             if (_field is EcmaField ecmaField)
             {
-                DynamicDependencyAttributesOnEntityNode.AddDependenciesDueToDynamicDependencyAttribute(sink, factory, ecmaField);
+                DynamicDependencyAttributesOnEntityNode.AddDependenciesDueToDynamicDependencyAttribute(ref dependencies, factory, ecmaField);
 
                 // On a reflectable field, perform generic data flow for the field's type
                 // This is a compensation for the DI issue described in https://github.com/dotnet/runtime/issues/81358
-                GenericArgumentDataFlow.ProcessGenericArgumentDataFlow(sink, factory, new MessageOrigin(_field), ecmaField.FieldType, ecmaField.OwningType);
+                GenericArgumentDataFlow.ProcessGenericArgumentDataFlow(ref dependencies, factory, new MessageOrigin(_field), ecmaField.FieldType, ecmaField.OwningType);
             }
 
             if (_field.HasEmbeddedSignatureData)
             {
                 foreach (var sigData in _field.GetEmbeddedSignatureData())
                     if (sigData.type != null)
-                        TypeMetadataNode.AddMetadataDependencies(sink, factory, sigData.type, "Modifier in a field signature");
+                        TypeMetadataNode.GetMetadataDependencies(ref dependencies, factory, sigData.type, "Modifier in a field signature");
             }
 
-            TypeMetadataNode.AddMetadataDependencies(sink, factory, _field.FieldType, "Type of the field");
+            TypeMetadataNode.GetMetadataDependencies(ref dependencies, factory, _field.FieldType, "Type of the field");
+
+            return dependencies;
         }
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
-            CustomAttributeBasedDependencyAlgorithm.AddDependenciesDueToCustomAttributes(sink, factory, (EcmaField)_field);
+            var dependencies = new List<CombinedDependencyListEntry>();
+            CustomAttributeBasedDependencyAlgorithm.AddDependenciesDueToCustomAttributes(ref dependencies, factory, (EcmaField)_field);
+            return dependencies;
         }
 
         protected override string GetName(NodeFactory factory)
@@ -78,6 +83,6 @@ namespace ILCompiler.DependencyAnalysis
         public override bool HasDynamicDependencies => false;
         public override bool HasConditionalStaticDependencies => true;
         public override bool StaticDependenciesAreComputed => true;
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory factory) { }
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory factory) => null;
     }
 }

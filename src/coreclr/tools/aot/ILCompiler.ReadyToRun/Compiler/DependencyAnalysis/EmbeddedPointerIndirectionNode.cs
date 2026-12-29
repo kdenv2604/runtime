@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 
 using Internal.Text;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -37,7 +36,7 @@ namespace ILCompiler.DependencyAnalysis
         }
 
         // At minimum, Target needs to be reported as a static dependency by inheritors.
-        public abstract override void AddStaticDependencies(DependencySink sink, NodeFactory factory);
+        public abstract override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory);
 
         int ISymbolNode.Offset => 0;
 

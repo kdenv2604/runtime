@@ -18,7 +18,6 @@
 #include "mdutil.h"
 #include "rwutil.h"
 #include "mdlog.h"
-#include "memorystreams.h"
 #include "importhelper.h"
 #include "filtermanager.h"
 #include "switches.h"
@@ -28,7 +27,7 @@
 
 #include <metamodelrw.h>
 
-#if defined(_DEBUG) && defined(FEATURE_METADATA_PUBLIC_INTERFACES)
+#if defined(_DEBUG)
 #define LOGGING
 #endif
 #include <log.h>
@@ -65,7 +64,6 @@ ErrExit:
     return hr;
 } // STDMETHODIMP RegMeta::SetModuleProps()
 
-#ifdef FEATURE_METADATA_PERSISTENCE
 //*****************************************************************************
 // Saves a scope to a file of a given name.
 //*****************************************************************************
@@ -94,7 +92,7 @@ STDMETHODIMP RegMeta::Save(                     // S_OK or error.
         int DumpMD_impl(RegMeta *pMD);
         DumpMD_impl(this);
     }
-#endif // _DEBUG && FEATURE_METADATA_PUBLIC_INTERFACES
+#endif // _DEBUG
 
 ErrExit:
     return hr;
@@ -116,13 +114,13 @@ STDMETHODIMP RegMeta::SaveToStream(     // S_OK or error.
     hr = _SaveToStream(pIStream, dwSaveFlags);
 
 
-#if defined(_DEBUG) && defined(FEATURE_METADATA_PUBLIC_INTERFACES)
+#if defined(_DEBUG)
     if (CLRConfig::GetConfigValue(CLRConfig::INTERNAL_MD_RegMetaDump))
     {
         int DumpMD_impl(RegMeta *pMD);
         DumpMD_impl(this);
     }
-#endif // _DEBUG && FEATURE_METADATA_PUBLIC_INTERFACES
+#endif // _DEBUG
 
 ErrExit:
     return hr;
@@ -239,35 +237,6 @@ STDMETHODIMP RegMeta::GetSaveSize(      // S_OK or error.
 ErrExit:
     return hr;
 } // RegMeta::GetSaveSize
-#else
-STDMETHODIMP RegMeta::Save(
-    LPCWSTR szFile,
-    DWORD dwSaveFlags)
-{
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP RegMeta::SaveToStream(
-    IStream *pIStream,
-    DWORD dwSaveFlags)
-{
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP RegMeta::SaveToMemory(
-    void *pbData,
-    ULONG cbData)
-{
-    return E_NOTIMPL;
-}
-
-STDMETHODIMP RegMeta::GetSaveSize(
-    CorSaveSize fSave,
-    DWORD *pdwSaveSize)
-{
-    return E_NOTIMPL;
-}
-#endif
 
 #ifdef FEATURE_METADATA_EMIT_ALL
 
@@ -653,7 +622,6 @@ ErrExit:
 // Internal helper functions.
 //*******************************************************************************
 
-#ifdef FEATURE_METADATA_PERSISTENCE
 //*******************************************************************************
 // Perform optimizations of the metadata prior to saving.
 //*******************************************************************************
@@ -735,7 +703,6 @@ ErrExit:
 
     return hr;
 } // RegMeta::PreSave
-#endif
 
 //*******************************************************************************
 // Perform optimizations of ref to def
@@ -905,7 +872,8 @@ HRESULT RegMeta::_DefineTypeRef(
     mdToken     tkResolutionScope,          // [IN] ModuleRef or AssemblyRef.
     const void  *szName,                    // [IN] Name of the TypeRef.
     BOOL        isUnicode,                  // [IN] Specifies whether the URL is unicode.
-    mdTypeRef   *ptk)                       // [OUT] Put mdTypeRef here.
+    mdTypeRef   *ptk,                       // [OUT] Put mdTypeRef here.
+    eCheckDups  eCheck)                     // [IN] Specifies whether to check for duplicates.
 {
     HRESULT     hr = S_OK;
     LPUTF8      szUTF8FullQualName;
@@ -945,7 +913,7 @@ HRESULT RegMeta::_DefineTypeRef(
     _ASSERTE(bSuccess);
 
     // Search for existing TypeRef record.
-    if (CheckDups(MDDupTypeRef))
+    if (eCheck==eCheckYes || (eCheck==eCheckDefault && CheckDups(MDDupTypeRef)))
     {
         hr = ImportHelper::FindTypeRefByName(&(m_pStgdb->m_MiniMd), tkResolutionScope,
                                              (LPCUTF8)qbNamespace.Ptr(),
@@ -1475,9 +1443,6 @@ HRESULT RegMeta::_SetPermissionSetProps(         // Return hresult.
     void const  *pvPermission,          // [IN] Permission blob.
     ULONG       cbPermission)           // [IN] Count of bytes of pvPermission.
 {
-#ifndef FEATURE_METADATA_PERMISSION_SETS
-    return E_NOTIMPL;
-#else // FEATURE_METADATA_PERMISSION_SETS
     DeclSecurityRec *pRecord;
     HRESULT     hr = S_OK;
 
@@ -1490,7 +1455,6 @@ HRESULT RegMeta::_SetPermissionSetProps(         // Return hresult.
                                         pRecord, pvPermission, cbPermission));
 ErrExit:
     return hr;
-#endif // FEATURE_METADATA_PERMISSION_SETS
 } // HRESULT RegMeta::_SetPermissionSetProps()
 
 //******************************************************************************
@@ -1848,6 +1812,10 @@ HRESULT RegMeta::_DefineTypeDef(        // S_OK or error.
     ULONG       ulStringLen;            // Length of the TypeDef string.
     int         bSuccess;               // Return value for SplitPath().
 
+
+
+    _ASSERTE(IsTdAutoLayout(dwTypeDefFlags) || IsTdSequentialLayout(dwTypeDefFlags) || IsTdExplicitLayout(dwTypeDefFlags));
+
     _ASSERTE(ptd);
     _ASSERTE(TypeFromToken(tkExtends) == mdtTypeRef || TypeFromToken(tkExtends) == mdtTypeDef || TypeFromToken(tkExtends) == mdtTypeSpec
               || IsNilToken(tkExtends));
@@ -1939,3 +1907,4 @@ ErrExit:
 } // RegMeta::_DefineTypeDef
 
 #endif //FEATURE_METADATA_EMIT
+

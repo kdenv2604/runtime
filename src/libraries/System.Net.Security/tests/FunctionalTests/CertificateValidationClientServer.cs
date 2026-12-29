@@ -38,7 +38,7 @@ namespace System.Net.Security.Tests
             _clientCertificate.Dispose();
         }
 
-        [Theory]
+        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsNotWindows7))]
         [InlineData(true, true)]
         [InlineData(false, true)]
         [InlineData(true, false)]
@@ -57,10 +57,8 @@ namespace System.Net.Security.Tests
             using (server)
             {
                 int count = 0;
-                bool validationCallbackCalled = false;
                 SslClientAuthenticationOptions clientOptions = new SslClientAuthenticationOptions();
                 clientOptions.TargetHost = "localhost";
-                clientOptions.AllowTlsResume = false;
                 // Force Tls 1.2 to avoid issues with certain OpenSSL versions and Tls 1.3
                 // https://github.com/openssl/openssl/issues/7384
                 clientOptions.EnabledSslProtocols = SslProtocols.Tls12;
@@ -83,7 +81,6 @@ namespace System.Net.Security.Tests
                 serverOptions.ClientCertificateRequired = true;
                 serverOptions.RemoteCertificateValidationCallback = (sender, certificate, chain, sslPolicyErrors) =>
                 {
-                    validationCallbackCalled = true;
                     if (sendClientCertificate)
                     {
                         Assert.NotNull(certificate);
@@ -102,8 +99,6 @@ namespace System.Net.Security.Tests
                 await TestConfiguration.WhenAllOrAnyFailedWithTimeout(
                                 client.AuthenticateAsClientAsync(clientOptions),
                                 server.AuthenticateAsServerAsync(serverOptions));
-
-                Assert.True(validationCallbackCalled);
 
                 // verify that the session is usable with or without client's certificate
                 await TestHelper.PingPong(client, server);
@@ -135,6 +130,21 @@ namespace System.Net.Security.Tests
             server.Start();
 
             _clientCertificateRemovedByFilter = false;
+
+            if (PlatformDetection.IsWindows7 &&
+                clientCertSource == ClientCertSource.ClientCertificate &&
+                !Capability.IsTrustedRootCertificateInstalled())
+            {
+                // https://technet.microsoft.com/en-us/library/hh831771.aspx#BKMK_Changes2012R2
+                // Starting with Windows 8, the "Management of trusted issuers for client authentication" has changed:
+                // The behavior to send the Trusted Issuers List by default is off.
+                //
+                // In Windows 7 the Trusted Issuers List is sent within the Server Hello TLS record. This list is built
+                // by the server using certificates from the Trusted Root Authorities certificate store.
+                // The client side will use the Trusted Issuers List, if not empty, to filter proposed certificates.
+                // This filtering happens only when using the ClientCertificates collection
+                _clientCertificateRemovedByFilter = true;
+            }
 
             using (var clientConnection = new TcpClient())
             {
@@ -323,7 +333,6 @@ namespace System.Net.Security.Tests
                     SslClientAuthenticationOptions clientOptions = new SslClientAuthenticationOptions
                     {
                         TargetHost = "localhost",
-                        AllowTlsResume = false,
                         RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
                         {
                             connectionCount++;

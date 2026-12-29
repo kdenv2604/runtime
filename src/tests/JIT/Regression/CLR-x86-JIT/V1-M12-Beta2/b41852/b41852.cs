@@ -3,8 +3,7 @@
 //
 
 using Xunit;
-using TestLibrary;
-namespace b41852
+namespace Test
 {
     using System;
 
@@ -18,7 +17,7 @@ namespace b41852
         {
             param2.Method1(ref param2.m_aulField4);
         }
-        [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsVarArgSupported))]
+        [Fact]
         public static void TestEntryPoint()
         {
             Method1(new BB(), __arglist());

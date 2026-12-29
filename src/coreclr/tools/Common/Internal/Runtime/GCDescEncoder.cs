@@ -198,10 +198,10 @@ namespace Internal.Runtime
                     }
 
                     Debug.Assert(pointerCount < 64 * 1024);
-                    builder.EmitHalfNaturalUInt((ushort)pointerCount);
+                    builder.EmitHalfNaturalInt((short)pointerCount);
 
                     Debug.Assert(nonPointerCount * pointerSize < 64 * 1024);
-                    builder.EmitHalfNaturalUInt((ushort)(nonPointerCount * pointerSize));
+                    builder.EmitHalfNaturalInt((short)(nonPointerCount * pointerSize));
 
                     nonPointerCount = 0;
                 }

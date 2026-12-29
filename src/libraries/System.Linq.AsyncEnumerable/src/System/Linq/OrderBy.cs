@@ -348,10 +348,7 @@ namespace System.Linq
                     _keys = keys;
                 }
 
-                if (_next is not null)
-                {
-                    await _next.ComputeKeysAsync(elements, count, cancellationToken);
-                }
+                _next?.ComputeKeysAsync(elements, count, cancellationToken);
             }
 
             public override int Compare(int index1, int index2)

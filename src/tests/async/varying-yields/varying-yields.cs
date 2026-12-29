@@ -17,7 +17,10 @@ using Xunit;
 public class Async2VaryingYields
 {
     [Fact]
-    public static Task TestEntryPoint() => Task.Run(AsyncEntry);
+    public static void TestEntryPoint()
+    {
+        Task.Run(AsyncEntry).Wait();
+    }
 
     [System.Runtime.CompilerServices.RuntimeAsyncMethodGeneration(false)]
     public static async Task AsyncEntry()

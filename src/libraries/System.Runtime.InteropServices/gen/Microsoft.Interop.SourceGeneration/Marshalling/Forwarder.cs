@@ -1,6 +1,10 @@
 ﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System;
+using System.Collections.Generic;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
 namespace Microsoft.Interop
 {
     public sealed class Forwarder : IUnboundMarshallingGenerator
@@ -20,8 +24,9 @@ namespace Microsoft.Interop
             return ValueBoundaryBehavior.ManagedIdentifier;
         }
 
-        public void Generate(IndentedTextWriter writer, TypePositionInfo info, StubCodeContext codeContext, StubIdentifierContext context)
+        public IEnumerable<StatementSyntax> Generate(TypePositionInfo info, StubCodeContext codeContext, StubIdentifierContext context)
         {
+            return Array.Empty<StatementSyntax>();
         }
 
         public bool UsesNativeIdentifier(TypePositionInfo info, StubCodeContext context) => false;

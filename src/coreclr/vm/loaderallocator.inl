@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+
 #ifndef _LOADER_ALLOCATOR_I
 #define _LOADER_ALLOCATOR_I
 
@@ -43,17 +44,17 @@ inline void LoaderAllocatorID::Init()
     m_type = LAT_Assembly;
 };
 
-inline void LoaderAllocatorID::AddAssembly(Assembly* pAssembly)
+inline void LoaderAllocatorID::AddDomainAssembly(DomainAssembly* pAssembly)
 {
     LIMITED_METHOD_CONTRACT;
     _ASSERTE(m_type == LAT_Assembly);
 
-    // Link assemblies together in the same ALC
-    if (m_pAssembly != NULL)
+    // Link domain assembly together
+    if (m_pDomainAssembly != NULL)
     {
-        pAssembly->SetNextAssemblyInSameALC(m_pAssembly);
+        pAssembly->GetAssembly()->SetNextAssemblyInSameALC(m_pDomainAssembly);
     }
-    m_pAssembly = pAssembly;
+    m_pDomainAssembly = pAssembly;
 }
 
 inline VOID* LoaderAllocatorID::GetValue()
@@ -74,11 +75,11 @@ inline LoaderAllocatorType LoaderAllocatorID::GetType()
     return m_type;
 }
 
-inline AssemblyIterator LoaderAllocatorID::GetAssemblyIterator()
+inline DomainAssemblyIterator LoaderAllocatorID::GetDomainAssemblyIterator()
 {
     LIMITED_METHOD_DAC_CONTRACT;
     _ASSERTE(m_type == LAT_Assembly);
-    return AssemblyIterator(m_pAssembly);
+    return DomainAssemblyIterator(m_pDomainAssembly);
 }
 
 inline LoaderAllocatorID* AssemblyLoaderAllocator::Id()
@@ -135,6 +136,23 @@ FORCEINLINE BOOL LoaderAllocator::GetHandleValueFastPhase2(LOADERHANDLE handle, 
     *pValue = handleTable->GetAt(index);
 
     return TRUE;
+}
+
+FORCEINLINE OBJECTREF LoaderAllocator::GetHandleValueFastCannotFailType2(LOADERHANDLE handle)
+{
+    SUPPORTS_DAC;
+    STATIC_CONTRACT_NOTHROW;
+    STATIC_CONTRACT_MODE_COOPERATIVE;
+    STATIC_CONTRACT_NOTHROW;
+    STATIC_CONTRACT_GC_NOTRIGGER;
+
+    /* This is lockless access to the handle table, be careful */
+    OBJECTREF loaderAllocatorAsObjectRef = ObjectFromHandle(m_hLoaderAllocatorObjectHandle);
+    LOADERALLOCATORREF loaderAllocator = dac_cast<LOADERALLOCATORREF>(loaderAllocatorAsObjectRef);
+    PTRARRAYREF handleTable = loaderAllocator->DangerousGetHandleTable();
+    UINT_PTR index = (((UINT_PTR)handle) >> 1) - 1;
+
+    return handleTable->GetAt(index);
 }
 
 inline bool SegmentedHandleIndexStack::Push(DWORD value)
@@ -211,3 +229,4 @@ inline bool SegmentedHandleIndexStack::IsEmpty()
 }
 
 #endif //  _LOADER_ALLOCATOR_I
+

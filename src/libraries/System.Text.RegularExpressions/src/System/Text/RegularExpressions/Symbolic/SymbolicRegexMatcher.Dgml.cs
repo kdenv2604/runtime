@@ -31,8 +31,7 @@ namespace System.Text.RegularExpressions.Symbolic
                 foreach (MatchingState<TSet> state in _stateCache.Values)
                 {
                     string info = CharKind.DescribePrev(state.PrevCharKind);
-                    SymbolicRegexNode<TSet> node = state.GetNode(_builder);
-                    string deriv = WebUtility.HtmlEncode(node.ToString(_builder));
+                    string deriv = WebUtility.HtmlEncode(state.Node.ToString());
                     string nodeDgmlView = $"{(string.IsNullOrEmpty(info) ? info : $"Previous: {info}&#13;")}{(string.IsNullOrEmpty(deriv) ? "()" : deriv)}";
 
                     writer.WriteLine("        <Node Id=\"{0}\" Label=\"{0}\" Category=\"State\" Group=\"Collapsed\" StateInfo=\"{1}\">", state.Id, nodeDgmlView);
@@ -40,7 +39,7 @@ namespace System.Text.RegularExpressions.Symbolic
                     {
                         writer.WriteLine("            <Category Ref=\"InitialState\" />");
                     }
-                    if (node.CanBeNullable(_builder))
+                    if (state.Node.CanBeNullable)
                     {
                         writer.WriteLine("            <Category Ref=\"FinalState\" />");
                     }

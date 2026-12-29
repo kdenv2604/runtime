@@ -155,7 +155,7 @@ bool MethodSet::contains(COMP_HANDLE comp,
         return false;
     }
 
-    TArray<char, MallocAllocator> printer(GetMallocAllocator());
+    TArray<char> printer;
     MethodName*   prevPattern = nullptr;
 
     for (MethodName* name = m_names; name != nullptr; name = name->m_next)

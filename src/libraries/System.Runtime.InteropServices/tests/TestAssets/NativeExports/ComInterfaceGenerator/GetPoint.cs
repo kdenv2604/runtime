@@ -80,7 +80,7 @@ namespace NativeExports.ComInterfaceGenerator
                     }
                 }
 
-                [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+                [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvMemberFunction) })]
                 private static Point GetPoint(ComInterfaceDispatch* @this)
                 {
 
@@ -95,7 +95,7 @@ namespace NativeExports.ComInterfaceGenerator
                     }
                 }
 
-                [UnmanagedCallersOnly(CallConvs = [typeof(CallConvMemberFunction)])]
+                [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvMemberFunction) })]
                 private static int SetPoint(ComInterfaceDispatch* @this, Point point)
                 {
 

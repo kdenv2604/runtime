@@ -17,16 +17,13 @@ namespace System.Diagnostics.Metrics
     {
         private readonly object _callback;
 
-        internal override object? Callback => _callback;
-
         internal ObservableUpDownCounter(Meter meter, string name, Func<T> observeValue, string? unit, string? description) : this(meter, name, observeValue, unit, description, tags: null)
         {
         }
 
         internal ObservableUpDownCounter(Meter meter, string name, Func<T> observeValue, string? unit, string? description, IEnumerable<KeyValuePair<string, object?>>? tags) : base(meter, name, unit, description, tags)
         {
-            ArgumentNullException.ThrowIfNull(observeValue);
-            _callback = observeValue;
+            _callback = observeValue ?? throw new ArgumentNullException(nameof(observeValue));
             Publish();
         }
 
@@ -36,8 +33,7 @@ namespace System.Diagnostics.Metrics
 
         internal ObservableUpDownCounter(Meter meter, string name, Func<Measurement<T>> observeValue, string? unit, string? description, IEnumerable<KeyValuePair<string, object?>>? tags) : base(meter, name, unit, description, tags)
         {
-            ArgumentNullException.ThrowIfNull(observeValue);
-            _callback = observeValue;
+            _callback = observeValue ?? throw new ArgumentNullException(nameof(observeValue));
             Publish();
         }
 
@@ -47,14 +43,13 @@ namespace System.Diagnostics.Metrics
 
         internal ObservableUpDownCounter(Meter meter, string name, Func<IEnumerable<Measurement<T>>> observeValues, string? unit, string? description, IEnumerable<KeyValuePair<string, object?>>? tags) : base(meter, name, unit, description, tags)
         {
-            ArgumentNullException.ThrowIfNull(observeValues);
-            _callback = observeValues;
+            _callback = observeValues ?? throw new ArgumentNullException(nameof(observeValues));
             Publish();
         }
 
         /// <summary>
         /// Observe() fetches the current measurements being tracked by this observable counter.
         /// </summary>
-        protected override IEnumerable<Measurement<T>> Observe() => ((Func<IEnumerable<Measurement<T>>>)_callback)();
+        protected override IEnumerable<Measurement<T>> Observe() => Observe(_callback);
     }
 }

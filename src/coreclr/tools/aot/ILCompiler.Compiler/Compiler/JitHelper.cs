@@ -12,184 +12,328 @@ namespace ILCompiler
     internal static class JitHelper
     {
         /// <summary>
-        /// Returns the managed JIT helper entrypoint, or null if the helper is implemented by a native extern function.
+        /// Returns JIT helper entrypoint. JIT helpers can be either implemented by entrypoint with given mangled name or
+        /// by a method in class library.
         /// </summary>
-        public static MethodDesc GetEntryPoint(TypeSystemContext context, ReadyToRunHelper id)
+        public static void GetEntryPoint(TypeSystemContext context, ReadyToRunHelper id, out string mangledName, out MethodDesc methodDesc)
         {
+            mangledName = null;
+            methodDesc = null;
+
             switch (id)
             {
                 case ReadyToRunHelper.Throw:
+                    mangledName = "RhpThrowEx";
+                    break;
                 case ReadyToRunHelper.Rethrow:
-                case ReadyToRunHelper.ThrowExact:
-                case ReadyToRunHelper.FailFast: // TODO: Report stack buffer overrun
-                case ReadyToRunHelper.DebugBreak:
-                case ReadyToRunHelper.WriteBarrier:
-                case ReadyToRunHelper.CheckedWriteBarrier:
-                case ReadyToRunHelper.BulkWriteBarrierSmall:
-                case ReadyToRunHelper.WriteBarrier_EAX:
-                case ReadyToRunHelper.WriteBarrier_EBX:
-                case ReadyToRunHelper.WriteBarrier_ECX:
-                case ReadyToRunHelper.WriteBarrier_EDI:
-                case ReadyToRunHelper.WriteBarrier_ESI:
-                case ReadyToRunHelper.WriteBarrier_EBP:
-                case ReadyToRunHelper.CheckedWriteBarrier_EAX:
-                case ReadyToRunHelper.CheckedWriteBarrier_EBX:
-                case ReadyToRunHelper.CheckedWriteBarrier_ECX:
-                case ReadyToRunHelper.CheckedWriteBarrier_EDI:
-                case ReadyToRunHelper.CheckedWriteBarrier_ESI:
-                case ReadyToRunHelper.CheckedWriteBarrier_EBP:
-                case ReadyToRunHelper.NewArray:
-                case ReadyToRunHelper.NewObject:
-                case ReadyToRunHelper.NativeMemSet:
-                case ReadyToRunHelper.Lng2Dbl:
-                case ReadyToRunHelper.ULng2Dbl:
-                case ReadyToRunHelper.Lng2Flt:
-                case ReadyToRunHelper.ULng2Flt:
-                case ReadyToRunHelper.Dbl2Lng:
-                case ReadyToRunHelper.Dbl2ULng:
-                case ReadyToRunHelper.DblRem:
-                case ReadyToRunHelper.FltRem:
-                case ReadyToRunHelper.LMul:
-                case ReadyToRunHelper.LRsz:
-                case ReadyToRunHelper.LRsh:
-                case ReadyToRunHelper.LLsh:
-                case ReadyToRunHelper.PInvokeBegin:
-                case ReadyToRunHelper.PInvokeEnd:
-                case ReadyToRunHelper.ReversePInvokeEnter:
-                case ReadyToRunHelper.ReversePInvokeExit:
-                case ReadyToRunHelper.GVMLookupForSlot:
-                    return null;
+                    mangledName = "RhpRethrow";
+                    break;
 
                 case ReadyToRunHelper.Overflow:
-                    return context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowOverflowException"u8);
+                    methodDesc = context.GetHelperEntryPoint("ThrowHelpers", "ThrowOverflowException");
+                    break;
                 case ReadyToRunHelper.RngChkFail:
-                    return context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowIndexOutOfRangeException"u8);
+                    methodDesc = context.GetHelperEntryPoint("ThrowHelpers", "ThrowIndexOutOfRangeException");
+                    break;
+                case ReadyToRunHelper.FailFast:
+                    mangledName = "RhpFallbackFailFast"; // TODO: Report stack buffer overrun
+                    break;
                 case ReadyToRunHelper.ThrowNullRef:
-                    return context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowNullReferenceException"u8);
+                    methodDesc = context.GetHelperEntryPoint("ThrowHelpers", "ThrowNullReferenceException");
+                    break;
                 case ReadyToRunHelper.ThrowDivZero:
-                    return context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowDivideByZeroException"u8);
+                    methodDesc = context.GetHelperEntryPoint("ThrowHelpers", "ThrowDivideByZeroException");
+                    break;
                 case ReadyToRunHelper.ThrowArgumentOutOfRange:
-                    return context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowArgumentOutOfRangeException"u8);
+                    methodDesc = context.GetHelperEntryPoint("ThrowHelpers", "ThrowArgumentOutOfRangeException");
+                    break;
                 case ReadyToRunHelper.ThrowArgument:
-                    return context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowArgumentException"u8);
+                    methodDesc = context.GetHelperEntryPoint("ThrowHelpers", "ThrowArgumentException");
+                    break;
                 case ReadyToRunHelper.ThrowPlatformNotSupported:
-                    return context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowPlatformNotSupportedException"u8);
+                    methodDesc = context.GetHelperEntryPoint("ThrowHelpers", "ThrowPlatformNotSupportedException");
+                    break;
                 case ReadyToRunHelper.ThrowNotImplemented:
-                    return context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowNotImplementedException"u8);
+                    methodDesc = context.GetHelperEntryPoint("ThrowHelpers", "ThrowNotImplementedException");
+                    break;
 
+                case ReadyToRunHelper.DebugBreak:
+                    mangledName = "RhDebugBreak";
+                    break;
+
+                case ReadyToRunHelper.WriteBarrier:
+                    mangledName = context.Target.Architecture switch
+                    {
+                        TargetArchitecture.ARM64 => "RhpAssignRefArm64",
+                        TargetArchitecture.LoongArch64 => "RhpAssignRefLoongArch64",
+                        TargetArchitecture.RiscV64 => "RhpAssignRefRiscV64",
+                        _ => "RhpAssignRef"
+                    };
+                    break;
+                case ReadyToRunHelper.CheckedWriteBarrier:
+                    mangledName = context.Target.Architecture == TargetArchitecture.ARM64 ? "RhpCheckedAssignRefArm64" : "RhpCheckedAssignRef";
+                    break;
                 case ReadyToRunHelper.BulkWriteBarrier:
-                    return context.GetCoreLibEntryPoint("System"u8, "Buffer"u8, "BulkMoveWithWriteBarrier"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System", "Buffer", "BulkMoveWithWriteBarrier", null);
+                    break;
+                case ReadyToRunHelper.ByRefWriteBarrier:
+                    mangledName = context.Target.Architecture == TargetArchitecture.ARM64 ? "RhpByRefAssignRefArm64" : "RhpByRefAssignRef";
+                    break;
+                case ReadyToRunHelper.WriteBarrier_EAX:
+                    mangledName = "RhpAssignRefEAX";
+                    break;
+                case ReadyToRunHelper.WriteBarrier_EBX:
+                    mangledName = "RhpAssignRefEBX";
+                    break;
+                case ReadyToRunHelper.WriteBarrier_ECX:
+                    mangledName = "RhpAssignRefECX";
+                    break;
+                case ReadyToRunHelper.WriteBarrier_EDI:
+                    mangledName = "RhpAssignRefEDI";
+                    break;
+                case ReadyToRunHelper.WriteBarrier_ESI:
+                    mangledName = "RhpAssignRefESI";
+                    break;
+                case ReadyToRunHelper.WriteBarrier_EBP:
+                    mangledName = "RhpAssignRefEBP";
+                    break;
+                case ReadyToRunHelper.CheckedWriteBarrier_EAX:
+                    mangledName = "RhpCheckedAssignRefEAX";
+                    break;
+                case ReadyToRunHelper.CheckedWriteBarrier_EBX:
+                    mangledName = "RhpCheckedAssignRefEBX";
+                    break;
+                case ReadyToRunHelper.CheckedWriteBarrier_ECX:
+                    mangledName = "RhpCheckedAssignRefECX";
+                    break;
+                case ReadyToRunHelper.CheckedWriteBarrier_EDI:
+                    mangledName = "RhpCheckedAssignRefEDI";
+                    break;
+                case ReadyToRunHelper.CheckedWriteBarrier_ESI:
+                    mangledName = "RhpCheckedAssignRefESI";
+                    break;
+                case ReadyToRunHelper.CheckedWriteBarrier_EBP:
+                    mangledName = "RhpCheckedAssignRefEBP";
+                    break;
                 case ReadyToRunHelper.Box:
                 case ReadyToRunHelper.Box_Nullable:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "RuntimeExports"u8, "RhBox"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "RuntimeExports", "RhBox", null);
+                    break;
                 case ReadyToRunHelper.Unbox:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "RuntimeExports"u8, "RhUnbox2"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "RuntimeExports", "RhUnbox2", null);
+                    break;
                 case ReadyToRunHelper.Unbox_Nullable:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "RuntimeExports"u8, "RhUnboxNullable"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "RuntimeExports", "RhUnboxNullable", null);
+                    break;
                 case ReadyToRunHelper.Unbox_TypeTest:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "RuntimeExports"u8, "RhUnboxTypeTest"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "RuntimeExports", "RhUnboxTypeTest", null);
+                    break;
 
                 case ReadyToRunHelper.NewMultiDimArr:
-                    return context.GetCoreLibEntryPoint("System"u8, "Array"u8, "Ctor"u8, null);
+                    methodDesc = context.GetHelperEntryPoint("ArrayHelpers", "NewObjArray");
+                    break;
                 case ReadyToRunHelper.NewMultiDimArrRare:
-                    return context.GetCoreLibEntryPoint("System"u8, "Array"u8, "CtorRare"u8, null);
+                    methodDesc = context.GetHelperEntryPoint("ArrayHelpers", "NewObjArrayRare");
+                    break;
+
+                case ReadyToRunHelper.NewArray:
+                    mangledName = "RhNewArray";
+                    break;
+                case ReadyToRunHelper.NewObject:
+                    mangledName = "RhNewObject";
+                    break;
 
                 case ReadyToRunHelper.Stelem_Ref:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "TypeCast"u8, "StelemRef"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "TypeCast", "StelemRef", null);
+                    break;
                 case ReadyToRunHelper.Ldelema_Ref:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "TypeCast"u8, "LdelemaRef"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "TypeCast", "LdelemaRef", null);
+                    break;
 
                 case ReadyToRunHelper.MemCpy:
-                    return context.GetCoreLibEntryPoint("System"u8, "SpanHelpers"u8, "Memmove"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System", "SpanHelpers", "Memmove", null);
+                    break;
                 case ReadyToRunHelper.MemSet:
-                    return context.GetCoreLibEntryPoint("System"u8, "SpanHelpers"u8, "Fill"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System", "SpanHelpers", "Fill", null);
+                    break;
                 case ReadyToRunHelper.MemZero:
-                    return context.GetCoreLibEntryPoint("System"u8, "SpanHelpers"u8, "ClearWithoutReferences"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System", "SpanHelpers", "ClearWithoutReferences", null);
+                    break;
+                case ReadyToRunHelper.NativeMemSet:
+                    mangledName = "memset";
+                    break;
 
                 case ReadyToRunHelper.GetRuntimeTypeHandle:
-                    return context.GetCoreLibEntryPoint("System"u8, "RuntimeTypeHandle"u8, "GetRuntimeTypeHandleFromMethodTable"u8, null);
+                    methodDesc = context.GetHelperEntryPoint("LdTokenHelpers", "GetRuntimeTypeHandle");
+                    break;
                 case ReadyToRunHelper.GetRuntimeType:
-                    return context.GetCoreLibEntryPoint("System"u8, "Type"u8, "GetTypeFromMethodTable"u8, null);
+                    methodDesc = context.GetHelperEntryPoint("LdTokenHelpers", "GetRuntimeType");
+                    break;
                 case ReadyToRunHelper.GetRuntimeMethodHandle:
-                    return context.GetHelperEntryPoint("LdTokenHelpers"u8, "GetRuntimeMethodHandle"u8);
+                    methodDesc = context.GetHelperEntryPoint("LdTokenHelpers", "GetRuntimeMethodHandle");
+                    break;
                 case ReadyToRunHelper.GetRuntimeFieldHandle:
-                    return context.GetHelperEntryPoint("LdTokenHelpers"u8, "GetRuntimeFieldHandle"u8);
+                    methodDesc = context.GetHelperEntryPoint("LdTokenHelpers", "GetRuntimeFieldHandle");
+                    break;
+
+                case ReadyToRunHelper.Lng2Dbl:
+                    mangledName = "RhpLng2Dbl";
+                    break;
+                case ReadyToRunHelper.ULng2Dbl:
+                    mangledName = "RhpULng2Dbl";
+                    break;
+                case ReadyToRunHelper.Lng2Flt:
+                    mangledName = "RhpLng2Flt";
+                    break;
+                case ReadyToRunHelper.ULng2Flt:
+                    mangledName = "RhpULng2Flt";
+                    break;
+
+                case ReadyToRunHelper.Dbl2Lng:
+                    mangledName = "RhpDbl2Lng";
+                    break;
+                case ReadyToRunHelper.Dbl2ULng:
+                    mangledName = "RhpDbl2ULng";
+                    break;
 
                 case ReadyToRunHelper.Dbl2IntOvf:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("ConvertToInt32Checked"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("ConvertToInt32Checked", null);
+                    break;
                 case ReadyToRunHelper.Dbl2UIntOvf:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("ConvertToUInt32Checked"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("ConvertToUInt32Checked", null);
+                    break;
                 case ReadyToRunHelper.Dbl2LngOvf:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("ConvertToInt64Checked"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("ConvertToInt64Checked", null);
+                    break;
                 case ReadyToRunHelper.Dbl2ULngOvf:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("ConvertToUInt64Checked"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("ConvertToUInt64Checked", null);
+                    break;
 
+                case ReadyToRunHelper.DblRem:
+                    mangledName = "fmod";
+                    break;
+                case ReadyToRunHelper.FltRem:
+                    mangledName = "fmodf";
+                    break;
+
+                case ReadyToRunHelper.LMul:
+                    mangledName = "RhpLMul";
+                    break;
                 case ReadyToRunHelper.LMulOfv:
                     {
                         TypeDesc t = context.GetWellKnownType(WellKnownType.Int64);
-                        return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("MultiplyChecked"u8,
+                        methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("MultiplyChecked",
                             new MethodSignature(MethodSignatureFlags.Static, 0, t, [t, t]));
                     }
+                    break;
                 case ReadyToRunHelper.ULMulOvf:
                     {
                         TypeDesc t = context.GetWellKnownType(WellKnownType.UInt64);
-                        return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("MultiplyChecked"u8,
+                        methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("MultiplyChecked",
                             new MethodSignature(MethodSignatureFlags.Static, 0, t, [t, t]));
                     }
+                    break;
 
                 case ReadyToRunHelper.Div:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("DivInt32"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("DivInt32", null);
+                    break;
                 case ReadyToRunHelper.UDiv:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("DivUInt32"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("DivUInt32", null);
+                    break;
                 case ReadyToRunHelper.LDiv:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("DivInt64"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("DivInt64", null);
+                    break;
                 case ReadyToRunHelper.ULDiv:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("DivUInt64"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("DivUInt64", null);
+                    break;
 
                 case ReadyToRunHelper.Mod:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("ModInt32"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("ModInt32", null);
+                    break;
                 case ReadyToRunHelper.UMod:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("ModUInt32"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("ModUInt32", null);
+                    break;
                 case ReadyToRunHelper.LMod:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("ModInt64"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("ModInt64", null);
+                    break;
                 case ReadyToRunHelper.ULMod:
-                    return context.SystemModule.GetKnownType("System"u8, "Math"u8).GetKnownMethod("ModUInt64"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Math").GetKnownMethod("ModUInt64", null);
+                    break;
+
+                case ReadyToRunHelper.LRsz:
+                    mangledName = "RhpLRsz";
+                    break;
+                case ReadyToRunHelper.LRsh:
+                    mangledName = "RhpLRsh";
+                    break;
+                case ReadyToRunHelper.LLsh:
+                    mangledName = "RhpLLsh";
+                    break;
+
+                case ReadyToRunHelper.PInvokeBegin:
+                    mangledName = "RhpPInvoke";
+                    break;
+                case ReadyToRunHelper.PInvokeEnd:
+                    mangledName = "RhpPInvokeReturn";
+                    break;
+
+                case ReadyToRunHelper.ReversePInvokeEnter:
+                    mangledName = "RhpReversePInvoke";
+                    break;
+                case ReadyToRunHelper.ReversePInvokeExit:
+                    mangledName = "RhpReversePInvokeReturn";
+                    break;
 
                 case ReadyToRunHelper.CheckCastAny:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "TypeCast"u8, "CheckCastAny"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "TypeCast", "CheckCastAny", null);
+                    break;
                 case ReadyToRunHelper.CheckCastInterface:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "TypeCast"u8, "CheckCastInterface"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "TypeCast", "CheckCastInterface", null);
+                    break;
                 case ReadyToRunHelper.CheckCastClass:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "TypeCast"u8, "CheckCastClass"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "TypeCast", "CheckCastClass", null);
+                    break;
                 case ReadyToRunHelper.CheckCastClassSpecial:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "TypeCast"u8, "CheckCastClassSpecial"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "TypeCast", "CheckCastClassSpecial", null);
+                    break;
 
                 case ReadyToRunHelper.CheckInstanceAny:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "TypeCast"u8, "IsInstanceOfAny"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "TypeCast", "IsInstanceOfAny", null);
+                    break;
                 case ReadyToRunHelper.CheckInstanceInterface:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "TypeCast"u8, "IsInstanceOfInterface"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "TypeCast", "IsInstanceOfInterface", null);
+                    break;
                 case ReadyToRunHelper.CheckInstanceClass:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "TypeCast"u8, "IsInstanceOfClass"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "TypeCast", "IsInstanceOfClass", null);
+                    break;
                 case ReadyToRunHelper.IsInstanceOfException:
-                    return context.GetCoreLibEntryPoint("System.Runtime"u8, "TypeCast"u8, "IsInstanceOfException"u8, null);
+                    methodDesc = context.GetCoreLibEntryPoint("System.Runtime", "TypeCast", "IsInstanceOfException", null);
+                    break;
 
                 case ReadyToRunHelper.MonitorEnter:
-                    return context.GetCoreLibEntryPoint("System.Threading"u8, "Monitor"u8, "SynchronizedMethodEnter"u8, null);
+                    methodDesc = context.GetHelperEntryPoint("SynchronizedMethodHelpers", "MonitorEnter");
+                    break;
                 case ReadyToRunHelper.MonitorExit:
-                    return context.GetCoreLibEntryPoint("System.Threading"u8, "Monitor"u8, "SynchronizedMethodExit"u8, null);
+                    methodDesc = context.GetHelperEntryPoint("SynchronizedMethodHelpers", "MonitorExit");
+                    break;
+
+                case ReadyToRunHelper.GVMLookupForSlot:
+                    methodDesc = context.SystemModule.GetKnownType("System.Runtime", "TypeLoaderExports").GetKnownMethod("GVMLookupForSlot", null);
+                    break;
 
                 case ReadyToRunHelper.TypeHandleToRuntimeType:
-                    return context.GetCoreLibEntryPoint("System"u8, "Type"u8, "GetTypeFromMethodTableMaybeNull"u8, null);
+                    methodDesc = context.GetHelperEntryPoint("TypedReferenceHelpers", "TypeHandleToRuntimeTypeMaybeNull");
+                    break;
                 case ReadyToRunHelper.GetRefAny:
-                    return context.GetCoreLibEntryPoint("System"u8, "TypedReference"u8, "GetRefAny"u8, null);
+                    methodDesc = context.GetHelperEntryPoint("TypedReferenceHelpers", "GetRefAny");
+                    break;
                 case ReadyToRunHelper.TypeHandleToRuntimeTypeHandle:
-                    return context.GetCoreLibEntryPoint("System"u8, "RuntimeTypeHandle"u8, "GetRuntimeTypeHandleFromMethodTable"u8, null);
+                    methodDesc = context.GetHelperEntryPoint("TypedReferenceHelpers", "TypeHandleToRuntimeTypeHandleMaybeNull");
+                    break;
 
                 case ReadyToRunHelper.GetCurrentManagedThreadId:
-                    return context.SystemModule.GetKnownType("System"u8, "Environment"u8).GetKnownMethod("get_CurrentManagedThreadId"u8, null);
-
-                case ReadyToRunHelper.AllocContinuation:
-                    return context.GetCoreLibEntryPoint("System.Runtime.CompilerServices"u8, "AsyncHelpers"u8, "AllocContinuation"u8, null);
+                    methodDesc = context.SystemModule.GetKnownType("System", "Environment").GetKnownMethod("get_CurrentManagedThreadId", null);
+                    break;
 
                 default:
                     throw new NotImplementedException(id.ToString());
@@ -199,23 +343,23 @@ namespace ILCompiler
         //
         // These methods are static compiler equivalent of RhGetRuntimeHelperForType
         //
-        public static ReadyToRunHelper GetNewObjectHelperForType(TypeDesc type)
+        public static string GetNewObjectHelperForType(TypeDesc type)
         {
             if (type.RequiresAlign8())
             {
                 if (type.HasFinalizer)
-                    return ReadyToRunHelper.NewFinalizableAlign8;
+                    return "RhpNewFinalizableAlign8";
 
                 if (type.IsValueType)
-                    return ReadyToRunHelper.NewFastMisalign;
+                    return "RhpNewFastMisalign";
 
-                return ReadyToRunHelper.NewFastAlign8;
+                return "RhpNewFastAlign8";
             }
 
             if (type.HasFinalizer)
-                return ReadyToRunHelper.NewFinalizable;
+                return "RhpNewFinalizable";
 
-            return ReadyToRunHelper.NewFast;
+            return "RhpNewFast";
         }
     }
 }

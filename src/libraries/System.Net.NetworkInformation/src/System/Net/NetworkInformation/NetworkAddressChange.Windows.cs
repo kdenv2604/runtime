@@ -11,13 +11,10 @@ namespace System.Net.NetworkInformation
 {
     public partial class NetworkChange
     {
-        public static partial bool IsSupported => true;
-
         private static readonly object s_globalLock = new object();
 
         [UnsupportedOSPlatform("illumos")]
         [UnsupportedOSPlatform("solaris")]
-        [UnsupportedOSPlatform("haiku")]
         public static event NetworkAvailabilityChangedEventHandler? NetworkAvailabilityChanged
         {
             add
@@ -32,7 +29,6 @@ namespace System.Net.NetworkInformation
 
         [UnsupportedOSPlatform("illumos")]
         [UnsupportedOSPlatform("solaris")]
-        [UnsupportedOSPlatform("haiku")]
         public static event NetworkAddressChangedEventHandler? NetworkAddressChanged
         {
             add

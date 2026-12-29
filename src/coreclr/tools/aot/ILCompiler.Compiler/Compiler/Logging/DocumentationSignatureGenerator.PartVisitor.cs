@@ -149,15 +149,15 @@ namespace ILCompiler.Logging
             {
                 AppendName(sb, InstantiateContainingType(nestedType));
                 sb.Append('.');
-                sb.Append(nestedType.GetName());
+                sb.Append(nestedType.Name);
             }
 
             protected override void AppendNameForNamespaceType(StringBuilder sb, DefType type)
             {
-                string @namespace = type.GetNamespace();
+                string @namespace = type.Namespace;
                 if (!string.IsNullOrEmpty(@namespace))
                     sb.Append(@namespace).Append('.');
-                sb.Append(type.GetName());
+                sb.Append(type.Name);
             }
 
             protected override void AppendNameForInstantiatedType(StringBuilder builder, DefType type)
@@ -172,20 +172,14 @@ namespace ILCompiler.Logging
                 }
                 else
                 {
-                    string @namespace = type.GetNamespace();
+                    string @namespace = type.Namespace;
                     if (!string.IsNullOrEmpty(@namespace))
                         builder.Append(@namespace).Append('.');
                 }
 
-                string unmangledName = type.GetName();
+                string unmangledName = type.Name;
                 int totalArity = type.Instantiation.Length;
                 int nestedArity = totalArity - containingArity;
-                if (nestedArity == 0)
-                {
-                    builder.Append(unmangledName);
-                    return;
-                }
-
                 string expectedSuffix = $"`{nestedArity}";
                 if (unmangledName.EndsWith(expectedSuffix))
                     unmangledName = unmangledName.Substring(0, unmangledName.Length - expectedSuffix.Length);

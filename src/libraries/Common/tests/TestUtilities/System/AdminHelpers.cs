@@ -32,21 +32,17 @@ namespace System
             }
         }
 
-        [DllImport("libc", SetLastError = true)]
-        internal static extern unsafe uint geteuid();
-
         public static unsafe bool IsProcessElevated()
         {
-            // Browser and WASI do not have the concept of an elevated process
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Create("BROWSER")) ||
-                RuntimeInformation.IsOSPlatform(OSPlatform.Create("WASI")))
+            // Browser does not have the concept of an elevated process
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Create("BROWSER")))
             {
                 return false;
             }
 
             if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
-                uint userId = geteuid();
+                uint userId = Interop.Sys.GetEUid();
                 return(userId == 0);
             }
 

@@ -50,19 +50,17 @@ namespace System.Formats.Cbor
                 throw new ArgumentOutOfRangeException(nameof(definiteLength));
             }
 
-            EnsureMaxDepthNotExceeded();
             WriteUnsignedInteger(CborMajorType.Array, (ulong)definiteLength);
             PushDataItem(CborMajorType.Array, definiteLength);
         }
 
         private void WriteStartArrayIndefiniteLength()
         {
-            if (!ConvertIndefiniteLengthEncodings && _requiresDefiniteLengthItems)
+            if (!ConvertIndefiniteLengthEncodings && CborConformanceModeHelpers.RequiresDefiniteLengthItems(ConformanceMode))
             {
                 throw new InvalidOperationException(SR.Format(SR.Cbor_ConformanceMode_IndefiniteLengthItemsNotSupported, ConformanceMode));
             }
 
-            EnsureMaxDepthNotExceeded();
             EnsureWriteCapacity(1);
             WriteInitialByte(new CborInitialByte(CborMajorType.Array, CborAdditionalInfo.IndefiniteLength));
             PushDataItem(CborMajorType.Array, definiteLength: null);

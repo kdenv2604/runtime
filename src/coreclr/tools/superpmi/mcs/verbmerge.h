@@ -65,7 +65,7 @@ private:
 #ifdef TARGET_WINDOWS
     typedef _WIN32_FIND_DATAW FilterArgType;
 #else
-    typedef struct FindData FilterArgType;
+    typedef struct dirent FilterArgType;
 #endif
 
     typedef bool (*DirectoryFilterFunction_t)(FilterArgType*);
@@ -80,11 +80,12 @@ private:
 
     static LPWSTR MergePathStrings(LPCWSTR dir, LPCWSTR file);
 
-    static WCHAR* ConvertFromUtf8(LPCSTR str);
+    static char* ConvertWideCharToMultiByte(LPCWSTR wstr);
+    static WCHAR* ConvertMultiByteToWideChar(LPCSTR str);
 
-    static int AppendFileRaw(FILE* hFileOut, LPCWSTR fileFullPath, unsigned char* buffer, size_t bufferSize);
-    static int AppendFile(FILE* hFileOut, LPCWSTR fileFullPath, bool dedup, unsigned char* buffer, size_t bufferSize);
-    static int AppendAllInDir(FILE*              hFileOut,
+    static int AppendFileRaw(HANDLE hFileOut, LPCWSTR fileFullPath, unsigned char* buffer, size_t bufferSize);
+    static int AppendFile(HANDLE hFileOut, LPCWSTR fileFullPath, bool dedup, unsigned char* buffer, size_t bufferSize);
+    static int AppendAllInDir(HANDLE              hFileOut,
                               LPCWSTR             dir,
                               LPCWSTR             file,
                               unsigned char*      buffer,

@@ -189,8 +189,6 @@ internal static partial class ZipHelper
     // number of characters whose bytes do not add up to more than that number.
     internal static byte[] GetEncodedTruncatedBytesFromString(string? text, Encoding? encoding, int maxBytes, out bool isUTF8)
     {
-        Debug.Assert(maxBytes >= 0, "maxBytes must be non-negative");
-
         if (string.IsNullOrEmpty(text))
         {
             isUTF8 = false;
@@ -200,26 +198,35 @@ internal static partial class ZipHelper
         encoding ??= GetEncoding(text);
         isUTF8 = encoding.CodePage == 65001;
 
-        if (maxBytes == 0)
+        if (maxBytes == 0) // No truncation
         {
             return encoding.GetBytes(text);
         }
 
-        byte[] bytes = encoding.GetBytes(text);
-
-        if (maxBytes < bytes.Length)
+        byte[] bytes;
+        if (isUTF8 && encoding.GetMaxByteCount(text.Length) > maxBytes)
         {
-            if (isUTF8)
+            int totalCodePoints = 0;
+            foreach (Rune rune in text.EnumerateRunes())
             {
-                while ((bytes[maxBytes] & 0xC0) == 0x80)
+                if (totalCodePoints + rune.Utf8SequenceLength > maxBytes)
                 {
-                    maxBytes--;
+                    break;
                 }
+                totalCodePoints += rune.Utf8SequenceLength;
             }
 
-            bytes = bytes[0..maxBytes];
+            bytes = encoding.GetBytes(text);
+
+            Debug.Assert(totalCodePoints > 0);
+            Debug.Assert(totalCodePoints <= bytes.Length);
+
+            return bytes[0..totalCodePoints];
         }
 
-        return bytes;
+        bytes = encoding.GetBytes(text);
+        return maxBytes < bytes.Length ? bytes[0..maxBytes] : bytes;
     }
+
+
 }

@@ -25,6 +25,7 @@ Abstract:
 #include "pal/init.h"
 #include "pal/process.h"
 #include "pal/signal.hpp"
+#include "pal/virtual.h"
 
 #if HAVE_MACH_EXCEPTIONS
 #include "machexception.h"
@@ -85,6 +86,20 @@ SEHInitialize (CPalThread *pthrCurrent, DWORD flags)
         SEHCleanup();
         return FALSE;
     }
+
+#if defined(__FreeBSD__) && HAVE_SIGALTSTACK && !HAVE_MACH_EXCEPTIONS
+    if (flags & PAL_INITIALIZE_REGISTER_SIGNALS)
+    {
+        // Initialize libunwind's lazy locks outside the stack overflow handler.
+        // A fault can interrupt a thread while it holds libthr's mutex initialization lock.
+        CONTEXT context;
+        RtlCaptureContext(&context);
+        if (!PAL_VirtualUnwind(&context, NULL))
+        {
+            TRACE("Initial libunwind warm-up failed.\n");
+        }
+    }
+#endif
 
     return TRUE;
 }
@@ -188,7 +203,11 @@ Parameters:
     PAL_SEHException* ex - the exception to throw.
 --*/
 extern "C"
+#ifdef HOST_X86
+void __fastcall ThrowExceptionHelper(PAL_SEHException* ex)
+#else // HOST_X86
 void ThrowExceptionHelper(PAL_SEHException* ex)
+#endif // !HOST_X86
 {
     throw std::move(*ex);
 }
@@ -298,8 +317,10 @@ PAL_ERROR SEHEnable(CPalThread *pthrCurrent)
 {
 #if HAVE_MACH_EXCEPTIONS
     return pthrCurrent->EnableMachExceptions();
-#else // HAVE_MACH_EXCEPTIONS
+#elif defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__sun) || defined(__HAIKU__) || defined(__APPLE__) || defined(__wasm__)
     return NO_ERROR;
+#else // HAVE_MACH_EXCEPTIONS
+#error not yet implemented
 #endif // HAVE_MACH_EXCEPTIONS
 }
 
@@ -321,8 +342,10 @@ PAL_ERROR SEHDisable(CPalThread *pthrCurrent)
 {
 #if HAVE_MACH_EXCEPTIONS
     return pthrCurrent->DisableMachExceptions();
-#else // HAVE_MACH_EXCEPTIONS
+#elif defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__sun) || defined(__HAIKU__) || defined(__APPLE__) || defined(__wasm__)
     return NO_ERROR;
+#else // HAVE_MACH_EXCEPTIONS
+#error not yet implemented
 #endif // HAVE_MACH_EXCEPTIONS
 }
 
@@ -356,9 +379,37 @@ bool CatchHardwareExceptionHolder::IsEnabled()
     return pThread ? pThread->IsHardwareExceptionsEnabled() : false;
 }
 
-#if !defined(TARGET_WASI)
-// seh-unwind.cpp uses libunwind which is unavailable on wasm32-wasip2.
-// The WASI build provides equivalent stubs (PAL_VirtualUnwind, RtlCaptureContext,
-// etc.) in arch/wasm/stubs.cpp directly.
+/*++
+
+  NativeExceptionHolderBase implementation
+
+--*/
+
+static thread_local NativeExceptionHolderBase *t_nativeExceptionHolderHead = nullptr;
+
+extern "C"
+NativeExceptionHolderBase **
+PAL_GetNativeExceptionHolderHead()
+{
+    return &t_nativeExceptionHolderHead;
+}
+
+NativeExceptionHolderBase *
+NativeExceptionHolderBase::FindNextHolder(NativeExceptionHolderBase *currentHolder, PVOID stackLowAddress, PVOID stackHighAddress)
+{
+    NativeExceptionHolderBase *holder = (currentHolder == nullptr) ? t_nativeExceptionHolderHead : currentHolder->m_next;
+
+    while (holder != nullptr)
+    {
+        if (((void *)holder >= stackLowAddress) && ((void *)holder < stackHighAddress))
+        {
+            return holder;
+        }
+        // Get next holder
+        holder = holder->m_next;
+    }
+
+    return nullptr;
+}
+
 #include "seh-unwind.cpp"
-#endif

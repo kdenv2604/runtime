@@ -1,29 +1,34 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-#nullable enable
-
 using System;
 using System.Collections.Generic;
 
 namespace ILCompiler.DependencyAnalysisFramework
 {
-    public abstract partial class DependencyNodeCore<DependencyContextType> : DependencyNode, IDependencyNode<DependencyContextType>
+    public abstract class DependencyNodeCore<DependencyContextType> : DependencyNode, IDependencyNode<DependencyContextType>
     {
-        public readonly struct DependencyListEntry(
-            DependencyNodeCore<DependencyContextType> node,
-            string reason)
+        public struct DependencyListEntry
         {
-            public DependencyListEntry(object node, string reason)
-                : this((DependencyNodeCore<DependencyContextType>)node, reason)
+            public DependencyListEntry(DependencyNodeCore<DependencyContextType> node,
+                                       string reason)
             {
+                Node = node;
+                Reason = reason;
             }
 
-            public readonly DependencyNodeCore<DependencyContextType> Node = node;
-            public readonly string Reason = reason;
+            public DependencyListEntry(object node,
+                                       string reason)
+            {
+                Node = (DependencyNodeCore<DependencyContextType>)node;
+                Reason = reason;
+            }
+
+            public DependencyNodeCore<DependencyContextType> Node;
+            public string Reason;
         }
 
-        public class DependencyList : List<DependencyListEntry>, IDependencySink
+        public class DependencyList : List<DependencyListEntry>
         {
             public DependencyList() { }
 
@@ -32,62 +37,44 @@ namespace ILCompiler.DependencyAnalysisFramework
             {
             }
 
-            public virtual void Add(DependencyNodeCore<DependencyContextType> node,
-                                    string reason)
+            public void Add(DependencyNodeCore<DependencyContextType> node,
+                                       string reason)
             {
-                Add(new DependencyListEntry(node, reason));
+                this.Add(new DependencyListEntry(node, reason));
             }
 
-            public virtual void Add(object node, string reason)
+            public void Add(object node, string reason)
             {
-                Add(new DependencyListEntry(node, reason));
-            }
-
-            public new virtual void Add(DependencyListEntry dependency)
-            {
-                base.Add(dependency);
-            }
-
-            public virtual void AddRange(params ReadOnlySpan<DependencyListEntry> dependencies)
-            {
-                foreach (DependencyListEntry dependency in dependencies)
-                {
-                    Add(dependency);
-                }
+                this.Add(new DependencyListEntry((DependencyNodeCore<DependencyContextType>)node, reason));
             }
         }
 
-        public class CombinedDependencyList : List<CombinedDependencyListEntry>, IConditionalDependencySink
+        public struct CombinedDependencyListEntry : IEquatable<CombinedDependencyListEntry>
         {
-            public new virtual void Add(CombinedDependencyListEntry dependency)
+            public CombinedDependencyListEntry(DependencyNodeCore<DependencyContextType> node,
+                                               DependencyNodeCore<DependencyContextType> otherReasonNode,
+                                               string reason)
             {
-                base.Add(dependency);
+                Node = node;
+                OtherReasonNode = otherReasonNode;
+                Reason = reason;
             }
-        }
 
-        public readonly struct CombinedDependencyListEntry(
-            DependencyNodeCore<DependencyContextType> node,
-            DependencyNodeCore<DependencyContextType> otherReasonNode,
-            string reason) : IEquatable<CombinedDependencyListEntry>
-        {
             public CombinedDependencyListEntry(object node,
                                                object otherReasonNode,
                                                string reason)
-                : this(
-                    (DependencyNodeCore<DependencyContextType>)node,
-                    (DependencyNodeCore<DependencyContextType>)otherReasonNode,
-                    reason)
             {
+                Node = (DependencyNodeCore<DependencyContextType>)node;
+                OtherReasonNode = (DependencyNodeCore<DependencyContextType>)otherReasonNode;
+                Reason = reason;
             }
 
-            internal readonly DependencyListEntry Dependency = new(node, reason);
-            public readonly DependencyNodeCore<DependencyContextType> OtherReasonNode = otherReasonNode;
-
-            public readonly DependencyNodeCore<DependencyContextType> Node => Dependency.Node;
-            public readonly string Reason => Dependency.Reason;
-
             // Used by HashSet, so must have good Equals/GetHashCode
-            public override bool Equals(object? obj)
+            public readonly DependencyNodeCore<DependencyContextType> Node;
+            public readonly DependencyNodeCore<DependencyContextType> OtherReasonNode;
+            public readonly string Reason;
+
+            public override bool Equals(object obj)
             {
                 return obj is CombinedDependencyListEntry && Equals((CombinedDependencyListEntry)obj);
             }
@@ -96,7 +83,9 @@ namespace ILCompiler.DependencyAnalysisFramework
             {
                 int hash = 23;
                 hash = hash * 31 + Node.GetHashCode();
-                hash = hash * 31 + OtherReasonNode.GetHashCode();
+
+                if (OtherReasonNode != null)
+                    hash = hash * 31 + OtherReasonNode.GetHashCode();
 
                 if (Reason != null)
                     hash = hash * 31 + Reason.GetHashCode();
@@ -134,15 +123,11 @@ namespace ILCompiler.DependencyAnalysisFramework
 
         public virtual int DependencyPhaseForDeferredStaticComputation { get; }
 
-        public abstract void AddStaticDependencies(DependencySink sink, DependencyContextType context);
+        public abstract IEnumerable<DependencyListEntry> GetStaticDependencies(DependencyContextType context);
 
-        public virtual void AddConditionalDependencies(DependencySink sink, DependencyContextType context)
-        {
-        }
+        public abstract IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(DependencyContextType context);
 
-        public virtual void SearchDynamicDependencies(List<DependencyNodeCore<DependencyContextType>> markedNodes, int firstNode, DependencySink sink, DependencyContextType context)
-        {
-        }
+        public abstract IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<DependencyContextType>> markedNodes, int firstNode, DependencyContextType context);
 
         internal void CallOnMarked(DependencyContextType context)
         {

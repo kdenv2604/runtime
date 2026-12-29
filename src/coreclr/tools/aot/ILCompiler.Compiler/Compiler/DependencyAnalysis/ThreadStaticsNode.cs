@@ -6,7 +6,6 @@ using System.Diagnostics;
 
 using Internal.Text;
 using Internal.TypeSystem;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -38,7 +37,7 @@ namespace ILCompiler.DependencyAnalysis
             factory.ThreadStaticsRegion.AddEmbeddedObject(this);
         }
 
-        public static Utf8String GetMangledName(TypeDesc type, NameMangler nameMangler)
+        public static string GetMangledName(TypeDesc type, NameMangler nameMangler)
         {
             return nameMangler.NodeMangler.ThreadStatics(type);
         }
@@ -49,7 +48,7 @@ namespace ILCompiler.DependencyAnalysis
 
         public void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
         {
-            Utf8String mangledName = _type == null ? new Utf8String("_inlinedThreadStatics"u8) : GetMangledName(_type, nameMangler);
+            string mangledName = _type == null ? "_inlinedThreadStatics" : GetMangledName(_type, nameMangler);
             sb.Append(mangledName);
         }
 
@@ -67,18 +66,20 @@ namespace ILCompiler.DependencyAnalysis
             return factory.GCStaticEEType(map, requiresAlign8);
         }
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            sink.Add(new DependencyListEntry(GetGCStaticEETypeNode(factory), "ThreadStatic MethodTable"));
+            DependencyList result = new DependencyList();
+
+            result.Add(new DependencyListEntry(GetGCStaticEETypeNode(factory), "ThreadStatic MethodTable"));
 
             if (_type != null)
             {
                 if (factory.PreinitializationManager.HasEagerStaticConstructor(_type))
                 {
-                    sink.Add(new DependencyListEntry(factory.EagerCctorIndirection(_type.GetStaticConstructor()), "Eager .cctor"));
+                    result.Add(new DependencyListEntry(factory.EagerCctorIndirection(_type.GetStaticConstructor()), "Eager .cctor"));
                 }
 
-                ModuleUseBasedDependencyAlgorithm.AddDependenciesDueToModuleUse(sink, factory, _type.Module);
+                ModuleUseBasedDependencyAlgorithm.AddDependenciesDueToModuleUse(ref result, factory, _type.Module);
             }
             else
             {
@@ -86,15 +87,17 @@ namespace ILCompiler.DependencyAnalysis
                 {
                     if (factory.PreinitializationManager.HasEagerStaticConstructor(type))
                     {
-                        sink.Add(new DependencyListEntry(factory.EagerCctorIndirection(type.GetStaticConstructor()), "Eager .cctor"));
+                        result.Add(new DependencyListEntry(factory.EagerCctorIndirection(type.GetStaticConstructor()), "Eager .cctor"));
                     }
 
                     // inlined threadstatics do not need the index for execution, but may need it for debug visualization.
-                    sink.Add(new DependencyListEntry(factory.TypeThreadStaticIndex(type), "ThreadStatic index for debug visualization"));
+                    result.Add(new DependencyListEntry(factory.TypeThreadStaticIndex(type), "ThreadStatic index for debug visualization"));
 
-                    ModuleUseBasedDependencyAlgorithm.AddDependenciesDueToModuleUse(sink, factory, type.Module);
+                    ModuleUseBasedDependencyAlgorithm.AddDependenciesDueToModuleUse(ref result, factory, type.Module);
                 }
             }
+
+            return result;
         }
 
         public override bool HasConditionalStaticDependencies =>
@@ -102,16 +105,18 @@ namespace ILCompiler.DependencyAnalysis
                 _type.ConvertToCanonForm(CanonicalFormKind.Specific) != _type:
                 false;
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
             Debug.Assert(_type != null);
 
             // If we have a type loader template for this type, we need to keep track of the generated
             // bases in the type info hashtable. The type symbol node does such accounting.
-            sink.Add(
+            return new CombinedDependencyListEntry[]
+            {
                 new CombinedDependencyListEntry(factory.NecessaryTypeSymbol(_type),
                     factory.NativeLayout.TemplateTypeLayout(_type.ConvertToCanonForm(CanonicalFormKind.Specific)),
-                    "Keeping track of template-constructable type static bases"));
+                    "Keeping track of template-constructable type static bases"),
+            };
         }
 
         public override bool StaticDependenciesAreComputed => true;

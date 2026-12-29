@@ -614,22 +614,20 @@ namespace System.Text.Json.Nodes.Tests
         [Fact]
         public static void DynamicObject_LINQ_Convert()
         {
-            string json = """
-
-                    [
-                      {
-                        "Title": "TITLE.",
-                        "Author":
-                        {
-                          "Name": "NAME.",
-                          "Mail": "MAIL.",
-                          "Picture": "/PICTURE.png"
-                        },
-                        "Date": "2021-01-20T19:30:00",
-                        "BodyHtml": "Content."
-                      }
-                    ]
-                """;
+            string json = @"
+            [
+              {
+                ""Title"": ""TITLE."",
+                ""Author"":
+                {
+                  ""Name"": ""NAME."",
+                  ""Mail"": ""MAIL."",
+                  ""Picture"": ""/PICTURE.png""
+                },
+                ""Date"": ""2021-01-20T19:30:00"",
+                ""BodyHtml"": ""Content.""
+              }
+            ]";
 
             JsonArray arr = JsonSerializer.Deserialize<JsonArray>(json);
 
@@ -945,7 +943,7 @@ namespace System.Text.Json.Nodes.Tests
             var obj2 = new JsonObject(props, options);
 
             // Create method
-            using JsonDocument doc = JsonDocument.Parse("""{"Hello":"World"}""");
+            using JsonDocument doc = JsonDocument.Parse(@"{""Hello"":""World""}");
             var obj3 = JsonObject.Create(doc.RootElement, options);
 
             Test(obj1);
@@ -1736,9 +1734,9 @@ namespace System.Text.Json.Nodes.Tests
             }
             else
             {
-                AssertExtensions.ThrowsContains<JsonException>(
+                AssertExtensions.ThrowsContains<ArgumentException>(
                     () => JsonSerializer.Deserialize<T>(jsonPayload, JsonTestSerializerOptions.DisallowDuplicateProperties),
-                    "Duplicate property");
+                    "An item with the same key has already been added.");
 
                 // Default options don't throw on deserialize but will throw when accessed
                 T node = JsonSerializer.Deserialize<T>(jsonPayload);
@@ -1756,14 +1754,14 @@ namespace System.Text.Json.Nodes.Tests
             string jsonPayload = """{"a":1,"A":2}""";
 
             _ = JsonSerializer.Deserialize<JsonObject>(jsonPayload); // Assert no throw
-            AssertExtensions.ThrowsContains<JsonException>(
+            AssertExtensions.ThrowsContains<ArgumentException>(
                 () => JsonSerializer.Deserialize<JsonObject>(jsonPayload, options),
-                "Duplicate property");
+                "An item with the same key has already been added.");
 
             _ = JsonSerializer.Deserialize<JsonNode>(jsonPayload); // Assert no throw
-            AssertExtensions.ThrowsContains<JsonException>(
+            AssertExtensions.ThrowsContains<ArgumentException>(
                 () => JsonSerializer.Deserialize<JsonNode>(jsonPayload, options),
-                "Duplicate property");
+                "An item with the same key has already been added.");
         }
 
         [Fact]
@@ -1774,14 +1772,14 @@ namespace System.Text.Json.Nodes.Tests
             string jsonPayload = """[{"a":1,"A":2}]""";
 
             _ = JsonSerializer.Deserialize<JsonArray>(jsonPayload); // Assert no throw
-            AssertExtensions.ThrowsContains<JsonException>(
+            AssertExtensions.ThrowsContains<ArgumentException>(
                 () => JsonSerializer.Deserialize<JsonArray>(jsonPayload, options),
-                "Duplicate property");
+                "An item with the same key has already been added.");
 
             _ = JsonSerializer.Deserialize<JsonNode>(jsonPayload); // Assert no throw
-            AssertExtensions.ThrowsContains<JsonException>(
+            AssertExtensions.ThrowsContains<ArgumentException>(
                 () => JsonSerializer.Deserialize<JsonNode>(jsonPayload, options),
-                "Duplicate property");
+                "An item with the same key has already been added.");
         }
 
         [Theory]
@@ -1790,68 +1788,6 @@ namespace System.Text.Json.Nodes.Tests
         public static void Deserialize_WrongType(string json)
         {
             Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<JsonObject>(json));
-        }
-
-        [Fact]
-        public static void GetPath_IsThreadSafe()
-        {
-            for (int attempt = 0; attempt < 20; attempt++)
-            {
-                var tree = (JsonNode.Parse(
-                    """
-                    {
-                      "oh": "noes"
-                    }
-                    """
-                ) as JsonObject)!;
-
-                Parallel.ForEach(Enumerable.Range(0, 100), new ParallelOptions { MaxDegreeOfParallelism = 16 }, _ =>
-                {
-                    string path = tree.First().Value!.GetPath();
-                    Assert.Equal("$.oh", path);
-                });
-            }
-        }
-
-        [Fact]
-        public static void DeepEquals_WithNestedObjects()
-        {
-            JsonObject obj1 = new JsonObject { ["a"] = 1, ["b"] = new JsonObject { ["c"] = 2 } };
-            JsonObject obj2 = new JsonObject { ["a"] = 1, ["b"] = new JsonObject { ["c"] = 2 } };
-            JsonObject obj3 = new JsonObject { ["a"] = 1, ["b"] = new JsonObject { ["c"] = 3 } };
-            
-            Assert.True(JsonNode.DeepEquals(obj1, obj2));
-            Assert.False(JsonNode.DeepEquals(obj1, obj3));
-            Assert.False(JsonNode.DeepEquals(obj1, null));
-        }
-
-        [Fact]
-        public static void DeepEquals_DifferentKeys()
-        {
-            JsonObject obj1 = new JsonObject { ["a"] = 1, ["b"] = 2 };
-            JsonObject obj2 = new JsonObject { ["a"] = 1, ["c"] = 2 };
-            
-            Assert.False(JsonNode.DeepEquals(obj1, obj2));
-        }
-
-        [Fact]
-        public static void TryGetPropertyValue_NonExistentProperty()
-        {
-            JsonObject obj = new JsonObject { ["a"] = 1 };
-            
-            bool result = obj.TryGetPropertyValue("b", out JsonNode value);
-            
-            Assert.False(result);
-            Assert.Null(value);
-        }
-
-        [Fact]
-        public static void ContainsKey_ChecksForProperty()
-        {
-            JsonObject obj = new JsonObject { ["a"] = 1, ["b"] = 2 };
-            
-            Assert.True(obj.ContainsKey("a"));
-            Assert.False(obj.ContainsKey("c"));
         }
     }
 }

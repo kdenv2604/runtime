@@ -54,7 +54,7 @@ namespace Microsoft.Extensions.Caching.Memory
             Assert.Null(result);
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [Fact]
         public void AbsoluteExpirationExpiresInBackground()
         {
             var clock = new TestClock();

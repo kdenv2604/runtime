@@ -1,6 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
-// FORCEINLINE implementation of the Interlocked class methods
+// __forceinline implementation of the Interlocked class methods
 //
 
 #ifndef __GCENV_INTERLOCKED_INL__
@@ -11,7 +11,7 @@
 #endif // _MSC_VER
 
 #ifndef _MSC_VER
-FORCEINLINE void Interlocked::InterlockedOperationBarrier()
+__forceinline void Interlocked::InterlockedOperationBarrier()
 {
 #if defined(HOST_ARM64) || defined(HOST_LOONGARCH64) || defined(HOST_RISCV64)
     // See PAL_InterlockedOperationBarrier() in the PAL
@@ -26,7 +26,7 @@ FORCEINLINE void Interlocked::InterlockedOperationBarrier()
 // Return:
 //  The resulting incremented value
 template <typename T>
-FORCEINLINE T Interlocked::Increment(T volatile *addend)
+__forceinline T Interlocked::Increment(T volatile *addend)
 {
 #ifdef _MSC_VER
     static_assert(sizeof(long) == sizeof(T), "Size of long must be the same as size of T");
@@ -44,7 +44,7 @@ FORCEINLINE T Interlocked::Increment(T volatile *addend)
 // Return:
 //  The resulting decremented value
 template <typename T>
-FORCEINLINE T Interlocked::Decrement(T volatile *addend)
+__forceinline T Interlocked::Decrement(T volatile *addend)
 {
 #ifdef _MSC_VER
     static_assert(sizeof(long) == sizeof(T), "Size of long must be the same as size of T");
@@ -63,7 +63,7 @@ FORCEINLINE T Interlocked::Decrement(T volatile *addend)
 // Return:
 //  The previous value of the destination
 template <typename T>
-FORCEINLINE T Interlocked::Exchange(T volatile *destination, T value)
+__forceinline T Interlocked::Exchange(T volatile *destination, T value)
 {
 #ifdef _MSC_VER
     static_assert(sizeof(long) == sizeof(T), "Size of long must be the same as size of T");
@@ -84,7 +84,7 @@ FORCEINLINE T Interlocked::Exchange(T volatile *destination, T value)
 // Return:
 //  The original value of the destination
 template <typename T>
-FORCEINLINE T Interlocked::CompareExchange(T volatile *destination, T exchange, T comparand)
+__forceinline T Interlocked::CompareExchange(T volatile *destination, T exchange, T comparand)
 {
 #ifdef _MSC_VER
     static_assert(sizeof(long) == sizeof(T), "Size of long must be the same as size of T");
@@ -103,7 +103,7 @@ FORCEINLINE T Interlocked::CompareExchange(T volatile *destination, T exchange, 
 // Return:
 //  The previous value of the addend
 template <typename T>
-FORCEINLINE T Interlocked::ExchangeAdd(T volatile *addend, T value)
+__forceinline T Interlocked::ExchangeAdd(T volatile *addend, T value)
 {
 #ifdef _MSC_VER
     static_assert(sizeof(long) == sizeof(T), "Size of long must be the same as size of T");
@@ -116,7 +116,7 @@ FORCEINLINE T Interlocked::ExchangeAdd(T volatile *addend, T value)
 }
 
 template <typename T>
-FORCEINLINE T Interlocked::ExchangeAdd64(T volatile* addend, T value)
+__forceinline T Interlocked::ExchangeAdd64(T volatile* addend, T value)
 {
 #ifdef _MSC_VER
     static_assert(sizeof(int64_t) == sizeof(T), "Size of LONGLONG must be the same as size of T");
@@ -129,7 +129,7 @@ FORCEINLINE T Interlocked::ExchangeAdd64(T volatile* addend, T value)
 }
 
 template <typename T>
-FORCEINLINE T Interlocked::ExchangeAddPtr(T volatile* addend, T value)
+__forceinline T Interlocked::ExchangeAddPtr(T volatile* addend, T value)
 {
 #ifdef _MSC_VER
 #ifdef HOST_64BIT
@@ -151,7 +151,7 @@ FORCEINLINE T Interlocked::ExchangeAddPtr(T volatile* addend, T value)
 //  destination - the first operand and the destination
 //  value       - second operand
 template <typename T>
-FORCEINLINE void Interlocked::And(T volatile *destination, T value)
+__forceinline void Interlocked::And(T volatile *destination, T value)
 {
 #ifdef _MSC_VER
     static_assert(sizeof(long) == sizeof(T), "Size of long must be the same as size of T");
@@ -167,7 +167,7 @@ FORCEINLINE void Interlocked::And(T volatile *destination, T value)
 //  destination - the first operand and the destination
 //  value       - second operand
 template <typename T>
-FORCEINLINE void Interlocked::Or(T volatile *destination, T value)
+__forceinline void Interlocked::Or(T volatile *destination, T value)
 {
 #ifdef _MSC_VER
     static_assert(sizeof(long) == sizeof(T), "Size of long must be the same as size of T");
@@ -185,7 +185,7 @@ FORCEINLINE void Interlocked::Or(T volatile *destination, T value)
 // Return:
 //  The previous value of the destination
 template <typename T>
-FORCEINLINE T Interlocked::ExchangePointer(T volatile * destination, T value)
+__forceinline T Interlocked::ExchangePointer(T volatile * destination, T value)
 {
 #ifdef _MSC_VER
 #ifdef HOST_64BIT
@@ -201,7 +201,7 @@ FORCEINLINE T Interlocked::ExchangePointer(T volatile * destination, T value)
 }
 
 template <typename T>
-FORCEINLINE T Interlocked::ExchangePointer(T volatile * destination, std::nullptr_t value)
+__forceinline T Interlocked::ExchangePointer(T volatile * destination, std::nullptr_t value)
 {
 #ifdef _MSC_VER
 #ifdef HOST_64BIT
@@ -225,7 +225,7 @@ FORCEINLINE T Interlocked::ExchangePointer(T volatile * destination, std::nullpt
 // Return:
 //  The original value of the destination
 template <typename T>
-FORCEINLINE T Interlocked::CompareExchangePointer(T volatile *destination, T exchange, T comparand)
+__forceinline T Interlocked::CompareExchangePointer(T volatile *destination, T exchange, T comparand)
 {
 #ifdef _MSC_VER
 #ifdef HOST_64BIT
@@ -241,7 +241,7 @@ FORCEINLINE T Interlocked::CompareExchangePointer(T volatile *destination, T exc
 }
 
 template <typename T>
-FORCEINLINE T Interlocked::CompareExchangePointer(T volatile *destination, T exchange, std::nullptr_t comparand)
+__forceinline T Interlocked::CompareExchangePointer(T volatile *destination, T exchange, std::nullptr_t comparand)
 {
 #ifdef _MSC_VER
 #ifdef HOST_64BIT

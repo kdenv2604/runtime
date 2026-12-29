@@ -18,16 +18,15 @@ namespace System.Net.Test.Common
                 (OperatingSystem.IsLinux() && RuntimeInformation.RuntimeIdentifier.StartsWith("linux-bionic-", StringComparison.Ordinal)) ||
                 // GSS on Linux does not work with OpenSSL 3.0. Fix was submitted to gss-ntlm but it will take a while to make to
                 // all supported distributions. The second part of the check should be removed when it does.
-                CheckHasSystemNetSecurityNative() && (!PlatformDetection.IsOpenSslSupported || PlatformDetection.OpenSslVersion.Major < 3);
+                Interop.NetSecurityNative.IsNtlmInstalled() && (!PlatformDetection.IsOpenSslSupported || PlatformDetection.OpenSslVersion.Major < 3);
         }
 
         // Initial server challenges do not require the NTLM response generation affected by OpenSSL 3.
         public static bool IsNtlmServerAvailable() =>
             !OperatingSystem.IsBrowser() &&
             !OperatingSystem.IsWasi() &&
-            // macOS and MacCatalyst advertise NTLM but do not support default NTLM acceptor credentials.
+            // macOS advertises NTLM but does not support default NTLM acceptor credentials.
             !OperatingSystem.IsMacOS() &&
-            !OperatingSystem.IsMacCatalyst() &&
             CheckHasSystemNetSecurityNative() &&
             Interop.NetSecurityNative.IsNtlmInstalled();
 

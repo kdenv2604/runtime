@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Reflection.Metadata;
@@ -52,11 +53,8 @@ namespace ILCompiler
         {
             if (GetTypePreserve(nav) == TypePreserve.All)
             {
-                foreach (MetadataType type in assembly.GetAllTypes())
-                {
-                    if (type.ContainingType is null)
-                        MarkAndPreserveAll(type);
-                }
+                foreach (var type in assembly.GetAllTypes())
+                    MarkAndPreserve(type, nav, TypePreserve.All);
 
                 //foreach (var exportedType in assembly.MainModule.ExportedTypes)
                 //    _context.MarkingHelpers.MarkExportedType(exportedType, assembly.MainModule, new DependencyInfo(DependencyKind.XmlDescriptor, assembly.MainModule), GetMessageOriginForPosition(nav));
@@ -77,13 +75,13 @@ namespace ILCompiler
 
                 string fullname = GetFullName(namespaceNav);
                 bool foundMatch = false;
-                foreach (MetadataType type in assembly.GetAllTypes())
+                foreach (DefType type in assembly.GetAllTypes())
                 {
-                    if (type.ContainingType is not null || !type.Namespace.StringEquals(fullname))
+                    if (type.Namespace != fullname)
                         continue;
 
                     foundMatch = true;
-                    MarkAndPreserveAll(type);
+                    MarkAndPreserve(type, nav, TypePreserve.All);
                 }
 
                 if (!foundMatch)
@@ -95,36 +93,65 @@ namespace ILCompiler
             }
         }
 
-        private void MarkAndPreserveAll(MetadataType type)
+        /*
+         * The MarkAndPreserve method in NativeAOT is substantially different from the MarkAndPreserve method in illink. NativeAOT does not have global
+         * storage, nor uses the same marking logic as illink so it cannot defer the marking for a posterior stage and needs to add the elements to the
+         * graph while processing the descriptor file.
+         * At the same time the MarkAndPreserve logic can describe which elements to preserve inside a type by using the tag 'TypePreserve' allowing to
+         * keep methods (including constructors), fields or all the elements of the type.
+         * Given that we have already implemented a similar logic that keeps elements on a type via a binder using DynamicallyAccessedMembers attribute,
+         * this method reuses that code functionality by transforming the TypePreserve into it's DynamicallyAccessedMemberTypes equivalent and then
+         * calling the binder logic.
+         */
+        private void MarkAndPreserve(TypeDesc type, XPathNavigator nav, TypePreserve preserve)
         {
-            RootingHelpers.TryAddDependenciesForReflectedType(_dependencies, _factory, type, "type kept due to descriptor");
-            MarkAndPreserve(type, TypePreserve.All);
-
-            foreach (MetadataType nested in type.GetNestedTypes())
-                MarkAndPreserveAll(nested);
-        }
-
-        private void MarkAndPreserve(TypeDesc type, TypePreserve preserve)
-        {
-            const string Reason = "member was kept by a descriptor file";
-
-            if (preserve is TypePreserve.All or TypePreserve.Methods)
+            var bindingOptions = preserve switch {
+                TypePreserve.Methods => DynamicallyAccessedMemberTypes.PublicMethods | DynamicallyAccessedMemberTypes.NonPublicMethods | DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.NonPublicConstructors,
+                TypePreserve.Fields => DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields,
+                TypePreserve.All => DynamicallyAccessedMemberTypes.All,
+                _ => DynamicallyAccessedMemberTypes.None,
+            };
+            var members = type.GetDynamicallyAccessedMembers(bindingOptions);
+            foreach (var member in members)
             {
-                foreach (MethodDesc method in type.GetMethods())
-                    RootingHelpers.TryAddDependenciesForReflectedMethod(_dependencies, _factory, method, Reason);
+                string reason = "member was kept by a descriptor file";
+                switch (member)
+                {
+                    case MethodDesc m:
+                        RootingHelpers.TryGetDependenciesForReflectedMethod(ref _dependencies, _factory, m, reason);
+                        break;
+                    case FieldDesc field:
+                        RootingHelpers.TryGetDependenciesForReflectedField(ref _dependencies, _factory, field, reason);
+                        break;
+                    case MetadataType nestedType:
+                        RootingHelpers.TryGetDependenciesForReflectedType(ref _dependencies, _factory, nestedType, reason);
+                        break;
+                    case PropertyPseudoDesc property:
+                        if (property.GetMethod != null)
+                            RootingHelpers.TryGetDependenciesForReflectedMethod(ref _dependencies, _factory, property.GetMethod, reason);
+                        if (property.SetMethod != null)
+                            RootingHelpers.TryGetDependenciesForReflectedMethod(ref _dependencies, _factory, property.SetMethod, reason);
+                        break;
+                    case EventPseudoDesc @event:
+                        if (@event.AddMethod != null)
+                            RootingHelpers.TryGetDependenciesForReflectedMethod(ref _dependencies, _factory, @event.AddMethod, reason);
+                        if (@event.RemoveMethod != null)
+                            RootingHelpers.TryGetDependenciesForReflectedMethod(ref _dependencies, _factory, @event.RemoveMethod, reason);
+                        break;
+                    default:
+                        Debug.Fail(member.GetType().ToString());
+                        break;
+                }
             }
 
-            if (preserve is TypePreserve.All or TypePreserve.Fields)
-            {
-                foreach (FieldDesc field in type.GetFields())
-                    RootingHelpers.TryAddDependenciesForReflectedField(_dependencies, _factory, field, Reason);
-            }
+#if false
+            // Code handles getting nested types inside GetDynamicallyAccessedMembers() this code is not necessary
+            if (!type.HasNestedTypes)
+                return;
 
-            if (preserve is TypePreserve.All)
-            {
-                foreach (DefType interfaceType in type.GetAllInterfaceImplementations(declaredOnly: true))
-                    RootingHelpers.TryAddDependenciesForReflectedType(_dependencies, _factory, interfaceType, Reason);
-            }
+            foreach (TypeDesc nested in type.NestedTypes)
+                MarkAndPreserveAll(nested, nav);
+#endif
         }
 
 #if false
@@ -139,10 +166,7 @@ namespace ILCompiler
         {
             // Rooting module metadata roots type forwarder metadata for all types in the module that are reflection visible.
             // (We don't track individual type forwarders right now.)
-            // TODO-ILTRIM: add handling of type forwards
-#if !ILTRIM
             _dependencies.Add(_factory.ModuleMetadata(assembly), "Type used through forwarder");
-#endif
             return base.ProcessExportedType(exported, assembly, nav);
         }
 
@@ -168,7 +192,7 @@ namespace ILCompiler
                 case TypePreserve.Fields:
                 case TypePreserve.Methods:
                 case TypePreserve.All:
-                    MarkAndPreserve(type, preserve);
+                    MarkAndPreserve(type, nav, preserve);
                     break;
             }
 
@@ -178,7 +202,7 @@ namespace ILCompiler
             if (!required)
                 return;
 
-            RootingHelpers.TryAddDependenciesForReflectedType(_dependencies, _factory, type, "member marked via descriptor");
+            RootingHelpers.TryGetDependenciesForReflectedType(ref _dependencies, _factory, type, "member marked via descriptor");
 
 #if false
             // Getting the dependencies of a nested type should mark the rest, this code is not needed

@@ -10,7 +10,7 @@ namespace Internal.TypeSystem
 {
     /// <summary>
     /// Formats type names in the 'SerString' format as defined by the ECMA-335 standard.
-    /// This is the inverse of what <see cref="CustomAttributeTypeNameParser.GetTypeByCustomAttributeTypeName(ModuleDesc, string, bool, Func{ModuleDesc, string, TypeDesc})"/> does.
+    /// This is the inverse of what <see cref="CustomAttributeTypeNameParser.GetTypeByCustomAttributeTypeName(ModuleDesc, string, bool)"/> does.
     /// </summary>
     public sealed class CustomAttributeTypeNameFormatter : TypeNameFormatter<IAssemblyDesc, bool>
     {
@@ -129,13 +129,13 @@ namespace Internal.TypeSystem
 
         protected override IAssemblyDesc AppendNameForNamespaceType(StringBuilder sb, DefType type, bool assemblyQualify)
         {
-            string ns = type.GetNamespace();
+            string ns = type.Namespace;
             if (ns.Length > 0)
             {
                 AppendEscapedIdentifier(sb, ns);
                 sb.Append('.');
             }
-            AppendEscapedIdentifier(sb, type.GetName());
+            AppendEscapedIdentifier(sb, type.Name);
 
             if (type is MetadataType mdType)
             {
@@ -156,7 +156,7 @@ namespace Internal.TypeSystem
 
             sb.Append('+');
 
-            AppendEscapedIdentifier(sb, nestedType.GetName());
+            AppendEscapedIdentifier(sb, nestedType.Name);
 
             if (assemblyQualify)
                 AppendAssemblyName(sb, homeAssembly);

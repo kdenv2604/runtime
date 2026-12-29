@@ -18,7 +18,7 @@
 
 bool             Logger::s_initialized = false;
 UINT32           Logger::s_logLevel    = LOGMASK_DEFAULT;
-FILE*            Logger::s_logFile     = nullptr;
+HANDLE           Logger::s_logFile     = INVALID_HANDLE_VALUE;
 char*            Logger::s_logFilePath = nullptr;
 minipal_mutex Logger::s_critSec;
 
@@ -53,13 +53,14 @@ void Logger::Shutdown()
 // Opens a log file at the given path and enables file-based logging, if the given path is valid.
 //
 /* static */
-void Logger::OpenLogFile(const char* logFilePath)
+void Logger::OpenLogFile(char* logFilePath)
 {
-    if (s_logFile == nullptr && logFilePath != nullptr)
+    if (s_logFile == INVALID_HANDLE_VALUE && logFilePath != nullptr)
     {
-        s_logFile = fopen(logFilePath, "wb");
+        s_logFile = CreateFileA(logFilePath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
 
-        if (s_logFile != nullptr)
+        if (s_logFile != INVALID_HANDLE_VALUE)
         {
             // We may need the file path later in order to delete the log file
             s_logFilePath = _strdup(logFilePath);
@@ -78,18 +79,22 @@ void Logger::OpenLogFile(const char* logFilePath)
 /* static */
 void Logger::CloseLogFile()
 {
-    if (s_logFile != nullptr)
+    if (s_logFile != INVALID_HANDLE_VALUE)
     {
         // Avoid polluting the file system with empty log files
-        bool isEmpty = fgetsize(s_logFile) == 0;
+        if (GetFileSize(s_logFile, nullptr) == 0 && s_logFilePath != nullptr)
+        {
+            // We can call this before closing the handle because remove just marks the file
+            // for deletion, i.e. it does not actually get deleted until its last handle is closed.
+            if (remove(s_logFilePath) == -1)
+                fprintf(stderr, "WARNING: [Logger::CloseLogFile] remove failed. GetLastError()=%u\n",
+                        GetLastError());
+        }
 
-        if (fclose(s_logFile) != 0)
-            fprintf(stderr, "WARNING: [Logger::CloseLogFile] fclose failed. errno=%d\n", errno);
+        if (!CloseHandle(s_logFile))
+            fprintf(stderr, "WARNING: [Logger::CloseLogFile] CloseHandle failed. GetLastError()=%u\n", GetLastError());
 
-        s_logFile = nullptr;
-
-        if (isEmpty && s_logFilePath != nullptr && remove(s_logFilePath) == -1)
-            fprintf(stderr, "WARNING: [Logger::CloseLogFile] remove failed. errno=%d\n", errno);
+        s_logFile = INVALID_HANDLE_VALUE;
 
         free(s_logFilePath);
         s_logFilePath = nullptr;
@@ -246,7 +251,7 @@ void Logger::LogVprintf(
 
     fprintf(dest, "%s\n", fullMsg);
 
-    if (s_logFile != nullptr)
+    if (s_logFile != INVALID_HANDLE_VALUE)
     {
 #ifndef TARGET_UNIX // TODO: no localtime_s() or strftime() in PAL
         tm      timeInfo;
@@ -279,11 +284,15 @@ void Logger::LogVprintf(
         sprintf_s(logEntry, logEntryBuffSize, logEntryFmtStr, timeStr, function, file, line, logLevelStr, fullMsg);
         size_t logEntryLen = strlen(logEntry);
 
-        if (fwrite(logEntry, 1, logEntryLen, s_logFile) != logEntryLen)
-            fprintf(stderr, "WARNING: [Logger::LogVprintf] Failed to write to log file. errno=%d\n", errno);
+        DWORD bytesWritten;
 
-        if (fflush(s_logFile) != 0)
-            fprintf(stderr, "WARNING: [Logger::LogVprintf] Failed to flush log file. errno=%d\n", errno);
+        if (!WriteFile(s_logFile, logEntry, (DWORD)logEntryLen, &bytesWritten, nullptr))
+            fprintf(stderr, "WARNING: [Logger::LogVprintf] Failed to write to log file. GetLastError()=%u\n",
+                    GetLastError());
+
+        if (!FlushFileBuffers(s_logFile))
+            fprintf(stderr, "WARNING: [Logger::LogVprintf] Failed to flush log file. GetLastError()=%u\n",
+                    GetLastError());
 
         delete[] logEntry;
 

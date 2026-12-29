@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Reflection.Runtime.BindingFlagSupport;
+using System.Reflection.Runtime.CustomAttributes;
 using System.Reflection.Runtime.FieldInfos;
 using System.Reflection.Runtime.General;
 using System.Reflection.Runtime.General.NativeFormat;
@@ -120,7 +121,7 @@ namespace System.Reflection.Runtime.FieldInfos.NativeFormat
 
         public sealed override int GetHashCode()
         {
-            return HashCode.Combine(_fieldHandle, _contextTypeInfo, _reflectedType);
+            return _fieldHandle.GetHashCode();
         }
 
         public sealed override RuntimeFieldHandle FieldHandle
@@ -154,11 +155,9 @@ namespace System.Reflection.Runtime.FieldInfos.NativeFormat
 
         protected sealed override RuntimeTypeInfo DefiningType { get { return _definingTypeInfo; } }
 
-        internal sealed override MetadataReader GetMetadataReader() => _reader;
+        protected sealed override IEnumerable<CustomAttributeData> TrueCustomAttributes => RuntimeCustomAttributeData.GetCustomAttributes(_reader, _field.CustomAttributes);
 
-        internal sealed override CustomAttributeHandleCollection GetCustomAttributeHandles() => _field.CustomAttributes;
-
-        internal sealed override int ExplicitLayoutFieldOffsetData => (int)(_field.Offset);
+        protected sealed override int ExplicitLayoutFieldOffsetData => (int)(_field.Offset);
 
         public sealed override Type GetModifiedFieldType() => ModifiedType.Create(FieldRuntimeType.ToType(), _reader, FieldTypeHandle);
 

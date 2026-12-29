@@ -151,36 +151,38 @@ checkMCL: // check that mcl list is increasing only
 /* static */
 bool MCList::getLineData(const char* nameOfInput, /* OUT */ int* pIndexCount, /* OUT */ int** pIndexes)
 {
-    FILE* hFile = fopen(nameOfInput, "rb");
-    if (hFile == nullptr)
+    HANDLE hFile = CreateFileA(nameOfInput, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
     {
-        LogError("Unable to open '%s'. errno=%d", nameOfInput, errno);
+        LogError("Unable to open '%s'. GetLastError()=%u", nameOfInput, GetLastError());
         return false;
     }
-    int64_t fileSize = fgetsize(hFile);
-    if (fileSize < 0)
+    LARGE_INTEGER DataTemp;
+    if (!GetFileSizeEx(hFile, &DataTemp))
     {
-        LogError("fgetsize failed. errno=%d", errno);
-        return false;
-    }
-
-    if (fileSize > MAXMCLFILESIZE)
-    {
-        LogError("Size %lld exceeds max size of %d", (long long)fileSize, MAXMCLFILESIZE);
+        LogError("GetFileSizeEx failed. GetLastError()=%u", GetLastError());
         return false;
     }
 
-    int   sz   = (int)fileSize;
+    if (DataTemp.QuadPart > MAXMCLFILESIZE)
+    {
+        LogError("Size %d exceeds max size of %d", DataTemp.QuadPart, MAXMCLFILESIZE);
+        return false;
+    }
+
+    int   sz   = DataTemp.u.LowPart;
     char* buff = new char[sz];
-    if (fread(buff, 1, sz, hFile) != (size_t)sz)
+    DWORD bytesRead;
+    if (ReadFile(hFile, buff, sz, &bytesRead, nullptr) == 0)
     {
-        LogError("fread failed. errno=%d", errno);
+        LogError("ReadFile failed. GetLastError()=%u", GetLastError());
         delete[] buff;
         return false;
     }
-    if (fclose(hFile) != 0)
+    if (!CloseHandle(hFile))
     {
-        LogError("fclose failed. errno=%d", errno);
+        LogError("CloseHandle failed. GetLastError()=%u", GetLastError());
         delete[] buff;
         return false;
     }
@@ -219,37 +221,37 @@ bool MCList::getLineData(const char* nameOfInput, /* OUT */ int* pIndexCount, /*
 
 void MCList::InitializeMCL(char* filename)
 {
-    hMCLFile = fopen(filename, "wb");
-    if (hMCLFile == nullptr)
+    hMCLFile = CreateFileA(filename, GENERIC_WRITE, FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hMCLFile == INVALID_HANDLE_VALUE)
     {
-        LogError("Failed to open output file '%s'. errno=%d", filename, errno);
+        LogError("Failed to open output file '%s'. GetLastError()=%u", filename, GetLastError());
     }
 }
 
 void MCList::AddMethodToMCL(int methodIndex)
 {
-    if (hMCLFile != nullptr)
+    if (hMCLFile != INVALID_HANDLE_VALUE)
     {
         char  strMethodIndex[12];
         DWORD charCount    = 0;
+        DWORD bytesWritten = 0;
 
         charCount = sprintf_s(strMethodIndex, sizeof(strMethodIndex), "%d\r\n", methodIndex);
 
-        if (fwrite(strMethodIndex, 1, charCount, hMCLFile) != charCount)
+        if (!WriteFile(hMCLFile, strMethodIndex, charCount, &bytesWritten, nullptr) || bytesWritten != charCount)
         {
-            LogError("Failed to write method index '%d'. errno=%d", methodIndex, errno);
+            LogError("Failed to write method index '%d'. GetLastError()=%u", strMethodIndex, GetLastError());
         }
     }
 }
 
 void MCList::CloseMCL()
 {
-    if (hMCLFile != nullptr)
+    if (hMCLFile != INVALID_HANDLE_VALUE)
     {
-        if (fclose(hMCLFile) != 0)
+        if (CloseHandle(hMCLFile) == 0)
         {
-            LogError("fclose failed. errno=%d", errno);
+            LogError("CloseHandle failed. GetLastError()=%u", GetLastError());
         }
-        hMCLFile = nullptr;
     }
 }

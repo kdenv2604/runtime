@@ -6,8 +6,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-
-using Internal.Text;
 using Internal.TypeSystem;
 
 namespace Microsoft.Diagnostics.Tools.Pgo.TypeRefTypeSystem
@@ -15,14 +13,14 @@ namespace Microsoft.Diagnostics.Tools.Pgo.TypeRefTypeSystem
     class TypeRefTypeSystemMethod : MethodDesc
     {
         TypeRefTypeSystemType _type;
-        byte[] _name;
+        string _name;
         MethodSignature _signature;
         Instantiation _instantiation;
 
-        public TypeRefTypeSystemMethod(TypeRefTypeSystemType type, ReadOnlySpan<byte> name, MethodSignature signature)
+        public TypeRefTypeSystemMethod(TypeRefTypeSystemType type, string name, MethodSignature signature)
         {
             _type = type;
-            _name = name.ToArray();
+            _name = name;
             _signature = signature;
             if (signature.GenericParameterCount == 0)
             {
@@ -39,7 +37,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo.TypeRefTypeSystem
             }
         }
 
-        public override Utf8Span Name => _name;
+        public override string Name => _name;
 
         public override Instantiation Instantiation => _instantiation;
 
@@ -47,7 +45,7 @@ namespace Microsoft.Diagnostics.Tools.Pgo.TypeRefTypeSystem
 
         public override MethodSignature Signature => _signature;
 
-        public override string DiagnosticName => GetName();
+        public override string DiagnosticName => _name;
 
         public override TypeSystemContext Context => OwningType.Context;
 

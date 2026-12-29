@@ -7,29 +7,33 @@ namespace System.Reflection
 {
     public partial class MethodInvoker
     {
-        private IntrinsicInvokeHelper.InvokeState _invokeState;
+        private readonly Signature? _signature;
 
         private unsafe MethodInvoker(RuntimeMethodInfo method) : this(method, method.Signature.Arguments)
         {
-            _invokeFunc_RefArgs = InvokeWithSharedThunk;
+            _signature = method.Signature;
+            _invokeFunc_RefArgs = InterpretedInvoke_Method;
             _invocationFlags = method.ComputeAndUpdateInvocationFlags();
         }
 
         private unsafe MethodInvoker(DynamicMethod method) : this(method, method.Signature.Arguments)
         {
-            _invokeFunc_RefArgs = InvokeWithSharedThunk;
+            _signature = method.Signature;
+            _invokeFunc_RefArgs = InterpretedInvoke_Method;
             // No _invocationFlags for DynamicMethod.
         }
 
         private unsafe MethodInvoker(RuntimeConstructorInfo constructor) : this(constructor, constructor.Signature.Arguments)
         {
-            _invokeFunc_RefArgs = InvokeWithSharedThunk;
+            _signature = constructor.Signature;
+            _invokeFunc_RefArgs = InterpretedInvoke_Constructor;
             _invocationFlags = constructor.ComputeAndUpdateInvocationFlags();
-            _needsByRefStrategy = true;
         }
 
-        private unsafe object? InvokeWithSharedThunk(object? obj, IntPtr* args) =>
-            IntrinsicInvokeHelper.Invoke(ref _invokeState, ref _strategy, ref _invokeFunc_RefArgs,
-                _method, _argTypes, obj, args, backwardsCompat: false);
+        private unsafe object? InterpretedInvoke_Method(object? obj, IntPtr* args) =>
+            RuntimeMethodHandle.InvokeMethod(obj, (void**)args, _signature!, isConstructor: false);
+
+        private unsafe object? InterpretedInvoke_Constructor(object? obj, IntPtr* args) =>
+            RuntimeMethodHandle.InvokeMethod(obj, (void**)args, _signature!, isConstructor: obj is null);
     }
 }

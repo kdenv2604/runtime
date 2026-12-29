@@ -10,7 +10,6 @@
 #define _FIELD_H_
 
 #include "excep.h"
-#include "cdacdata.h"
 
 // Temporary values stored in FieldDesc m_dwOffset during loading
 // The high 5 bits must be zero (because in field.h we steal them for other uses), so we must choose values > 0
@@ -23,7 +22,7 @@
 // Offset to indicate an EnC added field. They don't have offsets as aren't placed in the object.
 #define FIELD_OFFSET_NEW_ENC          (FIELD_OFFSET_MAX-4)
 #define FIELD_OFFSET_BIG_RVA          (FIELD_OFFSET_MAX-5)
-// Offset to indicate a FieldRVA whose data is stored in the module's dynamic token map.
+// Offset to indicate a FieldRVA that is added by EnC, but whose enclosing type is not yet loaded.
 #define FIELD_OFFSET_DYNAMIC_RVA      (FIELD_OFFSET_MAX-6)
 #define FIELD_OFFSET_LAST_REAL_OFFSET (FIELD_OFFSET_MAX-7)    // real fields have to be smaller than this
 
@@ -37,16 +36,17 @@
 class FieldDesc
 {
     friend class MethodTableBuilder;
-    friend struct ::cdac_data<FieldDesc>;
 
   protected:
     PTR_MethodTable m_pMTOfEnclosingClass;  // This is used to hold the log2 of the field size temporarily during class loading.  Yuck.
 
     // See also: FieldDesc::InitializeFrom method
 
-    union { //create a union so I can get the correct offset for ClrDump. [cDAC] [RuntimeTypeSystem]: Contract depends on these offsets.
+#if defined(DACCESS_COMPILE)
+    union { //create a union so I can get the correct offset for ClrDump.
         unsigned m_dword1;
         struct {
+#endif
         unsigned m_mb               : 24;
 
         // 8 bits...
@@ -54,18 +54,24 @@ class FieldDesc
         unsigned m_isThreadLocal    : 1;
         unsigned m_isRVA            : 1;
         unsigned m_prot             : 3;
+#if defined(DACCESS_COMPILE)
         };
     };
+#endif
+
+#if defined(DACCESS_COMPILE)
     union { //create a union so I can get the correct offset for ClrDump
         unsigned m_dword2;
         struct {
+#endif
         // Note: this has been as low as 22 bits in the past & seemed to be OK.
         // we can steal some more bits here if we need them.
-        // [cDAC] [RuntimeTypeSystem]: Contract depends on these offsets.
         unsigned m_dwOffset         : 27;
         unsigned m_type             : 5;
+#if defined(DACCESS_COMPILE)
         };
     };
+#endif
 
 #ifdef _DEBUG
     LPUTF8 m_debugName;
@@ -257,7 +263,8 @@ public:
     {
         LIMITED_METHOD_CONTRACT;
 
-        // The field's address is resolved through the module's dynamic token map.
+        // The FIELD_OFFSET_DYNAMIC_RVA is a special case for EnC added fields when the
+        // type they are on is not yet loaded.
         m_dwOffset = FIELD_OFFSET_DYNAMIC_RVA;
     }
 
@@ -287,12 +294,7 @@ public:
     {
         LIMITED_METHOD_DAC_CONTRACT;
 
-#ifdef FEATURE_MULTITHREADING
         return m_isThreadLocal;
-#else
-        // Without multithreading, [ThreadStatic] fields are laid out as regular statics.
-        return FALSE;
-#endif // FEATURE_MULTITHREADING
     }
 
     // Indicate that this field was added by EnC
@@ -520,19 +522,17 @@ public:
             THROWS;
             GC_TRIGGERS;
             MODE_COOPERATIVE;
+            INJECT_FAULT(COMPlusThrowOM());
         }
         CONTRACTL_END
 
         _ASSERTE(IsStatic());
 
-#ifdef FEATURE_MULTITHREADING
         if (IsThreadStatic())
         {
             return Thread::GetStaticFieldAddress(this);
         }
-        else
-#endif // FEATURE_MULTITHREADING
-        {
+        else {
             PTR_BYTE base = 0;
             if (!IsRVA()) // for RVA the base is ignored
             {
@@ -549,6 +549,7 @@ public:
         {
             THROWS;
             GC_TRIGGERS;
+            INJECT_FAULT(COMPlusThrowOM());
         }
         CONTRACTL_END;
 
@@ -683,6 +684,15 @@ public:
         return GetModule()->GetMDImport();
     }
 
+#ifndef DACCESS_COMPILE
+    IMetaDataImport *GetRWImporter()
+    {
+        WRAPPER_NO_CONTRACT;
+
+        return GetModule()->GetRWImporter();
+    }
+#endif // DACCESS_COMPILE
+
     TypeHandle LookupFieldTypeHandle(ClassLoadLevel level = CLASS_LOADED, BOOL dropGenericArgumentLevel = FALSE);
 
     TypeHandle LookupApproxFieldTypeHandle()
@@ -734,12 +744,5 @@ public:
 #endif
 };
 
-template<>
-struct cdac_data<FieldDesc>
-{
-    static constexpr size_t DWord1 = offsetof(FieldDesc, m_dword1);
-    static constexpr size_t DWord2 = offsetof(FieldDesc, m_dword2);
-    static constexpr size_t MTOfEnclosingClass = offsetof(FieldDesc, m_pMTOfEnclosingClass);
-};
-
 #endif // _FIELD_H_
+

@@ -41,11 +41,6 @@ namespace System.Runtime.InteropServices.JavaScript
                 ToManaged(out double v);
                 value = v;
             }
-            else if (slot.Type == MarshalerType.Single)
-            {
-                ToManaged(out float v);
-                value = v;
-            }
             else if (slot.Type == MarshalerType.JSObject)
             {
                 ToManaged(out JSObject? val);
@@ -81,11 +76,6 @@ namespace System.Runtime.InteropServices.JavaScript
                 else if (slot.ElementType == MarshalerType.Double)
                 {
                     ToManaged(out double[]? val);
-                    value = val;
-                }
-                else if (slot.ElementType == MarshalerType.Single)
-                {
-                    ToManaged(out float[]? val);
                     value = val;
                 }
                 else if (slot.ElementType == MarshalerType.Int32)
@@ -297,11 +287,6 @@ namespace System.Runtime.InteropServices.JavaScript
                 int[] val = (int[])value;
                 ToJS(val);
             }
-            else if (typeof(float[]) == type)
-            {
-                float[] val = (float[])value;
-                ToJS(val);
-            }
             else if (typeof(double[]) == type)
             {
                 double[] val = (double[])value;
@@ -369,7 +354,7 @@ namespace System.Runtime.InteropServices.JavaScript
 #if !ENABLE_JS_INTEROP_BY_VALUE
             Interop.Runtime.DeregisterGCRoot(slot.IntPtrValue);
 #endif
-            NativeMemory.Free((void*)slot.IntPtrValue);
+            Marshal.FreeHGlobal(slot.IntPtrValue);
         }
 
         /// <summary>
@@ -390,7 +375,7 @@ namespace System.Runtime.InteropServices.JavaScript
             slot.Length = value.Length;
             int bytes = value.Length * sizeof(JSMarshalerArgument);
             slot.Type = MarshalerType.Array;
-            JSMarshalerArgument* payload = (JSMarshalerArgument*)NativeMemory.Alloc((nuint)bytes);
+            JSMarshalerArgument* payload = (JSMarshalerArgument*)Marshal.AllocHGlobal(bytes);
             Unsafe.InitBlock(payload, 0, (uint)bytes);
 #if !ENABLE_JS_INTEROP_BY_VALUE
             Interop.Runtime.RegisterGCRoot(payload, bytes, IntPtr.Zero);

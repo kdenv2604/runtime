@@ -25,7 +25,7 @@ namespace ILCompiler.DependencyAnalysis
             _typeDefinition = typeDefinition;
         }
 
-        public static void AddDependencies(DependencySink dependencies, NodeFactory factory, FlowAnnotations flowAnnotations, TypeDesc type)
+        public static void GetDependencies(ref DependencyList dependencies, NodeFactory factory, FlowAnnotations flowAnnotations, TypeDesc type)
         {
             bool needsDataflowAnalysis = false;
 
@@ -58,34 +58,29 @@ namespace ILCompiler.DependencyAnalysis
 
             if (needsDataflowAnalysis)
             {
+                dependencies ??= new DependencyList();
                 dependencies.Add(factory.DataflowAnalyzedTypeDefinition(type), "Dataflow for type definition");
             }
         }
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
+            DependencyList dependencies = null;
+
+            if (_typeDefinition.HasBaseType)
+            {
+                GenericArgumentDataFlow.ProcessGenericArgumentDataFlow(ref dependencies, factory, new MessageOrigin(_typeDefinition), _typeDefinition.BaseType, _typeDefinition);
+            }
+
             if (_typeDefinition is MetadataType metadataType)
             {
-                // The generic instantiation in the interface list is only reachable through the members of
-                // the type which implements the interface, which are all in the Requires scope of a
-                // type-level Requires attribute, so the matching attribute silences these warnings. Note
-                // that the data flow still needs to run to mark the members required by the instantiation.
-                bool suppressTrimAnalysisWarnings = _typeDefinition.DoesTypeRequire(DiagnosticUtilities.RequiresUnreferencedCodeAttribute, out _);
-                bool suppressAotAnalysisWarnings = _typeDefinition.DoesTypeRequire(DiagnosticUtilities.RequiresDynamicCodeAttribute, out _);
-
                 foreach (var interfaceType in metadataType.ExplicitlyImplementedInterfaces)
                 {
-                    GenericArgumentDataFlow.ProcessGenericArgumentDataFlow(
-                        sink,
-                        factory,
-                        new MessageOrigin(_typeDefinition),
-                        interfaceType,
-                        _typeDefinition,
-                        suppressTrimAnalysisWarnings,
-                        suppressAotAnalysisWarnings);
+                    GenericArgumentDataFlow.ProcessGenericArgumentDataFlow(ref dependencies, factory, new MessageOrigin(_typeDefinition), interfaceType, _typeDefinition);
                 }
             }
 
+            return dependencies;
         }
 
         protected override string GetName(NodeFactory factory)
@@ -97,7 +92,7 @@ namespace ILCompiler.DependencyAnalysis
         public override bool HasDynamicDependencies => false;
         public override bool HasConditionalStaticDependencies => false;
         public override bool StaticDependenciesAreComputed => true;
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory context) { }
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory context) { }
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory context) => null;
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory context) => null;
     }
 }

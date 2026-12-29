@@ -1,10 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
-
-using Internal.Text;
-
 using Debug = System.Diagnostics.Debug;
 
 namespace Internal.TypeSystem
@@ -121,14 +117,6 @@ namespace Internal.TypeSystem
             }
         }
 
-        public override bool IsAsync
-        {
-            get
-            {
-                return _typicalMethodDef.IsAsync;
-            }
-        }
-
         public override bool HasCustomAttribute(string attributeNamespace, string attributeName)
         {
             return _typicalMethodDef.HasCustomAttribute(attributeNamespace, attributeName);
@@ -155,7 +143,7 @@ namespace Internal.TypeSystem
             }
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {

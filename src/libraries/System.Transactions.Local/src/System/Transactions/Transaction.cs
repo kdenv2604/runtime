@@ -1126,29 +1126,31 @@ namespace System.Transactions
 
         internal bool _asyncFlow;
 
+        [ThreadStatic]
+        private static ContextData? t_staticData;
+
         internal ContextData(bool asyncFlow)
         {
             _asyncFlow = asyncFlow;
         }
 
         [AllowNull]
-        [field: ThreadStatic]
         internal static ContextData TLSCurrentData
         {
-            get => field ??= new(false);
+            get => t_staticData ??= new ContextData(false);
             set
             {
-                if (value == null && field != null)
+                if (value == null && t_staticData != null)
                 {
                     // set each property to null to retain one TLS ContextData copy.
-                    field.CurrentScope = null;
-                    field.CurrentTransaction = null;
-                    field.DefaultComContextState = DefaultComContextState.Unknown;
-                    field.WeakDefaultComContext = null;
+                    t_staticData.CurrentScope = null;
+                    t_staticData.CurrentTransaction = null;
+                    t_staticData.DefaultComContextState = DefaultComContextState.Unknown;
+                    t_staticData.WeakDefaultComContext = null;
                 }
                 else
                 {
-                    field = value;
+                    t_staticData = value;
                 }
             }
         }

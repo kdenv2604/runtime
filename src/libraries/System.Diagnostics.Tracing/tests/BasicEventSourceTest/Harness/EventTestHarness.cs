@@ -112,14 +112,9 @@ namespace BasicEventSourceTests
                 using (TestHarnessEventSource testHarnessEventSource = new TestHarnessEventSource())
                 {
                     // Turn on the test EventSource.
-                    listener.EventSourceCommand(source.Name, EventCommand.Enable, options);
+                    listener.EventSourceSynchronousEnable(source, options);
                     // And the harnesses's EventSource.
-                    listener.EventSourceCommand(testHarnessEventSource.Name, EventCommand.Enable);
-
-                    // Start the session and wait for the sources to be enabled.
-                    listener.Start();
-                    listener.WaitForEventSourceStateChange(source, true);
-                    listener.WaitForEventSourceStateChange(testHarnessEventSource, true);
+                    listener.EventSourceSynchronousEnable(testHarnessEventSource);
 
                     // Generate events for all the tests, surrounded by events that tell us we are starting a test.
                     int testNumber = 0;
@@ -131,16 +126,12 @@ namespace BasicEventSourceTests
                     }
                     testHarnessEventSource.StartTest("", testNumber);        // Empty test marks the end of testing.
 
-                    
-                    if (listener.IsDynamicConfigChangeSupported)
-                    {
-                        // Disable the listeners.
-                        listener.EventSourceSynchronousDisable(source);
-                        listener.EventSourceSynchronousDisable(testHarnessEventSource);
+                    // Disable the listeners.
+                    listener.EventSourceCommand(source.Name, EventCommand.Disable);
+                    listener.EventSourceCommand(testHarnessEventSource.Name, EventCommand.Disable);
 
-                        // Send something that should be ignored.
-                        testHarnessEventSource.IgnoreEvent();
-                    }
+                    // Send something that should be ignored.
+                    testHarnessEventSource.IgnoreEvent();
                 }
             }
             catch (Exception e)
@@ -173,8 +164,8 @@ namespace BasicEventSourceTests
 
             listener.Dispose();         // Indicate we are done listening.  For the ETW file based cases, we do all the processing here
 
-            int actualTestsRun = expectedTestNumber;
-            Assert.Equal(tests.Count, actualTestsRun);
+            // expectedTetst number are the number of tests we successfully ran.
+            Assert.Equal(expectedTestNumber, tests.Count);
         }
 
         public class EventTestHarnessException : Exception

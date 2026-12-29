@@ -8,6 +8,8 @@ using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Threading;
 
+using Internal.DeveloperExperience;
+
 namespace System
 {
     public static partial class Environment
@@ -45,7 +47,7 @@ namespace System
         internal static void FailFast(string? message, Exception? exception, string errorSource) =>
             RuntimeExceptionHelpers.FailFast(message, exception, errorSource: errorSource, reason: RhFailFastReason.AssertionFailure);
 
-        internal static int GetProcessorCount() => Runtime.RuntimeImports.RhGetProcessCpuCount();
+        private static int GetProcessorCount() => Runtime.RuntimeImports.RhGetProcessCpuCount();
 
         internal static void ShutdownCore()
         {

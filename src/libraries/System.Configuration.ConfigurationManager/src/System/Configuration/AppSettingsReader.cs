@@ -13,6 +13,7 @@ namespace System.Configuration
     public class AppSettingsReader
     {
         private readonly NameValueCollection _map;
+        private static readonly Type s_stringType = typeof(string);
         private const string NullString = "None";
 
         public AppSettingsReader()
@@ -36,7 +37,7 @@ namespace System.Configuration
 
             if (val == null) throw new InvalidOperationException(SR.Format(SR.AppSettingsReaderNoKey, key));
 
-            if (type == typeof(string))
+            if (type == s_stringType)
             {
                 // It's a string, so we can ALMOST just return the value.  The only
                 // tricky point is that if it's the string "(None)", then we want to
@@ -83,7 +84,7 @@ namespace System.Configuration
                 {
                     count++;
                 }
-                if (count > 0 && !val.AsSpan(count, len - 2 * count).Equals(NullString, StringComparison.Ordinal))
+                if (count > 0 && string.Compare(NullString, 0, val, count, len - 2 * count, StringComparison.Ordinal) != 0)
                 {
                     // the stuff between the parens is not "None"
                     count = 0;

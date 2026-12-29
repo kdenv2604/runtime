@@ -33,25 +33,19 @@ namespace ILCompiler.DependencyAnalysis
 
         public MetadataType Type => _type;
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            MetadataType containingType = _type.ContainingType;
+            DependencyList dependencies = new DependencyList();
+
+            DefType containingType = _type.ContainingType;
             if (containingType != null)
-                sink.Add(factory.TypeMetadata(containingType), "Containing type of a reflectable type");
+                dependencies.Add(factory.TypeMetadata((MetadataType)containingType), "Containing type of a reflectable type");
             else
-                sink.Add(factory.ModuleMetadata(_type.Module), "Containing module of a reflectable type");
+                dependencies.Add(factory.ModuleMetadata(_type.Module), "Containing module of a reflectable type");
 
-            MetadataType baseType = _type.BaseType;
+            MetadataType baseType = _type.MetadataBaseType;
             if (baseType != null)
-                AddMetadataDependencies(sink, factory, baseType, "Base type of a reflectable type");
-
-            foreach (GenericParameterDesc genericParameter in _type.Instantiation)
-            {
-                foreach (TypeDesc typeConstraint in genericParameter.TypeConstraints)
-                {
-                    AddMetadataDependencies(sink, factory, typeConstraint, "Generic parameter constraint of a reflectable type");
-                }
-            }
+                GetMetadataDependencies(ref dependencies, factory, baseType, "Base type of a reflectable type");
 
             var mdManager = (UsageBasedMetadataManager)factory.MetadataManager;
 
@@ -59,7 +53,7 @@ namespace ILCompiler.DependencyAnalysis
             {
                 // A lot of the enum reflection actually happens on top of the respective MethodTable (e.g. getting the underlying type),
                 // so for enums also include their MethodTable.
-                sink.Add(factory.ReflectedType(_type), "Reflectable enum");
+                dependencies.Add(factory.ReflectedType(_type), "Reflectable enum");
 
                 // Enums are not useful without their literal fields. The literal fields are not referenced
                 // from anywhere (source code reference to enums compiles to the underlying numerical constants in IL).
@@ -67,7 +61,7 @@ namespace ILCompiler.DependencyAnalysis
                 {
                     if (enumField.IsLiteral)
                     {
-                        sink.Add(factory.FieldMetadata(enumField), "Value of a reflectable enum");
+                        dependencies.Add(factory.FieldMetadata(enumField), "Value of a reflectable enum");
                     }
                 }
             }
@@ -92,28 +86,32 @@ namespace ILCompiler.DependencyAnalysis
                             continue;
                         }
 
-                        sink.Add(factory.MethodMetadata(method), "Complete metadata for type");
+                        dependencies.Add(factory.MethodMetadata(method), "Complete metadata for type");
                     }
                 }
 
                 foreach (FieldDesc field in _type.GetFields())
                 {
                     if (!mdManager.IsReflectionBlocked(field))
-                        sink.Add(factory.FieldMetadata(field), "Complete metadata for type");
+                        dependencies.Add(factory.FieldMetadata(field), "Complete metadata for type");
                 }
             }
+
+            return dependencies;
         }
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
-            CustomAttributeBasedDependencyAlgorithm.AddDependenciesDueToCustomAttributes(sink, factory, ((EcmaType)_type));
+            var dependencies = new List<CombinedDependencyListEntry>();
+            CustomAttributeBasedDependencyAlgorithm.AddDependenciesDueToCustomAttributes(ref dependencies, factory, ((EcmaType)_type));
+            return dependencies;
         }
 
         /// <summary>
         /// Decomposes a constructed type into individual <see cref="TypeMetadataNode"/> units that will be needed to
         /// express the constructed type in metadata.
         /// </summary>
-        public static void AddMetadataDependencies(IDependencySink dependencies, NodeFactory nodeFactory, TypeDesc type, string reason)
+        public static void GetMetadataDependencies(ref DependencyList dependencies, NodeFactory nodeFactory, TypeDesc type, string reason)
         {
             MetadataManager mdManager = nodeFactory.MetadataManager;
 
@@ -123,13 +121,13 @@ namespace ILCompiler.DependencyAnalysis
                 case TypeFlags.SzArray:
                 case TypeFlags.ByRef:
                 case TypeFlags.Pointer:
-                    AddMetadataDependencies(dependencies, nodeFactory, ((ParameterizedType)type).ParameterType, reason);
+                    GetMetadataDependencies(ref dependencies, nodeFactory, ((ParameterizedType)type).ParameterType, reason);
                     break;
                 case TypeFlags.FunctionPointer:
                     var pointerType = (FunctionPointerType)type;
-                    AddMetadataDependencies(dependencies, nodeFactory, pointerType.Signature.ReturnType, reason);
+                    GetMetadataDependencies(ref dependencies, nodeFactory, pointerType.Signature.ReturnType, reason);
                     foreach (TypeDesc paramType in pointerType.Signature)
-                        AddMetadataDependencies(dependencies, nodeFactory, paramType, reason);
+                        GetMetadataDependencies(ref dependencies, nodeFactory, paramType, reason);
                     break;
 
                 case TypeFlags.SignatureMethodVariable:
@@ -147,6 +145,7 @@ namespace ILCompiler.DependencyAnalysis
                     // There's no dataflow annotations on the IDynamicInterfaceCastable.GetInterfaceImplementation API.
                     if (type.IsInterface && ((MetadataType)type).IsDynamicInterfaceCastableImplementation())
                     {
+                        dependencies ??= new DependencyList();
                         dependencies.Add(nodeFactory.ReflectedType(type), "Reflected IDynamicInterfaceCastableImplementation");
                     }
 
@@ -155,18 +154,20 @@ namespace ILCompiler.DependencyAnalysis
                     {
                         if (mdManager.CanGenerateMetadata((MetadataType)typeDefinition))
                         {
+                            dependencies ??= new DependencyList();
                             dependencies.Add(nodeFactory.TypeMetadata((MetadataType)typeDefinition), reason);
                         }
 
                         foreach (TypeDesc typeArg in type.Instantiation)
                         {
-                            AddMetadataDependencies(dependencies, nodeFactory, typeArg, reason);
+                            GetMetadataDependencies(ref dependencies, nodeFactory, typeArg, reason);
                         }
                     }
                     else
                     {
                         if (mdManager.CanGenerateMetadata((MetadataType)type))
                         {
+                            dependencies ??= new DependencyList();
                             dependencies.Add(nodeFactory.TypeMetadata((MetadataType)type), reason);
                         }
                     }
@@ -189,6 +190,6 @@ namespace ILCompiler.DependencyAnalysis
         public override bool HasDynamicDependencies => false;
         public override bool HasConditionalStaticDependencies => true;
         public override bool StaticDependenciesAreComputed => true;
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory factory) { }
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory factory) => null;
     }
 }

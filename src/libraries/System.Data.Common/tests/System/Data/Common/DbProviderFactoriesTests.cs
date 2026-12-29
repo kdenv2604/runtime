@@ -15,7 +15,7 @@ namespace System.Data.Common
         private TestProviderFactory() { }
     }
 
-    [SkipOnPlatform(TestPlatforms.Browser | TestPlatforms.Wasi, "Not supported on Browser or WASI.")]
+    [SkipOnPlatform(TestPlatforms.Browser, "Not supported on Browser.")]
     public class DbProviderFactoriesTests
     {
         [Fact]

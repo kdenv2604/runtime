@@ -140,14 +140,20 @@ namespace Internal.Metadata.NativeFormat
         }
     }
 
-    public readonly partial struct ByteCollection
+    /// <summary>
+    /// ConstantReferenceValue can only be used to encapsulate null reference values,
+    /// and therefore does not actually store the value.
+    /// </summary>
+    public readonly partial struct ConstantReferenceValue
     {
-        public ReadOnlySpan<byte> AsSpan() => _reader.ReadLengthPrefixedBytes(_offset);
-    }
+        /// Always returns null value.
+        public object Value
+        { get { return null; } }
+    } // ConstantReferenceValue
 
     public readonly partial struct ConstantStringValueHandle
     {
-        public bool StringEquals(ReadOnlySpan<char> value, MetadataReader reader)
+        public bool StringEquals(string value, MetadataReader reader)
         {
             return reader.StringEquals(this, value);
         }
@@ -210,19 +216,19 @@ namespace Internal.Metadata.NativeFormat
             return handle;
         }
 
-        internal bool StringEquals(ConstantStringValueHandle handle, ReadOnlySpan<char> value)
+        internal bool StringEquals(ConstantStringValueHandle handle, string value)
         {
             return _streamReader.StringEquals((uint)handle.Offset, value);
         }
 
-        public ReadOnlySpan<byte> ReadStringAsBytes(ConstantStringValueHandle handle)
+        internal ReadOnlySpan<byte> ReadStringAsBytes(ConstantStringValueHandle handle)
         {
             if (handle.IsNil)
             {
                 return [];
             }
 
-            return _streamReader.ReadLengthPrefixedBytes((uint)handle.Offset);
+            return _streamReader.ReadStringAsBytes((uint)handle.Offset);
         }
     }
 

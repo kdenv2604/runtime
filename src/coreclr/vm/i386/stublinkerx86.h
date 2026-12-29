@@ -198,17 +198,17 @@ class StubLinkerCPU : public StubLinker
         }
 
 #ifdef TARGET_X86
-        bool EmitUnboxMethodStub(MethodDesc* pRealMD);
-        bool EmitInstantiatingMethodStub(MethodDesc* pSharedMD, void* extra);
+        VOID EmitUnboxMethodStub(MethodDesc* pRealMD);
 #endif // TARGET_X86
         VOID EmitTailJumpToMethod(MethodDesc *pMD);
 #ifdef TARGET_AMD64
         VOID EmitLoadMethodAddressIntoAX(MethodDesc *pMD);
 #endif
 
-#ifdef FEATURE_PORTABLE_SHUFFLE_THUNKS
+#if defined(FEATURE_SHARE_GENERIC_CODE)
+        VOID EmitInstantiatingMethodStub(MethodDesc* pSharedMD, void* extra);
+#endif // FEATURE_SHARE_GENERIC_CODE
         VOID EmitComputedInstantiatingMethodStub(MethodDesc* pSharedMD, struct ShuffleEntry *pShuffleEntryArray, void* extraArg);
-#endif
 
         //===========================================================================
         // Emits code to adjust for a static delegate target.

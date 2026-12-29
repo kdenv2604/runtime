@@ -1,11 +1,9 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using Xunit;
 
 namespace System.Formats.Tar.Tests
@@ -13,36 +11,27 @@ namespace System.Formats.Tar.Tests
     public class TarFile_CreateFromDirectory_File_Tests : TarTestsBase
     {
         [Fact]
-        public Task CreateFromDirectoryAsync_Cancel()
+        public void InvalidPaths_Throw()
         {
-            CancellationTokenSource cs = new CancellationTokenSource();
-            cs.Cancel();
-            return Assert.ThrowsAsync<TaskCanceledException>(() => TarFile.CreateFromDirectoryAsync("directory", "file.tar", includeBaseDirectory: false, cs.Token));
+            Assert.Throws<ArgumentNullException>(() => TarFile.CreateFromDirectory(sourceDirectoryName: null,destinationFileName: "path", includeBaseDirectory: false));
+            Assert.Throws<ArgumentException>(() => TarFile.CreateFromDirectory(sourceDirectoryName: string.Empty,destinationFileName: "path", includeBaseDirectory: false));
+            Assert.Throws<ArgumentNullException>(() => TarFile.CreateFromDirectory(sourceDirectoryName: "path",destinationFileName: null, includeBaseDirectory: false));
+            Assert.Throws<ArgumentException>(() => TarFile.CreateFromDirectory(sourceDirectoryName: "path",destinationFileName: string.Empty, includeBaseDirectory: false));
         }
 
-        [Theory]
-        [MemberData(nameof(GetBooleanData))]
-        public async Task InvalidPaths_Throw(bool async)
-        {
-            await Assert.ThrowsAsync<ArgumentNullException>(() => CreateFromDirectory(sourceDirectoryName: null, destinationArchiveFileName: "path", includeBaseDirectory: false, async));
-            await Assert.ThrowsAsync<ArgumentException>(() => CreateFromDirectory(sourceDirectoryName: string.Empty, destinationArchiveFileName: "path", includeBaseDirectory: false, async));
-            await Assert.ThrowsAsync<ArgumentNullException>(() => CreateFromDirectory(sourceDirectoryName: "path", destinationArchiveFileName: null, includeBaseDirectory: false, async));
-            await Assert.ThrowsAsync<ArgumentException>(() => CreateFromDirectory(sourceDirectoryName: "path", destinationArchiveFileName: string.Empty, includeBaseDirectory: false, async));
-        }
-
-        [Theory]
-        [MemberData(nameof(GetBooleanData))]
-        public async Task NonExistentDirectory_Throws(bool async)
+        [Fact]
+        public void NonExistentDirectory_Throws()
         {
             using TempDirectory root = new TempDirectory();
+
+            string dirPath = Path.Join(root.Path, "dir");
             string filePath = Path.Join(root.Path, "file.tar");
 
-            await Assert.ThrowsAsync<DirectoryNotFoundException>(() => CreateFromDirectory(sourceDirectoryName: "IDontExist", destinationArchiveFileName: filePath, includeBaseDirectory: false, async));
+            Assert.Throws<DirectoryNotFoundException>(() => TarFile.CreateFromDirectory(sourceDirectoryName: "IDontExist", destinationFileName: filePath, includeBaseDirectory: false));
         }
 
-        [Theory]
-        [MemberData(nameof(GetBooleanData))]
-        public async Task DestinationExists_Throws(bool async)
+        [Fact]
+        public void DestinationExists_Throws()
         {
             using TempDirectory root = new TempDirectory();
 
@@ -52,12 +41,13 @@ namespace System.Formats.Tar.Tests
             string filePath = Path.Join(root.Path, "file.tar");
             File.Create(filePath).Dispose();
 
-            await Assert.ThrowsAsync<IOException>(() => CreateFromDirectory(dirPath, filePath, includeBaseDirectory: false, async));
+            Assert.Throws<IOException>(() => TarFile.CreateFromDirectory(sourceDirectoryName: dirPath, destinationFileName: filePath, includeBaseDirectory: false));
         }
 
         [Theory]
-        [MemberData(nameof(GetTwoBooleansData))]
-        public async Task VerifyIncludeBaseDirectory(bool includeBaseDirectory, bool async)
+        [InlineData(false)]
+        [InlineData(true)]
+        public void VerifyIncludeBaseDirectory(bool includeBaseDirectory)
         {
             using TempDirectory source = new TempDirectory();
             using TempDirectory destination = new TempDirectory();
@@ -84,15 +74,15 @@ namespace System.Formats.Tar.Tests
             SetUnixFileMode(filePath2, filename2Mode);
 
             string destinationArchiveFileName = Path.Join(destination.Path, "output.tar");
-            await CreateFromDirectory(source.Path, destinationArchiveFileName, includeBaseDirectory, async);
+            TarFile.CreateFromDirectory(source.Path, destinationArchiveFileName, includeBaseDirectory);
 
-            using FileStream fileStream = OpenFileStreamForRead(destinationArchiveFileName, async);
-            await using TarReaderHolder readerHolder = CreateTarReader(fileStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using FileStream fileStream = File.OpenRead(destinationArchiveFileName);
+            using TarReader reader = new TarReader(fileStream);
 
             List<TarEntry> entries = new List<TarEntry>();
+
             TarEntry entry;
-            while ((entry = await GetNextEntry(reader, async)) != null)
+            while ((entry = reader.GetNextEntry()) != null)
             {
                 entries.Add(entry);
             }
@@ -131,31 +121,31 @@ namespace System.Formats.Tar.Tests
             AssertEntryModeFromFileSystemEquals(entry2, filename2Mode);
         }
 
-        [Theory]
-        [MemberData(nameof(GetBooleanData))]
-        public async Task IncludeBaseDirectoryIfEmpty(bool async)
+        [Fact]
+        public void IncludeBaseDirectoryIfEmpty()
         {
             using TempDirectory source = new TempDirectory();
             using TempDirectory destination = new TempDirectory();
 
             string destinationArchiveFileName = Path.Join(destination.Path, "output.tar");
-            await CreateFromDirectory(source.Path, destinationArchiveFileName, includeBaseDirectory: true, async);
+            TarFile.CreateFromDirectory(source.Path, destinationArchiveFileName, includeBaseDirectory: true);
 
-            using FileStream fileStream = OpenFileStreamForRead(destinationArchiveFileName, async);
-            await using TarReaderHolder readerHolder = CreateTarReader(fileStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using FileStream fileStream = File.OpenRead(destinationArchiveFileName);
+            using (TarReader reader = new TarReader(fileStream))
+            {
+                TarEntry entry = reader.GetNextEntry();
+                Assert.NotNull(entry);
+                Assert.Equal(TarEntryType.Directory, entry.EntryType);
+                Assert.Equal(Path.GetFileName(source.Path) + '/', entry.Name);
 
-            TarEntry entry = await GetNextEntry(reader, async);
-            Assert.NotNull(entry);
-            Assert.Equal(TarEntryType.Directory, entry.EntryType);
-            Assert.Equal(Path.GetFileName(source.Path) + '/', entry.Name);
-
-            Assert.Null(await GetNextEntry(reader, async));
+                Assert.Null(reader.GetNextEntry());
+            }
         }
 
         [Theory]
-        [MemberData(nameof(GetTwoBooleansData))]
-        public async Task IncludeAllSegmentsOfPath(bool includeBaseDirectory, bool async)
+        [InlineData(false)]
+        [InlineData(true)]
+        public void IncludeAllSegmentsOfPath(bool includeBaseDirectory)
         {
             using TempDirectory source = new TempDirectory();
             using TempDirectory destination = new TempDirectory();
@@ -168,11 +158,11 @@ namespace System.Formats.Tar.Tests
             File.Create(textFile).Dispose();
 
             string destinationArchiveFileName = Path.Join(destination.Path, "output.tar");
-            await CreateFromDirectory(source.Path, destinationArchiveFileName, includeBaseDirectory, async);
 
-            using FileStream fileStream = OpenFileStreamForRead(destinationArchiveFileName, async);
-            await using TarReaderHolder readerHolder = CreateTarReader(fileStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            TarFile.CreateFromDirectory(source.Path, destinationArchiveFileName, includeBaseDirectory);
+
+            using FileStream fileStream = File.OpenRead(destinationArchiveFileName);
+            using TarReader reader = new TarReader(fileStream);
 
             string prefix = includeBaseDirectory ? Path.GetFileName(source.Path) + '/' : string.Empty;
 
@@ -180,33 +170,32 @@ namespace System.Formats.Tar.Tests
 
             if (includeBaseDirectory)
             {
-                entry = await GetNextEntry(reader, async);
+                entry = reader.GetNextEntry();
                 Assert.NotNull(entry);
                 Assert.Equal(TarEntryType.Directory, entry.EntryType);
                 Assert.Equal(prefix, entry.Name);
             }
 
-            entry = await GetNextEntry(reader, async);
+            entry = reader.GetNextEntry();
             Assert.NotNull(entry);
             Assert.Equal(TarEntryType.Directory, entry.EntryType);
             Assert.Equal(prefix + "segment1/", entry.Name);
 
-            entry = await GetNextEntry(reader, async);
+            entry = reader.GetNextEntry();
             Assert.NotNull(entry);
             Assert.Equal(TarEntryType.Directory, entry.EntryType);
             Assert.Equal(prefix + "segment1/segment2/", entry.Name);
 
-            entry = await GetNextEntry(reader, async);
+            entry = reader.GetNextEntry();
             Assert.NotNull(entry);
             Assert.Equal(TarEntryType.RegularFile, entry.EntryType);
             Assert.Equal(prefix + "segment1/segment2/file.txt", entry.Name);
 
-            Assert.Null(await GetNextEntry(reader, async));
+            Assert.Null(reader.GetNextEntry());
         }
 
-        [ConditionalTheory(typeof(MountHelper), nameof(MountHelper.CanCreateSymbolicLinks))]
-        [MemberData(nameof(GetBooleanData))]
-        public async Task SkipRecursionIntoDirectorySymlinks(bool async)
+        [ConditionalFact(typeof(MountHelper), nameof(MountHelper.CanCreateSymbolicLinks))]
+        public void SkipRecursionIntoDirectorySymlinks()
         {
             using TempDirectory root = new TempDirectory();
 
@@ -223,23 +212,21 @@ namespace System.Formats.Tar.Tests
             string subDirectory = Path.Join(sourceDirectoryName, "subDirectory");
             Directory.CreateSymbolicLink(subDirectory, externalDirectory); // Should not recurse here
 
-            await CreateFromDirectory(sourceDirectoryName, destinationArchive, includeBaseDirectory: false, async);
+            TarFile.CreateFromDirectory(sourceDirectoryName, destinationArchive, includeBaseDirectory: false);
 
-            using FileStream archiveStream = OpenFileStreamForRead(destinationArchive, async);
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using FileStream archiveStream = File.OpenRead(destinationArchive);
+            using TarReader reader = new(archiveStream, leaveOpen: false);
 
-            TarEntry entry = await GetNextEntry(reader, async);
+            TarEntry entry = reader.GetNextEntry();
             Assert.NotNull(entry);
             Assert.Equal("subDirectory", entry.Name);
             Assert.Equal(TarEntryType.SymbolicLink, entry.EntryType);
 
-            Assert.Null(await GetNextEntry(reader, async)); // file.txt should not be found
+            Assert.Null(reader.GetNextEntry()); // file.txt should not be found
         }
 
-        [ConditionalTheory(typeof(MountHelper), nameof(MountHelper.CanCreateSymbolicLinks))]
-        [MemberData(nameof(GetBooleanData))]
-        public async Task SkipRecursionIntoBaseDirectorySymlink(bool async)
+        [ConditionalFact(typeof(MountHelper), nameof(MountHelper.CanCreateSymbolicLinks))]
+        public void SkipRecursionIntoBaseDirectorySymlink()
         {
             using TempDirectory root = new TempDirectory();
 
@@ -254,77 +241,17 @@ namespace System.Formats.Tar.Tests
             string sourceDirectoryName = Path.Join(root.Path, "baseDirectory");
             Directory.CreateSymbolicLink(sourceDirectoryName, externalDirectory);
 
-            await CreateFromDirectory(sourceDirectoryName, destinationArchive, includeBaseDirectory: true, async); // Base directory is a symlink, do not recurse
+            TarFile.CreateFromDirectory(sourceDirectoryName, destinationArchive, includeBaseDirectory: true); // Base directory is a symlink, do not recurse
 
-            using FileStream archiveStream = OpenFileStreamForRead(destinationArchive, async);
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
+            using FileStream archiveStream = File.OpenRead(destinationArchive);
+            using TarReader reader = new(archiveStream, leaveOpen: false);
 
-            TarEntry entry = await GetNextEntry(reader, async);
+            TarEntry entry = reader.GetNextEntry();
             Assert.NotNull(entry);
             Assert.Equal("baseDirectory/", entry.Name);
             Assert.Equal(TarEntryType.SymbolicLink, entry.EntryType);
 
-            Assert.Null(await GetNextEntry(reader, async)); // subDirectory should not be found
-        }
-
-        [Theory]
-        [MemberData(nameof(GetTarEntryFormatsAndBooleanData))]
-        public async Task CreateFromDirectory_WithFormat(TarEntryFormat format, bool async)
-        {
-            using TempDirectory source = new TempDirectory();
-            using TempDirectory destination = new TempDirectory();
-
-            string fileName = "file.txt";
-            File.Create(Path.Join(source.Path, fileName)).Dispose();
-
-            string destinationArchiveFileName = Path.Join(destination.Path, "output.tar");
-            await CreateFromDirectory(source.Path, destinationArchiveFileName, includeBaseDirectory: false, format, async);
-
-            using FileStream fileStream = OpenFileStreamForRead(destinationArchiveFileName, async);
-            await using TarReaderHolder readerHolder = CreateTarReader(fileStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
-
-            TarEntry entry = await GetNextEntry(reader, async);
-            Assert.NotNull(entry);
-            Assert.Equal(format, entry.Format);
-            Assert.Equal(fileName, entry.Name);
-
-            Assert.Null(await GetNextEntry(reader, async));
-        }
-
-        [Theory]
-        [MemberData(nameof(GetInvalidTarEntryFormatsAndBooleanData))]
-        public async Task CreateFromDirectory_InvalidFormat_Throws(TarEntryFormat format, bool async)
-        {
-            using TempDirectory source = new TempDirectory();
-            using TempDirectory destination = new TempDirectory();
-            string destinationArchiveFileName = Path.Join(destination.Path, "output.tar");
-
-            await Assert.ThrowsAsync<ArgumentOutOfRangeException>("format", () =>
-                CreateFromDirectory(source.Path, destinationArchiveFileName, includeBaseDirectory: false, format, async));
-        }
-
-        [ConditionalTheory(typeof(MountHelper), nameof(MountHelper.CanCreateHardLinks))]
-        [MemberData(nameof(GetTwoBooleansData))]
-        public async Task CreateFromDirectory_UsesWriterOptions(bool toggle, bool async)
-        {
-            // Toggle an option property to verify changing options changes the produced archive.
-            bool preserveLinks = toggle;
-
-            using TempDirectory source = CreateSourceDirectoryForCreateFromDirectory_UsesWriterOptions();
-            using TempDirectory destination = new TempDirectory();
-
-            TarWriterOptions options = new TarWriterOptions()
-            {
-                HardLinkMode = preserveLinks ? TarHardLinkMode.PreserveLink : TarHardLinkMode.CopyContents
-            };
-
-            string destinationArchiveFileName = Path.Join(destination.Path, "output.tar");
-            await CreateFromDirectory(source.Path, destinationArchiveFileName, includeBaseDirectory: false, options, async);
-
-            using FileStream fileStream = OpenFileStreamForRead(destinationArchiveFileName, async);
-            await VerifyCreateFromDirectory_UsesWriterOptions(fileStream, preserveLinks, async);
+            Assert.Null(reader.GetNextEntry());
         }
     }
 }

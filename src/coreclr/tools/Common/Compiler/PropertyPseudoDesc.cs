@@ -21,24 +21,24 @@ namespace ILCompiler
         private PropertyDefinition Definition => _type.MetadataReader.GetPropertyDefinition(_handle);
 
         public PropertySignature Signature =>
-            new EcmaSignatureParser(_type.Module, _type.MetadataReader.GetBlobReader(Definition.Signature), NotFoundBehavior.Throw)
+            new EcmaSignatureParser(_type.EcmaModule, _type.MetadataReader.GetBlobReader(Definition.Signature), NotFoundBehavior.Throw)
             .ParsePropertySignature();
 
-        public EcmaMethod GetMethod
+        public MethodDesc GetMethod
         {
             get
             {
                 MethodDefinitionHandle getter = Definition.GetAccessors().Getter;
-                return getter.IsNil ? null : _type.Module.GetMethod(getter);
+                return getter.IsNil ? null : _type.EcmaModule.GetMethod(getter);
             }
         }
 
-        public EcmaMethod SetMethod
+        public MethodDesc SetMethod
         {
             get
             {
                 MethodDefinitionHandle setter = Definition.GetAccessors().Setter;
-                return setter.IsNil ? null : _type.Module.GetMethod(setter);
+                return setter.IsNil ? null : _type.EcmaModule.GetMethod(setter);
             }
         }
 
@@ -50,7 +50,7 @@ namespace ILCompiler
             }
         }
 
-        public EcmaType OwningType
+        public MetadataType OwningType
         {
             get
             {
@@ -86,18 +86,7 @@ namespace ILCompiler
 
         public override int GetHashCode() => _type.GetHashCode() ^ _handle.GetHashCode();
 
-        public override string ToString() => $"{_type}.{Name}";
-
-        public static bool operator ==(PropertyPseudoDesc a, PropertyPseudoDesc b)
-        {
-            if (a is null)
-                return b is null;
-
-            if (b is null)
-                return false;
-
-            return a._type == b._type && a._handle == b._handle;
-        }
+        public static bool operator ==(PropertyPseudoDesc a, PropertyPseudoDesc b) => a._type == b._type && a._handle == b._handle;
 
         public static bool operator !=(PropertyPseudoDesc a, PropertyPseudoDesc b) => !(a == b);
     }

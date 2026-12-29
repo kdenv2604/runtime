@@ -1,8 +1,7 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.IO;
-using System.Threading.Tasks;
 using Microsoft.DotNet.RemoteExecutor;
 using Xunit;
 
@@ -10,15 +9,15 @@ namespace System.Formats.Tar.Tests
 {
     public partial class TarWriter_WriteEntry_File_Tests : TarWriter_File_Base
     {
-        [ConditionalTheory(typeof(TarWriter_WriteEntry_File_Tests), nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
-        [MemberData(nameof(GetNonV7FormatBooleanData))]
-        public void Add_Fifo(TarEntryFormat format, bool async)
+        [ConditionalTheory(nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void Add_Fifo(TarEntryFormat format)
         {
-            RemoteExecutor.Invoke(async (string args) =>
+            RemoteExecutor.Invoke((string strFormat) =>
             {
-                string[] parts = args.Split('|');
-                TarEntryFormat expectedFormat = Enum.Parse<TarEntryFormat>(parts[0]);
-                bool isAsync = bool.Parse(parts[1]);
+                TarEntryFormat expectedFormat = Enum.Parse<TarEntryFormat>(strFormat);
 
                 using TempDirectory root = new TempDirectory();
                 string fifoName = "fifofile";
@@ -27,41 +26,40 @@ namespace System.Formats.Tar.Tests
                 Interop.CheckIo(Interop.Sys.MkFifo(fifoPath, (int)DefaultFileMode));
 
                 using MemoryStream archive = new MemoryStream();
+                using (TarWriter writer = new TarWriter(archive, expectedFormat, leaveOpen: true))
                 {
-                    await using TarWriterHolder writerHolder = CreateTarWriter(archive, isAsync, expectedFormat, leaveOpen: true);
-                    TarWriter writer = writerHolder;
-
-                    await WriteEntry(writer, fifoPath, fifoName, isAsync);
+                    writer.WriteEntry(fileName: fifoPath, entryName: fifoName);
                 }
 
                 archive.Seek(0, SeekOrigin.Begin);
-                await using TarReaderHolder readerHolder = CreateTarReader(archive, isAsync, leaveOpen: false);
-                TarReader reader = readerHolder;
+                using (TarReader reader = new TarReader(archive))
+                {
+                    PosixTarEntry entry = reader.GetNextEntry() as PosixTarEntry;
+                    Assert.Equal(expectedFormat, entry.Format);
 
-                PosixTarEntry entry = await GetNextEntry(reader, async: isAsync) as PosixTarEntry;
-                Assert.Equal(expectedFormat, entry.Format);
+                    Assert.NotNull(entry);
+                    Assert.Equal(fifoName, entry.Name);
+                    Assert.Equal(DefaultLinkName, entry.LinkName);
+                    Assert.Equal(TarEntryType.Fifo, entry.EntryType);
+                    Assert.Null(entry.DataStream);
 
-                Assert.NotNull(entry);
-                Assert.Equal(fifoName, entry.Name);
-                Assert.Equal(DefaultLinkName, entry.LinkName);
-                Assert.Equal(TarEntryType.Fifo, entry.EntryType);
-                Assert.Null(entry.DataStream);
+                    VerifyPlatformSpecificMetadata(fifoPath, entry);
 
-                VerifyPlatformSpecificMetadata(fifoPath, entry);
+                    Assert.Null(reader.GetNextEntry());
+                }
 
-                Assert.Null(await GetNextEntry(reader, async: isAsync));
-            }, $"{format}|{async}", new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
+            }, format.ToString(), new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
         }
 
-        [ConditionalTheory(typeof(TarWriter_WriteEntry_File_Tests), nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
-        [MemberData(nameof(GetNonV7FormatBooleanData))]
-        public void Add_BlockDevice(TarEntryFormat format, bool async)
+        [ConditionalTheory(nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void Add_BlockDevice(TarEntryFormat format)
         {
-            RemoteExecutor.Invoke(async (string args) =>
+            RemoteExecutor.Invoke((string strFormat) =>
             {
-                string[] parts = args.Split('|');
-                TarEntryFormat expectedFormat = Enum.Parse<TarEntryFormat>(parts[0]);
-                bool isAsync = bool.Parse(parts[1]);
+                TarEntryFormat expectedFormat = Enum.Parse<TarEntryFormat>(strFormat);
 
                 using TempDirectory root = new TempDirectory();
                 string blockDevicePath = Path.Join(root.Path, AssetBlockDeviceFileName);
@@ -70,89 +68,86 @@ namespace System.Formats.Tar.Tests
                 Interop.CheckIo(Interop.Sys.CreateBlockDevice(blockDevicePath, (int)DefaultFileMode, TestBlockDeviceMajor, TestBlockDeviceMinor));
 
                 using MemoryStream archive = new MemoryStream();
+                using (TarWriter writer = new TarWriter(archive, expectedFormat, leaveOpen: true))
                 {
-                    await using TarWriterHolder writerHolder = CreateTarWriter(archive, isAsync, expectedFormat, leaveOpen: true);
-                    TarWriter writer = writerHolder;
-
-                    await WriteEntry(writer, blockDevicePath, AssetBlockDeviceFileName, isAsync);
+                    writer.WriteEntry(fileName: blockDevicePath, entryName: AssetBlockDeviceFileName);
                 }
 
                 archive.Seek(0, SeekOrigin.Begin);
-                await using TarReaderHolder readerHolder = CreateTarReader(archive, isAsync, leaveOpen: false);
-                TarReader reader = readerHolder;
+                using (TarReader reader = new TarReader(archive))
+                {
+                    PosixTarEntry entry = reader.GetNextEntry() as PosixTarEntry;
+                    Assert.Equal(expectedFormat, entry.Format);
 
-                PosixTarEntry entry = await GetNextEntry(reader, async: isAsync) as PosixTarEntry;
-                Assert.Equal(expectedFormat, entry.Format);
+                    Assert.NotNull(entry);
+                    Assert.Equal(AssetBlockDeviceFileName, entry.Name);
+                    Assert.Equal(DefaultLinkName, entry.LinkName);
+                    Assert.Equal(TarEntryType.BlockDevice, entry.EntryType);
+                    Assert.Null(entry.DataStream);
 
-                Assert.NotNull(entry);
-                Assert.Equal(AssetBlockDeviceFileName, entry.Name);
-                Assert.Equal(DefaultLinkName, entry.LinkName);
-                Assert.Equal(TarEntryType.BlockDevice, entry.EntryType);
-                Assert.Null(entry.DataStream);
+                    VerifyPlatformSpecificMetadata(blockDevicePath, entry);
 
-                VerifyPlatformSpecificMetadata(blockDevicePath, entry);
+                    Assert.Equal(TestBlockDeviceMajor, entry.DeviceMajor);
+                    Assert.Equal(TestBlockDeviceMinor, entry.DeviceMinor);
 
-                Assert.Equal(TestBlockDeviceMajor, entry.DeviceMajor);
-                Assert.Equal(TestBlockDeviceMinor, entry.DeviceMinor);
+                    Assert.Null(reader.GetNextEntry());
+                }
 
-                Assert.Null(await GetNextEntry(reader, async: isAsync));
-            }, $"{format}|{async}", new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
+            }, format.ToString(), new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
         }
 
-        [ConditionalTheory(typeof(TarWriter_WriteEntry_File_Tests), nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
-        [MemberData(nameof(GetNonV7FormatBooleanData))]
-        public void Add_CharacterDevice(TarEntryFormat format, bool async)
+        [ConditionalTheory(nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void Add_CharacterDevice(TarEntryFormat format)
         {
-            RemoteExecutor.Invoke(async (string args) =>
+            RemoteExecutor.Invoke((string strFormat) =>
             {
-                string[] parts = args.Split('|');
-                TarEntryFormat expectedFormat = Enum.Parse<TarEntryFormat>(parts[0]);
-                bool isAsync = bool.Parse(parts[1]);
-
+                TarEntryFormat expectedFormat = Enum.Parse<TarEntryFormat>(strFormat);
                 using TempDirectory root = new TempDirectory();
                 string characterDevicePath = Path.Join(root.Path, AssetCharacterDeviceFileName);
 
+                // Creating device files needs elevation
                 Interop.CheckIo(Interop.Sys.CreateCharacterDevice(characterDevicePath, (int)DefaultFileMode, TestCharacterDeviceMajor, TestCharacterDeviceMinor));
 
                 using MemoryStream archive = new MemoryStream();
+                using (TarWriter writer = new TarWriter(archive, expectedFormat, leaveOpen: true))
                 {
-                    await using TarWriterHolder writerHolder = CreateTarWriter(archive, isAsync, expectedFormat, leaveOpen: true);
-                    TarWriter writer = writerHolder;
-
-                    await WriteEntry(writer, characterDevicePath, AssetCharacterDeviceFileName, isAsync);
+                    writer.WriteEntry(fileName: characterDevicePath, entryName: AssetCharacterDeviceFileName);
                 }
 
                 archive.Seek(0, SeekOrigin.Begin);
-                await using TarReaderHolder readerHolder = CreateTarReader(archive, isAsync, leaveOpen: false);
-                TarReader reader = readerHolder;
+                using (TarReader reader = new TarReader(archive))
+                {
+                    PosixTarEntry entry = reader.GetNextEntry() as PosixTarEntry;
+                    Assert.Equal(expectedFormat, entry.Format);
 
-                PosixTarEntry entry = await GetNextEntry(reader, async: isAsync) as PosixTarEntry;
-                Assert.Equal(expectedFormat, entry.Format);
+                    Assert.NotNull(entry);
+                    Assert.Equal(AssetCharacterDeviceFileName, entry.Name);
+                    Assert.Equal(DefaultLinkName, entry.LinkName);
+                    Assert.Equal(TarEntryType.CharacterDevice, entry.EntryType);
+                    Assert.Null(entry.DataStream);
 
-                Assert.NotNull(entry);
-                Assert.Equal(AssetCharacterDeviceFileName, entry.Name);
-                Assert.Equal(DefaultLinkName, entry.LinkName);
-                Assert.Equal(TarEntryType.CharacterDevice, entry.EntryType);
-                Assert.Null(entry.DataStream);
+                    VerifyPlatformSpecificMetadata(characterDevicePath, entry);
 
-                VerifyPlatformSpecificMetadata(characterDevicePath, entry);
+                    Assert.Equal(TestCharacterDeviceMajor, entry.DeviceMajor);
+                    Assert.Equal(TestCharacterDeviceMinor, entry.DeviceMinor);
 
-                Assert.Equal(TestCharacterDeviceMajor, entry.DeviceMajor);
-                Assert.Equal(TestCharacterDeviceMinor, entry.DeviceMinor);
+                    Assert.Null(reader.GetNextEntry());
+                }
 
-                Assert.Null(await GetNextEntry(reader, async: isAsync));
-            }, $"{format}|{async}", new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
+            }, format.ToString(), new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
         }
 
-        [ConditionalTheory(typeof(TarWriter_WriteEntry_File_Tests), nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
-        [MemberData(nameof(GetNonV7FormatBooleanData))]
-        public void CreateEntryFromFileOwnedByNonExistentGroup(TarEntryFormat f, bool async)
+        [ConditionalTheory(nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void CreateEntryFromFileOwnedByNonExistentGroup(TarEntryFormat f)
         {
-            RemoteExecutor.Invoke(async (string args) =>
+            RemoteExecutor.Invoke((string strFormat) =>
             {
-                string[] parts = args.Split('|');
-                TarEntryFormat format = Enum.Parse<TarEntryFormat>(parts[0]);
-                bool isAsync = bool.Parse(parts[1]);
                 using TempDirectory root = new TempDirectory();
 
                 string fileName = "file.txt";
@@ -172,40 +167,37 @@ namespace System.Formats.Tar.Tests
                 }
 
                 using MemoryStream archive = new MemoryStream();
+                using (TarWriter writer = new TarWriter(archive, Enum.Parse<TarEntryFormat>(strFormat), leaveOpen: true))
                 {
-                    await using TarWriterHolder writerHolder = CreateTarWriter(archive, isAsync, format, leaveOpen: true);
-                    TarWriter writer = writerHolder;
-
-                    await WriteEntry(writer, filePath, fileName, isAsync);
+                    writer.WriteEntry(filePath, fileName); // Should not throw
                 }
                 archive.Seek(0, SeekOrigin.Begin);
 
-                await using TarReaderHolder readerHolder = CreateTarReader(archive, isAsync, leaveOpen: false);
-                TarReader reader = readerHolder;
+                using (TarReader reader = new TarReader(archive, leaveOpen: false))
+                {
+                    PosixTarEntry entry = reader.GetNextEntry() as PosixTarEntry;
+                    Assert.NotNull(entry);
 
-                PosixTarEntry entry = await GetNextEntry(reader, async: isAsync) as PosixTarEntry;
-                Assert.NotNull(entry);
+                    Assert.Equal(string.Empty, entry.GroupName);
+                    Assert.Equal(groupId, entry.Gid);
 
-                Assert.Equal(string.Empty, entry.GroupName);
-                Assert.Equal(groupId, entry.Gid);
+                    string extractedPath = Path.Join(root.Path, "extracted.txt");
+                    entry.ExtractToFile(extractedPath, overwrite: false);
+                    Assert.True(File.Exists(extractedPath));
 
-                string extractedPath = Path.Join(root.Path, "extracted.txt");
-                await ExtractToFile(entry, extractedPath, overwrite: false, isAsync);
-                Assert.True(File.Exists(extractedPath));
-
-                Assert.Null(await GetNextEntry(reader, async: isAsync));
-            }, $"{f}|{async}", new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
+                    Assert.Null(reader.GetNextEntry());
+                }
+            }, f.ToString(), new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
         }
 
-        [ConditionalTheory(typeof(TarWriter_WriteEntry_File_Tests), nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
-        [MemberData(nameof(GetNonV7FormatBooleanData))]
-        public void CreateEntryFromFileOwnedByNonExistentUser(TarEntryFormat f, bool async)
+        [ConditionalTheory(nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void CreateEntryFromFileOwnedByNonExistentUser(TarEntryFormat f)
         {
-            RemoteExecutor.Invoke(async (string args) =>
+            RemoteExecutor.Invoke((string strFormat) =>
             {
-                string[] parts = args.Split('|');
-                TarEntryFormat format = Enum.Parse<TarEntryFormat>(parts[0]);
-                bool isAsync = bool.Parse(parts[1]);
                 using TempDirectory root = new TempDirectory();
 
                 string fileName = "file.txt";
@@ -225,40 +217,37 @@ namespace System.Formats.Tar.Tests
                 }
 
                 using MemoryStream archive = new MemoryStream();
+                using (TarWriter writer = new TarWriter(archive, Enum.Parse<TarEntryFormat>(strFormat), leaveOpen: true))
                 {
-                    await using TarWriterHolder writerHolder = CreateTarWriter(archive, isAsync, format, leaveOpen: true);
-                    TarWriter writer = writerHolder;
-
-                    await WriteEntry(writer, filePath, fileName, isAsync);
+                    writer.WriteEntry(filePath, fileName); // Should not throw
                 }
                 archive.Seek(0, SeekOrigin.Begin);
 
-                await using TarReaderHolder readerHolder = CreateTarReader(archive, isAsync, leaveOpen: false);
-                TarReader reader = readerHolder;
+                using (TarReader reader = new TarReader(archive, leaveOpen: false))
+                {
+                    PosixTarEntry entry = reader.GetNextEntry() as PosixTarEntry;
+                    Assert.NotNull(entry);
 
-                PosixTarEntry entry = await GetNextEntry(reader, async: isAsync) as PosixTarEntry;
-                Assert.NotNull(entry);
+                    Assert.Equal(string.Empty, entry.UserName);
+                    Assert.Equal(userId, entry.Uid);
 
-                Assert.Equal(string.Empty, entry.UserName);
-                Assert.Equal(userId, entry.Uid);
+                    string extractedPath = Path.Join(root.Path, "extracted.txt");
+                    entry.ExtractToFile(extractedPath, overwrite: false);
+                    Assert.True(File.Exists(extractedPath));
 
-                string extractedPath = Path.Join(root.Path, "extracted.txt");
-                await ExtractToFile(entry, extractedPath, overwrite: false, isAsync);
-                Assert.True(File.Exists(extractedPath));
-
-                Assert.Null(await GetNextEntry(reader, async: isAsync));
-            }, $"{f}|{async}", new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
+                    Assert.Null(reader.GetNextEntry());
+                }
+            }, f.ToString(), new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
         }
 
-        [ConditionalTheory(typeof(TarWriter_WriteEntry_File_Tests), nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
-        [MemberData(nameof(GetNonV7FormatBooleanData))]
-        public void CreateEntryFromFileOwnedByNonExistentGroupAndUser(TarEntryFormat f, bool async)
+        [ConditionalTheory(nameof(IsRemoteExecutorSupportedAndPrivilegedProcess))]
+        [InlineData(TarEntryFormat.Ustar)]
+        [InlineData(TarEntryFormat.Pax)]
+        [InlineData(TarEntryFormat.Gnu)]
+        public void CreateEntryFromFileOwnedByNonExistentGroupAndUser(TarEntryFormat f)
         {
-            RemoteExecutor.Invoke(async (string args) =>
+            RemoteExecutor.Invoke((string strFormat) =>
             {
-                string[] parts = args.Split('|');
-                TarEntryFormat format = Enum.Parse<TarEntryFormat>(parts[0]);
-                bool isAsync = bool.Parse(parts[1]);
                 using TempDirectory root = new TempDirectory();
 
                 string fileName = "file.txt";
@@ -290,65 +279,30 @@ namespace System.Formats.Tar.Tests
                 }
 
                 using MemoryStream archive = new MemoryStream();
+                using (TarWriter writer = new TarWriter(archive, Enum.Parse<TarEntryFormat>(strFormat), leaveOpen: true))
                 {
-                    await using TarWriterHolder writerHolder = CreateTarWriter(archive, isAsync, format, leaveOpen: true);
-                    TarWriter writer = writerHolder;
-
-                    await WriteEntry(writer, filePath, fileName, isAsync);
+                    writer.WriteEntry(filePath, fileName); // Should not throw
                 }
                 archive.Seek(0, SeekOrigin.Begin);
 
-                await using TarReaderHolder readerHolder = CreateTarReader(archive, isAsync, leaveOpen: false);
-                TarReader reader = readerHolder;
+                using (TarReader reader = new TarReader(archive, leaveOpen: false))
+                {
+                    PosixTarEntry entry = reader.GetNextEntry() as PosixTarEntry;
+                    Assert.NotNull(entry);
 
-                PosixTarEntry entry = await GetNextEntry(reader, async: isAsync) as PosixTarEntry;
-                Assert.NotNull(entry);
+                    Assert.Equal(string.Empty, entry.GroupName);
+                    Assert.Equal(groupId, entry.Gid);
 
-                Assert.Equal(string.Empty, entry.GroupName);
-                Assert.Equal(groupId, entry.Gid);
+                    Assert.Equal(string.Empty, entry.UserName);
+                    Assert.Equal(userId, entry.Uid);
 
-                Assert.Equal(string.Empty, entry.UserName);
-                Assert.Equal(userId, entry.Uid);
+                    string extractedPath = Path.Join(root.Path, "extracted.txt");
+                    entry.ExtractToFile(extractedPath, overwrite: false);
+                    Assert.True(File.Exists(extractedPath));
 
-                string extractedPath = Path.Join(root.Path, "extracted.txt");
-                await ExtractToFile(entry, extractedPath, overwrite: false, isAsync);
-                Assert.True(File.Exists(extractedPath));
-
-                Assert.Null(await GetNextEntry(reader, async: isAsync));
-            }, $"{f}|{async}", new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
-        }
-
-        [Theory]
-        [MemberData(nameof(GetTarEntryFormatsAndBooleanData))]
-        public async Task Create_Entry_From_HiddenFile(TarEntryFormat format, bool async)
-        {
-            using TempDirectory root = new TempDirectory();
-
-            string hiddenFileName = ".hidden_file";
-            string hiddenFilePath = Path.Join(root.Path, hiddenFileName);
-
-            File.WriteAllText(hiddenFilePath, "This is a hidden file");
-
-            using MemoryStream archiveStream = new MemoryStream();
-            {
-                await using TarWriterHolder writerHolder = CreateTarWriter(archiveStream, async, format, leaveOpen: true);
-                TarWriter writer = writerHolder;
-
-                await WriteEntry(writer, hiddenFilePath, hiddenFileName, async);
-            }
-
-            archiveStream.Seek(0, SeekOrigin.Begin);
-            await using TarReaderHolder readerHolder = CreateTarReader(archiveStream, async, leaveOpen: false);
-            TarReader reader = readerHolder;
-
-            TarEntry entry = await GetNextEntry(reader, async);
-            Assert.NotNull(entry);
-            Assert.Equal(hiddenFileName, entry.Name);
-            Assert.NotNull(entry.DataStream);
-
-            using StreamReader sr = new StreamReader(entry.DataStream);
-            string content = sr.ReadToEnd();
-            Assert.Equal("This is a hidden file", content);
+                    Assert.Null(reader.GetNextEntry());
+                }
+            }, f.ToString(), new RemoteInvokeOptions { RunAsSudo = true }).Dispose();
         }
     }
 }

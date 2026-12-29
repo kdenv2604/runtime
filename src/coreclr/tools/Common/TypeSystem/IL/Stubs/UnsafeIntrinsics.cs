@@ -16,9 +16,9 @@ namespace Internal.IL.Stubs
     {
         public static MethodIL EmitIL(MethodDesc method)
         {
-            Debug.Assert(((MetadataType)method.OwningType).Name == "Unsafe"u8);
+            Debug.Assert(((MetadataType)method.OwningType).Name == "Unsafe");
 
-            switch (method.GetName())
+            switch (method.Name)
             {
                 case "AsPointer":
                     return new ILStubMethodIL(method, new byte[] { (byte)ILOpcode.ldarg_0, (byte)ILOpcode.conv_u, (byte)ILOpcode.ret }, Array.Empty<LocalVariableDefinition>(), null);

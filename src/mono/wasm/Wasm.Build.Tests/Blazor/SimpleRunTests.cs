@@ -22,18 +22,6 @@ public class SimpleRunTests : BlazorWasmTestBase
         _enablePerTestCleanup = true;
     }
 
-    public static TheoryData<Configuration, bool> BlazorPublishRunTestData()
-    {
-        var data = new TheoryData<Configuration, bool>
-        {
-            { Configuration.Debug, false },
-            { Configuration.Release, false },
-        };
-        if (!IsCoreClrRuntime)
-            data.Add(Configuration.Release, true);
-        return data;
-    }
-
     [Theory]
     [InlineData(Configuration.Debug)]
     [InlineData(Configuration.Release)]
@@ -73,8 +61,9 @@ public class SimpleRunTests : BlazorWasmTestBase
     }
 
     [Theory]
-    [MemberData(nameof(BlazorPublishRunTestData))]
-    [TestCategory("native")]
+    [InlineData(Configuration.Debug, false)]
+    [InlineData(Configuration.Release, false)]
+    [InlineData(Configuration.Release, true)]
     public async Task BlazorPublishRunTest(Configuration config, bool aot)
     {
         ProjectInfo info = CopyTestAsset(config, aot, TestAsset.BlazorBasicTestApp, "blazor_publish");

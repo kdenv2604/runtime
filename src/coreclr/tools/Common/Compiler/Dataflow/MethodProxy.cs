@@ -19,7 +19,7 @@ namespace ILLink.Shared.TypeSystemProxy
 
         public readonly MethodDesc Method;
 
-        public string Name { get => Method.GetName(); }
+        public string Name { get => Method.Name; }
 
         public string GetDisplayName() => Method.GetDisplayName();
 
@@ -63,7 +63,7 @@ namespace ILLink.Shared.TypeSystemProxy
                 builder.Add(new GenericParameterProxy((GenericParameterDesc)genericParameter));
             }
 
-            return builder.MoveToImmutable();
+            return builder.ToImmutableArray();
         }
 
         internal partial bool IsConstructor() => Method.IsConstructor;

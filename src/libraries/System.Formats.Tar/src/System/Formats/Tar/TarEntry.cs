@@ -6,7 +6,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Win32.SafeHandles;
 
 namespace System.Formats.Tar
 {
@@ -85,21 +84,17 @@ namespace System.Formats.Tar
         /// <summary>
         /// The ID of the group that owns the file represented by this entry.
         /// </summary>
-        /// <remarks>This field is only supported in Unix platforms. For PAX entries, setting this property updates the corresponding <c>gid</c> extended attribute in <see cref="PaxTarEntry.ExtendedAttributes"/>.</remarks>
+        /// <remarks>This field is only supported in Unix platforms.</remarks>
         public int Gid
         {
             get => _header._gid;
-            set
-            {
-                _header._gid = value;
-                _header.SyncNumericExtendedAttribute(TarHeader.PaxEaGid, TarHeader.UidGidAsUnsigned(value), TarHeader.Octal8ByteFieldMaxValue);
-            }
+            set => _header._gid = value;
         }
 
         /// <summary>
         /// A timestamps that represents the last time the contents of the file represented by this entry were modified.
         /// </summary>
-        /// <remarks>In Unix platforms, this timestamp is commonly known as <c>mtime</c>. For PAX entries, setting this property updates the corresponding <c>mtime</c> extended attribute in <see cref="PaxTarEntry.ExtendedAttributes"/>.</remarks>
+        /// <remarks>In Unix platforms, this timestamp is commonly known as <c>mtime</c>.</remarks>
         /// <exception cref="ArgumentOutOfRangeException">The specified value is larger than <see cref="DateTimeOffset.UnixEpoch"/> when using <see cref="TarEntryFormat.V7"/> or <see cref="TarEntryFormat.Ustar"/>.</exception>
         public DateTimeOffset ModificationTime
         {
@@ -111,7 +106,6 @@ namespace System.Formats.Tar
                     ArgumentOutOfRangeException.ThrowIfLessThan(value, DateTimeOffset.UnixEpoch);
                 }
                 _header._mTime = value;
-                _header.SyncTimestampExtendedAttribute(TarHeader.PaxEaMTime, value);
             }
         }
 
@@ -119,12 +113,11 @@ namespace System.Formats.Tar
         /// When the <see cref="EntryType"/> indicates an entry that can contain data, this property returns the length in bytes of such data.
         /// </summary>
         /// <remarks>The entry type that commonly contains data is <see cref="TarEntryType.RegularFile"/> (or <see cref="TarEntryType.V7RegularFile"/> in the <see cref="TarEntryFormat.V7"/> format). Other uncommon entry types that can also contain data are: <see cref="TarEntryType.ContiguousFile"/>, <see cref="TarEntryType.DirectoryList"/>, <see cref="TarEntryType.MultiVolume"/> and <see cref="TarEntryType.SparseFile"/>.</remarks>
-        public long Length => _header._gnuSparseDataStream?.Length ?? (_header._dataStream is not null ? _header._dataStream.Length : _header._size);
+        public long Length => _header._dataStream != null ? _header._dataStream.Length : _header._size;
 
         /// <summary>
         /// When the <see cref="EntryType"/> indicates a <see cref="TarEntryType.SymbolicLink"/> or a <see cref="TarEntryType.HardLink"/>, this property returns the link target path of such link.
         /// </summary>
-        /// <remarks>For PAX entries, setting this property updates the corresponding <c>linkpath</c> extended attribute in <see cref="PaxTarEntry.ExtendedAttributes"/>.</remarks>
         /// <exception cref="InvalidOperationException">The entry type is not <see cref="TarEntryType.HardLink"/> or <see cref="TarEntryType.SymbolicLink"/>.</exception>
         /// <exception cref="ArgumentNullException">The specified value is <see langword="null"/>.</exception>
         /// <exception cref="ArgumentException">The specified value is empty.</exception>
@@ -139,7 +132,6 @@ namespace System.Formats.Tar
                 }
                 ArgumentException.ThrowIfNullOrEmpty(value);
                 _header._linkName = value;
-                _header.SyncStringExtendedAttribute(TarHeader.PaxEaLinkName, value);
             }
         }
 
@@ -165,7 +157,6 @@ namespace System.Formats.Tar
         /// <summary>
         /// Represents the name of the entry, which includes the relative path and the filename.
         /// </summary>
-        /// <remarks>For PAX entries, setting this property updates the corresponding <c>path</c> extended attribute in <see cref="PaxTarEntry.ExtendedAttributes"/>.</remarks>
         public string Name
         {
             get => _header._name;
@@ -173,22 +164,17 @@ namespace System.Formats.Tar
             {
                 ArgumentException.ThrowIfNullOrEmpty(value);
                 _header._name = value;
-                _header.SyncStringExtendedAttribute(TarHeader.PaxEaName, value);
             }
         }
 
         /// <summary>
         /// The ID of the user that owns the file represented by this entry.
         /// </summary>
-        /// <remarks>This field is only supported in Unix platforms. For PAX entries, setting this property updates the corresponding <c>uid</c> extended attribute in <see cref="PaxTarEntry.ExtendedAttributes"/>.</remarks>
+        /// <remarks>This field is only supported in Unix platforms.</remarks>
         public int Uid
         {
             get => _header._uid;
-            set
-            {
-                _header._uid = value;
-                _header.SyncNumericExtendedAttribute(TarHeader.PaxEaUid, TarHeader.UidGidAsUnsigned(value), TarHeader.Octal8ByteFieldMaxValue);
-            }
+            set => _header._uid = value;
         }
 
         /// <summary>
@@ -219,7 +205,7 @@ namespace System.Formats.Tar
                 throw new InvalidOperationException(SR.Format(SR.TarEntryTypeNotSupportedForExtracting, EntryType));
             }
 
-            ExtractToFileInternal(destinationFileName, linkTargetPath: null, overwrite, TarHardLinkMode.PreserveLink, pendingLinks: null);
+            ExtractToFileInternal(destinationFileName, linkTargetPath: null, overwrite,  pendingLinks: null);
         }
 
         /// <summary>
@@ -254,7 +240,7 @@ namespace System.Formats.Tar
                 return Task.FromException(new InvalidOperationException(SR.Format(SR.TarEntryTypeNotSupportedForExtracting, EntryType)));
             }
 
-            return ExtractToFileInternalAsync(destinationFileName, linkTargetPath: null, overwrite, TarHardLinkMode.PreserveLink, pendingLinks: null, cancellationToken);
+            return ExtractToFileInternalAsync(destinationFileName, linkTargetPath: null, overwrite,  pendingLinks: null, cancellationToken);
         }
 
         /// <summary>
@@ -268,7 +254,7 @@ namespace System.Formats.Tar
         /// <exception cref="IOException">An I/O problem occurred.</exception>
         public Stream? DataStream
         {
-            get => (Stream?)_header._gnuSparseDataStream ?? _header._dataStream;
+            get => _header._dataStream;
             set
             {
                 if (!IsDataStreamSetterSupported())
@@ -286,15 +272,11 @@ namespace System.Formats.Tar
                     // This entry came from a reader, so if the underlying stream is unseekable, we need to
                     // manually advance the stream pointer to the next header before doing the substitution
                     // The original stream will get disposed when the reader gets disposed.
-                    ValueTask vt = _readerOfOrigin.AdvanceDataStreamIfNeededCoreAsync<SyncReadWriteAdapter>(CancellationToken.None);
-                    Debug.Assert(vt.IsCompleted, "Synchronous AdvanceDataStreamIfNeeded completed asynchronously.");
-                    vt.GetAwaiter().GetResult();
+                    _readerOfOrigin.AdvanceDataStreamIfNeeded();
                     // We only do this once
                     _readerOfOrigin = null;
                 }
 
-                _header._gnuSparseDataStream?.Dispose();
-                _header._gnuSparseDataStream = null;
                 _header._dataStream?.Dispose();
 
                 _header._dataStream = value;
@@ -322,7 +304,7 @@ namespace System.Formats.Tar
         // Extracts the current entry to a location relative to the specified directory.
         internal void ExtractRelativeToDirectory(string destinationDirectoryPath, bool overwrite, ref TarHelpers.ExtractState extractState)
         {
-            (string destinationFullPath, string? linkTargetPath, bool deferred) = GetDestinationAndLinkPaths(destinationDirectoryPath, ref extractState);
+            (string destinationFullPath, string? linkTargetPath, bool deferred) = GetDestinationAndLinkPaths(destinationDirectoryPath);
 
             if (deferred)
             {
@@ -342,7 +324,7 @@ namespace System.Formats.Tar
             {
                 // If it is a file, create containing directory.
                 TarHelpers.CreateDirectory(Path.GetDirectoryName(destinationFullPath)!, mode: null, extractState.PendingModes);
-                ExtractToFileInternal(destinationFullPath, linkTargetPath, overwrite, extractState.HardLinkMode, extractState.PendingLinks);
+                ExtractToFileInternal(destinationFullPath, linkTargetPath, overwrite, extractState.PendingLinks);
             }
         }
 
@@ -354,7 +336,7 @@ namespace System.Formats.Tar
                 return Task.FromCanceled(cancellationToken);
             }
 
-            (string destinationFullPath, string? linkTargetPath, bool deferred) = GetDestinationAndLinkPaths(destinationDirectoryPath, ref extractState);
+            (string destinationFullPath, string? linkTargetPath, bool deferred) = GetDestinationAndLinkPaths(destinationDirectoryPath);
 
             if (deferred)
             {
@@ -375,13 +357,13 @@ namespace System.Formats.Tar
             {
                 // If it is a file, create containing directory.
                 TarHelpers.CreateDirectory(Path.GetDirectoryName(destinationFullPath)!, mode: null, extractState.PendingModes);
-                return ExtractToFileInternalAsync(destinationFullPath, linkTargetPath, overwrite, extractState.HardLinkMode, extractState.PendingLinks, cancellationToken);
+                return ExtractToFileInternalAsync(destinationFullPath, linkTargetPath, overwrite, extractState.PendingLinks, cancellationToken);
             }
         }
 
         // Gets the sanitized paths for the file destination and link target paths to be used when extracting relative to a directory.
         // Returns deferred=true when a symlink is deferred (placeholder file created, real link created after all entries are extracted).
-        private (string DestinationFullPath, string? LinkTargetPath, bool Deferred) GetDestinationAndLinkPaths(string destinationDirectoryPath, ref TarHelpers.ExtractState extractState)
+        private (string DestinationFullPath, string? LinkTargetPath, bool Deferred) GetDestinationAndLinkPaths(string destinationDirectoryPath)
         {
             Debug.Assert(!string.IsNullOrEmpty(destinationDirectoryPath));
             Debug.Assert(Path.IsPathFullyQualified(destinationDirectoryPath));
@@ -430,7 +412,7 @@ namespace System.Formats.Tar
                 string? linkDestination = GetFullDestinationPath(
                                             destinationDirectoryPath,
                                             Path.Join(destinationDirectoryPath, linkName));
-                if (linkDestination is null || FilePathEscapesDirectory(destinationDirectoryPath, linkDestination, ref extractState))
+                if (linkDestination is null)
                 {
                     throw new IOException(SR.Format(SR.TarExtractingResultsLinkOutside, linkName, destinationDirectoryPath));
                 }
@@ -498,97 +480,6 @@ namespace System.Formats.Tar
             pendingLinks[fileId] = (filePath, linkTarget);
         }
 
-        // Prevent an archive from escaping the extraction root through symlinks that were created by earlier entries in the same archive.
-        // This protection applies only to links introduced by the archive itself. It is not intended to defend against preexisting symlinks
-        // already present on disk before extraction
-        private static bool FilePathEscapesDirectory(string destinationDirectoryPath, string fileDestinationPath, ref TarHelpers.ExtractState extractState)
-        {
-            Debug.Assert(destinationDirectoryPath[^1] == Path.DirectorySeparatorChar);
-            Debug.Assert(fileDestinationPath.StartsWith(destinationDirectoryPath, StringComparison.Ordinal));
-
-            // The destination root and its ancestors are trusted, and extraction never overwrites directories.
-            string resolvedDest = extractState.ResolvedDestinationDirectoryPath ??= ResolvePhysicalPath(destinationDirectoryPath);
-
-            // GetFullDestinationPath has already normalized and checked the logical target.
-            ReadOnlySpan<char> relative = fileDestinationPath.AsSpan(destinationDirectoryPath.Length);
-            ReadOnlySpan<char> resolvedRoot = resolvedDest.AsSpan().TrimEnd(Path.DirectorySeparatorChar);
-
-            string current = resolvedDest;
-
-            foreach (Range range in relative.SplitAny(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-            {
-                ReadOnlySpan<char> component = relative[range];
-                if (component.IsEmpty)
-                {
-                    continue;
-                }
-
-                current = Path.Join(current, component);
-                current = ResolveSymlink(current);
-
-                // Windows supports per-directory case sensitivity.
-                if (!current.AsSpan().StartsWith(resolvedRoot, StringComparison.Ordinal) ||
-                    (current.Length > resolvedRoot.Length && current[resolvedRoot.Length] != Path.DirectorySeparatorChar))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static string ResolveSymlink(string path)
-        {
-            if (IsExistingNonLink(path))
-            {
-                return path;
-            }
-
-            var info = new FileInfo(path);
-
-            // Check LinkTarget first so dangling symlinks/junctions (whose final target doesn't exist yet)
-            // are still resolved to their raw target, rather than being treated as a non-link.
-            if (info.LinkTarget is null)
-            {
-                return info.FullName;
-            }
-
-            FileSystemInfo target = info.ResolveLinkTarget(returnFinalTarget: true) ?? info;
-            return target.FullName;
-        }
-
-        // Resolves the full path of the specified path, resolving symlinks at each step.
-        // This is needed to mitigate malicious entries in the archive that could lead to writing files outside of the intended directory.
-        private static string ResolvePhysicalPath(string path)
-        {
-            string fullPath = Path.GetFullPath(path);
-            string? root = Path.GetPathRoot(fullPath);
-
-            if (root is null)
-            {
-                return fullPath;
-            }
-
-            ReadOnlySpan<char> relative = fullPath.AsSpan(root.Length);
-            string current = root;
-            foreach (Range range in relative.SplitAny(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-            {
-                ReadOnlySpan<char> component = relative[range];
-                if (component.IsEmpty)
-                {
-                    continue;
-                }
-
-                current = Path.Join(current, component);
-                if (!IsExistingNonLink(current) && Path.Exists(current))
-                {
-                    current = ResolveSymlink(current);
-                }
-            }
-
-            return current;
-        }
-
         // Returns the full destination path if the path is the destinationDirectory or a subpath. Otherwise, returns null.
         private static string? GetFullDestinationPath(string destinationDirectoryFullPath, string qualifiedPath)
         {
@@ -597,12 +488,11 @@ namespace System.Formats.Tar
 
             string fullPath = Path.GetFullPath(qualifiedPath); // Removes relative segments
 
-            // Windows supports per-directory case sensitivity, so containment checks must use ordinal comparisons.
-            return fullPath.StartsWith(destinationDirectoryFullPath, StringComparison.Ordinal) ? fullPath : null;
+            return fullPath.StartsWith(destinationDirectoryFullPath, PathInternal.StringComparison) ? fullPath : null;
         }
 
         // Extracts the current entry into the filesystem, regardless of the entry type.
-        private void ExtractToFileInternal(string filePath, string? linkTargetPath, bool overwrite, TarHardLinkMode hardLinkMode, Dictionary<FileId, (string, string)>? pendingLinks)
+        private void ExtractToFileInternal(string filePath, string? linkTargetPath, bool overwrite, Dictionary<FileId, (string, string)>? pendingLinks)
         {
             VerifyDestinationPath(filePath, overwrite, pendingLinks);
 
@@ -612,12 +502,12 @@ namespace System.Formats.Tar
             }
             else
             {
-                CreateNonRegularFile(filePath, linkTargetPath, hardLinkMode);
+                CreateNonRegularFile(filePath, linkTargetPath);
             }
         }
 
         // Asynchronously extracts the current entry into the filesystem, regardless of the entry type.
-        private Task ExtractToFileInternalAsync(string filePath, string? linkTargetPath, bool overwrite, TarHardLinkMode hardLinkMode, Dictionary<FileId, (string, string)>? pendingLinks, CancellationToken cancellationToken)
+        private Task ExtractToFileInternalAsync(string filePath, string? linkTargetPath, bool overwrite, Dictionary<FileId, (string, string)>? pendingLinks, CancellationToken cancellationToken)
         {
             if (cancellationToken.IsCancellationRequested)
             {
@@ -631,12 +521,12 @@ namespace System.Formats.Tar
             }
             else
             {
-                CreateNonRegularFile(filePath, linkTargetPath, hardLinkMode);
+                CreateNonRegularFile(filePath, linkTargetPath);
                 return Task.CompletedTask;
             }
         }
 
-        private void CreateNonRegularFile(string filePath, string? linkTargetPath, TarHardLinkMode hardLinkMode)
+        private void CreateNonRegularFile(string filePath, string? linkTargetPath)
         {
             Debug.Assert(EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile or TarEntryType.ContiguousFile));
 
@@ -667,15 +557,7 @@ namespace System.Formats.Tar
 
                 case TarEntryType.HardLink:
                     Debug.Assert(!string.IsNullOrEmpty(linkTargetPath));
-                    if (hardLinkMode == TarHardLinkMode.CopyContents)
-                    {
-                        // Overwrite is already handled by VerifyDestinationPath.
-                        File.Copy(linkTargetPath, filePath);
-                    }
-                    else
-                    {
-                        ExtractAsHardLink(linkTargetPath, filePath);
-                    }
+                    ExtractAsHardLink(linkTargetPath, filePath);
                     break;
 
                 case TarEntryType.BlockDevice:
@@ -744,16 +626,6 @@ namespace System.Formats.Tar
             File.Delete(filePath);
         }
 
-        // Extracts the current entry as a hard link. Shared between Unix and Windows since
-        // File.CreateHardLink is itself cross-platform.
-        private void ExtractAsHardLink(string targetFilePath, string hardLinkFilePath)
-        {
-            Debug.Assert(EntryType is TarEntryType.HardLink);
-            Debug.Assert(!string.IsNullOrEmpty(targetFilePath));
-            Debug.Assert(!string.IsNullOrEmpty(hardLinkFilePath));
-            File.CreateHardLink(hardLinkFilePath, targetFilePath);
-        }
-
         // Extracts the current entry as a regular file into the specified destination.
         // The assumption is that at this point there is no preexisting file or directory in that destination.
         private void ExtractAsRegularFile(string destinationFileName)
@@ -763,21 +635,11 @@ namespace System.Formats.Tar
             // Rely on FileStream's ctor for further checking destinationFileName parameter
             using (FileStream fs = new FileStream(destinationFileName, CreateFileStreamOptions(isAsync: false)))
             {
-                if (_header._gnuSparseDataStream is GnuSparseStream { Position: 0 } sparseStream)
-                {
-                    // Sparse-aware extraction: write only the populated segments, seeking over holes
-                    // so file systems can leave them as actual sparse holes (NTFS once marked sparse;
-                    // most Unix file systems do this automatically).
-                    TryMarkFileSparse(fs);
-                    sparseStream.CopyPopulatedDataTo(fs);
-                }
-                else
-                {
-                    // Important: The DataStream will be written from its current position
-                    DataStream?.CopyTo(fs);
-                }
-                AttemptSetLastWriteTime(fs.SafeFileHandle, ModificationTime);
+                // Important: The DataStream will be written from its current position
+                DataStream?.CopyTo(fs);
             }
+
+            AttemptSetLastWriteTime(destinationFileName, ModificationTime);
         }
 
         // Asynchronously extracts the current entry as a regular file into the specified destination.
@@ -792,27 +654,21 @@ namespace System.Formats.Tar
             FileStream fs = new FileStream(destinationFileName, CreateFileStreamOptions(isAsync: true));
             await using (fs.ConfigureAwait(false))
             {
-                if (_header._gnuSparseDataStream is GnuSparseStream { Position: 0 } sparseStream)
-                {
-                    TryMarkFileSparse(fs);
-                    await sparseStream.CopyPopulatedDataToAsync(fs, cancellationToken).ConfigureAwait(false);
-                }
-                else if (DataStream != null)
+                if (DataStream != null)
                 {
                     // Important: The DataStream will be written from its current position
                     await DataStream.CopyToAsync(fs, cancellationToken).ConfigureAwait(false);
                 }
-                // Exposing the handle otherwise flushes buffered data synchronously.
-                await fs.FlushAsync(cancellationToken).ConfigureAwait(false);
-                AttemptSetLastWriteTime(fs.SafeFileHandle, ModificationTime);
             }
+
+            AttemptSetLastWriteTime(destinationFileName, ModificationTime);
         }
 
-        private static void AttemptSetLastWriteTime(SafeFileHandle fileHandle, DateTimeOffset lastWriteTime)
+        private static void AttemptSetLastWriteTime(string destinationFileName, DateTimeOffset lastWriteTime)
         {
             try
             {
-                File.SetLastWriteTime(fileHandle, lastWriteTime.UtcDateTime);
+                File.SetLastWriteTime(destinationFileName, lastWriteTime.UtcDateTime);
             }
             catch
             {
@@ -827,19 +683,9 @@ namespace System.Formats.Tar
                 Access = FileAccess.Write,
                 Mode = FileMode.CreateNew,
                 Share = FileShare.None,
-                // Skip preallocation for GNU sparse entries: the entry's Length is the expanded
-                // (real) size, while the archive only contains the much smaller packed data.
-                // Preallocating to the expanded size would reserve disk space that bears no
-                // relation to the archive contents and can fail surprisingly on small volumes.
-                PreallocationSize = _header._gnuSparseDataStream is null ? Length : 0,
+                PreallocationSize = Length,
                 Options = isAsync ? FileOptions.Asynchronous : FileOptions.None
             };
-
-            if (_header._gnuSparseDataStream is null && fileStreamOptions.PreallocationSize < fileStreamOptions.BufferSize)
-            {
-                // Sizes 0 and 1 disable buffering needed by short-reading streams.
-                fileStreamOptions.BufferSize = (int)Math.Max(fileStreamOptions.PreallocationSize, 2);
-            }
 
             if (!OperatingSystem.IsWindows())
             {

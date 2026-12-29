@@ -30,21 +30,22 @@ namespace ILCompiler.DependencyAnalysis
 
         public FieldDesc Field => _field;
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
             Debug.Assert(!factory.MetadataManager.IsReflectionBlocked(_field.GetTypicalFieldDefinition()));
 
-            factory.MetadataManager.GetDependenciesDueToReflectability(sink, factory, _field);
+            DependencyList dependencies = new DependencyList();
+            factory.MetadataManager.GetDependenciesDueToReflectability(ref dependencies, factory, _field);
 
             // No runtime artifacts needed if this is a generic definition or literal field
             if (_field.OwningType.IsGenericDefinition || _field.IsLiteral)
             {
-                return;
+                return dependencies;
             }
 
             // readonly static fields are not reflection settable, the rest are
             if (!_field.IsInitOnly || !_field.IsStatic)
-                sink.Add(factory.NotReadOnlyField(_field), "Reflection writable field");
+                dependencies.Add(factory.NotReadOnlyField(_field), "Reflection writable field");
 
             FieldDesc typicalField = _field.GetTypicalFieldDefinition();
             if (typicalField != _field)
@@ -52,11 +53,11 @@ namespace ILCompiler.DependencyAnalysis
                 // Ensure we consistently apply reflectability to all fields sharing the same definition.
                 // Bases for different instantiations of the field have a conditional dependency on the definition node that
                 // brings a ReflectableField of the instantiated field if it's necessary for it to be reflectable.
-                sink.Add(factory.ReflectedField(typicalField), "Definition of the reflectable field");
+                dependencies.Add(factory.ReflectedField(typicalField), "Definition of the reflectable field");
             }
 
             // Runtime reflection stack needs to see the type handle of the owning type
-            sink.Add(factory.MaximallyConstructableType(_field.OwningType), "Instance base of a reflectable field");
+            dependencies.Add(factory.MaximallyConstructableType(_field.OwningType), "Instance base of a reflectable field");
 
             // Root the static base of the type
             if (_field.IsStatic && !_field.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any))
@@ -70,35 +71,36 @@ namespace ILCompiler.DependencyAnalysis
                 }
                 else if (_field.IsThreadStatic)
                 {
-                    sink.Add(factory.TypeThreadStaticIndex(_field.OwningType), "Threadstatic base of a reflectable field");
+                    dependencies.Add(factory.TypeThreadStaticIndex((MetadataType)_field.OwningType), "Threadstatic base of a reflectable field");
                 }
                 else if (_field.HasGCStaticBase)
                 {
-                    sink.Add(factory.TypeGCStaticsSymbol(_field.OwningType), "GC static base of a reflectable field");
+                    dependencies.Add(factory.TypeGCStaticsSymbol((MetadataType)_field.OwningType), "GC static base of a reflectable field");
                 }
                 else
                 {
-                    sink.Add(factory.TypeNonGCStaticsSymbol(_field.OwningType), "NonGC static base of a reflectable field");
+                    dependencies.Add(factory.TypeNonGCStaticsSymbol((MetadataType)_field.OwningType), "NonGC static base of a reflectable field");
                     needsNonGcStaticBase = false;
                 }
 
                 if (needsNonGcStaticBase)
                 {
-                    sink.Add(factory.TypeNonGCStaticsSymbol(_field.OwningType), "CCtor context");
+                    dependencies.Add(factory.TypeNonGCStaticsSymbol((MetadataType)_field.OwningType), "CCtor context");
                 }
 
                 // For generic types, the reflection mapping table only keeps track of information about offsets
                 // from the static bases. To locate the static base, we need the GenericStaticBaseInfo hashtable.
                 if (_field.OwningType.HasInstantiation)
                 {
-                    sink.Add(factory.GenericStaticBaseInfo(_field.OwningType), "Field on a generic type");
+                    dependencies.Add(factory.GenericStaticBaseInfo((MetadataType)_field.OwningType), "Field on a generic type");
                 }
             }
 
             TypeDesc fieldType = _field.FieldType.NormalizeInstantiation();
-            ReflectionInvokeMapNode.AddSignatureDependency(sink, factory, _field, fieldType, "Type of the field", isOut: true);
-        }
+            ReflectionInvokeMapNode.AddSignatureDependency(ref dependencies, factory, _field, fieldType, "Type of the field", isOut: true);
 
+            return dependencies;
+        }
         protected override string GetName(NodeFactory factory)
         {
             return "Reflectable field: " + _field.ToString();
@@ -108,7 +110,7 @@ namespace ILCompiler.DependencyAnalysis
         public override bool HasDynamicDependencies => false;
         public override bool HasConditionalStaticDependencies => false;
         public override bool StaticDependenciesAreComputed => true;
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory) { }
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory factory) { }
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory) => null;
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory factory) => null;
     }
 }

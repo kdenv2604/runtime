@@ -174,7 +174,7 @@ namespace ILCompiler
                     {
                         try
                         {
-                            var ecmaType = assembly.GetType(typeHandle);
+                            var ecmaType = (EcmaType)assembly.GetObject(typeHandle);
                             WalkAncestorTypes(ecmaType);
                         }
                         catch (TypeSystemException)
@@ -198,7 +198,7 @@ namespace ILCompiler
                         {
                             try
                             {
-                                var ecmaMethod = assembly.GetMethod(methodHandle);
+                                var ecmaMethod = (EcmaMethod)assembly.GetObject(methodHandle);
                                 WalkMethod(ecmaMethod);
 
                                 if (ecmaMethod.IsVirtual)
@@ -218,7 +218,7 @@ namespace ILCompiler
                         {
                             try
                             {
-                                var ecmaField = assembly.GetField(fieldHandle);
+                                var ecmaField = (EcmaField)assembly.GetObject(fieldHandle);
 
                                 if (typeContext.IsNull)
                                 {
@@ -270,7 +270,7 @@ namespace ILCompiler
                 // of the implementation to the generic parameters of the declaration - any call to the
                 // declaration will be modeled as if the declaration was calling into the implementation.
 
-                var decl = (EcmaMethod)MetadataVirtualMethodAlgorithm.FindSlotDefiningMethodForVirtualMethod(method.GetMethodDefinition()).GetTypicalMethodDefinition();
+                var decl = (EcmaMethod)MetadataVirtualMethodAlgorithm.FindSlotDefiningMethodForVirtualMethod(method).GetTypicalMethodDefinition();
                 if (decl != method)
                 {
                     RecordBinding(this, decl.Instantiation, method.Instantiation);

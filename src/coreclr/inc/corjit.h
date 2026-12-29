@@ -32,14 +32,13 @@
 // These are error codes returned by CompileMethod
 enum CorJitResult
 {
-    CORJIT_OK               = 0,
-    CORJIT_BADCODE          = (JITINTERFACE_HRESULT)0x80000001,
-    CORJIT_OUTOFMEM         = (JITINTERFACE_HRESULT)0x80000002,
-    CORJIT_INTERNALERROR    = (JITINTERFACE_HRESULT)0x80000003,
-    CORJIT_SKIPPED          = (JITINTERFACE_HRESULT)0x80000004,
-    CORJIT_RECOVERABLEERROR = (JITINTERFACE_HRESULT)0x80000005,
-    CORJIT_IMPLLIMITATION   = (JITINTERFACE_HRESULT)0x80000006,
-    CORJIT_R2R_UNSUPPORTED  = (JITINTERFACE_HRESULT)0x80000007,
+    CORJIT_OK            =     0,
+    CORJIT_BADCODE       =     (JITINTERFACE_HRESULT)0x80000001,
+    CORJIT_OUTOFMEM      =     (JITINTERFACE_HRESULT)0x80000002,
+    CORJIT_INTERNALERROR =     (JITINTERFACE_HRESULT)0x80000003,
+    CORJIT_SKIPPED       =     (JITINTERFACE_HRESULT)0x80000004,
+    CORJIT_RECOVERABLEERROR =  (JITINTERFACE_HRESULT)0x80000005,
+    CORJIT_IMPLLIMITATION=     (JITINTERFACE_HRESULT)0x80000006,
 };
 
 /*****************************************************************************/
@@ -47,10 +46,12 @@ enum CorJitResult
 // to guide the memory allocation for the code, readonly data, and read-write data
 enum CorJitAllocMemFlag
 {
-    CORJIT_ALLOCMEM_HOT_CODE = 1,
-    CORJIT_ALLOCMEM_COLD_CODE = 2,
-    CORJIT_ALLOCMEM_READONLY_DATA = 4,
-    CORJIT_ALLOCMEM_HAS_POINTERS_TO_CODE = 8,
+    CORJIT_ALLOCMEM_DEFAULT_CODE_ALIGN = 0x00000000, // The code will use the normal alignment
+    CORJIT_ALLOCMEM_FLG_16BYTE_ALIGN   = 0x00000001, // The code will be 16-byte aligned
+    CORJIT_ALLOCMEM_FLG_RODATA_16BYTE_ALIGN = 0x00000002, // The read-only data will be 16-byte aligned
+    CORJIT_ALLOCMEM_FLG_32BYTE_ALIGN   = 0x00000004, // The code will be 32-byte aligned
+    CORJIT_ALLOCMEM_FLG_RODATA_32BYTE_ALIGN = 0x00000008, // The read-only data will be 32-byte aligned
+    CORJIT_ALLOCMEM_FLG_RODATA_64BYTE_ALIGN = 0x00000010, // The read-only data will be 64-byte aligned
 };
 
 inline CorJitAllocMemFlag operator |(CorJitAllocMemFlag a, CorJitAllocMemFlag b)
@@ -65,28 +66,33 @@ enum CorJitFuncKind
     CORJIT_FUNC_FILTER         // a funclet associated with an EH filter
 };
 
-struct AllocMemChunk
-{
-    // Alignment of the chunk. Must be a power of two with the following restrictions:
-    // - For the hot code chunk the max supported alignment is 32.
-    // - For the cold code chunk the value must always be 1.
-    // - For read-only data chunks the max supported alignment is 64.
-    uint32_t alignment;
-    uint32_t size;
-    CorJitAllocMemFlag flags;
-
-    // out
-    uint8_t* block;
-    uint8_t* blockRW;
+// We have a performance-investigation mode (defined by the FEATURE_USE_ASM_GC_WRITE_BARRIERS and
+// FEATURE_COUNT_GC_WRITE_BARRIER preprocessor symbols) in which the JIT adds an argument of this
+// enumeration to checked write barrier calls in order to classify them.
+enum CheckedWriteBarrierKinds {
+    CWBKind_Unclassified,    // Not one of the ones below.
+    CWBKind_RetBuf,          // Store through a return buffer pointer argument.
+    CWBKind_ByRefArg,        // Store through a by-ref argument (not an implicit return buffer).
+    CWBKind_OtherByRefLocal, // Store through a by-ref local variable.
+    CWBKind_AddrOfLocal,     // Store through the address of a local (arguably a bug that this happens at all).
 };
 
 struct AllocMemArgs
 {
-    // Chunks to allocate. Supports one hot code chunk, one cold code chunk,
-    // and an arbitrary number of data chunks.
-    AllocMemChunk* chunks;
-    unsigned chunksCount;
+    // Input arguments
+    uint32_t hotCodeSize;
+    uint32_t coldCodeSize;
+    uint32_t roDataSize;
     uint32_t xcptnsCount;
+    CorJitAllocMemFlag flag;
+
+    // Output arguments
+    void* hotCodeBlock;
+    void* hotCodeBlockRW;
+    void* coldCodeBlock;
+    void* coldCodeBlockRW;
+    void* roDataBlock;
+    void* roDataBlockRW;
 };
 
 #include "corjithost.h"
@@ -161,9 +167,9 @@ class ICorJitInfo : public ICorDynamicInfo
 {
 public:
     // get a block of memory for the code, readonly data, and read-write data
-    CORINFO_VIRTUAL void allocMem (
+    virtual void allocMem (
             AllocMemArgs *pArgs
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Reserve memory for the method/funclet's unwind information.
     // Note that this must be called before allocMem. It should be
@@ -176,11 +182,11 @@ public:
     // For prejitted code we split up the unwinding information into
     // separate sections .rdata and .pdata.
     //
-    CORINFO_VIRTUAL void reserveUnwindInfo (
+    virtual void reserveUnwindInfo (
             bool                isFunclet,             /* IN */
             bool                isColdCode,            /* IN */
             uint32_t            unwindSize             /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Allocate and initialize the .rdata and .pdata for this method or
     // funclet, and get the block of memory needed for the machine-specific
@@ -199,7 +205,7 @@ public:
     //    pUnwindBlock    pointer to unwind info
     //    funcKind        type of funclet (main method code, handler, filter)
     //
-    CORINFO_VIRTUAL void allocUnwindInfo (
+    virtual void allocUnwindInfo (
             uint8_t *               pHotCode,              /* IN */
             uint8_t *               pColdCode,             /* IN */
             uint32_t                startOffset,           /* IN */
@@ -207,42 +213,42 @@ public:
             uint32_t                unwindSize,            /* IN */
             uint8_t *               pUnwindBlock,          /* IN */
             CorJitFuncKind          funcKind               /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Get a block of memory needed for the code manager information,
     // (the info for enumerating the GC pointers while crawling the
     // stack frame). Note that allocMem must be called first.
-    CORINFO_VIRTUAL void * allocGCInfo (
+    virtual void * allocGCInfo (
             size_t                  size        /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Indicate how many exception handler blocks are to be returned.
     // This is guaranteed to be called before any 'setEHinfo' call.
     // Note that allocMem must be called before this method can be called.
-    CORINFO_VIRTUAL void setEHcount (
+    virtual void setEHcount (
             unsigned                cEH         /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Set the values for one particular exception handler block.
     //
     // Handler regions should be lexically contiguous.
     // This is because FinallyIsUnwinding() uses lexicality to
     // determine if a "finally" clause is executing.
-    CORINFO_VIRTUAL void setEHinfo (
+    virtual void setEHinfo (
             unsigned                 EHnumber,   /* IN  */
             const CORINFO_EH_CLAUSE* clause      /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Level -> fatalError, Level 2 -> Error, Level 3 -> Warning
     // Level 4 means happens 10 times in a run, level 5 means 100, level 6 means 1000 ...
     // returns non-zero if the logging succeeded
-    CORINFO_VIRTUAL bool logMsg(unsigned level, const char* fmt, va_list args) CORINFO_PURE;
+    virtual bool logMsg(unsigned level, const char* fmt, va_list args) = 0;
 
     // do an assert.  will return true if the code should retry (DebugBreak)
     // returns false, if the assert should be ignored.
-    CORINFO_VIRTUAL int doAssert(const char* szFile, int iLine, const char* szExpr) CORINFO_PURE;
+    virtual int doAssert(const char* szFile, int iLine, const char* szExpr) = 0;
 
-    CORINFO_VIRTUAL void reportFatalError(CorJitResult result) CORINFO_PURE;
+    virtual void reportFatalError(CorJitResult result) = 0;
 
     struct BlockCounts  // Also defined by:  CORBBTPROF_BLOCK_DATA
     {
@@ -288,13 +294,13 @@ public:
     struct ValueHistogram32
     {
         uint32_t Count;
-        int32_t ValueTable[HandleHistogram32::SIZE];
+        intptr_t ValueTable[HandleHistogram32::SIZE];
     };
 
     struct ValueHistogram64
     {
         uint64_t Count;
-        int32_t ValueTable[HandleHistogram32::SIZE];
+        intptr_t ValueTable[HandleHistogram32::SIZE];
     };
 
     enum class PgoInstrumentationKind
@@ -335,11 +341,10 @@ public:
         GetLikelyClass = (DescriptorMin * 7) | TypeHandle, // Compressed get likely class data
         GetLikelyMethod = (DescriptorMin * 7) | MethodHandle, // Compressed get likely method data
 
-        // Same as type/method histograms, but for generic integer values.
-        // Values are recorded as 32-bit ints on all targets (wider values are truncated).
+        // Same as type/method histograms, but for generic integer values
         ValueHistogramIntCount = (DescriptorMin * 8) | FourByte | AlignPointer,
         ValueHistogramLongCount = (DescriptorMin * 8) | EightByte,
-        ValueHistogram = (DescriptorMin * 9) | FourByte,
+        ValueHistogram = (DescriptorMin * 9) | EightByte,
     };
 
     struct PgoInstrumentationSchema
@@ -374,7 +379,7 @@ public:
 
     // get profile information to be used for optimizing a current method.  The format
     // of the buffer is the same as the format the JIT passes to allocPgoInstrumentationBySchema.
-    CORINFO_VIRTUAL JITINTERFACE_HRESULT getPgoInstrumentationResults(
+    virtual JITINTERFACE_HRESULT getPgoInstrumentationResults(
             CORINFO_METHOD_HANDLE      ftnHnd,
             PgoInstrumentationSchema **pSchema,                    // OUT: pointer to the schema table (array) which describes the instrumentation results
                                                                    // (pointer will not remain valid after jit completes).
@@ -383,7 +388,7 @@ public:
                                                                    // (pointer will not remain valid after jit completes).
             PgoSource *                pPgoSource,                 // OUT: value describing source of pgo data
             bool *                     pDynamicPgo                 // OUT: dynamic PGO is enabled (valid even when return value is failure)
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Allocate a profile buffer for use in the current process
     // The JIT shall call this api with the schema entries other than Offset filled in.
@@ -396,62 +401,50 @@ public:
     //
     //  The intention here is that it becomes possible to describe a C data structure with the alignment for ease of use with
     //  instrumentation helper functions
-    CORINFO_VIRTUAL JITINTERFACE_HRESULT allocPgoInstrumentationBySchema(
+    virtual JITINTERFACE_HRESULT allocPgoInstrumentationBySchema(
             CORINFO_METHOD_HANDLE     ftnHnd,
             PgoInstrumentationSchema *pSchema,                     // IN OUT: pointer to the schema table (array) which describes the instrumentation results. `Offset` field
                                                                    // is filled in by VM; other fields are set and passed in by caller.
             uint32_t                  countSchemaItems,            // IN: count of schema items in `pSchema` array.
             uint8_t **                pInstrumentationData         // OUT: `*pInstrumentationData` is set to the address of the instrumentation data.
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Associates a native call site, identified by its offset in the native code stream, with
     // the signature information and method handle the JIT used to lay out the call site. If
     // the call site has no signature information (e.g. a helper call) or has no method handle
     // (e.g. a CALLI P/Invoke), then null should be passed instead.
-    CORINFO_VIRTUAL void recordCallSite(
+    virtual void recordCallSite(
             uint32_t                instrOffset,  /* IN */
             CORINFO_SIG_INFO *      callSig,      /* IN */
             CORINFO_METHOD_HANDLE   methodHandle  /* IN */
-            ) CORINFO_PURE;
-
-    // Records the signature of a managed call site for Wasm R2R thunk generation.
-    // This is a no-op on all targets except ReadyToRun Wasm compilation.
-    CORINFO_VIRTUAL void recordWasmManagedCallSig(
-            CORINFO_SIG_INFO *      callSig       /* IN */
-            ) CORINFO_PURE;
-
-    // Records the method of a CORINFO_HELP_VIRTUAL_FUNC_PTR helper call that survived to lowering.
-    // This is a no-op on all targets except ReadyToRun Wasm compilation.
-    CORINFO_VIRTUAL void recordWasmVirtualFunctionPointerLookup(
-            CORINFO_METHOD_HANDLE   method        /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // A relocation is recorded if we are pre-jitting.
     // A jump thunk may be inserted if we are jitting
-    CORINFO_VIRTUAL void recordRelocation(
+    virtual void recordRelocation(
             void *                  location,     /* IN  */
             void *                  locationRW,   /* IN  */
             void *                  target,       /* IN  */
-            CorInfoReloc            fRelocType,   /* IN  */
+            uint16_t                fRelocType,   /* IN  */
             int32_t                 addlDelta = 0 /* IN  */
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL CorInfoReloc getRelocTypeHint(void * target) CORINFO_PURE;
+    virtual uint16_t getRelocTypeHint(void * target) = 0;
 
     // For what machine does the VM expect the JIT to generate code? The VM
-    // returns one of the CorInfoArch values. Note that if the VM is cross
-    // compiling (such as the case for crossgen), it will return a different
-    // value than if it was compiling for the host architecture.
+    // returns one of the IMAGE_FILE_MACHINE_* values. Note that if the VM
+    // is cross-compiling (such as the case for crossgen), it will return a
+    // different value than if it was compiling for the host architecture.
     //
-    CORINFO_VIRTUAL uint32_t getExpectedTargetArchitecture() CORINFO_PURE;
+    virtual uint32_t getExpectedTargetArchitecture() = 0;
 
     // Fetches extended flags for a particular compilation instance. Returns
     // the number of bytes written to the provided buffer.
-    CORINFO_VIRTUAL uint32_t getJitFlags(
+    virtual uint32_t getJitFlags(
         CORJIT_FLAGS*   flags,       /* IN: Points to a buffer that will hold the extended flags. */
         uint32_t        sizeInBytes  /* IN: The size of the buffer. Note that this is effectively a
                                             version number for the CORJIT_FLAGS value. */
-        ) CORINFO_PURE;
+        ) = 0;
 };
 
 /**********************************************************************************/

@@ -88,11 +88,10 @@ namespace System.Net.Test.Common
             _socket?.Dispose();
             _websocket?.Dispose();
         }
-
-        public async Task CloseAsync()
+        public void Close()
         {
             _socket?.Close();
-            await CloseWebSocketAsync();
+            CloseWebSocket();
         }
 
         public EndPoint? LocalEndPoint => _socket?.LocalEndPoint;
@@ -109,13 +108,13 @@ namespace System.Net.Test.Common
             }
         }
 
-        public async Task ShutdownAsync(SocketShutdown how)
+        public void Shutdown(SocketShutdown how)
         {
             _socket?.Shutdown(how);
-            await CloseWebSocketAsync();
+            CloseWebSocket();
         }
 
-        private async Task CloseWebSocketAsync()
+        private void CloseWebSocket()
         {
             if (_websocket == null) return;
 
@@ -124,11 +123,12 @@ namespace System.Net.Test.Common
 
             try
             {
-                await _websocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "closing remoteLoop", CancellationToken.None);
+                var task = _websocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "closing remoteLoop", CancellationToken.None);
+                // Block and wait for the task to complete synchronously
+                Task.WaitAll(task);
             }
             catch (Exception)
             {
-                // Ignore exceptions during WebSocket close in test cleanup.
             }
         }
     }
@@ -170,19 +170,6 @@ namespace System.Net.Test.Common
         public async Task SendResponseBodyAsync(string content, bool isFinal = true)
         {
             await SendResponseBodyAsync(String.IsNullOrEmpty(content) ? new byte[0] : Encoding.ASCII.GetBytes(content), isFinal);
-        }
-
-        internal static int AppendToBuffer(ref byte[] buffer, int length, ReadOnlySpan<byte> data)
-        {
-            const int ArrayMaxLength = 0X7FFFFFC7; // same as Array.MaxLength
-            int newLength = checked(length + data.Length);
-            if (newLength > buffer.Length)
-            {
-                Array.Resize(ref buffer, Math.Max(newLength, (int)Math.Min((long)buffer.Length * 2, ArrayMaxLength)));
-            }
-
-            data.CopyTo(buffer.AsSpan(length));
-            return newLength;
         }
     }
 

@@ -219,7 +219,7 @@ namespace System.Net.Mail
                 }
                 else
                 {
-                    if (value.AsSpan().ContainsAny("<>\r\n"))
+                    if (value.AsSpan().ContainsAny('<', '>')) // invalid chars
                     {
                         throw new ArgumentException(SR.MailHeaderInvalidCID, nameof(value));
                     }
@@ -268,20 +268,7 @@ namespace System.Net.Mail
 
             set
             {
-                if (value == null)
-                {
-                    _part.ContentLocation = null;
-                    return;
-                }
-
-                string valueCandidate = value.IsAbsoluteUri ? value.AbsoluteUri : value.OriginalString;
-
-                if (MailBnfHelper.HasCROrLF(valueCandidate))
-                {
-                    throw new ArgumentException(SR.MailHeaderInvalid, nameof(value));
-                }
-
-                _part.ContentLocation = valueCandidate;
+                _part.ContentLocation = value == null ? null : value.IsAbsoluteUri ? value.AbsoluteUri : value.OriginalString;
             }
         }
 

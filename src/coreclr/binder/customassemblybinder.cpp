@@ -14,8 +14,7 @@ using namespace BINDER_SPACE;
 // CustomAssemblyBinder implementation
 // ============================================================================
 HRESULT CustomAssemblyBinder::BindAssemblyByNameWorker(BINDER_SPACE::AssemblyName *pAssemblyName,
-                                                       BINDER_SPACE::Assembly **ppCoreCLRFoundAssembly,
-                                                       SString *pDiagnosticInfo)
+                                                       BINDER_SPACE::Assembly **ppCoreCLRFoundAssembly)
 {
     VALIDATE_ARG_RET(pAssemblyName != nullptr && ppCoreCLRFoundAssembly != nullptr);
     HRESULT hr = S_OK;
@@ -29,9 +28,7 @@ HRESULT CustomAssemblyBinder::BindAssemblyByNameWorker(BINDER_SPACE::AssemblyNam
     hr = AssemblyBinderCommon::BindAssembly(this,
                                             pAssemblyName,
                                             false, //excludeAppPaths,
-                                            ppCoreCLRFoundAssembly,
-                                            nullptr /* ppExistingAssemblyOnFailure */,
-                                            pDiagnosticInfo);
+                                            ppCoreCLRFoundAssembly);
     if (!FAILED(hr))
     {
         _ASSERTE(*ppCoreCLRFoundAssembly != NULL);
@@ -42,8 +39,7 @@ HRESULT CustomAssemblyBinder::BindAssemblyByNameWorker(BINDER_SPACE::AssemblyNam
 }
 
 HRESULT CustomAssemblyBinder::BindUsingAssemblyName(BINDER_SPACE::AssemblyName* pAssemblyName,
-    BINDER_SPACE::Assembly** ppAssembly,
-    SString* pDiagnosticInfo)
+    BINDER_SPACE::Assembly** ppAssembly)
 {
     // When LoadContext needs to resolve an assembly reference, it will go through the following lookup order:
     //
@@ -62,7 +58,7 @@ HRESULT CustomAssemblyBinder::BindUsingAssemblyName(BINDER_SPACE::AssemblyName* 
 
     {
         // Step 1 - Try to find the assembly within the LoadContext.
-        hr = BindAssemblyByNameWorker(pAssemblyName, &pCoreCLRFoundAssembly, pDiagnosticInfo);
+        hr = BindAssemblyByNameWorker(pAssemblyName, &pCoreCLRFoundAssembly);
         if ((hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) ||
             (hr == FUSION_E_APP_DOMAIN_LOCKED) || (hr == FUSION_E_REF_DEF_MISMATCH))
         {
@@ -98,7 +94,7 @@ HRESULT CustomAssemblyBinder::BindUsingAssemblyName(BINDER_SPACE::AssemblyName* 
     // For TPA assemblies that were bound, DefaultBinder
     // would have already set the binder reference for the assembly, so we just need to
     // extract the reference now.
-    *ppAssembly = pCoreCLRFoundAssembly.Detach();
+    *ppAssembly = pCoreCLRFoundAssembly.Extract();
 
 Exit:;
 
@@ -107,8 +103,7 @@ Exit:;
 
 HRESULT CustomAssemblyBinder::BindUsingPEImage( /* in */ PEImage *pPEImage,
                                                 /* in */ bool excludeAppPaths,
-                                                /* [retval][out] */ BINDER_SPACE::Assembly **ppAssembly,
-                                                /* [out, optional] */ BINDER_SPACE::Assembly **ppExistingAssemblyOnConflict)
+                                                /* [retval][out] */ BINDER_SPACE::Assembly **ppAssembly)
 {
     HRESULT hr = S_OK;
 
@@ -134,12 +129,12 @@ HRESULT CustomAssemblyBinder::BindUsingPEImage( /* in */ PEImage *pPEImage,
             IF_FAIL_GO(HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
         }
 
-        hr = AssemblyBinderCommon::BindUsingPEImage(this, pAssemblyName, pPEImage, excludeAppPaths, &pCoreCLRFoundAssembly, ppExistingAssemblyOnConflict);
+        hr = AssemblyBinderCommon::BindUsingPEImage(this, pAssemblyName, pPEImage, excludeAppPaths, &pCoreCLRFoundAssembly);
         if (hr == S_OK)
         {
             _ASSERTE(pCoreCLRFoundAssembly != NULL);
             pCoreCLRFoundAssembly->SetBinder(this);
-            *ppAssembly = pCoreCLRFoundAssembly.Detach();
+            *ppAssembly = pCoreCLRFoundAssembly.Extract();
         }
 Exit:;
     }
@@ -200,7 +195,7 @@ HRESULT CustomAssemblyBinder::SetupContext(DefaultAssemblyBinder *pDefaultBinder
                 }
 #endif
                 // Return reference to the allocated Binder instance
-                *ppBindContext = pBinder.Detach();
+                *ppBindContext = pBinder.Extract();
             }
         }
     }

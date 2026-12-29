@@ -45,10 +45,10 @@ namespace ILCompiler.Dataflow
             }
             else
             {
-                var builder = ImmutableArray.CreateBuilder<MultiValue>(arguments.Length);
+                var builder = ImmutableArray.CreateBuilder<MultiValue>();
                 foreach (var argument in arguments)
                     builder.Add(argument.DeepCopy());
-                Arguments = builder.MoveToImmutable();
+                Arguments = builder.ToImmutableArray();
             }
             Origin = origin;
         }
@@ -62,7 +62,7 @@ namespace ILCompiler.Dataflow
             Debug.Assert(CalledMethod == other.CalledMethod);
             Debug.Assert(Arguments.Length == other.Arguments.Length);
 
-            var argumentsBuilder = ImmutableArray.CreateBuilder<MultiValue>(Arguments.Length);
+            var argumentsBuilder = ImmutableArray.CreateBuilder<MultiValue>();
             for (int i = 0; i < Arguments.Length; i++)
                 argumentsBuilder.Add(lattice.Meet(Arguments[i], other.Arguments[i]));
 
@@ -72,7 +72,7 @@ namespace ILCompiler.Dataflow
                 Offset,
                 CalledMethod,
                 lattice.Meet(Instance, other.Instance),
-                argumentsBuilder.MoveToImmutable(),
+                argumentsBuilder.ToImmutable(),
                 Origin);
         }
 

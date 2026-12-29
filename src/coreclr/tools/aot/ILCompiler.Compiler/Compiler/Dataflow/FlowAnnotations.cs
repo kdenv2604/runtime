@@ -36,10 +36,6 @@ namespace ILLink.Shared.TrimAnalysis
 
         public FlowAnnotations(Logger logger, ILProvider ilProvider, CompilerGeneratedState compilerGeneratedState)
         {
-#if !ILTRIM
-            ilProvider = new AsyncMaskingILProvider(ilProvider);
-#endif
-
             _hashtable = new TypeAnnotationsHashtable(logger, ilProvider, compilerGeneratedState);
             _logger = logger;
             ILProvider = ilProvider;
@@ -275,18 +271,18 @@ namespace ILLink.Shared.TrimAnalysis
 
             foreach (var intf in type.RuntimeInterfaces)
             {
-                if (intf.Name == "IReflect"u8 && intf.Namespace == "System.Reflection"u8)
+                if (intf.Name == "IReflect" && intf.Namespace == "System.Reflection")
                     return true;
             }
 
-            if (metadataType.Name == "IReflect"u8 && metadataType.Namespace == "System.Reflection"u8)
+            if (metadataType.Name == "IReflect" && metadataType.Namespace == "System.Reflection")
                 return true;
 
             do
             {
-                if (metadataType.Name == "Type"u8 && metadataType.Namespace == "System"u8)
+                if (metadataType.Name == "Type" && metadataType.Namespace == "System")
                     return true;
-            } while ((metadataType = metadataType.BaseType) != null);
+            } while ((metadataType = metadataType.MetadataBaseType) != null);
 
             return false;
         }
@@ -302,8 +298,7 @@ namespace ILLink.Shared.TrimAnalysis
             private readonly Logger _logger;
             private readonly CompilerGeneratedState _compilerGeneratedState;
 
-            public TypeAnnotationsHashtable(Logger logger, ILProvider ilProvider, CompilerGeneratedState compilerGeneratedState) =>
-                (_logger, _ilProvider, _compilerGeneratedState) = (logger, ilProvider, compilerGeneratedState);
+            public TypeAnnotationsHashtable(Logger logger, ILProvider ilProvider, CompilerGeneratedState compilerGeneratedState) => (_logger, _ilProvider, _compilerGeneratedState) = (logger, ilProvider, compilerGeneratedState);
 
             private static DynamicallyAccessedMemberTypes GetMemberTypesForDynamicallyAccessedMembersAttribute(MetadataReader reader, CustomAttributeHandleCollection customAttributeHandles)
             {
@@ -509,7 +504,7 @@ namespace ILLink.Shared.TrimAnalysis
 
                     PropertyPseudoDesc property = new PropertyPseudoDesc(ecmaType, propertyHandle);
 
-                    if (CompilerGeneratedNames.IsExtensionType(ecmaType.Name.AsSpan()))
+                    if (CompilerGeneratedNames.IsExtensionType(ecmaType.Name))
                     {
                         // Annotations on extension properties are not supported.
                         _logger.LogWarning(property, DiagnosticId.DynamicallyAccessedMembersIsNotAllowedOnExtensionProperties, property.GetDisplayName());
@@ -649,7 +644,7 @@ namespace ILLink.Shared.TrimAnalysis
 
             private IReadOnlyList<GenericParameterDesc?>? GetGeneratedTypeAttributes(EcmaType typeDef)
             {
-                if (!CompilerGeneratedNames.IsStateMachineOrDisplayClass(typeDef.Name.AsSpan()))
+                if (!CompilerGeneratedNames.IsStateMachineOrDisplayClass(typeDef.Name))
                 {
                     return null;
                 }
@@ -1011,7 +1006,7 @@ namespace ILLink.Shared.TrimAnalysis
         }
 
         internal SingleValue GetFieldValue(FieldDesc field)
-            => field.GetName() switch
+            => field.Name switch
             {
                 "EmptyTypes" when field.OwningType.IsTypeOf(ILLink.Shared.TypeSystemProxy.WellKnownType.System_Type) => ArrayValue.Create(0, field.OwningType),
                 "Empty" when field.OwningType.IsTypeOf(ILLink.Shared.TypeSystemProxy.WellKnownType.System_String) => new KnownStringValue(string.Empty),

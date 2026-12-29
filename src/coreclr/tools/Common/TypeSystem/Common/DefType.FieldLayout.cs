@@ -75,7 +75,7 @@ namespace Internal.TypeSystem
             public const int IsInt128OrHasInt128Fields = 0x800;
 
             /// <summary>
-            /// True if the type transitively has a Vector&lt;T&gt; in it or is Vector&lt;T&gt;
+            /// True if the type transitively has a Vector<T> in it or is Vector<T>
             /// </summary>
             public const int IsVectorTOrHasVectorTFields = 0x1000;
 
@@ -88,12 +88,6 @@ namespace Internal.TypeSystem
             /// True if the type contains byrefs
             /// </summary>
             public const int ContainsByRefs = 0x4000;
-
-            /// <summary>
-            /// True if the type transitively has a decimal floating-point type
-            /// (Decimal32/Decimal64/Decimal128) in it or is one.
-            /// </summary>
-            public const int IsDecimalFloatingPointOrHasDecimalFloatingPointFields = 0x8000;
         }
 
         private sealed class StaticBlockInfo
@@ -190,7 +184,7 @@ namespace Internal.TypeSystem
         }
 
         /// <summary>
-        /// Is a type Vector&lt;T&gt; or transitively have any fields of a type Vector&lt;T&gt;.
+        /// Is a type Vector<T> or transitively have any fields of a type Vector<T>.
         /// </summary>
         public virtual bool IsVectorTOrHasVectorTFields
         {
@@ -201,22 +195,6 @@ namespace Internal.TypeSystem
                     ComputeInstanceLayout(InstanceLayoutKind.TypeAndFields);
                 }
                 return _fieldLayoutFlags.HasFlags(FieldLayoutFlags.IsVectorTOrHasVectorTFields);
-            }
-        }
-
-        /// <summary>
-        /// Is a type a decimal floating-point type (Decimal32/Decimal64/Decimal128) or transitively
-        /// have any fields of such a type.
-        /// </summary>
-        public virtual bool IsDecimalFloatingPointOrHasDecimalFloatingPointFields
-        {
-            get
-            {
-                if (!_fieldLayoutFlags.HasFlags(FieldLayoutFlags.ComputedInstanceTypeLayout))
-                {
-                    ComputeInstanceLayout(InstanceLayoutKind.TypeAndFields);
-                }
-                return _fieldLayoutFlags.HasFlags(FieldLayoutFlags.IsDecimalFloatingPointOrHasDecimalFloatingPointFields);
             }
         }
 
@@ -521,10 +499,6 @@ namespace Internal.TypeSystem
             if (computedLayout.IsVectorTOrHasVectorTFields)
             {
                 _fieldLayoutFlags.AddFlags(FieldLayoutFlags.IsVectorTOrHasVectorTFields);
-            }
-            if (computedLayout.IsDecimalFloatingPointOrHasDecimalFloatingPointFields)
-            {
-                _fieldLayoutFlags.AddFlags(FieldLayoutFlags.IsDecimalFloatingPointOrHasDecimalFloatingPointFields);
             }
 
             if (computedLayout.Offsets != null)

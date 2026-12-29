@@ -14,7 +14,6 @@ using ILLink.Shared.TrimAnalysis;
 using Internal.TypeSystem;
 
 using DependencyList = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.DependencyList;
-using IDependencySink = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.IDependencySink;
 
 #nullable enable
 #pragma warning disable IDE0060
@@ -23,25 +22,15 @@ namespace ILCompiler.Dataflow
 {
     public class ReflectionMarker
     {
-        private readonly IDependencySink _dependencies;
-        private readonly DependencyList? _dependencyList;
+        private DependencyList _dependencies = new DependencyList();
         private readonly Logger _logger;
         private readonly MetadataType? _typeHierarchyDataFlowOrigin;
         private readonly bool _enabled;
-        private readonly bool _suppressTrimAnalysisWarnings;
-        private readonly bool _suppressAotAnalysisWarnings;
 
         public NodeFactory Factory { get; }
         public FlowAnnotations Annotations { get; }
-        public DependencyList Dependencies
-        {
-            get
-            {
-                Debug.Assert(_dependencyList is not null);
-                return _dependencyList;
-            }
-        }
-        public List<(MethodDesc OwningMethod, INodeWithRuntimeDeterminedDependencies Dependency)> RuntimeDeterminedDependencies { get; } = new List<(MethodDesc, INodeWithRuntimeDeterminedDependencies)>();
+        public DependencyList Dependencies { get => _dependencies; }
+        public List<INodeWithRuntimeDeterminedDependencies> RuntimeDeterminedDependencies { get; } = new List<INodeWithRuntimeDeterminedDependencies>();
 
         internal enum AccessKind
         {
@@ -50,43 +39,23 @@ namespace ILCompiler.Dataflow
             TokenAccess
         }
 
-        public ReflectionMarker(
-            Logger logger,
-            NodeFactory factory,
-            FlowAnnotations annotations,
-            MetadataType? typeHierarchyDataFlowOrigin,
-            bool enabled,
-            bool suppressTrimAnalysisWarnings = false,
-            bool suppressAotAnalysisWarnings = false,
-            IDependencySink? dependencySink = null)
+        public ReflectionMarker(Logger logger, NodeFactory factory, FlowAnnotations annotations, MetadataType? typeHierarchyDataFlowOrigin, bool enabled)
         {
             _logger = logger;
             Factory = factory;
             Annotations = annotations;
             _typeHierarchyDataFlowOrigin = typeHierarchyDataFlowOrigin;
             _enabled = enabled;
-            _suppressTrimAnalysisWarnings = suppressTrimAnalysisWarnings;
-            _suppressAotAnalysisWarnings = suppressAotAnalysisWarnings;
-            if (dependencySink is null)
-            {
-                _dependencyList = new DependencyList();
-                _dependencies = _dependencyList;
-            }
-            else
-            {
-                _dependencies = dependencySink;
-            }
         }
 
-        internal void MarkTypeForDynamicallyAccessedMembers(in MessageOrigin origin, TypeDesc typeDefinition, DynamicallyAccessedMemberTypes requiredMemberTypes, TypeSystemEntity reason, bool declaredOnly = false)
+        internal void MarkTypeForDynamicallyAccessedMembers(in MessageOrigin origin, TypeDesc typeDefinition, DynamicallyAccessedMemberTypes requiredMemberTypes, string reason, bool declaredOnly = false)
         {
             if (!_enabled)
                 return;
 
-            string displayName = reason.GetDisplayName();
             foreach (var member in typeDefinition.GetDynamicallyAccessedMembers(requiredMemberTypes, declaredOnly))
             {
-                MarkTypeSystemEntity(origin, member, displayName, AccessKind.DynamicallyAccessedMembersMark);
+                MarkTypeSystemEntity(origin, member, reason, AccessKind.DynamicallyAccessedMembersMark);
             }
         }
 
@@ -114,13 +83,13 @@ namespace ILCompiler.Dataflow
             }
         }
 
-        internal bool TryResolveTypeNameAndMark(string typeName, in DiagnosticContext diagnosticContext, bool needsAssemblyName, TypeSystemEntity reason, [NotNullWhen(true)] out TypeDesc? type)
+        internal bool TryResolveTypeNameAndMark(string typeName, in DiagnosticContext diagnosticContext, bool needsAssemblyName, string reason, [NotNullWhen(true)] out TypeDesc? type)
         {
             ModuleDesc? callingModule = (diagnosticContext.Origin.MemberDefinition.GetOwningType() as MetadataType)?.Module;
 
             List<ModuleDesc> referencedModules = new();
             TypeDesc foundType = CustomAttributeTypeNameParser.GetTypeByCustomAttributeTypeNameForDataFlow(typeName, callingModule, diagnosticContext.Origin.MemberDefinition!.Context,
-                referencedModules, needsAssemblyName, fallbackToCoreLib: true, out bool failedBecauseNotFullyQualified);
+                referencedModules, needsAssemblyName, out bool failedBecauseNotFullyQualified);
             if (foundType == null)
             {
                 if (failedBecauseNotFullyQualified)
@@ -133,46 +102,12 @@ namespace ILCompiler.Dataflow
 
             if (_enabled)
             {
-                string displayName = reason.GetDisplayName();
-                // Also add module metadata in case this reference was through a type forward
-                // TODO-ILTRIM: add handling of type forwards
-#if !ILTRIM
                 foreach (ModuleDesc referencedModule in referencedModules)
                 {
-                    if (Factory.MetadataManager.CanGenerateMetadata(referencedModule.GetGlobalModuleType()))
-                        _dependencies.Add(Factory.ModuleMetadata(referencedModule), displayName);
-                }
-#endif
-
-                MarkType(diagnosticContext.Origin, foundType, displayName);
-            }
-
-            type = foundType;
-            return true;
-        }
-
-        internal bool TryResolveTypeNameAndMark(ModuleDesc assembly, string typeName, in DiagnosticContext diagnosticContext, string reason, bool fallbackToCoreLib, [NotNullWhen(true)] out TypeDesc? type)
-        {
-            List<ModuleDesc> referencedModules = new();
-            TypeDesc foundType = CustomAttributeTypeNameParser.GetTypeByCustomAttributeTypeNameForDataFlow(typeName, assembly, assembly.Context,
-                referencedModules, needsAssemblyName: false, fallbackToCoreLib, out _);
-            if (foundType == null)
-            {
-                type = default;
-                return false;
-            }
-
-            if (_enabled)
-            {
-                // Also add module metadata in case this reference was through a type forward
-                // TODO-ILTRIM: add handling of type forwards
-#if !ILTRIM
-                foreach (ModuleDesc referencedModule in referencedModules)
-                {
+                    // Also add module metadata in case this reference was through a type forward
                     if (Factory.MetadataManager.CanGenerateMetadata(referencedModule.GetGlobalModuleType()))
                         _dependencies.Add(Factory.ModuleMetadata(referencedModule), reason);
                 }
-#endif
 
                 MarkType(diagnosticContext.Origin, foundType, reason);
             }
@@ -181,12 +116,31 @@ namespace ILCompiler.Dataflow
             return true;
         }
 
-        internal void MarkType(in MessageOrigin origin, TypeDesc type, TypeSystemEntity reason, AccessKind accessKind = AccessKind.Unspecified)
+        internal bool TryResolveTypeNameAndMark(ModuleDesc assembly, string typeName, in DiagnosticContext diagnosticContext, string reason, [NotNullWhen(true)] out TypeDesc? type)
         {
-            if (!_enabled)
-                return;
+            List<ModuleDesc> referencedModules = new();
+            TypeDesc foundType = CustomAttributeTypeNameParser.GetTypeByCustomAttributeTypeNameForDataFlow(typeName, assembly, assembly.Context,
+                referencedModules, needsAssemblyName: false, out _);
+            if (foundType == null)
+            {
+                type = default;
+                return false;
+            }
 
-            MarkType(origin, type, reason.GetDisplayName(), accessKind);
+            if (_enabled)
+            {
+                foreach (ModuleDesc referencedModule in referencedModules)
+                {
+                    // Also add module metadata in case this reference was through a type forward
+                    if (Factory.MetadataManager.CanGenerateMetadata(referencedModule.GetGlobalModuleType()))
+                        _dependencies.Add(Factory.ModuleMetadata(referencedModule), reason);
+                }
+
+                MarkType(diagnosticContext.Origin, foundType, reason);
+            }
+
+            type = foundType;
+            return true;
         }
 
         internal void MarkType(in MessageOrigin origin, TypeDesc type, string reason, AccessKind accessKind = AccessKind.Unspecified)
@@ -194,15 +148,7 @@ namespace ILCompiler.Dataflow
             if (!_enabled)
                 return;
 
-            RootingHelpers.TryAddDependenciesForReflectedType(_dependencies, Factory, type, reason);
-        }
-
-        internal void MarkMethod(in MessageOrigin origin, MethodDesc method, TypeSystemEntity reason, AccessKind accessKind = AccessKind.Unspecified)
-        {
-            if (!_enabled)
-                return;
-
-            MarkMethod(origin, method, reason.GetDisplayName(), accessKind);
+            RootingHelpers.TryGetDependenciesForReflectedType(ref _dependencies, Factory, type, reason);
         }
 
         internal void MarkMethod(in MessageOrigin origin, MethodDesc method, string reason, AccessKind accessKind = AccessKind.Unspecified)
@@ -212,7 +158,7 @@ namespace ILCompiler.Dataflow
 
             CheckAndWarnOnReflectionAccess(origin, method, accessKind);
 
-            RootingHelpers.TryAddDependenciesForReflectedMethod(_dependencies, Factory, method, reason);
+            RootingHelpers.TryGetDependenciesForReflectedMethod(ref _dependencies, Factory, method, reason);
         }
 
         internal void MarkField(in MessageOrigin origin, FieldDesc field, string reason, AccessKind accessKind = AccessKind.Unspecified)
@@ -222,15 +168,7 @@ namespace ILCompiler.Dataflow
 
             CheckAndWarnOnReflectionAccess(origin, field, accessKind);
 
-            RootingHelpers.TryAddDependenciesForReflectedField(_dependencies, Factory, field, reason);
-        }
-
-        internal void MarkProperty(in MessageOrigin origin, PropertyPseudoDesc property, TypeSystemEntity reason, AccessKind accessKind = AccessKind.Unspecified)
-        {
-            if (!_enabled)
-                return;
-
-            MarkProperty(origin, property, reason.GetDisplayName(), accessKind);
+            RootingHelpers.TryGetDependenciesForReflectedField(ref _dependencies, Factory, field, reason);
         }
 
         internal void MarkProperty(in MessageOrigin origin, PropertyPseudoDesc property, string reason, AccessKind accessKind = AccessKind.Unspecified)
@@ -255,54 +193,50 @@ namespace ILCompiler.Dataflow
                 MarkMethod(origin, @event.RemoveMethod, reason);
         }
 
-        internal void MarkConstructorsOnType(in MessageOrigin origin, TypeDesc type, Func<MethodDesc, bool>? filter, TypeSystemEntity reason, BindingFlags? bindingFlags = null)
+        internal void MarkConstructorsOnType(in MessageOrigin origin, TypeDesc type, Func<MethodDesc, bool>? filter, string reason, BindingFlags? bindingFlags = null)
         {
             if (!_enabled)
                 return;
 
-            string displayName = reason.GetDisplayName();
             foreach (var ctor in type.GetConstructorsOnType(filter, bindingFlags))
-                MarkMethod(origin, ctor, displayName);
+                MarkMethod(origin, ctor, reason);
         }
 
-        internal void MarkFieldsOnTypeHierarchy(in MessageOrigin origin, TypeDesc type, Func<FieldDesc, bool> filter, TypeSystemEntity reason, BindingFlags? bindingFlags = BindingFlags.Default)
+        internal void MarkFieldsOnTypeHierarchy(in MessageOrigin origin, TypeDesc type, Func<FieldDesc, bool> filter, string reason, BindingFlags? bindingFlags = BindingFlags.Default)
         {
             if (!_enabled)
                 return;
 
-            string displayName = reason.GetDisplayName();
             foreach (var field in type.GetFieldsOnTypeHierarchy(filter, bindingFlags))
-                MarkField(origin, field, displayName);
+                MarkField(origin, field, reason);
         }
 
-        internal void MarkPropertiesOnTypeHierarchy(in MessageOrigin origin, TypeDesc type, Func<PropertyPseudoDesc, bool> filter, TypeSystemEntity reason, BindingFlags? bindingFlags = BindingFlags.Default)
+        internal void MarkPropertiesOnTypeHierarchy(in MessageOrigin origin, TypeDesc type, Func<PropertyPseudoDesc, bool> filter, string reason, BindingFlags? bindingFlags = BindingFlags.Default)
         {
             if (!_enabled)
                 return;
 
-            string displayName = reason.GetDisplayName();
             foreach (var property in type.GetPropertiesOnTypeHierarchy(filter, bindingFlags))
-                MarkProperty(origin, property, displayName);
+                MarkProperty(origin, property, reason);
         }
 
-        internal void MarkEventsOnTypeHierarchy(in MessageOrigin origin, TypeDesc type, Func<EventPseudoDesc, bool> filter, TypeSystemEntity reason, BindingFlags? bindingFlags = BindingFlags.Default)
+        internal void MarkEventsOnTypeHierarchy(in MessageOrigin origin, TypeDesc type, Func<EventPseudoDesc, bool> filter, string reason, BindingFlags? bindingFlags = BindingFlags.Default)
         {
             if (!_enabled)
                 return;
 
-            string displayName = reason.GetDisplayName();
             foreach (var @event in type.GetEventsOnTypeHierarchy(filter, bindingFlags))
-                MarkEvent(origin, @event, displayName);
+                MarkEvent(origin, @event, reason);
         }
 
-        internal void MarkStaticConstructor(in MessageOrigin origin, TypeDesc type, TypeSystemEntity reason)
+        internal void MarkStaticConstructor(in MessageOrigin origin, TypeDesc type, string reason)
         {
             if (!_enabled)
                 return;
 
             MethodDesc cctor = type.GetStaticConstructor();
             if (cctor != null)
-                MarkMethod(origin, cctor, reason.GetDisplayName());
+                MarkMethod(origin, cctor, reason);
         }
 
         internal void CheckAndWarnOnReflectionAccess(in MessageOrigin origin, TypeSystemEntity entity, AccessKind accessKind = AccessKind.Unspecified)
@@ -328,8 +262,7 @@ namespace ILCompiler.Dataflow
             // This is because reflection access is actually problematic on all members which are in a "requires" scope
             // so for example even instance methods. See for example https://github.com/dotnet/linker/issues/3140 - it's possible
             // to call a method on a "null" instance via reflection.
-            if (!_suppressTrimAnalysisWarnings &&
-                _logger.ShouldSuppressAnalysisWarningsForRequires(entity, DiagnosticUtilities.RequiresUnreferencedCodeAttribute, out CustomAttributeValue<TypeDesc>? requiresAttribute) &&
+            if (_logger.ShouldSuppressAnalysisWarningsForRequires(entity, DiagnosticUtilities.RequiresUnreferencedCodeAttribute, out CustomAttributeValue<TypeDesc>? requiresAttribute) &&
                 ShouldProduceRequiresWarningForReflectionAccess(entity, accessKind))
                     ReportRequires(origin, entity, DiagnosticUtilities.RequiresUnreferencedCodeAttribute, requiresAttribute.Value);
 
@@ -337,14 +270,12 @@ namespace ILCompiler.Dataflow
                 ShouldProduceRequiresWarningForReflectionAccess(entity, accessKind))
                     ReportRequires(origin, entity, DiagnosticUtilities.RequiresAssemblyFilesAttribute, requiresAttribute.Value);
 
-            if (!_suppressAotAnalysisWarnings &&
-                _logger.ShouldSuppressAnalysisWarningsForRequires(entity, DiagnosticUtilities.RequiresDynamicCodeAttribute, out requiresAttribute) &&
+            if (_logger.ShouldSuppressAnalysisWarningsForRequires(entity, DiagnosticUtilities.RequiresDynamicCodeAttribute, out requiresAttribute) &&
                 ShouldProduceRequiresWarningForReflectionAccess(entity, accessKind))
                     ReportRequires(origin, entity, DiagnosticUtilities.RequiresDynamicCodeAttribute, requiresAttribute.Value);
 
             // Below is about accessing DAM annotated members, so only RUC is applicable as a suppression scope
-            if (_suppressTrimAnalysisWarnings ||
-                _logger.ShouldSuppressAnalysisWarningsForRequires(origin.MemberDefinition, DiagnosticUtilities.RequiresUnreferencedCodeAttribute))
+            if (_logger.ShouldSuppressAnalysisWarningsForRequires(origin.MemberDefinition, DiagnosticUtilities.RequiresUnreferencedCodeAttribute))
                 return;
 
             bool isReflectionAccessCoveredByDAM = Annotations.ShouldWarnWhenAccessedForReflection(entity);

@@ -481,9 +481,9 @@ namespace Internal.TypeSystem
                 return new PInvokeLazyFixupField(_owningType, key.Method, key.NativeSignature);
             }
 
-            private readonly MetadataType _owningType;
+            private readonly DefType _owningType;
 
-            public PInvokeLazyFixupFieldHashtable(MetadataType owningType)
+            public PInvokeLazyFixupFieldHashtable(DefType owningType)
             {
                 _owningType = owningType;
             }

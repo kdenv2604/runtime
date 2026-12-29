@@ -1,19 +1,26 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
+//
+
+//
 
 /*============================================================
+**
 ** File:  COMUtilNative
+**
+**
 **
 ** Purpose: A dumping ground for classes which aren't large
 ** enough to get their own file in the EE.
+**
+**
+**
 ===========================================================*/
-
 #include "common.h"
 #include "object.h"
 #include "excep.h"
 #include "vars.hpp"
 #include "comutilnative.h"
-#include "callhelpers.h"
 
 #include "utilcode.h"
 #include "frames.h"
@@ -26,12 +33,6 @@
 #include "typestring.h"
 #include "finalizerthread.h"
 #include "threadsuspend.h"
-#include <minipal/memorybarrierprocesswide.h>
-#include "string.h"
-#include "sstring.h"
-#include "array.h"
-#include "eepolicy.h"
-#include <minipal/cpuid.h>
 
 #ifdef FEATURE_COMINTEROP
     #include "comcallablewrapper.h"
@@ -45,7 +46,7 @@
 // EXCEPTION NATIVE
 //
 //
-FCIMPL1(FC_BOOL_RET, Exception_IsImmutableException, Object* pExceptionUNSAFE)
+FCIMPL1(FC_BOOL_RET, ExceptionNative::IsImmutableAgileException, Object* pExceptionUNSAFE)
 {
     FCALL_CONTRACT;
 
@@ -53,6 +54,8 @@ FCIMPL1(FC_BOOL_RET, Exception_IsImmutableException, Object* pExceptionUNSAFE)
 
     OBJECTREF pException = (OBJECTREF) pExceptionUNSAFE;
 
+    // The preallocated exception objects may be used from multiple AppDomains
+    // and therefore must remain immutable from the application's perspective.
     FC_RETURN_BOOL(CLRException::IsPreallocatedExceptionObject(pException));
 }
 FCIMPLEND
@@ -62,7 +65,7 @@ FCIMPLEND
 // that we have restored a foreign exception dispatch details.
 //
 // Refer to the respective methods for details on how they use this flag.
-FCIMPL0(VOID, Exception_PrepareForForeignExceptionRaise)
+FCIMPL0(VOID, ExceptionNative::PrepareForForeignExceptionRaise)
 {
     FCALL_CONTRACT;
 
@@ -75,7 +78,7 @@ FCIMPLEND
 
 // Given an exception object, this method will mark its stack trace as frozen and return it to the caller.
 // Frozen stack traces are immutable, when a thread attempts to add a frame to it, the stack trace is cloned first.
-extern "C" void QCALLTYPE ExceptionNative_GetFrozenStackTrace(QCall::ObjectHandleOnStack exception, QCall::ObjectHandleOnStack ret, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE ExceptionNative_GetFrozenStackTrace(QCall::ObjectHandleOnStack exception, QCall::ObjectHandleOnStack ret)
 {
     QCALL_CONTRACT;
 
@@ -115,6 +118,30 @@ extern "C" void QCALLTYPE ExceptionNative_GetFrozenStackTrace(QCall::ObjectHandl
 
 #ifdef FEATURE_COMINTEROP
 
+static BSTR BStrFromString(STRINGREF s)
+{
+    CONTRACTL
+    {
+        THROWS;
+    }
+    CONTRACTL_END;
+
+    WCHAR *wz;
+    int cch;
+    BSTR bstr;
+
+    if (s == NULL)
+        return NULL;
+
+    s->RefInterpretGetStringValuesDangerousForGC(&wz, &cch);
+
+    bstr = SysAllocString(wz);
+    if (bstr == NULL)
+        COMPlusThrowOM();
+
+    return bstr;
+}
+
 static BSTR GetExceptionDescription(OBJECTREF objException)
 {
     CONTRACTL
@@ -128,11 +155,30 @@ static BSTR GetExceptionDescription(OBJECTREF objException)
 
     BSTR bstrDescription;
 
+    STRINGREF MessageString = NULL;
+    GCPROTECT_BEGIN(MessageString)
     GCPROTECT_BEGIN(objException)
     {
-        UnmanagedCallersOnlyCaller getDescriptionBstr(METHOD__EXCEPTION__GET_DESCRIPTION_BSTR);
-        bstrDescription = getDescriptionBstr.InvokeThrowing_Ret<BSTR>(&objException);
+        // read Exception.Message property
+        MethodDescCallSite getMessage(METHOD__EXCEPTION__GET_MESSAGE, &objException);
+
+        ARG_SLOT GetMessageArgs[] = { ObjToArgSlot(objException)};
+        MessageString = getMessage.Call_RetSTRINGREF(GetMessageArgs);
+
+        // if the message string is empty then use the exception classname.
+        if (MessageString == NULL || MessageString->GetStringLength() == 0) {
+            // call GetClassName
+            MethodDescCallSite getClassName(METHOD__EXCEPTION__GET_CLASS_NAME, &objException);
+            ARG_SLOT GetClassNameArgs[] = { ObjToArgSlot(objException)};
+            MessageString = getClassName.Call_RetSTRINGREF(GetClassNameArgs);
+            _ASSERTE(MessageString != NULL && MessageString->GetStringLength() != 0);
+        }
+
+        // Allocate the description BSTR.
+        int DescriptionLen = MessageString->GetStringLength();
+        bstrDescription = SysAllocStringLen(MessageString->GetBuffer(), DescriptionLen);
     }
+    GCPROTECT_END();
     GCPROTECT_END();
 
     return bstrDescription;
@@ -148,17 +194,19 @@ static BSTR GetExceptionSource(OBJECTREF objException)
         PRECONDITION( IsException(objException->GetMethodTable()) );
     }
     CONTRACTL_END;
-    
-    BSTR bstrSource;
 
+    STRINGREF refRetVal;
     GCPROTECT_BEGIN(objException)
-    {
-        UnmanagedCallersOnlyCaller getSourceBstr(METHOD__EXCEPTION__GET_SOURCE_BSTR);
-        bstrSource = getSourceBstr.InvokeThrowing_Ret<BSTR>(&objException);
-    }
-    GCPROTECT_END();
 
-    return bstrSource;
+    // read Exception.Source property
+    MethodDescCallSite getSource(METHOD__EXCEPTION__GET_SOURCE, &objException);
+
+    ARG_SLOT GetSourceArgs[] = { ObjToArgSlot(objException)};
+
+    refRetVal = getSource.Call_RetSTRINGREF(GetSourceArgs);
+
+    GCPROTECT_END();
+    return BStrFromString(refRetVal);
 }
 
 static void GetExceptionHelp(OBJECTREF objException, BSTR *pbstrHelpFile, DWORD *pdwHelpContext)
@@ -168,17 +216,27 @@ static void GetExceptionHelp(OBJECTREF objException, BSTR *pbstrHelpFile, DWORD 
         THROWS;
         GC_TRIGGERS;
         MODE_COOPERATIVE;
+        INJECT_FAULT(COMPlusThrowOM());
         PRECONDITION(IsException(objException->GetMethodTable()));
         PRECONDITION(CheckPointer(pbstrHelpFile));
         PRECONDITION(CheckPointer(pdwHelpContext));
     }
     CONTRACTL_END;
 
-    GCPROTECT_BEGIN(objException)
+    *pdwHelpContext = 0;
+
+    GCPROTECT_BEGIN(objException);
+
+    // call managed code to parse help context
+    MethodDescCallSite getHelpContext(METHOD__EXCEPTION__GET_HELP_CONTEXT, &objException);
+
+    ARG_SLOT GetHelpContextArgs[] =
     {
-        UnmanagedCallersOnlyCaller getHelpContextBstr(METHOD__EXCEPTION__GET_HELP_CONTEXT_BSTR);
-        getHelpContextBstr.InvokeThrowing(&objException, pbstrHelpFile, pdwHelpContext);
-    }
+        ObjToArgSlot(objException),
+        PtrToArgSlot(pdwHelpContext)
+    };
+    *pbstrHelpFile = BStrFromString(getHelpContext.Call_RetSTRINGREF(GetHelpContextArgs));
+
     GCPROTECT_END();
 }
 
@@ -251,7 +309,7 @@ GUID SimpleComCallWrapper::IErrorInfo_guid()
 
 #endif // FEATURE_COMINTEROP
 
-FCIMPL0(EXCEPTION_POINTERS*, Marshal_GetExceptionPointers)
+FCIMPL0(EXCEPTION_POINTERS*, ExceptionNative::GetExceptionPointers)
 {
     FCALL_CONTRACT;
 
@@ -267,7 +325,7 @@ FCIMPL0(EXCEPTION_POINTERS*, Marshal_GetExceptionPointers)
 }
 FCIMPLEND
 
-FCIMPL0(INT32, Marshal_GetExceptionCode)
+FCIMPL0(INT32, ExceptionNative::GetExceptionCode)
 {
     FCALL_CONTRACT;
 
@@ -284,7 +342,7 @@ FCIMPL0(INT32, Marshal_GetExceptionCode)
 FCIMPLEND
 
 extern uint32_t g_exceptionCount;
-FCIMPL0(UINT32, Exception_GetExceptionCount)
+FCIMPL0(UINT32, ExceptionNative::GetExceptionCount)
 {
     FCALL_CONTRACT;
     return g_exceptionCount;
@@ -305,7 +363,7 @@ FCIMPLEND
 // our locks within CER's to avoid this problem - just use the CLR's
 // unmanaged resources.
 //
-extern "C" void QCALLTYPE ExceptionNative_GetMessageFromNativeResources(ExceptionMessageKind kind, QCall::StringHandleOnStack retMesg, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE ExceptionNative_GetMessageFromNativeResources(ExceptionMessageKind kind, QCall::StringHandleOnStack retMesg)
 {
     QCALL_CONTRACT;
 
@@ -317,21 +375,21 @@ extern "C" void QCALLTYPE ExceptionNative_GetMessageFromNativeResources(Exceptio
 
     switch(kind) {
     case ExceptionMessageKind::ThreadAbort:
-        hr = buffer.LoadResourceAndReturnHR(IDS_EE_THREAD_ABORT);
+        hr = buffer.LoadResourceAndReturnHR(CCompRC::Error, IDS_EE_THREAD_ABORT);
         if (FAILED(hr)) {
             wszFallbackString = W("Thread was being aborted.");
         }
         break;
 
     case ExceptionMessageKind::ThreadInterrupted:
-        hr = buffer.LoadResourceAndReturnHR(IDS_EE_THREAD_INTERRUPTED);
+        hr = buffer.LoadResourceAndReturnHR(CCompRC::Error, IDS_EE_THREAD_INTERRUPTED);
         if (FAILED(hr)) {
             wszFallbackString = W("Thread was interrupted from a waiting state.");
         }
         break;
 
     case ExceptionMessageKind::OutOfMemory:
-        hr = buffer.LoadResourceAndReturnHR(IDS_EE_OUT_OF_MEMORY);
+        hr = buffer.LoadResourceAndReturnHR(CCompRC::Error, IDS_EE_OUT_OF_MEMORY);
         if (FAILED(hr)) {
             wszFallbackString = W("Insufficient memory to continue the execution of the program.");
         }
@@ -352,7 +410,7 @@ extern "C" void QCALLTYPE ExceptionNative_GetMessageFromNativeResources(Exceptio
     END_QCALL;
 }
 
-extern "C" void QCALLTYPE ExceptionNative_GetMethodFromStackTrace(QCall::ObjectHandleOnStack stacktrace, QCall::ObjectHandleOnStack retMethodInfo, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE ExceptionNative_GetMethodFromStackTrace(QCall::ObjectHandleOnStack stacktrace, QCall::ObjectHandleOnStack retMethodInfo)
 {
     QCALL_CONTRACT;
 
@@ -396,8 +454,7 @@ extern "C" void QCALLTYPE ExceptionNative_GetMethodFromStackTrace(QCall::ObjectH
 extern "C" void QCALLTYPE ExceptionNative_ThrowAmbiguousResolutionException(
     MethodTable* pTargetClass,
     MethodTable* pInterfaceMT,
-    MethodDesc* pInterfaceMD,
-    QCallExceptionStatus* qcallError)
+    MethodDesc* pInterfaceMD)
 {
     QCALL_CONTRACT;
 
@@ -411,8 +468,7 @@ extern "C" void QCALLTYPE ExceptionNative_ThrowAmbiguousResolutionException(
 extern "C" void QCALLTYPE ExceptionNative_ThrowEntryPointNotFoundException(
     MethodTable* pTargetClass,
     MethodTable* pInterfaceMT,
-    MethodDesc* pInterfaceMD,
-    QCallExceptionStatus* qcallError)
+    MethodDesc* pInterfaceMD)
 {
     QCALL_CONTRACT;
 
@@ -423,7 +479,7 @@ extern "C" void QCALLTYPE ExceptionNative_ThrowEntryPointNotFoundException(
     END_QCALL;
 }
 
-extern "C" void QCALLTYPE ExceptionNative_ThrowMethodAccessException(MethodDesc* caller, MethodDesc* callee, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE ExceptionNative_ThrowMethodAccessException(MethodDesc* caller, MethodDesc* callee)
 {
     QCALL_CONTRACT;
 
@@ -436,7 +492,7 @@ extern "C" void QCALLTYPE ExceptionNative_ThrowMethodAccessException(MethodDesc*
     END_QCALL;
 }
 
-extern "C" void QCALLTYPE ExceptionNative_ThrowFieldAccessException(MethodDesc* caller, FieldDesc* callee, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE ExceptionNative_ThrowFieldAccessException(MethodDesc* caller, FieldDesc* callee)
 {
     QCALL_CONTRACT;
 
@@ -449,7 +505,7 @@ extern "C" void QCALLTYPE ExceptionNative_ThrowFieldAccessException(MethodDesc* 
     END_QCALL;
 }
 
-extern "C" void QCALLTYPE ExceptionNative_ThrowClassAccessException(MethodDesc* caller, EnregisteredTypeHandle callee, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE ExceptionNative_ThrowClassAccessException(MethodDesc* caller, EnregisteredTypeHandle callee)
 {
     QCALL_CONTRACT;
 
@@ -462,7 +518,43 @@ extern "C" void QCALLTYPE ExceptionNative_ThrowClassAccessException(MethodDesc* 
     END_QCALL;
 }
 
-FCIMPL3(VOID, Buffer_BulkMoveWithWriteBarrierInternal, void *dst, void *src, size_t byteCount)
+extern "C" void QCALLTYPE Buffer_Clear(void *dst, size_t length)
+{
+    QCALL_CONTRACT;
+
+#if defined(HOST_X86) || defined(HOST_AMD64)
+    if (length > 0x100)
+    {
+        // memset ends up calling rep stosb if the hardware claims to support it efficiently. rep stosb is up to 2x slower
+        // on misaligned blocks. Workaround this issue by aligning the blocks passed to memset upfront.
+
+        *(uint64_t*)dst = 0;
+        *((uint64_t*)dst + 1) = 0;
+        *((uint64_t*)dst + 2) = 0;
+        *((uint64_t*)dst + 3) = 0;
+
+        void* end = (uint8_t*)dst + length;
+        *((uint64_t*)end - 1) = 0;
+        *((uint64_t*)end - 2) = 0;
+        *((uint64_t*)end - 3) = 0;
+        *((uint64_t*)end - 4) = 0;
+
+        dst = ALIGN_UP((uint8_t*)dst + 1, 32);
+        length = ALIGN_DOWN((uint8_t*)end - 1, 32) - (uint8_t*)dst;
+    }
+#endif
+
+    memset(dst, 0, length);
+}
+
+extern "C" void QCALLTYPE Buffer_MemMove(void *dst, void *src, size_t length)
+{
+    QCALL_CONTRACT;
+
+    memmove(dst, src, length);
+}
+
+FCIMPL3(VOID, Buffer::BulkMoveWithWriteBarrier, void *dst, void *src, size_t byteCount)
 {
     FCALL_CONTRACT;
 
@@ -474,39 +566,15 @@ FCIMPLEND
 //
 // GCInterface
 //
-FCIMPL0(INT64, GC_GetCurrentObjSize)
-{
-    FCALL_CONTRACT;
+INT32    GCInterface::m_gc_counts[3] = {0,0,0};
+UINT64   GCInterface::m_addPressure[MEM_PRESSURE_COUNT] = {0, 0, 0, 0};   // history of memory pressure additions
+UINT64   GCInterface::m_remPressure[MEM_PRESSURE_COUNT] = {0, 0, 0, 0};   // history of memory pressure removals
 
-    return static_cast<INT64>(GCHeapUtilities::GetGCHeap()->GetCurrentObjSize());
-}
-FCIMPLEND
+// incremented after a gen2 GC has been detected,
+// (m_iteration % MEM_PRESSURE_COUNT) is used as an index into m_addPressure and m_remPressure
+UINT     GCInterface::m_iteration = 0;
 
-FCIMPL0(INT64, GC_GetGCNow)
-{
-    FCALL_CONTRACT;
-
-    return static_cast<INT64>(GCHeapUtilities::GetGCHeap()->GetNow());
-}
-FCIMPLEND
-
-FCIMPL0(INT64, GC_GetLastGCStartTime)
-{
-    FCALL_CONTRACT;
-
-    return static_cast<INT64>(GCHeapUtilities::GetGCHeap()->GetLastGCStartTime(2));
-}
-FCIMPLEND
-
-FCIMPL0(INT64, GC_GetLastGCDuration)
-{
-    FCALL_CONTRACT;
-
-    return static_cast<INT64>(GCHeapUtilities::GetGCHeap()->GetLastGCDuration(2));
-}
-FCIMPLEND
-
-FCIMPL0(INT64, GC__GetTotalPauseDuration)
+FCIMPL0(INT64, GCInterface::GetTotalPauseDuration)
 {
     FCALL_CONTRACT;
 
@@ -514,14 +582,14 @@ FCIMPL0(INT64, GC__GetTotalPauseDuration)
 }
 FCIMPLEND
 
-FCIMPL2(void, GC_GetMemoryInfo, Object* objUNSAFE, int kind)
+FCIMPL2(void, GCInterface::GetMemoryInfo, Object* objUNSAFE, int kind)
 {
     FCALL_CONTRACT;
 
     GCMEMORYINFODATAREF objGCMemoryInfo = (GCMEMORYINFODATAREF)(ObjectToOBJECTREF (objUNSAFE));
 
-    UINT64* genInfoRaw = (UINT64*)&(objGCMemoryInfo->generationInfo[0]);
-    UINT64* pauseInfoRaw = (UINT64*)&(objGCMemoryInfo->pauseDurations[0]);
+    UINT64* genInfoRaw = (UINT64*)&(objGCMemoryInfo->generationInfo0);
+    UINT64* pauseInfoRaw = (UINT64*)&(objGCMemoryInfo->pauseDuration0);
 
     return GCHeapUtilities::GetGCHeap()->GetMemoryInfo(
         &(objGCMemoryInfo->highMemLoadThresholdBytes),
@@ -544,7 +612,16 @@ FCIMPL2(void, GC_GetMemoryInfo, Object* objUNSAFE, int kind)
 }
 FCIMPLEND
 
-FCIMPL0(int, GCSettings_GetGCLatencyMode)
+FCIMPL0(UINT32, GCInterface::GetMemoryLoad)
+{
+    FCALL_CONTRACT;
+
+    int result = (INT32)GCHeapUtilities::GetGCHeap()->GetMemoryLoad();
+    return result;
+}
+FCIMPLEND
+
+FCIMPL0(int, GCInterface::GetGcLatencyMode)
 {
     FCALL_CONTRACT;
 
@@ -553,7 +630,7 @@ FCIMPL0(int, GCSettings_GetGCLatencyMode)
 }
 FCIMPLEND
 
-FCIMPL1(int, GCSettings_SetGCLatencyMode, int newLatencyMode)
+FCIMPL1(int, GCInterface::SetGcLatencyMode, int newLatencyMode)
 {
     FCALL_CONTRACT;
 
@@ -561,7 +638,7 @@ FCIMPL1(int, GCSettings_SetGCLatencyMode, int newLatencyMode)
 }
 FCIMPLEND
 
-FCIMPL0(int, GCSettings_GetLOHCompactionMode)
+FCIMPL0(int, GCInterface::GetLOHCompactionMode)
 {
     FCALL_CONTRACT;
 
@@ -570,7 +647,7 @@ FCIMPL0(int, GCSettings_GetLOHCompactionMode)
 }
 FCIMPLEND
 
-FCIMPL1(void, GCSettings_SetLOHCompactionMode, int newLOHCompactionyMode)
+FCIMPL1(void, GCInterface::SetLOHCompactionMode, int newLOHCompactionyMode)
 {
     FCALL_CONTRACT;
 
@@ -579,7 +656,7 @@ FCIMPL1(void, GCSettings_SetLOHCompactionMode, int newLOHCompactionyMode)
 FCIMPLEND
 
 
-FCIMPL2(FC_BOOL_RET, GC__RegisterForFullGCNotification, UINT32 gen2Percentage, UINT32 lohPercentage)
+FCIMPL2(FC_BOOL_RET, GCInterface::RegisterForFullGCNotification, UINT32 gen2Percentage, UINT32 lohPercentage)
 {
     FCALL_CONTRACT;
 
@@ -587,7 +664,7 @@ FCIMPL2(FC_BOOL_RET, GC__RegisterForFullGCNotification, UINT32 gen2Percentage, U
 }
 FCIMPLEND
 
-FCIMPL0(FC_BOOL_RET, GC__CancelFullGCNotification)
+FCIMPL0(FC_BOOL_RET, GCInterface::CancelFullGCNotification)
 {
     FCALL_CONTRACT;
 
@@ -595,7 +672,7 @@ FCIMPL0(FC_BOOL_RET, GC__CancelFullGCNotification)
 }
 FCIMPLEND
 
-extern "C" int QCALLTYPE GCInterface_WaitForFullGCApproach(int millisecondsTimeout, QCallExceptionStatus* qcallError)
+extern "C" int QCALLTYPE GCInterface_WaitForFullGCApproach(int millisecondsTimeout)
 {
     QCALL_CONTRACT;
 
@@ -613,7 +690,7 @@ extern "C" int QCALLTYPE GCInterface_WaitForFullGCApproach(int millisecondsTimeo
     return result;
 }
 
-extern "C" int QCALLTYPE GCInterface_WaitForFullGCComplete(int millisecondsTimeout, QCallExceptionStatus* qcallError)
+extern "C" int QCALLTYPE GCInterface_WaitForFullGCComplete(int millisecondsTimeout)
 {
     QCALL_CONTRACT;
 
@@ -636,7 +713,7 @@ extern "C" int QCALLTYPE GCInterface_WaitForFullGCComplete(int millisecondsTimeo
 **Returns: The generation in which args->obj is found.
 **Arguments: args->obj -- The object to locate.
 ==============================================================================*/
-FCIMPL1(int, GC_GetGenerationInternal, Object* objUNSAFE)
+FCIMPL1(int, GCInterface::GetGenerationInternal, Object* objUNSAFE)
 {
     FCALL_CONTRACT;
     _ASSERTE(objUNSAFE != NULL);
@@ -648,7 +725,7 @@ FCIMPLEND
 **Action: Returns the maximum GC heap segment size
 **Returns: The maximum segment size of either the normal heap or the large object heap, whichever is bigger
 ==============================================================================*/
-FCIMPL0(UINT64, GC_GetSegmentSize)
+FCIMPL0(UINT64, GCInterface::GetSegmentSize)
 {
     FCALL_CONTRACT;
 
@@ -668,7 +745,7 @@ FCIMPLEND
 **Arguments: args->generation -- The generation
 **Exceptions: Argument exception if args->generation is < 0 or > GetMaxGeneration();
 ==============================================================================*/
-FCIMPL2(int, GC__CollectionCount, INT32 generation, INT32 getSpecialGCCount)
+FCIMPL2(int, GCInterface::CollectionCount, INT32 generation, INT32 getSpecialGCCount)
 {
     FCALL_CONTRACT;
 
@@ -680,7 +757,7 @@ FCIMPL2(int, GC__CollectionCount, INT32 generation, INT32 getSpecialGCCount)
 }
 FCIMPLEND
 
-extern "C" int QCALLTYPE GCInterface_StartNoGCRegion(INT64 totalSize, BOOL lohSizeKnown, INT64 lohSize, BOOL disallowFullBlockingGC, QCallExceptionStatus* qcallError)
+extern "C" int QCALLTYPE GCInterface_StartNoGCRegion(INT64 totalSize, BOOL lohSizeKnown, INT64 lohSize, BOOL disallowFullBlockingGC)
 {
     QCALL_CONTRACT;
 
@@ -700,7 +777,7 @@ extern "C" int QCALLTYPE GCInterface_StartNoGCRegion(INT64 totalSize, BOOL lohSi
     return retVal;
 }
 
-extern "C" int QCALLTYPE GCInterface_EndNoGCRegion(QCallExceptionStatus* qcallError)
+extern "C" int QCALLTYPE GCInterface_EndNoGCRegion()
 {
     QCALL_CONTRACT;
 
@@ -715,7 +792,7 @@ extern "C" int QCALLTYPE GCInterface_EndNoGCRegion(QCallExceptionStatus* qcallEr
     return retVal;
 }
 
-FCIMPL0(int, GC_GetLastGCPercentTimeInGC)
+FCIMPL0(int, GCInterface::GetLastGCPercentTimeInGC)
 {
     FCALL_CONTRACT;
 
@@ -723,7 +800,7 @@ FCIMPL0(int, GC_GetLastGCPercentTimeInGC)
 }
 FCIMPLEND
 
-FCIMPL1(UINT64, GC_GetGenerationSize, int gen)
+FCIMPL1(UINT64, GCInterface::GetGenerationSize, int gen)
 {
     FCALL_CONTRACT;
 
@@ -737,7 +814,7 @@ FCIMPLEND
 **Arguments: None
 **Exceptions: None
 ==============================================================================*/
-extern "C" INT64 QCALLTYPE GCInterface_GetTotalMemory(QCallExceptionStatus* qcallError)
+extern "C" INT64 QCALLTYPE GCInterface_GetTotalMemory()
 {
     QCALL_CONTRACT;
 
@@ -759,7 +836,7 @@ extern "C" INT64 QCALLTYPE GCInterface_GetTotalMemory(QCallExceptionStatus* qcal
 **Arguments: args->generation:  The maximum generation to collect
 **Exceptions: Argument exception if args->generation is < 0 or > GetMaxGeneration();
 ==============================================================================*/
-extern "C" void QCALLTYPE GCInterface_Collect(INT32 generation, INT32 mode, CLR_BOOL lowMemoryPressure, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE GCInterface_Collect(INT32 generation, INT32 mode, CLR_BOOL lowMemoryPressure)
 {
     QCALL_CONTRACT;
 
@@ -776,7 +853,7 @@ extern "C" void QCALLTYPE GCInterface_Collect(INT32 generation, INT32 mode, CLR_
     END_QCALL;
 }
 
-extern "C" void* QCALLTYPE GCInterface_GetNextFinalizableObject(QCall::ObjectHandleOnStack pObj, QCallExceptionStatus* qcallError)
+extern "C" void* QCALLTYPE GCInterface_GetNextFinalizableObject(QCall::ObjectHandleOnStack pObj)
 {
     QCALL_CONTRACT;
 
@@ -784,28 +861,17 @@ extern "C" void* QCALLTYPE GCInterface_GetNextFinalizableObject(QCall::ObjectHan
 
     BEGIN_QCALL;
 
-    MethodTable *pTargetMT = NULL;
+    GCX_COOP();
+
+    OBJECTREF target = FinalizerThread::GetNextFinalizableObject();
+
+    if (target != NULL)
     {
-        GCX_COOP();
+        pObj.Set(target);
 
-        OBJECTREF target = FinalizerThread::GetNextFinalizableObject();
+        MethodTable* pMT = target->GetMethodTable();
 
-        if (target != NULL)
-        {
-            pObj.Set(target);
-
-            pTargetMT = target->GetMethodTable();
-        }
-    }
-
-    if (pTargetMT != NULL)
-    {
-        funcPtr = pTargetMT->GetRestoredSlot(g_pObjectFinalizerMD->GetSlot());
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-        // RunFinalizers invokes the finalizer via the function pointer, so its portable entrypoint must
-        // resolve to real code if possible.
-        MethodDesc::EnsurePortableEntryPointIsCallableFromR2R(funcPtr);
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
+        funcPtr = pMT->GetRestoredSlot(g_pObjectFinalizerMD->GetSlot());
     }
 
     END_QCALL;
@@ -818,7 +884,7 @@ extern "C" void* QCALLTYPE GCInterface_GetNextFinalizableObject(QCall::ObjectHan
 **Arguments: None
 **Exceptions: None
 ==============================================================================*/
-extern "C" void QCALLTYPE GCInterface_WaitForPendingFinalizers(QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE GCInterface_WaitForPendingFinalizers()
 {
     QCALL_CONTRACT;
 
@@ -836,25 +902,11 @@ extern "C" void QCALLTYPE GCInterface_WaitForPendingFinalizers(QCallExceptionSta
 **Arguments: None
 **Exceptions: None
 ==============================================================================*/
-FCIMPL0(int, GC_GetMaxGeneration)
+FCIMPL0(int, GCInterface::GetMaxGeneration)
 {
     FCALL_CONTRACT;
 
     return(INT32)GCHeapUtilities::GetGCHeap()->GetMaxGeneration();
-}
-FCIMPLEND
-
-/*===============================IsServerGC===============================
-**Action: Returns true if the garbage collector is a server GC
-**Returns: True if server GC, false otherwise
-**Arguments: None
-**Exceptions: None
-==============================================================================*/
-FCIMPL0(FC_BOOL_RET, GCSettings_get_IsServerGC)
-{
-    FCALL_CONTRACT;
-
-    FC_RETURN_BOOL(GCHeapUtilities::IsServerHeap());
 }
 FCIMPLEND
 
@@ -864,7 +916,7 @@ FCIMPLEND
 **Arguments: None
 **Exceptions: None
 ==============================================================================*/
-FCIMPL0(INT64, GC_GetAllocatedBytesForCurrentThread)
+FCIMPL0(INT64, GCInterface::GetAllocatedBytesForCurrentThread)
 {
     FCALL_CONTRACT;
 
@@ -885,7 +937,7 @@ FCIMPLEND
 **           ret -> The allocated array.
 **Exceptions: IDS_EE_ARRAY_DIMENSIONS_EXCEEDED when size is too large. OOM if can't allocate.
 ==============================================================================*/
-extern "C" void QCALLTYPE GCInterface_AllocateNewArray(void* typeHandlePtr, INT32 length, INT32 flags, QCall::ObjectHandleOnStack ret, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE GCInterface_AllocateNewArray(void* typeHandlePtr, INT32 length, INT32 flags, QCall::ObjectHandleOnStack ret)
 {
     QCALL_CONTRACT;
     _ASSERTE(typeHandlePtr != NULL);
@@ -904,7 +956,7 @@ extern "C" void QCALLTYPE GCInterface_AllocateNewArray(void* typeHandlePtr, INT3
     END_QCALL;
 }
 
-FCIMPL0(INT64, GC_GetTotalAllocatedBytesApproximate)
+FCIMPL0(INT64, GCInterface::GetTotalAllocatedBytesApproximate)
 {
     FCALL_CONTRACT;
 
@@ -935,7 +987,7 @@ FCIMPL0(INT64, GC_GetTotalAllocatedBytesApproximate)
 }
 FCIMPLEND;
 
-extern "C" INT64 QCALLTYPE GCInterface_GetTotalAllocatedBytesPrecise(QCallExceptionStatus* qcallError)
+extern "C" INT64 QCALLTYPE GCInterface_GetTotalAllocatedBytesPrecise()
 {
     INT64 allocated = 0;
 
@@ -959,13 +1011,14 @@ extern "C" INT64 QCALLTYPE GCInterface_GetTotalAllocatedBytesPrecise(QCallExcept
         }
     }
 
-    ThreadSuspend::RestartEE(true /* SuspendSucceeded */);
+    ThreadSuspend::RestartEE(FALSE, TRUE);
 
     END_QCALL;
 
     return allocated;
 }
 
+#ifdef FEATURE_BASICFREEZE
 
 /*===============================RegisterFrozenSegment===============================
 **Action: Registers the frozen segment
@@ -973,7 +1026,7 @@ extern "C" INT64 QCALLTYPE GCInterface_GetTotalAllocatedBytesPrecise(QCallExcept
 **Arguments: args-> pointer to section, size of section
 **Exceptions: None
 ==============================================================================*/
-extern "C" void* QCALLTYPE GCInterface_RegisterFrozenSegment(void* pSection, SIZE_T sizeSection, QCallExceptionStatus* qcallError)
+extern "C" void* QCALLTYPE GCInterface_RegisterFrozenSegment(void* pSection, SIZE_T sizeSection)
 {
     QCALL_CONTRACT;
 
@@ -1006,7 +1059,7 @@ extern "C" void* QCALLTYPE GCInterface_RegisterFrozenSegment(void* pSection, SIZ
 **Arguments: args-> segment handle
 **Exceptions: None
 ==============================================================================*/
-extern "C" void QCALLTYPE GCInterface_UnregisterFrozenSegment(void* segment, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE GCInterface_UnregisterFrozenSegment(void* segment)
 {
     QCALL_CONTRACT;
 
@@ -1021,13 +1074,14 @@ extern "C" void QCALLTYPE GCInterface_UnregisterFrozenSegment(void* segment, QCa
     END_QCALL;
 }
 
+#endif // FEATURE_BASICFREEZE
 
 /*==============================SuppressFinalize================================
 **Action: Indicate that an object's finalizer should not be run by the system
 **Arguments: Object of interest
 **Exceptions: None
 ==============================================================================*/
-FCIMPL1(void, GC_SuppressFinalizeInternal, Object *obj)
+FCIMPL1(void, GCInterface::SuppressFinalize, Object *obj)
 {
     FCALL_CONTRACT;
 
@@ -1042,7 +1096,7 @@ FCIMPLEND
 **Arguments: Object of interest
 **Exceptions: None
 ==============================================================================*/
-extern "C" void QCALLTYPE GCInterface_ReRegisterForFinalize(QCall::ObjectHandleOnStack pObj, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE GCInterface_ReRegisterForFinalize(QCall::ObjectHandleOnStack pObj)
 {
     QCALL_CONTRACT;
 
@@ -1061,7 +1115,55 @@ extern "C" void QCALLTYPE GCInterface_ReRegisterForFinalize(QCall::ObjectHandleO
     END_QCALL;
 }
 
-extern "C" void QCALLTYPE GCInterface_EnumerateConfigurationValues(void* configurationContext, EnumerateConfigurationValuesCallback callback, QCallExceptionStatus* qcallError)
+FORCEINLINE UINT64 GCInterface::InterlockedAdd (UINT64 *pAugend, UINT64 addend) {
+    WRAPPER_NO_CONTRACT;
+
+    UINT64 oldMemValue;
+    UINT64 newMemValue;
+
+    do {
+        oldMemValue = *pAugend;
+        newMemValue = oldMemValue + addend;
+
+        // check for overflow
+        if (newMemValue < oldMemValue)
+        {
+            newMemValue = UINT64_MAX;
+        }
+    } while (InterlockedCompareExchange64((LONGLONG*) pAugend, (LONGLONG) newMemValue, (LONGLONG) oldMemValue) != (LONGLONG) oldMemValue);
+
+    return newMemValue;
+}
+
+FORCEINLINE UINT64 GCInterface::InterlockedSub(UINT64 *pMinuend, UINT64 subtrahend) {
+    WRAPPER_NO_CONTRACT;
+
+    UINT64 oldMemValue;
+    UINT64 newMemValue;
+
+    do {
+        oldMemValue = *pMinuend;
+        newMemValue = oldMemValue - subtrahend;
+
+        // check for underflow
+        if (newMemValue > oldMemValue)
+            newMemValue = 0;
+
+    } while (InterlockedCompareExchange64((LONGLONG*) pMinuend, (LONGLONG) newMemValue, (LONGLONG) oldMemValue) != (LONGLONG) oldMemValue);
+
+    return newMemValue;
+}
+
+extern "C" void QCALLTYPE GCInterface_AddMemoryPressure(UINT64 bytesAllocated)
+{
+    QCALL_CONTRACT;
+
+    BEGIN_QCALL;
+    GCInterface::AddMemoryPressure(bytesAllocated);
+    END_QCALL;
+}
+
+extern "C" void QCALLTYPE GCInterface_EnumerateConfigurationValues(void* configurationContext, EnumerateConfigurationValuesCallback callback)
 {
     QCALL_CONTRACT;
 
@@ -1074,7 +1176,9 @@ void GCInterface::EnumerateConfigurationValues(void* configurationContext, Enume
 {
     CONTRACTL
     {
-        STANDARD_VM_CHECK;
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
         PRECONDITION(configurationContext != nullptr);
         PRECONDITION(callback != nullptr);
     }
@@ -1087,14 +1191,13 @@ void GCInterface::EnumerateConfigurationValues(void* configurationContext, Enume
 GCHeapHardLimitInfo g_gcHeapHardLimitInfo;
 bool g_gcHeapHardLimitInfoSpecified = false;
 
-extern "C" int QCALLTYPE GCInterface_RefreshMemoryLimit(GCHeapHardLimitInfo heapHardLimitInfo, QCallExceptionStatus* qcallError)
+extern "C" int QCALLTYPE GCInterface_RefreshMemoryLimit(GCHeapHardLimitInfo heapHardLimitInfo)
 {
     QCALL_CONTRACT;
 
     int result = 0;
 
     BEGIN_QCALL;
-
     g_gcHeapHardLimitInfo = heapHardLimitInfo;
     g_gcHeapHardLimitInfoSpecified = true;
     result = GCInterface::RefreshMemoryLimit();
@@ -1105,12 +1208,18 @@ extern "C" int QCALLTYPE GCInterface_RefreshMemoryLimit(GCHeapHardLimitInfo heap
 
 int GCInterface::RefreshMemoryLimit()
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    }
+    CONTRACTL_END;
 
     return GCHeapUtilities::GetGCHeap()->RefreshMemoryLimit();
 }
 
-extern "C" enable_no_gc_region_callback_status QCALLTYPE GCInterface_EnableNoGCRegionCallback(NoGCRegionCallbackFinalizerWorkItem* callback, INT64 totalSize, QCallExceptionStatus* qcallError)
+extern "C" enable_no_gc_region_callback_status QCALLTYPE GCInterface_EnableNoGCRegionCallback(NoGCRegionCallbackFinalizerWorkItem* callback, INT64 totalSize)
 {
     enable_no_gc_region_callback_status status = enable_no_gc_region_callback_status::succeed;
     QCALL_CONTRACT;
@@ -1123,12 +1232,18 @@ extern "C" enable_no_gc_region_callback_status QCALLTYPE GCInterface_EnableNoGCR
 
 enable_no_gc_region_callback_status GCInterface::EnableNoGCRegionCallback(NoGCRegionCallbackFinalizerWorkItem* callback, INT64 totalSize)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    }
+    CONTRACTL_END;
 
     return GCHeapUtilities::GetGCHeap()->EnableNoGCRegionCallback(callback, totalSize);
 }
 
-extern "C" uint64_t QCALLTYPE GCInterface_GetGenerationBudget(int generation, QCallExceptionStatus* qcallError)
+extern "C" uint64_t QCALLTYPE GCInterface_GetGenerationBudget(int generation)
 {
     uint64_t result = 0;
     QCALL_CONTRACT;
@@ -1142,75 +1257,151 @@ extern "C" uint64_t QCALLTYPE GCInterface_GetGenerationBudget(int generation, QC
 
 uint64_t GCInterface::GetGenerationBudget(int generation)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    }
+    CONTRACTL_END;
 
     return GCHeapUtilities::GetGCHeap()->GetGenerationBudget(generation);
 }
 
+#ifdef HOST_64BIT
+const unsigned MIN_MEMORYPRESSURE_BUDGET = 4 * 1024 * 1024;        // 4 MB
+#else // HOST_64BIT
+const unsigned MIN_MEMORYPRESSURE_BUDGET = 3 * 1024 * 1024;        // 3 MB
+#endif // HOST_64BIT
+
+const unsigned MAX_MEMORYPRESSURE_RATIO = 10;                      // 40 MB or 30 MB
+
+
+// Resets pressure accounting after a gen2 GC has occurred.
+void GCInterface::CheckCollectionCount()
+{
+    LIMITED_METHOD_CONTRACT;
+
+    IGCHeap * pHeap = GCHeapUtilities::GetGCHeap();
+
+    if (m_gc_counts[2] != pHeap->CollectionCount(2))
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            m_gc_counts[i] = pHeap->CollectionCount(i);
+        }
+
+        m_iteration++;
+
+        UINT p = m_iteration % MEM_PRESSURE_COUNT;
+
+        m_addPressure[p] = 0;   // new pressure will be accumulated here
+        m_remPressure[p] = 0;
+    }
+}
+
+// AddMemoryPressure implementation
 //
-// EnvironmentNative
+//   1. Start budget - MIN_MEMORYPRESSURE_BUDGET
+//   2. Focuses more on newly added memory pressure
+//   3. Budget adjusted by effectiveness of last 3 triggered GC (add / remove ratio, max 10x)
+//   4. Budget maxed with 30% of current managed GC size
+//   5. If Gen2 GC is happening naturally, ignore past pressure
 //
-extern "C" VOID QCALLTYPE Environment_Exit(INT32 exitcode, QCallExceptionStatus* qcallError)
+// Here's a brief description of the ideal algorithm for Add/Remove memory pressure:
+// Do a GC when (HeapStart < X * MemPressureGrowth) where
+// - HeapStart is GC Heap size after doing the last GC
+// - MemPressureGrowth is the net of Add and Remove since the last GC
+// - X is proportional to our guess of the ummanaged memory death rate per GC interval,
+//   and would be calculated based on historic data using standard exponential approximation:
+//   Xnew = UMDeath/UMTotal * 0.5 + Xprev
+//
+void GCInterface::AddMemoryPressure(UINT64 bytesAllocated)
+{
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    CheckCollectionCount();
+
+    UINT p = m_iteration % MEM_PRESSURE_COUNT;
+
+    UINT64 newMemValue = InterlockedAdd(&m_addPressure[p], bytesAllocated);
+
+    static_assert(MEM_PRESSURE_COUNT == 4, "AddMemoryPressure contains unrolled loops which depend on MEM_PRESSURE_COUNT");
+
+    UINT64 add = m_addPressure[0] + m_addPressure[1] + m_addPressure[2] + m_addPressure[3] - m_addPressure[p];
+    UINT64 rem = m_remPressure[0] + m_remPressure[1] + m_remPressure[2] + m_remPressure[3] - m_remPressure[p];
+
+    STRESS_LOG4(LF_GCINFO, LL_INFO10000, "AMP Add: %llu => added=%llu total_added=%llu total_removed=%llu",
+        bytesAllocated, newMemValue, add, rem);
+
+    SendEtwAddMemoryPressureEvent(bytesAllocated);
+
+    if (newMemValue >= MIN_MEMORYPRESSURE_BUDGET)
+    {
+        UINT64 budget = MIN_MEMORYPRESSURE_BUDGET;
+
+        if (m_iteration >= MEM_PRESSURE_COUNT) // wait until we have enough data points
+        {
+            // Adjust according to effectiveness of GC
+            // Scale budget according to past m_addPressure / m_remPressure ratio
+            if (add >= rem * MAX_MEMORYPRESSURE_RATIO)
+            {
+                budget = MIN_MEMORYPRESSURE_BUDGET * MAX_MEMORYPRESSURE_RATIO;
+            }
+            else if (add > rem)
+            {
+                CONSISTENCY_CHECK(rem != 0);
+
+                // Avoid overflow by calculating addPressure / remPressure as fixed point (1 = 1024)
+                budget = (add * 1024 / rem) * budget / 1024;
+            }
+        }
+
+        // If still over budget, check current managed heap size
+        if (newMemValue >= budget)
+        {
+            IGCHeap *pGCHeap = GCHeapUtilities::GetGCHeap();
+            UINT64 heapOver3 = pGCHeap->GetCurrentObjSize() / 3;
+
+            if (budget < heapOver3) // Max
+            {
+                budget = heapOver3;
+            }
+
+            if (newMemValue >= budget)
+            {
+                // last check - if we would exceed 20% of GC "duty cycle", do not trigger GC at this time
+                if ((size_t)(pGCHeap->GetNow() - pGCHeap->GetLastGCStartTime(2)) > (pGCHeap->GetLastGCDuration(2) * 5))
+                {
+                    STRESS_LOG6(LF_GCINFO, LL_INFO10000, "AMP Budget: pressure=%llu ? budget=%llu (total_added=%llu, total_removed=%llu, mng_heap=%llu) pos=%d",
+                        newMemValue, budget, add, rem, heapOver3 * 3, m_iteration);
+
+                    GarbageCollectModeAny(2);
+
+                    CheckCollectionCount();
+                }
+            }
+        }
+    }
+}
+
+extern "C" void QCALLTYPE GCInterface_RemoveMemoryPressure(UINT64 bytesAllocated)
 {
     QCALL_CONTRACT;
 
     BEGIN_QCALL;
-
-    // The exit code for the process is communicated in one of two ways.  If the
-    // entrypoint returns an 'int' we take that.  Otherwise we take a latched
-    // process exit code.  This can be modified by the app via setting
-    // Environment's ExitCode property.
-    SetLatchedExitCode(exitcode);
-
-    ForceEEShutdown();
-
+    GCInterface::RemoveMemoryPressure(bytesAllocated);
     END_QCALL;
 }
 
-FCIMPL1(VOID,Environment_set_ExitCode,INT32 exitcode)
+void GCInterface::RemoveMemoryPressure(UINT64 bytesAllocated)
 {
-    FCALL_CONTRACT;
-
-    // The exit code for the process is communicated in one of two ways.  If the
-    // entrypoint returns an 'int' we take that.  Otherwise we take a latched
-    // process exit code.  This can be modified by the app via setting
-    // Environment's ExitCode property.
-    SetLatchedExitCode(exitcode);
-}
-FCIMPLEND
-
-FCIMPL0(INT32, Environment_get_ExitCode)
-{
-    FCALL_CONTRACT;
-
-    // Return whatever has been latched so far.  This is uninitialized to 0.
-    return GetLatchedExitCode();
-}
-FCIMPLEND
-
-extern "C" INT32 QCALLTYPE Environment_GetProcessorCount(QCallExceptionStatus* qcallError)
-{
-    QCALL_CONTRACT;
-
-    INT32 processorCount = 0;
-
-    BEGIN_QCALL;
-
-    processorCount = GetCurrentProcessCpuCount();
-
-    END_QCALL;
-
-    return processorCount;
-}
-
-struct FindFailFastCallerStruct {
-    StackCrawlMark* pStackMark;
-    UINT_PTR        retAddress;
-};
-
-// This method is called by the GetMethod function and will crawl backward
-//  up the stack for integer methods.
-static StackWalkAction FindFailFastCallerCallback(CrawlFrame* frame, VOID* data) {
     CONTRACTL
     {
         NOTHROW;
@@ -1219,187 +1410,75 @@ static StackWalkAction FindFailFastCallerCallback(CrawlFrame* frame, VOID* data)
     }
     CONTRACTL_END;
 
-    FindFailFastCallerStruct* pFindCaller = (FindFailFastCallerStruct*) data;
+    CheckCollectionCount();
 
-    // The check here is between the address of a local variable
-    // (the stack mark) and a pointer to the EIP for a frame
-    // (which is actually the pointer to the return address to the
-    // function from the previous frame). So we'll actually notice
-    // which frame the stack mark was in one frame later. This is
-    // fine since we only implement LookForMyCaller.
-    _ASSERTE(*pFindCaller->pStackMark == LookForMyCaller);
-    if (!frame->IsInCalleesFrames(pFindCaller->pStackMark))
-        return SWA_CONTINUE;
+    UINT p = m_iteration % MEM_PRESSURE_COUNT;
 
-    pFindCaller->retAddress = GetControlPC(frame->GetRegisterSet());
-    return SWA_ABORT;
+    SendEtwRemoveMemoryPressureEvent(bytesAllocated);
+
+    InterlockedAdd(&m_remPressure[p], bytesAllocated);
+
+    STRESS_LOG2(LF_GCINFO, LL_INFO10000, "AMP Remove: %llu => removed=%llu",
+        bytesAllocated, m_remPressure[p]);
 }
 
-static thread_local int8_t alreadyFailing = 0;
-
-extern "C" void QCALLTYPE Environment_FailFast(QCall::StackCrawlMarkHandle mark, PCWSTR message, QCall::ObjectHandleOnStack exception, PCWSTR errorSource, QCallExceptionStatus* qcallError)
+inline void GCInterface::SendEtwAddMemoryPressureEvent(UINT64 bytesAllocated)
 {
-    QCALL_CONTRACT;
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
 
-    BEGIN_QCALL;
+    FireEtwIncreaseMemoryPressure(bytesAllocated, GetClrInstanceId());
+}
+
+// Out-of-line helper to avoid EH prolog/epilog in functions that otherwise don't throw.
+NOINLINE void GCInterface::SendEtwRemoveMemoryPressureEvent(UINT64 bytesAllocated)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    EX_TRY
+    {
+        FireEtwDecreaseMemoryPressure(bytesAllocated, GetClrInstanceId());
+    }
+    EX_CATCH
+    {
+        // Ignore failures
+    }
+    EX_END_CATCH
+}
+
+// Out-of-line helper to avoid EH prolog/epilog in functions that otherwise don't throw.
+NOINLINE void GCInterface::GarbageCollectModeAny(int generation)
+{
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
 
     GCX_COOP();
-
-    FindFailFastCallerStruct findCallerData;
-    findCallerData.pStackMark = mark;
-    findCallerData.retAddress = 0;
-    GetThread()->StackWalkFrames(FindFailFastCallerCallback, &findCallerData, FUNCTIONSONLY | QUICKUNWIND);
-
-    if (message == NULL || message[0] == W('\0'))
-    {
-        OutputDebugString(W("CLR: Managed code called FailFast without specifying a reason.\r\n"));
-    }
-    else
-    {
-        OutputDebugString(W("CLR: Managed code called FailFast.\r\n"));
-        OutputDebugString(message);
-        OutputDebugString(W("\r\n"));
-    }
-
-    LPCWSTR argExceptionString = NULL;
-    StackSString msg;
-    // Because Environment_FailFast should kill the process, any subsequent calls are likely nested call from managed while formatting the exception message or the stack trace.
-    // Only collect exception string if this is the first attempt to fail fast on this thread.
-    alreadyFailing++;
-    if (alreadyFailing != 1)
-    {
-        argExceptionString = W("Environment.FailFast called recursively.");
-    }
-    else if (exception.Get() != NULL)
-    {
-        GetExceptionMessage(exception.Get(), msg);
-        argExceptionString = msg.GetUnicode();
-    }
-
-    Thread *pThread = GetThread();
-
-#ifndef TARGET_UNIX
-    // If we have the exception object, then try to setup
-    // the watson bucket if it has any details.
-    // On CoreCLR, Watson may not be enabled. Thus, we should
-    // skip this, if required.
-    if (IsWatsonEnabled())
-    {
-        if ((exception.Get() == NULL) || !SetupWatsonBucketsForFailFast((EXCEPTIONREF)exception.Get()))
-        {
-            PTR_EHWatsonBucketTracker pUEWatsonBucketTracker = pThread->GetExceptionState()->GetUEWatsonBucketTracker();
-            _ASSERTE(pUEWatsonBucketTracker != NULL);
-            pUEWatsonBucketTracker->SaveIpForWatsonBucket(findCallerData.retAddress);
-            pUEWatsonBucketTracker->CaptureUnhandledInfoForWatson(TypeOfReportedError::FatalError, pThread, NULL);
-            if (pUEWatsonBucketTracker->RetrieveWatsonBuckets() == NULL)
-            {
-                pUEWatsonBucketTracker->ClearWatsonBucketDetails();
-            }
-        }
-    }
-#endif // !TARGET_UNIX
-
-    // stash the user-provided exception object. this will be used as
-    // the inner exception object to the FatalExecutionEngineException.
-    if (exception.Get() != NULL)
-        pThread->SetLastThrownObject(exception.Get());
-
-    EEPolicy::HandleFatalError(COR_E_FAILFAST, findCallerData.retAddress, message, NULL, errorSource, argExceptionString);
-
-    END_QCALL;
+    GCHeapUtilities::GetGCHeap()->GarbageCollect(generation, false, collection_non_blocking);
 }
 
-//
-// ObjectNative
-//
-extern "C" INT32 QCALLTYPE ObjectNative_GetHashCodeSlow(QCall::ObjectHandleOnStack objHandle, QCallExceptionStatus* qcallError)
-{
-    QCALL_CONTRACT;
-
-    INT32 idx = 0;
-
-    BEGIN_QCALL;
-
-    GCX_COOP();
-
-    _ASSERTE(objHandle.Get() != NULL);
-    idx = objHandle.Get()->GetHashCodeEx();
-
-    END_QCALL;
-
-    return idx;
-}
-
-FCIMPL1(INT32, RuntimeHelpers_TryGetHashCode, Object* obj)
-{
-    FCALL_CONTRACT;
-
-    if (obj == NULL)
-        return 0;
-
-    OBJECTREF objRef = ObjectToOBJECTREF(obj);
-    return objRef->TryGetHashCode();
-}
-FCIMPLEND
-
-FCIMPL2(FC_BOOL_RET, RuntimeHelpers_ContentEquals, Object *pThisRef, Object *pCompareRef)
-{
-    FCALL_CONTRACT;
-
-    // Should be ensured by caller
-    _ASSERTE(pThisRef != NULL);
-    _ASSERTE(pCompareRef != NULL);
-    _ASSERTE(pThisRef->GetMethodTable() == pCompareRef->GetMethodTable());
-
-    MethodTable *pThisMT = pThisRef->GetMethodTable();
-
-    // Compare the contents
-    BOOL ret = memcmp(
-        pThisRef->GetData(),
-        pCompareRef->GetData(),
-        pThisMT->GetNumInstanceFieldBytes()) == 0;
-
-    FC_RETURN_BOOL(ret);
-}
-FCIMPLEND
-
-extern "C" void QCALLTYPE ObjectNative_AllocateUninitializedClone(QCall::ObjectHandleOnStack objHandle, QCallExceptionStatus* qcallError)
-{
-    QCALL_CONTRACT;
-
-    BEGIN_QCALL;
-
-    GCX_COOP();
-
-    OBJECTREF refClone = objHandle.Get();
-    _ASSERTE(refClone != NULL); // Should be handled at managed side
-    MethodTable* pMT = refClone->GetMethodTable();
-
-    // assert that String has overloaded the Clone() method
-    _ASSERTE(pMT != g_pStringClass);
-
-    if (pMT->IsArray())
-    {
-        objHandle.Set(DupArrayForCloning((BASEARRAYREF)refClone));
-    }
-    else
-    {
-        // We don't need to call the <cinit> because we know
-        //  that it has been called....(It was called before this was created)
-        objHandle.Set(AllocateObject(pMT));
-    }
-
-    END_QCALL;
-}
-
-//
 //
 // COMInterlocked
 //
 
 #include <optsmallperfcritical.h>
 
-FCIMPL2(INT32,Interlocked_Exchange32, INT32 *location, INT32 value)
+FCIMPL2(INT32,COMInterlocked::Exchange32, INT32 *location, INT32 value)
 {
     FCALL_CONTRACT;
 
@@ -1407,7 +1486,7 @@ FCIMPL2(INT32,Interlocked_Exchange32, INT32 *location, INT32 value)
 }
 FCIMPLEND
 
-FCIMPL2_IV(INT64,Interlocked_Exchange64, INT64 *location, INT64 value)
+FCIMPL2_IV(INT64,COMInterlocked::Exchange64, INT64 *location, INT64 value)
 {
     FCALL_CONTRACT;
 
@@ -1415,7 +1494,7 @@ FCIMPL2_IV(INT64,Interlocked_Exchange64, INT64 *location, INT64 value)
 }
 FCIMPLEND
 
-FCIMPL3(INT32, Interlocked_CompareExchange32, INT32* location, INT32 value, INT32 comparand)
+FCIMPL3(INT32, COMInterlocked::CompareExchange32, INT32* location, INT32 value, INT32 comparand)
 {
     FCALL_CONTRACT;
 
@@ -1423,12 +1502,7 @@ FCIMPL3(INT32, Interlocked_CompareExchange32, INT32* location, INT32 value, INT3
 }
 FCIMPLEND
 
-#ifdef TARGET_WASM
-extern "C" decltype(Interlocked_CompareExchange32) Interlocked_CompareExchange32Pointer
-    __attribute__((alias("Interlocked_CompareExchange32")));
-#endif // TARGET_WASM
-
-FCIMPL3_IVV(INT64, Interlocked_CompareExchange64, INT64* location, INT64 value, INT64 comparand)
+FCIMPL3_IVV(INT64, COMInterlocked::CompareExchange64, INT64* location, INT64 value, INT64 comparand)
 {
     FCALL_CONTRACT;
 
@@ -1436,7 +1510,7 @@ FCIMPL3_IVV(INT64, Interlocked_CompareExchange64, INT64* location, INT64 value, 
 }
 FCIMPLEND
 
-FCIMPL2(LPVOID,Interlocked_ExchangeObject, LPVOID*location, LPVOID value)
+FCIMPL2(LPVOID,COMInterlocked::ExchangeObject, LPVOID*location, LPVOID value)
 {
     FCALL_CONTRACT;
 
@@ -1449,7 +1523,7 @@ FCIMPL2(LPVOID,Interlocked_ExchangeObject, LPVOID*location, LPVOID value)
 }
 FCIMPLEND
 
-FCIMPL3(LPVOID,Interlocked_CompareExchangeObject, LPVOID *location, LPVOID value, LPVOID comparand)
+FCIMPL3(LPVOID,COMInterlocked::CompareExchangeObject, LPVOID *location, LPVOID value, LPVOID comparand)
 {
     FCALL_CONTRACT;
 
@@ -1465,7 +1539,7 @@ FCIMPL3(LPVOID,Interlocked_CompareExchangeObject, LPVOID *location, LPVOID value
 }
 FCIMPLEND
 
-FCIMPL2(INT32,Interlocked_ExchangeAdd32, INT32 *location, INT32 value)
+FCIMPL2(INT32,COMInterlocked::ExchangeAdd32, INT32 *location, INT32 value)
 {
     FCALL_CONTRACT;
 
@@ -1473,7 +1547,7 @@ FCIMPL2(INT32,Interlocked_ExchangeAdd32, INT32 *location, INT32 value)
 }
 FCIMPLEND
 
-FCIMPL2_IV(INT64,Interlocked_ExchangeAdd64, INT64 *location, INT64 value)
+FCIMPL2_IV(INT64,COMInterlocked::ExchangeAdd64, INT64 *location, INT64 value)
 {
     FCALL_CONTRACT;
 
@@ -1482,6 +1556,13 @@ FCIMPL2_IV(INT64,Interlocked_ExchangeAdd64, INT64 *location, INT64 value)
 FCIMPLEND
 
 #include <optdefault.h>
+
+extern "C" void QCALLTYPE Interlocked_MemoryBarrierProcessWide()
+{
+    QCALL_CONTRACT;
+
+    FlushProcessWriteBuffers();
+}
 
 static BOOL HasOverriddenMethod(MethodTable* mt, MethodTable* classMT, WORD methodSlot)
 {
@@ -1505,7 +1586,7 @@ static BOOL HasOverriddenMethod(MethodTable* mt, MethodTable* classMT, WORD meth
 
     // If CoreLib is JITed, the slots can be patched and thus we need to compare the actual MethodDescs
     // to detect match reliably
-    if (NonVirtualEntry2MethodDesc(actual) == NonVirtualEntry2MethodDesc(base))
+    if (MethodTable::GetMethodDescForSlotAddress(actual) == MethodTable::GetMethodDescForSlotAddress(base))
     {
         return FALSE;
     }
@@ -1584,7 +1665,7 @@ BOOL CanCompareBitsOrUseFastGetHashCode(MethodTable* mt)
     return canCompareBitsOrUseFastGetHashCode;
 }
 
-extern "C" BOOL QCALLTYPE MethodTable_CanCompareBitsOrUseFastGetHashCode(MethodTable* mt, QCallExceptionStatus* qcallError)
+extern "C" BOOL QCALLTYPE MethodTable_CanCompareBitsOrUseFastGetHashCode(MethodTable* mt)
 {
     QCALL_CONTRACT;
 
@@ -1614,7 +1695,12 @@ enum ValueTypeHashCodeStrategy
 
 static ValueTypeHashCodeStrategy GetHashCodeStrategy(MethodTable* mt, QCall::ObjectHandleOnStack objHandle, UINT32* fieldOffset, UINT32* fieldSize, MethodTable** fieldMTOut)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     // Should be handled by caller
     _ASSERTE(!mt->CanCompareBitsOrUseFastGetHashCode());
@@ -1698,15 +1784,14 @@ static ValueTypeHashCodeStrategy GetHashCodeStrategy(MethodTable* mt, QCall::Obj
     return ret;
 }
 
-extern "C" INT32 QCALLTYPE ValueType_GetHashCodeStrategy(MethodTable* mt, QCall::ObjectHandleOnStack objHandle, UINT32* fieldOffset, UINT32* fieldSize, MethodTable** fieldMT, QCallExceptionStatus* qcallError)
+extern "C" INT32 QCALLTYPE ValueType_GetHashCodeStrategy(MethodTable* mt, QCall::ObjectHandleOnStack objHandle, UINT32* fieldOffset, UINT32* fieldSize, MethodTable** fieldMT)
 {
     QCALL_CONTRACT;
 
+    ValueTypeHashCodeStrategy ret = ValueTypeHashCodeStrategy::None;
     *fieldOffset = 0;
     *fieldSize = 0;
     *fieldMT = NULL;
-
-    ValueTypeHashCodeStrategy ret = ValueTypeHashCodeStrategy::None;
 
     BEGIN_QCALL;
 
@@ -1717,18 +1802,18 @@ extern "C" INT32 QCALLTYPE ValueType_GetHashCodeStrategy(MethodTable* mt, QCall:
     return ret;
 }
 
-FCIMPL1(UINT32, MethodTable_GetNumInstanceFieldBytes, MethodTable* mt)
+FCIMPL1(UINT32, MethodTableNative::GetNumInstanceFieldBytes, MethodTable* mt)
 {
     FCALL_CONTRACT;
     return mt->GetNumInstanceFieldBytes();
 }
 FCIMPLEND
 
-FCIMPL1(CorElementType, MethodTable_GetPrimitiveCorElementType, MethodTable* mt)
+FCIMPL1(CorElementType, MethodTableNative::GetPrimitiveCorElementType, MethodTable* mt)
 {
     FCALL_CONTRACT;
 
-    _ASSERTE(mt->IsPrimitive());
+    _ASSERTE(mt->IsTruePrimitive() || mt->IsEnum());
 
     // MethodTable::GetInternalCorElementType has unnecessary overhead for primitives and enums
     // Call EEClass::GetInternalCorElementType directly to avoid it
@@ -1736,7 +1821,7 @@ FCIMPL1(CorElementType, MethodTable_GetPrimitiveCorElementType, MethodTable* mt)
 }
 FCIMPLEND
 
-FCIMPL2(MethodTable*, MethodTable_GetMethodTableMatchingParentClass, MethodTable *mt, MethodTable* parent)
+FCIMPL2(MethodTable*, MethodTableNative::GetMethodTableMatchingParentClass, MethodTable *mt, MethodTable* parent)
 {
     FCALL_CONTRACT;
 
@@ -1744,7 +1829,15 @@ FCIMPL2(MethodTable*, MethodTable_GetMethodTableMatchingParentClass, MethodTable
 }
 FCIMPLEND
 
-FCIMPL1(OBJECTHANDLE, MethodTable_GetLoaderAllocatorHandle, MethodTable *mt)
+FCIMPL1(MethodTable*, MethodTableNative::InstantiationArg0, MethodTable* mt);
+{
+    FCALL_CONTRACT;
+
+    return mt->GetInstantiation()[0].AsMethodTable();
+}
+FCIMPLEND
+
+FCIMPL1(OBJECTHANDLE, MethodTableNative::GetLoaderAllocatorHandle, MethodTable *mt)
 {
     FCALL_CONTRACT;
 
@@ -1752,7 +1845,7 @@ FCIMPL1(OBJECTHANDLE, MethodTable_GetLoaderAllocatorHandle, MethodTable *mt)
 }
 FCIMPLEND
 
-extern "C" BOOL QCALLTYPE MethodTable_AreTypesEquivalent(MethodTable* mta, MethodTable* mtb, QCallExceptionStatus* qcallError)
+extern "C" BOOL QCALLTYPE MethodTable_AreTypesEquivalent(MethodTable* mta, MethodTable* mtb)
 {
     QCALL_CONTRACT;
 
@@ -1767,7 +1860,7 @@ extern "C" BOOL QCALLTYPE MethodTable_AreTypesEquivalent(MethodTable* mta, Metho
     return bResult;
 }
 
-extern "C" BOOL QCALLTYPE TypeHandle_CanCastTo_NoCacheLookup(void* fromTypeHnd, void* toTypeHnd, QCallExceptionStatus* qcallError)
+extern "C" BOOL QCALLTYPE TypeHandle_CanCastTo_NoCacheLookup(void* fromTypeHnd, void* toTypeHnd)
 {
     QCALL_CONTRACT;
 
@@ -1822,10 +1915,10 @@ static bool HasOverriddenStreamMethod(MethodTable* streamMT, MethodTable* pMT, W
 
     // If CoreLib is JITed, the slots can be patched and thus we need to compare
     // the actual MethodDescs to detect match reliably.
-    return NonVirtualEntry2MethodDesc(actual) != NonVirtualEntry2MethodDesc(base);
+    return MethodTable::GetMethodDescForSlotAddress(actual) != MethodTable::GetMethodDescForSlotAddress(base);
 }
 
-extern "C" BOOL QCALLTYPE Stream_HasOverriddenSlow(MethodTable* pMT, BOOL isRead, QCallExceptionStatus* qcallError)
+extern "C" BOOL QCALLTYPE Stream_HasOverriddenSlow(MethodTable* pMT, BOOL isRead)
 {
     QCALL_CONTRACT;
     _ASSERTE(pMT != NULL);

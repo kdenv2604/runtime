@@ -7,12 +7,18 @@
     <NoDefaultSlnGenSolutionFolder>true</NoDefaultSlnGenSolutionFolder>
   </PropertyGroup>
 
-  <Import Project="NetCoreAppLibraryProjectReferences.props" />
-
+  <!-- Reference all NetCoreAppCurrent shared framework src projects. -->
   <ItemGroup>
-    <ProjectReference Include="@(NetCoreAppLibrarySourceProject)" />
-    <ProjectReference Update="$(CoreLibProject)"
-                      GlobalPropertiesToRemove="LibrariesRuntimeFlavor;RuntimeFlavor" />
+    <AnyProject Include="$(MSBuildThisFileDirectory)*\src\*.*proj"
+                Exclude="@(ProjectExclusions);
+                         $(MSBuildThisFileDirectory)*\src\*.shproj" />
+    <NonNetCoreAppProject Include="@(AnyProject)"
+                          Exclude="@(NetCoreAppLibrary->'%(Identity)\src\%(Identity).csproj');
+                                   Microsoft.VisualBasic.Core\src\Microsoft.VisualBasic.Core.vbproj" />
+    <ProjectReference Include="@(AnyProject);
+                               $(CoreLibProject);
+                               shims\*\src\*.csproj"
+                      Exclude="@(NonNetCoreAppProject)" />
   </ItemGroup>
 
 </Project>

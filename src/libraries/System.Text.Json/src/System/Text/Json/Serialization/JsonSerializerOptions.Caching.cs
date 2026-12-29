@@ -1,4 +1,4 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections.Concurrent;
@@ -91,36 +91,6 @@ namespace System.Text.Json
         }
 
         /// <summary>
-        /// Gets the <see cref="JsonTypeInfo{T}"/> contract metadata resolved by the current <see cref="JsonSerializerOptions"/> instance.
-        /// </summary>
-        /// <typeparam name="T">The type to resolve contract metadata for.</typeparam>
-        /// <returns>The contract metadata resolved for <typeparamref name="T"/>.</returns>
-        /// <exception cref="ArgumentException"><typeparamref name="T"/> is not valid for serialization.</exception>
-        /// <remarks>
-        /// If the <see cref="JsonSerializerOptions"/> instance is locked for modification, the method will return a cached instance for the metadata.
-        /// </remarks>
-        public JsonTypeInfo<T> GetTypeInfo<T>()
-        {
-            return (JsonTypeInfo<T>)GetTypeInfoInternal(typeof(T), resolveIfMutable: true);
-        }
-
-        /// <summary>
-        /// Tries to get the <see cref="JsonTypeInfo{T}"/> contract metadata resolved by the current <see cref="JsonSerializerOptions"/> instance.
-        /// </summary>
-        /// <typeparam name="T">The type to resolve contract metadata for.</typeparam>
-        /// <param name="typeInfo">The resolved contract metadata, or <see langword="null" /> if no contract could be resolved.</param>
-        /// <returns><see langword="true"/> if a contract for <typeparamref name="T"/> was found, or <see langword="false"/> otherwise.</returns>
-        /// <exception cref="ArgumentException"><typeparamref name="T"/> is not valid for serialization.</exception>
-        /// <remarks>
-        /// If the <see cref="JsonSerializerOptions"/> instance is locked for modification, the method will return a cached instance for the metadata.
-        /// </remarks>
-        public bool TryGetTypeInfo<T>([NotNullWhen(true)] out JsonTypeInfo<T>? typeInfo)
-        {
-            typeInfo = (JsonTypeInfo<T>?)GetTypeInfoInternal(typeof(T), ensureNotNull: null, resolveIfMutable: true);
-            return typeInfo is not null;
-        }
-
-        /// <summary>
         /// Same as GetTypeInfo but without validation and additional knobs.
         /// </summary>
         [return: NotNullIfNotNull(nameof(ensureNotNull))]
@@ -151,7 +121,7 @@ namespace System.Text.Json
                 typeInfo = GetTypeInfoNoCaching(type);
             }
 
-            if (typeInfo is null && ensureNotNull is true)
+            if (typeInfo is null && ensureNotNull == true)
             {
                 ThrowHelper.ThrowNotSupportedException_NoMetadataForType(type, TypeInfoResolver);
             }
@@ -161,7 +131,7 @@ namespace System.Text.Json
 
         internal bool TryGetTypeInfoCached(Type type, [NotNullWhen(true)] out JsonTypeInfo? typeInfo)
         {
-            if (_cachingContext is null)
+            if (_cachingContext == null)
             {
                 typeInfo = null;
                 return false;
@@ -188,10 +158,10 @@ namespace System.Text.Json
 
         internal bool TryGetPolymorphicTypeInfoForRootType(object rootValue, [NotNullWhen(true)] out JsonTypeInfo? polymorphicTypeInfo)
         {
-            Debug.Assert(rootValue is not null);
+            Debug.Assert(rootValue != null);
 
             Type runtimeType = rootValue.GetType();
-            if (runtimeType != typeof(object))
+            if (runtimeType != JsonTypeInfo.ObjectType)
             {
                 // To determine the contract for an object value:
                 // 1. Find the JsonTypeInfo for the runtime type with fallback to the nearest ancestor, if not available.
@@ -215,7 +185,7 @@ namespace System.Text.Json
             get
             {
                 Debug.Assert(IsReadOnly);
-                return _objectTypeInfo ??= GetTypeInfoInternal(typeof(object));
+                return _objectTypeInfo ??= GetTypeInfoInternal(JsonTypeInfo.ObjectType);
             }
         }
 
@@ -332,7 +302,7 @@ namespace System.Text.Json
 
                 for (Type? current = type.BaseType; current != null; current = current.BaseType)
                 {
-                    if (current == typeof(object))
+                    if (current == JsonTypeInfo.ObjectType)
                     {
                         // Avoid falling back to the contract for object since it's polymorphic
                         // and it would try to send us back to the runtime type that isn't supported.
@@ -429,7 +399,7 @@ namespace System.Text.Json
             public static CachingContext GetOrCreate(JsonSerializerOptions options)
             {
                 Debug.Assert(options.IsReadOnly, "Cannot create caching contexts for mutable JsonSerializerOptions instances");
-                Debug.Assert(options._typeInfoResolver is not null);
+                Debug.Assert(options._typeInfoResolver != null);
 
                 int hashCode = s_optionsComparer.GetHashCode(options);
 
@@ -463,7 +433,7 @@ namespace System.Text.Json
                         }
                         else
                         {
-                            Debug.Assert(!weakRef.TryGetTarget(out _));
+                            Debug.Assert(weakRef.TryGetTarget(out _) is false);
                             weakRef.SetTarget(ctx);
                         }
                     }
@@ -513,7 +483,7 @@ namespace System.Text.Json
         {
             public bool Equals(JsonSerializerOptions? left, JsonSerializerOptions? right)
             {
-                Debug.Assert(left is not null && right is not null);
+                Debug.Assert(left != null && right != null);
 
                 return
                     left._dictionaryKeyPolicy == right._dictionaryKeyPolicy &&
@@ -543,9 +513,7 @@ namespace System.Text.Json
                     left._indentSize == right._indentSize &&
                     left._typeInfoResolver == right._typeInfoResolver &&
                     left._allowDuplicateProperties == right._allowDuplicateProperties &&
-                    left._inferClosedTypePolymorphism == right._inferClosedTypePolymorphism &&
-                    CompareLists(left._converters, right._converters) &&
-                    CompareLists(left._typeClassifiers, right._typeClassifiers);
+                    CompareLists(left._converters, right._converters);
 
                 static bool CompareLists<TValue>(ConfigurationList<TValue>? left, ConfigurationList<TValue>? right)
                     where TValue : class?
@@ -606,9 +574,7 @@ namespace System.Text.Json
                 AddHashCode(ref hc, options._indentSize);
                 AddHashCode(ref hc, options._typeInfoResolver);
                 AddHashCode(ref hc, options._allowDuplicateProperties);
-                AddHashCode(ref hc, options._inferClosedTypePolymorphism);
                 AddListHashCode(ref hc, options._converters);
-                AddListHashCode(ref hc, options._typeClassifiers);
 
                 return hc.ToHashCode();
 

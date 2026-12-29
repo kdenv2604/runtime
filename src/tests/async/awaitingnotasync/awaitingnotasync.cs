@@ -7,6 +7,12 @@ using Xunit;
 
 public class AwaitNotAsync
 {
+    [Fact]
+    public static void TestEntryPoint()
+    {
+        AsyncEntryPoint().Wait();
+    }
+
     [System.Runtime.CompilerServices.RuntimeAsyncMethodGeneration(false)]
     private static async Task<T> GetTask<T>(T arg)
     {
@@ -28,8 +34,7 @@ public class AwaitNotAsync
 
     private static T sIdentity<T>(T arg) => arg;
 
-    [Fact]
-    public static async Task AsyncEntryPoint()
+    private static async Task AsyncEntryPoint()
     {
         // static field
         sField = GetTask(5);

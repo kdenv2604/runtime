@@ -63,17 +63,10 @@ namespace Internal.TypeSystem
             // hierarchy); otherwise, from System.Object
             // If the current type isn't ValueType or System.Object and has a layout and the parent type isn't
             // ValueType or System.Object then both need to have layout.
-            //
-            // ExtendedLayout is not supported on non-value types.
-            if (!type.IsValueType && !type.IsAutoLayout)
+            if (!type.IsValueType && type.HasLayout())
             {
-                if (type.IsExtendedLayout)
-                {
-                    ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadBadFormat, type);
-                }
-
-                MetadataType baseType = type.BaseType;
-                if (!baseType.IsObject && baseType.IsAutoLayout)
+                MetadataType baseType = type.MetadataBaseType;
+                if (!baseType.IsObject && !baseType.HasLayout())
                 {
                     ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadBadFormat, type);
                 }
@@ -113,7 +106,6 @@ namespace Internal.TypeSystem
                     IsAutoLayoutOrHasAutoLayoutFields = false,
                     IsInt128OrHasInt128Fields = false,
                     IsVectorTOrHasVectorTFields = false,
-                    IsDecimalFloatingPointOrHasDecimalFloatingPointFields = false,
                 };
 
                 if (numInstanceFields > 0)
@@ -309,7 +301,7 @@ namespace Internal.TypeSystem
         {
         }
 
-        protected ComputedInstanceFieldLayout ComputeExplicitFieldLayout(MetadataType type, int numInstanceFields, in ClassLayoutMetadata layoutMetadata)
+        protected ComputedInstanceFieldLayout ComputeExplicitFieldLayout(MetadataType type, int numInstanceFields)
         {
             // Instance slice size is the total size of instance not including the base type.
             // It is calculated as the field whose offset and size add to the greatest value.
@@ -317,6 +309,7 @@ namespace Internal.TypeSystem
             LayoutInt cumulativeInstanceFieldPos = CalculateFieldBaseOffset(type, requiresAlign8: false, requiresAlignedBase: false) - offsetBias;
             LayoutInt instanceSize = cumulativeInstanceFieldPos + offsetBias;
 
+            ClassLayoutMetadata layoutMetadata = type.GetClassLayout();
             int packingSize = ComputePackingSize(type, layoutMetadata);
             LayoutInt largestAlignmentRequired = LayoutInt.One;
 
@@ -326,13 +319,11 @@ namespace Internal.TypeSystem
             bool hasAutoLayoutField = false;
             bool hasInt128Field = false;
             bool hasVectorTField = false;
-            bool hasDecimalField = false;
 
             if (type.BaseType is not null)
             {
                 hasInt128Field = type.BaseType.IsInt128OrHasInt128Fields;
                 hasVectorTField = type.BaseType.IsVectorTOrHasVectorTFields;
-                hasDecimalField = type.BaseType.IsDecimalFloatingPointOrHasDecimalFloatingPointFields;
             }
 
             foreach (FieldDesc field in type.GetFields())
@@ -350,8 +341,6 @@ namespace Internal.TypeSystem
                     hasInt128Field = true;
                 if (fieldData.HasVectorTField)
                     hasVectorTField = true;
-                if (fieldData.HasDecimalField)
-                    hasDecimalField = true;
 
                 largestAlignmentRequired = LayoutInt.Max(fieldSizeAndAlignment.Alignment, largestAlignmentRequired);
 
@@ -406,7 +395,6 @@ namespace Internal.TypeSystem
                 IsAutoLayoutOrHasAutoLayoutFields = hasAutoLayoutField,
                 IsInt128OrHasInt128Fields = hasInt128Field,
                 IsVectorTOrHasVectorTFields = hasVectorTField,
-                IsDecimalFloatingPointOrHasDecimalFloatingPointFields = hasDecimalField,
             };
             computedLayout.FieldAlignment = instanceSizeAndAlignment.Alignment;
             computedLayout.FieldSize = instanceSizeAndAlignment.Size;
@@ -425,7 +413,7 @@ namespace Internal.TypeSystem
             return LayoutInt.AlignUp(cumulativeInstanceFieldPos, alignment, target);
         }
 
-        protected ComputedInstanceFieldLayout ComputeSequentialFieldLayout(MetadataType type, int numInstanceFields, in ClassLayoutMetadata layoutMetadata)
+        protected ComputedInstanceFieldLayout ComputeSequentialFieldLayout(MetadataType type, int numInstanceFields)
         {
             var offsets = new FieldAndOffset[numInstanceFields];
 
@@ -435,6 +423,8 @@ namespace Internal.TypeSystem
             LayoutInt offsetBias = !type.IsValueType ? new LayoutInt(type.Context.Target.PointerSize) : LayoutInt.Zero;
             LayoutInt cumulativeInstanceFieldPos = CalculateFieldBaseOffset(type, requiresAlign8: false, requiresAlignedBase: false) - offsetBias;
 
+            var layoutMetadata = type.GetClassLayout();
+
             LayoutInt largestAlignmentRequirement = LayoutInt.One;
             int fieldOrdinal = 0;
             int packingSize = ComputePackingSize(type, layoutMetadata);
@@ -442,13 +432,11 @@ namespace Internal.TypeSystem
             bool hasAutoLayoutField = false;
             bool hasInt128Field = false;
             bool hasVectorTField = false;
-            bool hasDecimalField = false;
 
             if (type.BaseType is not null)
             {
                 hasInt128Field = type.BaseType.IsInt128OrHasInt128Fields;
                 hasVectorTField = type.BaseType.IsVectorTOrHasVectorTFields;
-                hasDecimalField = type.BaseType.IsDecimalFloatingPointOrHasDecimalFloatingPointFields;
             }
 
             foreach (var field in type.GetFields())
@@ -465,8 +453,6 @@ namespace Internal.TypeSystem
                     hasInt128Field = true;
                 if (fieldData.HasVectorTField)
                     hasVectorTField = true;
-                if (fieldData.HasDecimalField)
-                    hasDecimalField = true;
 
                 largestAlignmentRequirement = LayoutInt.Max(fieldSizeAndAlignment.Alignment, largestAlignmentRequirement);
 
@@ -487,7 +473,7 @@ namespace Internal.TypeSystem
 
             if (type.IsInlineArray)
             {
-                AdjustForInlineArray(type, numInstanceFields, layoutMetadata, ref instanceByteSizeAndAlignment, ref instanceSizeAndAlignment);
+                AdjustForInlineArray(type, numInstanceFields, ref instanceByteSizeAndAlignment, ref instanceSizeAndAlignment);
             }
 
             ComputedInstanceFieldLayout computedLayout = new ComputedInstanceFieldLayout
@@ -495,7 +481,6 @@ namespace Internal.TypeSystem
                 IsAutoLayoutOrHasAutoLayoutFields = hasAutoLayoutField,
                 IsInt128OrHasInt128Fields = hasInt128Field,
                 IsVectorTOrHasVectorTFields = hasVectorTField,
-                IsDecimalFloatingPointOrHasDecimalFloatingPointFields = hasDecimalField,
             };
             computedLayout.FieldAlignment = instanceSizeAndAlignment.Alignment;
             computedLayout.FieldSize = instanceSizeAndAlignment.Size;
@@ -507,192 +492,13 @@ namespace Internal.TypeSystem
             return computedLayout;
         }
 
-        protected ComputedInstanceFieldLayout ComputeCStructFieldLayout(MetadataType type, int numInstanceFields)
-        {
-            if (type.ContainsGCPointers || type.IsByRefLike || !type.IsValueType)
-            {
-                // CStruct layout algorithm does not support GC pointers.
-                ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadBadFormat, type);
-            }
-
-            var offsets = new FieldAndOffset[numInstanceFields];
-
-            LayoutInt cumulativeInstanceFieldPos = LayoutInt.Zero;
-            LayoutInt largestAlignmentRequirement = LayoutInt.One;
-            int fieldOrdinal = 0;
-            int packingSize = type.Context.Target.MaximumAlignment;
-            bool layoutAbiStable = true;
-            bool hasAutoLayoutField = false;
-            bool hasInt128Field = false;
-            bool hasVectorTField = false;
-            bool hasDecimalField = false;
-
-            foreach (var field in type.GetFields())
-            {
-                if (field.IsStatic)
-                    continue;
-
-                var fieldSizeAndAlignment = ComputeFieldSizeAndAlignment(field.FieldType.UnderlyingType, hasLayout: true, packingSize, out ComputedFieldData fieldData);
-                if (!fieldData.LayoutAbiStable)
-                    layoutAbiStable = false;
-                if (fieldData.HasAutoLayout)
-                    hasAutoLayoutField = true;
-                if (fieldData.HasInt128Field)
-                    hasInt128Field = true;
-                if (fieldData.HasVectorTField)
-                    hasVectorTField = true;
-                if (fieldData.HasDecimalField)
-                    hasDecimalField = true;
-
-                largestAlignmentRequirement = LayoutInt.Max(fieldSizeAndAlignment.Alignment, largestAlignmentRequirement);
-
-                cumulativeInstanceFieldPos = AlignUpInstanceFieldOffset(cumulativeInstanceFieldPos, fieldSizeAndAlignment.Alignment, type.Context.Target);
-                offsets[fieldOrdinal] = new FieldAndOffset(field, cumulativeInstanceFieldPos);
-                cumulativeInstanceFieldPos = LayoutInt.AddThrowing(cumulativeInstanceFieldPos, fieldSizeAndAlignment.Size, type);
-
-                fieldOrdinal++;
-            }
-
-            if (hasAutoLayoutField)
-            {
-                // CStruct does not support auto layout fields
-                ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadBadFormat, type);
-            }
-
-            if (cumulativeInstanceFieldPos == LayoutInt.Zero)
-            {
-                // CStruct cannot have zero size.
-                ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadBadFormat, type);
-            }
-
-            if (type.IsInlineArray)
-            {
-                // CStruct types cannot be inline arrays
-                ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadBadFormat, type);
-            }
-
-            SizeAndAlignment instanceByteSizeAndAlignment;
-            var instanceSizeAndAlignment = ComputeInstanceSize(
-                type,
-                cumulativeInstanceFieldPos,
-                largestAlignmentRequirement,
-                classLayoutSize: 0, // CStruct does not use the size from metadata.
-                out instanceByteSizeAndAlignment);
-
-            ComputedInstanceFieldLayout computedLayout = new ComputedInstanceFieldLayout
-            {
-                IsAutoLayoutOrHasAutoLayoutFields = false,
-                IsInt128OrHasInt128Fields = hasInt128Field,
-                IsVectorTOrHasVectorTFields = hasVectorTField,
-                IsDecimalFloatingPointOrHasDecimalFloatingPointFields = hasDecimalField,
-                FieldAlignment = instanceSizeAndAlignment.Alignment,
-                FieldSize = instanceSizeAndAlignment.Size,
-                ByteCountUnaligned = instanceByteSizeAndAlignment.Size,
-                ByteCountAlignment = instanceByteSizeAndAlignment.Alignment,
-                Offsets = offsets,
-                LayoutAbiStable = layoutAbiStable
-            };
-
-            return computedLayout;
-        }
-
-        protected ComputedInstanceFieldLayout ComputeCUnionFieldLayout(MetadataType type, int numInstanceFields)
-        {
-            if (type.ContainsGCPointers || type.IsByRefLike || !type.IsValueType)
-            {
-                // CUnion layout algorithm does not support GC pointers.
-                ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadBadFormat, type);
-            }
-
-            var offsets = new FieldAndOffset[numInstanceFields];
-
-            LayoutInt largestFieldSize = LayoutInt.Zero;
-            LayoutInt largestAlignmentRequirement = LayoutInt.One;
-            int fieldOrdinal = 0;
-            int packingSize = type.Context.Target.MaximumAlignment;
-            bool layoutAbiStable = true;
-            bool hasAutoLayoutField = false;
-            bool hasInt128Field = false;
-            bool hasVectorTField = false;
-            bool hasDecimalField = false;
-
-            foreach (var field in type.GetFields())
-            {
-                if (field.IsStatic)
-                    continue;
-
-                var fieldSizeAndAlignment = ComputeFieldSizeAndAlignment(field.FieldType.UnderlyingType, hasLayout: true, packingSize, out ComputedFieldData fieldData);
-                if (!fieldData.LayoutAbiStable)
-                    layoutAbiStable = false;
-                if (fieldData.HasAutoLayout)
-                    hasAutoLayoutField = true;
-                if (fieldData.HasInt128Field)
-                    hasInt128Field = true;
-                if (fieldData.HasVectorTField)
-                    hasVectorTField = true;
-                if (fieldData.HasDecimalField)
-                    hasDecimalField = true;
-
-                largestAlignmentRequirement = LayoutInt.Max(fieldSizeAndAlignment.Alignment, largestAlignmentRequirement);
-                largestFieldSize = LayoutInt.Max(fieldSizeAndAlignment.Size, largestFieldSize);
-
-                // All fields are placed at offset 0 in a union
-                offsets[fieldOrdinal] = new FieldAndOffset(field, LayoutInt.Zero);
-
-                fieldOrdinal++;
-            }
-
-            if (hasAutoLayoutField)
-            {
-                // CUnion does not support auto layout fields
-                ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadBadFormat, type);
-            }
-
-            if (largestFieldSize == LayoutInt.Zero)
-            {
-                // CUnion cannot have zero size.
-                ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadBadFormat, type);
-            }
-
-            if (type.IsInlineArray)
-            {
-                // CUnion types cannot be inline arrays
-                ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadBadFormat, type);
-            }
-
-            SizeAndAlignment instanceByteSizeAndAlignment;
-            var instanceSizeAndAlignment = ComputeInstanceSize(
-                type,
-                largestFieldSize,
-                largestAlignmentRequirement,
-                classLayoutSize: 0, // CUnion does not use the size from metadata.
-                out instanceByteSizeAndAlignment);
-
-            ComputedInstanceFieldLayout computedLayout = new ComputedInstanceFieldLayout
-            {
-                IsAutoLayoutOrHasAutoLayoutFields = false,
-                IsInt128OrHasInt128Fields = hasInt128Field,
-                IsVectorTOrHasVectorTFields = hasVectorTField,
-                IsDecimalFloatingPointOrHasDecimalFloatingPointFields = hasDecimalField,
-                FieldAlignment = instanceSizeAndAlignment.Alignment,
-                FieldSize = instanceSizeAndAlignment.Size,
-                ByteCountUnaligned = instanceByteSizeAndAlignment.Size,
-                ByteCountAlignment = instanceByteSizeAndAlignment.Alignment,
-                Offsets = offsets,
-                LayoutAbiStable = layoutAbiStable
-            };
-
-            return computedLayout;
-        }
-
         private static void AdjustForInlineArray(
             MetadataType type,
             int instanceFieldCount,
-            in ClassLayoutMetadata layoutMetadata,
             ref SizeAndAlignment instanceByteSizeAndAlignment,
             ref SizeAndAlignment instanceSizeAndAlignment)
         {
-            int repeat = layoutMetadata.InlineArrayLength;
+            int repeat = type.GetInlineArrayLength();
 
             if (repeat <= 0)
             {
@@ -704,6 +510,7 @@ namespace Internal.TypeSystem
                 ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadInlineArrayFieldCount, type);
             }
 
+            var layoutMetadata = type.GetClassLayout();
             if (layoutMetadata.Size != 0)
             {
                 ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadInlineArrayExplicitSize, type);
@@ -734,11 +541,11 @@ namespace Internal.TypeSystem
         {
         }
 
-        protected ComputedInstanceFieldLayout ComputeAutoFieldLayout(MetadataType type, int numInstanceFields, in ClassLayoutMetadata layoutMetadata)
+        protected ComputedInstanceFieldLayout ComputeAutoFieldLayout(MetadataType type, int numInstanceFields)
         {
             TypeSystemContext context = type.Context;
 
-            bool hasLayout = !type.IsAutoLayout;
+            bool hasLayout = type.HasLayout();
 
             // Auto-layout in CoreCLR does not respect packing size.
             int packingSize = type.Context.Target.MaximumAlignment;
@@ -755,7 +562,6 @@ namespace Internal.TypeSystem
             int[] instanceNonGCPointerFieldsCount = new int[maxLog2Size + 1];
             bool hasInt128Field = false;
             bool hasVectorTField = false;
-            bool hasDecimalField = false;
 
             foreach (var field in type.GetFields())
             {
@@ -772,8 +578,6 @@ namespace Internal.TypeSystem
                         hasInt128Field = true;
                     if (((DefType)fieldType).IsVectorTOrHasVectorTFields)
                         hasVectorTField = true;
-                    if (((DefType)fieldType).IsDecimalFloatingPointOrHasDecimalFloatingPointFields)
-                        hasDecimalField = true;
                 }
                 else if (fieldType.IsGCPointer)
                 {
@@ -880,7 +684,7 @@ namespace Internal.TypeSystem
             // pointer (the Crossgen2 way) to ensure 8-alignment for longs and doubles as required by the ARM32 ISA. Please note
             // that for 16-alignment used by Vector128 this logic actually ensures that the fields are 16-misaligned
             // (they are 16-aligned after the 4-byte or 8-byte method table pointer).
-            if (!type.IsValueType && cumulativeInstanceFieldPos != LayoutInt.Zero && !type.Context.Target.SupportsAlign8)
+            if (!type.IsValueType && cumulativeInstanceFieldPos != LayoutInt.Zero && type.Context.Target.Architecture != TargetArchitecture.ARM)
             {
                 offsetBias = type.Context.Target.LayoutPointerSize;
                 cumulativeInstanceFieldPos -= offsetBias;
@@ -1011,17 +815,17 @@ namespace Internal.TypeSystem
             }
             else if (cumulativeInstanceFieldPos.AsInt > context.Target.PointerSize)
             {
-                if (type.ContainsGCPointers)
+                if (requiresAlign8)
+                {
+                    minAlign = new LayoutInt(8);
+                }
+                else if (type.ContainsGCPointers)
                 {
                     minAlign = context.Target.LayoutPointerSize;
                 }
                 else
                 {
                     minAlign = largestAlignmentRequired;
-                }
-                if (requiresAlign8 && minAlign.AsInt < 8)
-                {
-                    minAlign = new LayoutInt(8);
                 }
             }
             else
@@ -1040,7 +844,7 @@ namespace Internal.TypeSystem
 
             if (type.IsInlineArray)
             {
-                AdjustForInlineArray(type, numInstanceFields, layoutMetadata, ref instanceByteSizeAndAlignment, ref instanceSizeAndAlignment);
+                AdjustForInlineArray(type, numInstanceFields, ref instanceByteSizeAndAlignment, ref instanceSizeAndAlignment);
             }
 
             ComputedInstanceFieldLayout computedLayout = new ComputedInstanceFieldLayout
@@ -1048,7 +852,6 @@ namespace Internal.TypeSystem
                 IsAutoLayoutOrHasAutoLayoutFields = true,
                 IsInt128OrHasInt128Fields = hasInt128Field,
                 IsVectorTOrHasVectorTFields = hasVectorTField,
-                IsDecimalFloatingPointOrHasDecimalFloatingPointFields = hasDecimalField,
             };
             computedLayout.FieldAlignment = instanceSizeAndAlignment.Alignment;
             computedLayout.FieldSize = instanceSizeAndAlignment.Size;
@@ -1111,7 +914,7 @@ namespace Internal.TypeSystem
                 cumulativeInstanceFieldPos = type.BaseType.InstanceByteCountUnaligned;
                 if (!cumulativeInstanceFieldPos.IsIndeterminate)
                 {
-                    if (requiresAlignedBase && type.BaseType.IsZeroSizedReferenceType && !((MetadataType)type.BaseType).IsAutoLayout)
+                    if (requiresAlignedBase && type.BaseType.IsZeroSizedReferenceType && ((MetadataType)type.BaseType).HasLayout())
                     {
                         cumulativeInstanceFieldPos += LayoutInt.One;
                     }
@@ -1128,7 +931,6 @@ namespace Internal.TypeSystem
             public bool HasAutoLayout;
             public bool HasInt128Field;
             public bool HasVectorTField;
-            public bool HasDecimalField;
         }
 
         private static SizeAndAlignment ComputeFieldSizeAndAlignment(TypeDesc fieldType, bool hasLayout, int packingSize, out ComputedFieldData fieldData)
@@ -1140,8 +942,7 @@ namespace Internal.TypeSystem
                 LayoutAbiStable = true,
                 HasAutoLayout = true,
                 HasInt128Field = false,
-                HasVectorTField = false,
-                HasDecimalField = false
+                HasVectorTField = false
             };
 
             if (fieldType.IsDefType)
@@ -1155,7 +956,6 @@ namespace Internal.TypeSystem
                     fieldData.HasAutoLayout = defType.IsAutoLayoutOrHasAutoLayoutFields;
                     fieldData.HasInt128Field = defType.IsInt128OrHasInt128Fields;
                     fieldData.HasVectorTField = defType.IsVectorTOrHasVectorTFields;
-                    fieldData.HasDecimalField = defType.IsDecimalFloatingPointOrHasDecimalFloatingPointFields;
                 }
                 else
                 {
@@ -1188,7 +988,7 @@ namespace Internal.TypeSystem
             return result;
         }
 
-        private static int ComputePackingSize(MetadataType type, in ClassLayoutMetadata layoutMetadata)
+        private static int ComputePackingSize(MetadataType type, ClassLayoutMetadata layoutMetadata)
         {
             if (layoutMetadata.PackingSize == 0)
                 return type.Context.Target.MaximumAlignment;

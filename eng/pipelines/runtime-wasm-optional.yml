@@ -1,4 +1,3 @@
-# Retained entry point; no optional test jobs remain after retiring Mono Wasm tests.
 trigger: none
 pr: none
 
@@ -28,8 +27,10 @@ extends:
 
       - template: /eng/pipelines/extra-platforms/runtime-extra-platforms-wasm.yml
         parameters:
+          useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
           isExtraPlatformsBuild: ${{ variables.isExtraPlatformsBuild }}
           isWasmOnlyBuild: ${{ variables.isWasmOnlyBuild }}
-          useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
+          isRollingBuild: ${{ variables.isRollingBuild }}
           excludeLibTests: true
           excludeNonLibTests: true
+          excludeOptional: false

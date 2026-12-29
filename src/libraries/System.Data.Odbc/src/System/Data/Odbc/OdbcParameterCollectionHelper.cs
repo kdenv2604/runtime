@@ -99,7 +99,7 @@ namespace System.Data.Odbc
             int index = IndexOf(parameterName);
             if (index < 0)
             {
-                throw ADP.ParametersSourceIndex(parameterName, this, typeof(OdbcParameter));
+                throw ADP.ParametersSourceIndex(parameterName, this, s_itemType);
             }
             return index;
         }
@@ -145,7 +145,7 @@ namespace System.Data.Odbc
             int index = IndexOf(parameterName);
             if (index < 0)
             {
-                throw ADP.ParametersSourceIndex(parameterName, this, typeof(OdbcParameter));
+                throw ADP.ParametersSourceIndex(parameterName, this, s_itemType);
             }
             return InnerList[index];
         }
@@ -234,7 +234,7 @@ namespace System.Data.Odbc
             }
             else if (this != ((OdbcParameter)value).CompareExchangeParent(null, this))
             {
-                throw ADP.CollectionRemoveInvalidObject(typeof(OdbcParameter), this);
+                throw ADP.CollectionRemoveInvalidObject(s_itemType, this);
             }
         }
 
@@ -285,7 +285,7 @@ namespace System.Data.Odbc
             int index = IndexOf(parameterName);
             if (index < 0)
             {
-                throw ADP.ParametersSourceIndex(parameterName, this, typeof(OdbcParameter));
+                throw ADP.ParametersSourceIndex(parameterName, this, s_itemType);
             }
             Replace(index, value);
         }
@@ -294,7 +294,7 @@ namespace System.Data.Odbc
         {
             if (null == value)
             {
-                throw ADP.ParameterNull(nameof(value), this, typeof(OdbcParameter));
+                throw ADP.ParameterNull(nameof(value), this, s_itemType);
             }
 
             object? parent = ((OdbcParameter)value).CompareExchangeParent(this, null);
@@ -302,11 +302,11 @@ namespace System.Data.Odbc
             {
                 if (this != parent)
                 {
-                    throw ADP.ParametersIsNotParent(typeof(OdbcParameter), this);
+                    throw ADP.ParametersIsNotParent(s_itemType, this);
                 }
                 if (index != IndexOf(value))
                 {
-                    throw ADP.ParametersIsParent(typeof(OdbcParameter), this);
+                    throw ADP.ParametersIsParent(s_itemType, this);
                 }
             }
 
@@ -341,11 +341,11 @@ namespace System.Data.Odbc
         {
             if (null == value)
             {
-                throw ADP.ParameterNull(nameof(value), this, typeof(OdbcParameter));
+                throw ADP.ParameterNull(nameof(value), this, s_itemType);
             }
-            else if (!typeof(OdbcParameter).IsInstanceOfType(value))
+            else if (!s_itemType.IsInstanceOfType(value))
             {
-                throw ADP.InvalidParameterType(this, typeof(OdbcParameter), value);
+                throw ADP.InvalidParameterType(this, s_itemType, value);
             }
         }
     };

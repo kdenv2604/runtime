@@ -68,7 +68,6 @@ namespace System.Formats.Cbor
                 throw new ArgumentOutOfRangeException(nameof(definiteLength));
             }
 
-            EnsureMaxDepthNotExceeded();
             WriteUnsignedInteger(CborMajorType.Map, (ulong)definiteLength);
             PushDataItem(CborMajorType.Map, definiteLength: 2 * definiteLength);
             _currentKeyOffset = _offset;
@@ -76,12 +75,11 @@ namespace System.Formats.Cbor
 
         private void WriteStartMapIndefiniteLength()
         {
-            if (!ConvertIndefiniteLengthEncodings && _requiresDefiniteLengthItems)
+            if (!ConvertIndefiniteLengthEncodings && CborConformanceModeHelpers.RequiresDefiniteLengthItems(ConformanceMode))
             {
                 throw new InvalidOperationException(SR.Format(SR.Cbor_ConformanceMode_IndefiniteLengthItemsNotSupported, ConformanceMode));
             }
 
-            EnsureMaxDepthNotExceeded();
             EnsureWriteCapacity(1);
             WriteInitialByte(new CborInitialByte(CborMajorType.Map, CborAdditionalInfo.IndefiniteLength));
             PushDataItem(CborMajorType.Map, definiteLength: null);
@@ -96,7 +94,7 @@ namespace System.Formats.Cbor
         {
             Debug.Assert(_currentKeyOffset != null && _currentValueOffset == null);
 
-            if (_requiresUniqueKeys)
+            if (CborConformanceModeHelpers.RequiresUniqueKeys(ConformanceMode))
             {
                 HashSet<(int Offset, int Length)> keyEncodingRanges = GetKeyEncodingRanges();
 
@@ -120,7 +118,7 @@ namespace System.Formats.Cbor
         {
             Debug.Assert(_currentKeyOffset != null && _currentValueOffset != null);
 
-            if (_requiresSortedKeys)
+            if (CborConformanceModeHelpers.RequiresSortedKeys(ConformanceMode))
             {
                 List<KeyValuePairEncodingRange> keyValuePairEncodingRanges = GetKeyValueEncodingRanges();
 

@@ -276,7 +276,7 @@ namespace System.Threading.RateLimiting
                     }
                     catch (Exception ex)
                     {
-                        aggregateExceptions ??= [];
+                        aggregateExceptions ??= new List<Exception>();
                         aggregateExceptions.Add(ex);
                     }
                 }

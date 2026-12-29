@@ -16,21 +16,25 @@ namespace System.Net
         internal const int MaxIPv4StringLength = 15; // 4 numbers separated by 3 periods, with up to 3 digits per number
         internal const int MaxIPv6StringLength = 65;
 
-        public static bool IsValid<TChar>(ReadOnlySpan<TChar> ipSpan)
+        public static unsafe bool IsValid<TChar>(ReadOnlySpan<TChar> ipSpan)
             where TChar : unmanaged, IBinaryInteger<TChar>
         {
-            if (ipSpan.Contains(TChar.CreateTruncating(':')))
+            fixed (TChar* ipStringPtr = &MemoryMarshal.GetReference(ipSpan))
             {
-                return IPv6AddressHelper.IsValidStrict(ipSpan);
-            }
-            else
-            {
-                long address = IPv4AddressHelper.ParseNonCanonical(ipSpan, out int end, notImplicitFile: true);
-                return address != IPv4AddressHelper.Invalid && end == ipSpan.Length;
+                if (ipSpan.Contains(TChar.CreateTruncating(':')))
+                {
+                    return IPv6AddressHelper.IsValidStrict(ipStringPtr, 0, ipSpan.Length);
+                }
+                else
+                {
+                    int end = ipSpan.Length;
+                    long address = IPv4AddressHelper.ParseNonCanonical(ipStringPtr, 0, ref end, notImplicitFile: true);
+                    return address != IPv4AddressHelper.Invalid && end == ipSpan.Length;
+                }
             }
         }
 
-        internal static unsafe IPAddress? Parse<TChar>(ReadOnlySpan<TChar> ipSpan, bool tryParse)
+        internal static IPAddress? Parse<TChar>(ReadOnlySpan<TChar> ipSpan, bool tryParse)
             where TChar : unmanaged, IBinaryInteger<TChar>
         {
             Debug.Assert(typeof(TChar) == typeof(byte) || typeof(TChar) == typeof(char));
@@ -59,10 +63,16 @@ namespace System.Net
             throw new FormatException(SR.dns_bad_ip_address, new SocketException(SocketError.InvalidArgument));
         }
 
-        private static bool TryParseIpv4<TChar>(ReadOnlySpan<TChar> ipSpan, out long address)
+        private static unsafe bool TryParseIpv4<TChar>(ReadOnlySpan<TChar> ipSpan, out long address)
             where TChar : unmanaged, IBinaryInteger<TChar>
         {
-            long tmpAddr = IPv4AddressHelper.ParseNonCanonical(ipSpan, out int end, notImplicitFile: true);
+            int end = ipSpan.Length;
+            long tmpAddr;
+
+            fixed (TChar* ipStringPtr = &MemoryMarshal.GetReference(ipSpan))
+            {
+                tmpAddr = IPv4AddressHelper.ParseNonCanonical(ipStringPtr, 0, ref end, notImplicitFile: true);
+            }
 
             if (tmpAddr != IPv4AddressHelper.Invalid && end == ipSpan.Length)
             {
@@ -77,16 +87,19 @@ namespace System.Net
             return false;
         }
 
-        private static bool TryParseIPv6<TChar>(ReadOnlySpan<TChar> ipSpan, Span<ushort> numbers, int numbersLength, out uint scope)
+        private static unsafe bool TryParseIPv6<TChar>(ReadOnlySpan<TChar> ipSpan, Span<ushort> numbers, int numbersLength, out uint scope)
             where TChar : unmanaged, IBinaryInteger<TChar>
         {
             Debug.Assert(typeof(TChar) == typeof(char) || typeof(TChar) == typeof(byte));
             Debug.Assert(numbersLength >= IPAddressParserStatics.IPv6AddressShorts);
 
-            if (!IPv6AddressHelper.IsValidStrict(ipSpan))
+            fixed (TChar* ipStringPtr = &MemoryMarshal.GetReference(ipSpan))
             {
-                scope = 0;
-                return false;
+                if (!IPv6AddressHelper.IsValidStrict(ipStringPtr, 0, ipSpan.Length))
+                {
+                    scope = 0;
+                    return false;
+                }
             }
 
             IPv6AddressHelper.Parse(ipSpan, numbers, out ReadOnlySpan<TChar> scopeIdSpan);

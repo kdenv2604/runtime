@@ -1,10 +1,14 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
-
+//
 // File: DispatchInfo.h
+//
+
 //
 // Definition of helpers used to expose IDispatch
 // and IDispatchEx to COM.
+//
+
 
 #ifndef _DISPATCHINFO_H
 #define _DISPATCHINFO_H
@@ -116,44 +120,44 @@ public:
     // Inline accessors.
     BOOL IsCultureAware()
     {
-        CONTRACTL
+        CONTRACT (BOOL)
         {
             NOTHROW;
             GC_NOTRIGGER;
             MODE_ANY;
             PRECONDITION(Unknown != m_CultureAwareState);
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return Aware == m_CultureAwareState;
+        RETURN (Aware == m_CultureAwareState);
     }
 
     EnumMemberTypes GetMemberType()
     {
-        CONTRACTL
+        CONTRACT (EnumMemberTypes)
         {
             NOTHROW;
             GC_NOTRIGGER;
             MODE_ANY;
             PRECONDITION(Uninitted != m_enumType);
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return m_enumType;
+        RETURN m_enumType;
     }
 
     int GetNumParameters()
     {
-        CONTRACTL
+        CONTRACT (int)
         {
             NOTHROW;
             GC_NOTRIGGER;
             MODE_ANY;
             PRECONDITION(m_iNumParams != -1);
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return m_iNumParams;
+        RETURN m_iNumParams;
     }
 
     BOOL IsLastParamOleVarArg()
@@ -258,6 +262,25 @@ public:
     // Helper method that invokes the member with the specified DISPID.
     HRESULT                 InvokeMember(SimpleComCallWrapper *pSimpleWrap, DISPID id, LCID lcid, WORD wFlags, DISPPARAMS *pdp, VARIANT *pVarRes, EXCEPINFO *pei, IServiceProvider *pspCaller, unsigned int *puArgErr);
 
+    void                    InvokeMemberDebuggerWrapper(DispatchMemberInfo*   pDispMemberInfo,
+                                               InvokeObjects*        pObjs,
+                                               int                   NumParams,
+                                               int                   NumArgs,
+                                               int                   NumNamedArgs,
+                                               int&                  NumByrefArgs,
+                                               int&                  iSrcArg,
+                                               DISPID                id,
+                                               DISPPARAMS*           pdp,
+                                               VARIANT*              pVarRes,
+                                               WORD                  wFlags,
+                                               LCID                  lcid,
+                                               DISPID*               pSrcArgNames,
+                                               VARIANT*              pSrcArgs,
+                                               OBJECTHANDLE*         aByrefStaticArrayBackupObjHandle,
+                                               int*                  pManagedMethodParamIndexMap,
+                                               VARIANT**             aByrefArgOleVariant,
+                                               Frame *               pFrame);
+
     void                    InvokeMemberWorker(DispatchMemberInfo*   pDispMemberInfo,
                                                InvokeObjects*        pObjs,
                                                int                   NumParams,
@@ -275,6 +298,12 @@ public:
                                                OBJECTHANDLE*         aByrefStaticArrayBackupObjHandle,
                                                int*                  pManagedMethodParamIndexMap,
                                                VARIANT**             aByrefArgOleVariant);
+
+    // Methods to retrieve the cached MD's
+    static MethodDesc*      GetFieldInfoMD(BinderMethodID Method, TypeHandle hndFieldInfoType);
+    static MethodDesc*      GetPropertyInfoMD(BinderMethodID Method, TypeHandle hndPropInfoType);
+    static MethodDesc*      GetMethodInfoMD(BinderMethodID Method, TypeHandle hndMethodInfoType);
+    static MethodDesc*      GetCustomAttrProviderMD(TypeHandle hndCustomAttrProvider);
 
     // This method synchronizes the DispatchInfo's members with the ones in managed world.
     // The return value will be set to TRUE if the object was out of synch and members where
@@ -312,6 +341,9 @@ protected:
     virtual PTRARRAYREF     RetrievePropList();
     virtual PTRARRAYREF     RetrieveFieldList();
     virtual PTRARRAYREF     RetrieveMethList();
+
+    // Virtual method to retrieve the InvokeMember method desc.
+    virtual MethodDesc*     GetInvokeMemberMD();
 
     // Virtual method to retrieve the reflection object associated with the DispatchInfo.
     virtual OBJECTREF       GetReflectionObject();
@@ -367,11 +399,17 @@ public:
     DispatchMemberInfo*     GetFirstMember();
     DispatchMemberInfo*     GetNextMember(DISPID CurrMemberDispID);
 
+    // Methods to retrieve the cached MD's
+    MethodDesc*             GetIReflectMD(BinderMethodID Method);
+
 private:
     // Helper methods called from SynchWithManagedView() to retrieve the lists of members.
     virtual PTRARRAYREF     RetrievePropList();
     virtual PTRARRAYREF     RetrieveFieldList();
     virtual PTRARRAYREF     RetrieveMethList();
+
+    // Virtual method to retrieve the InvokeMember method desc.
+    virtual MethodDesc*     GetInvokeMemberMD();
 
     // Virtual method to retrieve the reflection object associated with the DispatchInfo.
     virtual OBJECTREF       GetReflectionObject();

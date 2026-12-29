@@ -7,7 +7,7 @@ using System.Text;
 namespace System.IO.Packaging
 {
     /// <summary>
-    /// This class has the utility methods for composing and parsing a Uri of pack:// scheme
+    /// This class has the utility methods for composing and parsing an Uri of pack:// scheme
     /// </summary>
     public static partial class PackUriHelper
     {
@@ -248,7 +248,8 @@ namespace System.IO.Packaging
         /// <returns></returns>
         private static Uri ValidatePackageUri(Uri packageUri)
         {
-            ArgumentNullException.ThrowIfNull(packageUri);
+            if (packageUri == null)
+                throw new ArgumentNullException(nameof(packageUri));
 
             if (!packageUri.IsAbsoluteUri)
                 throw new ArgumentException(SR.UriShouldBeAbsolute, nameof(packageUri));
@@ -259,7 +260,8 @@ namespace System.IO.Packaging
         //validates is a given uri has pack:// scheme
         private static Uri ValidatePackUri(Uri packUri)
         {
-            ArgumentNullException.ThrowIfNull(packUri);
+            if (packUri == null)
+                throw new ArgumentNullException(nameof(packUri));
 
             if (!packUri.IsAbsoluteUri)
                 throw new ArgumentException(SR.UriShouldBeAbsolute, nameof(packUri));
@@ -283,7 +285,11 @@ namespace System.IO.Packaging
             // This is currently enforced by the order of characters in the s_specialCharacterChars array
             foreach (char c in s_specialCharacterChars)
             {
+#if NET
                 if (path.Contains(c))
+#else
+                if (path.IndexOf(c) != -1)
+#endif
                 {
                     path = path.Replace(c.ToString(), Uri.HexEscape(c));
                 }

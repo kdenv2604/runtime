@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Buffers;
@@ -365,7 +365,7 @@ namespace System
         /// <summary>
         /// Searches for the specified value and returns true if found. If not found, returns false.
         /// </summary>
-        /// <typeparam name="T">The type of the elements in the span.</typeparam>
+        /// <typeparam name="T"></typeparam>
         /// <param name="span">The span to search.</param>
         /// <param name="value">The value to search for.</param>
         /// <param name="comparer">The <see cref="IEqualityComparer{T}"/> implementation to use when comparing elements, or <see langword="null"/> to use the default <see cref="IEqualityComparer{T}"/> for the type of an element.</param>
@@ -448,7 +448,6 @@ namespace System
         /// <summary>
         /// Searches for any occurrence of the specified <paramref name="value0"/> or <paramref name="value1"/>, and returns true if found. If not found, returns false.
         /// </summary>
-        /// <typeparam name="T">The type of the elements in the span.</typeparam>
         /// <param name="span">The span to search.</param>
         /// <param name="value0">One of the values to search for.</param>
         /// <param name="value1">One of the values to search for.</param>
@@ -459,7 +458,6 @@ namespace System
         /// <summary>
         /// Searches for any occurrence of the specified <paramref name="value0"/> or <paramref name="value1"/>, and returns true if found. If not found, returns false.
         /// </summary>
-        /// <typeparam name="T">The type of the elements in the span.</typeparam>
         /// <param name="span">The span to search.</param>
         /// <param name="value0">One of the values to search for.</param>
         /// <param name="value1">One of the values to search for.</param>
@@ -494,7 +492,6 @@ namespace System
         /// <summary>
         /// Searches for any occurrence of any of the specified <paramref name="values"/> and returns true if found. If not found, returns false.
         /// </summary>
-        /// <typeparam name="T">The type of the elements in the span.</typeparam>
         /// <param name="span">The span to search.</param>
         /// <param name="values">The set of values to search for.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -504,7 +501,6 @@ namespace System
         /// <summary>
         /// Searches for any occurrence of any of the specified <paramref name="values"/> and returns true if found. If not found, returns false.
         /// </summary>
-        /// <typeparam name="T">The type of the elements in the span.</typeparam>
         /// <param name="span">The span to search.</param>
         /// <param name="values">The set of values to search for.</param>
         /// <param name="comparer">The comparer to use. If <see langword="null"/>, <see cref="EqualityComparer{T}.Default"/> is used.</param>
@@ -1916,12 +1912,6 @@ namespace System
                 ThrowNullLowHighInclusive(lowInclusive, highInclusive);
             }
 
-            // When highInclusive < lowInclusive, the range is invalid and no values can match.
-            if (lowInclusive.CompareTo(highInclusive) > 0)
-            {
-                return -1;
-            }
-
             if (Vector128.IsHardwareAccelerated)
             {
                 if (lowInclusive is byte or sbyte)
@@ -1985,12 +1975,6 @@ namespace System
             if (lowInclusive is null || highInclusive is null)
             {
                 ThrowNullLowHighInclusive(lowInclusive, highInclusive);
-            }
-
-            // When highInclusive < lowInclusive, the range is invalid and all values are outside it.
-            if (lowInclusive.CompareTo(highInclusive) > 0)
-            {
-                return span.IsEmpty ? -1 : 0;
             }
 
             if (Vector128.IsHardwareAccelerated)
@@ -2058,12 +2042,6 @@ namespace System
                 ThrowNullLowHighInclusive(lowInclusive, highInclusive);
             }
 
-            // When highInclusive < lowInclusive, the range is invalid and no values can match.
-            if (lowInclusive.CompareTo(highInclusive) > 0)
-            {
-                return -1;
-            }
-
             if (Vector128.IsHardwareAccelerated)
             {
                 if (lowInclusive is byte or sbyte)
@@ -2127,12 +2105,6 @@ namespace System
             if (lowInclusive is null || highInclusive is null)
             {
                 ThrowNullLowHighInclusive(lowInclusive, highInclusive);
-            }
-
-            // When highInclusive < lowInclusive, the range is invalid and all values are outside it.
-            if (lowInclusive.CompareTo(highInclusive) > 0)
-            {
-                return span.Length - 1;
             }
 
             if (Vector128.IsHardwareAccelerated)
@@ -3602,13 +3574,11 @@ namespace System
         }
 
         /// <summary>
-        /// Determines whether the beginning of this span matches the specified sequence.
+        /// Determines whether a specified sequence appears at the start of a read-only span.
         /// </summary>
-        /// <param name="span">The span to search.</param>
+        /// <param name="span">The source span.</param>
         /// <param name="value">The sequence to compare to the start of <paramref name="span"/>.</param>
-        /// <param name="comparer">An optional comparer to use for element equality checks.</param>
-        /// <typeparam name="T">The type of elements in the span and value.</typeparam>
-        /// <returns><see langword="true"/> if <paramref name="span"/> starts with <paramref name="value"/>; otherwise, <see langword="false"/>.</returns>
+        /// <param name="comparer">The <see cref="IEqualityComparer{T}"/> implementation to use when comparing elements, or <see langword="null"/> to use the default <see cref="IEqualityComparer{T}"/> for the type of an element.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool StartsWith<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> value, IEqualityComparer<T>? comparer = null) =>
             value.Length <= span.Length &&
@@ -3649,13 +3619,11 @@ namespace System
         }
 
         /// <summary>
-        /// Determines whether the end of this span matches the specified sequence.
+        /// Determines whether the specified sequence appears at the end of the read-only span.
         /// </summary>
-        /// <param name="span">The span to search.</param>
+        /// <param name="span">The source span.</param>
         /// <param name="value">The sequence to compare to the end of <paramref name="span"/>.</param>
-        /// <param name="comparer">An optional comparer to use for element equality checks.</param>
-        /// <typeparam name="T">The type of elements in the span and value.</typeparam>
-        /// <returns><see langword="true"/> if <paramref name="span"/> ends with <paramref name="value"/>; otherwise, <see langword="false"/>.</returns>
+        /// <param name="comparer">The <see cref="IEqualityComparer{T}"/> implementation to use when comparing elements, or <see langword="null"/> to use the default <see cref="IEqualityComparer{T}"/> for the type of an element.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool EndsWith<T>(this ReadOnlySpan<T> span, ReadOnlySpan<T> value, IEqualityComparer<T>? comparer = null) =>
             value.Length <= span.Length &&
@@ -4345,16 +4313,7 @@ namespace System
         {
             if (span.Length > 1)
             {
-                if (typeof(TComparer).IsValueType)
-                {
-                    #pragma warning disable CS8631
-                    ArraySortHelperForTComparer<T, TComparer>.Sort(span, comparer);
-                    #pragma warning restore CS8631
-                }
-                else
-                {
-                    ArraySortHelper<T>.Default.Sort(span, comparer);
-                }
+                ArraySortHelper<T>.Default.Sort(span, comparer); // value-type comparer will be boxed
             }
         }
 
@@ -4421,16 +4380,7 @@ namespace System
 
             if (keys.Length > 1)
             {
-                if (typeof(TComparer).IsValueType)
-                {
-                    #pragma warning disable CS8631
-                    ArraySortHelperForTComparer<TKey, TValue, TComparer>.Sort(keys, items, comparer);
-                    #pragma warning restore CS8631
-                }
-                else
-                {
-                    ArraySortHelper<TKey, TValue>.Default.Sort(keys, items, comparer);
-                }
+                ArraySortHelper<TKey, TValue>.Default.Sort(keys, items, comparer); // value-type comparer will be boxed
             }
         }
 
@@ -4470,7 +4420,7 @@ namespace System
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static unsafe void Replace<T>(this Span<T> span, T oldValue, T newValue) where T : IEquatable<T>?
         {
-            uint length = (uint)span.Length;
+            nuint length = (uint)span.Length;
 
             if (RuntimeHelpers.IsBitwiseEquatable<T>())
             {
@@ -4629,7 +4579,7 @@ namespace System
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static unsafe void Replace<T>(this ReadOnlySpan<T> source, Span<T> destination, T oldValue, T newValue) where T : IEquatable<T>?
         {
-            uint length = (uint)source.Length;
+            nuint length = (uint)source.Length;
             if (length == 0)
             {
                 return;
@@ -4713,7 +4663,7 @@ namespace System
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static unsafe void Replace<T>(this ReadOnlySpan<T> source, Span<T> destination, T oldValue, T newValue, IEqualityComparer<T>? comparer = null)
         {
-            uint length = (uint)source.Length;
+            nuint length = (uint)source.Length;
             if (length == 0)
             {
                 return;
@@ -4785,8 +4735,6 @@ namespace System
                 ReplaceDefaultComparer(source, destination, oldValue, newValue);
                 static void ReplaceDefaultComparer(ReadOnlySpan<T> source, Span<T> destination, T oldValue, T newValue)
                 {
-                    destination = destination.Slice(0, source.Length);
-
                     for (int i = 0; i < source.Length; i++)
                     {
                         destination[i] = EqualityComparer<T>.Default.Equals(source[i], oldValue) ? newValue : source[i];
@@ -4798,9 +4746,7 @@ namespace System
                 ReplaceComparer(source, destination, oldValue, newValue, comparer);
                 static void ReplaceComparer(ReadOnlySpan<T> source, Span<T> destination, T oldValue, T newValue, IEqualityComparer<T>? comparer)
                 {
-                    destination = destination.Slice(0, source.Length);
                     comparer ??= EqualityComparer<T>.Default;
-
                     for (int i = 0; i < source.Length; i++)
                     {
                         destination[i] = comparer.Equals(source[i], oldValue) ? newValue : source[i];
@@ -5014,8 +4960,11 @@ namespace System
             {
                 other = other.Slice(0, span.Length);
             }
-
-            span = span.Slice(0, other.Length);
+            else if (span.Length > other.Length)
+            {
+                span = span.Slice(0, other.Length);
+            }
+            Debug.Assert(span.Length == other.Length);
         }
 
         /// <summary>
@@ -5256,7 +5205,7 @@ namespace System
         /// <param name="options">A bitwise combination of the enumeration values that specifies whether to trim whitespace and include empty ranges.</param>
         /// <returns>The number of ranges written into <paramref name="destination"/>.</returns>
         /// <remarks>This implementation matches the various quirks of string.Split.</remarks>
-        private static unsafe int SplitCore(
+        private static int SplitCore(
             ReadOnlySpan<char> source, Span<Range> destination,
             ReadOnlySpan<char> separatorOrSeparators, ReadOnlySpan<string?> stringSeparators, bool isAny,
             StringSplitOptions options)

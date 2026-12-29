@@ -144,9 +144,6 @@ namespace ILLink.Tasks
 
             ProcessExceptionTypes(rexcepFilePath);
 
-            if (Log.HasLoggedErrors)
-                return false;
-
             OutputXml(iLLinkTrimXmlFilePath, RuntimeRootDescriptorFilePath.ItemSpec);
 
             return true;
@@ -154,14 +151,41 @@ namespace ILLink.Tasks
 
         void ProcessNamespaces(string namespaceFile)
         {
-            foreach (KeyValuePair<string, string> ns in ReadNamespaces(File.ReadLines(namespaceFile)))
-                namespaceDictionary[ns.Key] = ns.Value;
+            string[] namespaces = File.ReadAllLines(namespaceFile);
+
+            // Process definitions of the form
+            // #define g_SystemNS          "System"
+            // from namespace.h
+            foreach (string namespaceDef in namespaces)
+            {
+                if (namespaceDef.StartsWith("#define"))
+                {
+                    char[] separators = { '"', ' ', '\t' };
+                    string[] namespaceDefElements = namespaceDef.Split(separators, StringSplitOptions.RemoveEmptyEntries);
+                    int startIndex = "g_".Length;
+                    // E.g., if namespaceDefElements [1] is "g_RuntimeNS", lhs is "Runtime".
+                    string lhs = namespaceDefElements[1].Substring(startIndex, namespaceDefElements[1].LastIndexOf('N') - startIndex);
+                    if (namespaceDefElements.Length == 3)
+                    {
+                        // E.G., #define g_SystemNS          "System"
+                        // "System" --> "System"
+                        namespaceDictionary[lhs] = namespaceDefElements[2];
+                    }
+                    else
+                    {
+                        // E.g., #define g_RuntimeNS         g_SystemNS ".Runtime"
+                        // "Runtime" --> "System.Runtime"
+                        string prefix = namespaceDefElements[2].Substring(startIndex, namespaceDefElements[2].LastIndexOf('N') - startIndex);
+                        namespaceDictionary[lhs] = namespaceDictionary[prefix] + namespaceDefElements[3];
+                    }
+                }
+            }
         }
 
         void ProcessMscorlib(string typeFile)
         {
             string[] types = File.ReadAllLines(typeFile);
-            var defineTracker = new DefineTracker(defineConstants, message => Log.LogError(message), typeFile);
+            DefineTracker defineTracker = new DefineTracker(defineConstants, Log, typeFile);
             string classId;
             FeatureSwitchMembers? currentFeatureSwitch = null;
 
@@ -262,14 +286,12 @@ namespace ILLink.Tasks
                     AddMethod("set_" + propertyName, classId, null, null, currentFeatureSwitch);
                 }
             }
-
-            defineTracker.Complete();
         }
 
         public void ProcessCoreTypes(string corTypeFile)
         {
             string[] corTypes = File.ReadAllLines(corTypeFile);
-            var defineTracker = new DefineTracker(defineConstants, message => Log.LogError(message), corTypeFile);
+            DefineTracker defineTracker = new DefineTracker(defineConstants, Log, corTypeFile);
 
             foreach (string def in corTypes)
             {
@@ -287,14 +309,12 @@ namespace ILLink.Tasks
                     AddClass(classNamespace, className, classId);
                 }
             }
-
-            defineTracker.Complete();
         }
 
         public void ProcessExceptionTypes(string excTypeFile)
         {
             string[] excTypes = File.ReadAllLines(excTypeFile);
-            var defineTracker = new DefineTracker(defineConstants, message => Log.LogError(message), excTypeFile);
+            DefineTracker defineTracker = new DefineTracker(defineConstants, Log, excTypeFile);
 
             foreach (string def in excTypes)
             {
@@ -313,8 +333,6 @@ namespace ILLink.Tasks
                     AddMethod(".ctor", classId, classNamespace, className);
                 }
             }
-
-            defineTracker.Complete();
         }
 
         void OutputXml(string iLLinkTrimXmlFilePath, string outputFileName)
@@ -538,69 +556,24 @@ namespace ILLink.Tasks
                 defineConstants.Add(item.ItemSpec.Trim());
         }
 
-#nullable enable
-        internal static Dictionary<string, string> ReadNamespaces(IEnumerable<string> lines)
+        sealed class DefineTracker
         {
-            var namespaces = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (string sourceLine in lines)
-            {
-                string line = sourceLine.Trim();
-                if (!line.StartsWith("#define "))
-                    continue;
+            readonly HashSet<string> defineConstants;
+            readonly TaskLoggingHelper log;
+            readonly string filePath;
+            readonly Stack<bool?> activeSections = new Stack<bool?>();
+            int linenum;
 
-                int commentIndex = line.IndexOf("//", StringComparison.Ordinal);
-                if (commentIndex >= 0)
-                    line = line.Substring(0, commentIndex);
-                char[] separators = { '"', ' ', '\t' };
-                string[] elements = line.Split(separators, StringSplitOptions.RemoveEmptyEntries);
-                int startIndex = "g_".Length;
-                if ((elements.Length != 3 && elements.Length != 4) ||
-                    !elements[1].StartsWith("g_", StringComparison.Ordinal) ||
-                    !elements[1].EndsWith("NS", StringComparison.Ordinal))
-                    throw new InvalidDataException($"Invalid namespace definition: {line}");
-                string name = elements[1].Substring(startIndex, elements[1].LastIndexOf('N') - startIndex);
-                if (elements.Length == 3)
-                {
-                    namespaces[name] = elements[2];
-                }
-                else
-                {
-                    if (!elements[2].StartsWith("g_", StringComparison.Ordinal) ||
-                        !elements[2].EndsWith("NS", StringComparison.Ordinal))
-                        throw new InvalidDataException($"Invalid namespace prefix: {line}");
-                    string prefix = elements[2].Substring(startIndex, elements[2].LastIndexOf('N') - startIndex);
-                    if (!namespaces.TryGetValue(prefix, out string? value))
-                        throw new InvalidDataException($"Unknown namespace prefix {prefix}: {line}");
-                    namespaces[name] = value + elements[3];
-                }
+            public DefineTracker(HashSet<string> defineConstants, TaskLoggingHelper log, string filePath)
+            {
+                this.defineConstants = defineConstants;
+                this.log = log;
+                this.filePath = filePath;
             }
 
-            return namespaces;
-        }
-
-        internal sealed class DefineTracker
-        {
-            readonly HashSet<string> _defineConstants;
-            readonly Action<string> _logError;
-            readonly string _filePath;
-            readonly Stack<bool?> _activeSections = new Stack<bool?>();
-            readonly Stack<bool> _elseSections = new Stack<bool>();
-            int _lineNumber;
-
-            internal DefineTracker(HashSet<string> defineConstants, Action<string> logError, string filePath)
+            public bool ProcessLine(string line)
             {
-                _defineConstants = defineConstants;
-                _logError = logError;
-                _filePath = filePath;
-            }
-
-            internal bool ProcessLine(string line)
-            {
-                _lineNumber++;
-                line = line.Trim();
-                int commentIndex = line.IndexOf('/');
-                if (commentIndex >= 0 && line[0] == '#')
-                    line = line.Substring(0, commentIndex).TrimEnd();
+                linenum++;
 
                 int ifdefLength = 0;
                 bool negativeIfDef = false;
@@ -620,95 +593,62 @@ namespace ILLink.Tasks
 
                 if (ifdefLength > 0)
                 {
-                    string defineName = line.Substring(ifdefLength).Trim();
-                    if (ifdefLength == 4 && defineName.StartsWith("defined(", StringComparison.Ordinal) &&
-                        defineName[defineName.Length - 1] == ')')
+                    if (activeSections.Count > 0 && activeSections.Peek() != true)
                     {
-                        defineName = defineName.Substring("defined(".Length, defineName.Length - "defined(".Length - 1).Trim();
-                    }
-                    if (!IsIdentifier(defineName))
-                    {
-                        _logError($"Unsupported preprocessor condition in '{_filePath}' at line {_lineNumber}: {line}");
-                        return true;
-                    }
-
-                    _elseSections.Push(false);
-                    if (_activeSections.Count > 0 && _activeSections.Peek() != true)
-                    {
-                        _activeSections.Push(null);
+                        activeSections.Push(null);
                     }
                     else
                     {
-                        _activeSections.Push(_defineConstants.Contains(defineName) != negativeIfDef);
+                        string defineName = line.Substring(ifdefLength);
+                        int commentIndex = defineName.IndexOf('/');
+                        if (commentIndex >= 0)
+                            defineName = defineName.Substring(0, commentIndex);
+
+                        defineName = defineName.Trim();
+                        if (defineConstants.Contains(defineName))
+                            activeSections.Push(!negativeIfDef);
+                        else
+                            activeSections.Push(negativeIfDef);
                     }
 
                     return true;
                 }
 
-                if (line == "#else")
+                if (line.StartsWith("#else"))
                 {
-                    if (_activeSections.Count == 0 || _elseSections.Peek())
+                    if (activeSections.Count == 0)
                     {
-                        _logError($"Could not figure out ifdefs in '{_filePath}' around line {_lineNumber}.");
+                        log.LogError($"Could not figure out ifdefs in '{filePath}' around line {linenum}.");
                     }
                     else
                     {
-                        _elseSections.Pop();
-                        _elseSections.Push(true);
-                        bool? activeSection = _activeSections.Pop();
-                        _activeSections.Push(activeSection.HasValue ? !activeSection.Value : (bool?)null);
+                        bool? activeSection = activeSections.Pop();
+                        if (activeSection == null)
+                            activeSections.Push(null);
+                        else
+                            activeSections.Push(!activeSection.Value);
                     }
 
                     return true;
                 }
 
-                if (line == "#endif")
+                if (line.StartsWith("#endif"))
                 {
-                    if (_activeSections.Count == 0)
-                        _logError($"Could not figure out ifdefs in '{_filePath}' around line {_lineNumber}.");
+                    if (activeSections.Count == 0)
+                        log.LogError($"Could not figure out ifdefs in '{filePath}' around line {linenum}.");
                     else
-                    {
-                        _activeSections.Pop();
-                        _elseSections.Pop();
-                    }
+                        activeSections.Pop();
 
-                    return true;
-                }
-
-                if (line.StartsWith("#if") || line.StartsWith("#else") ||
-                    line.StartsWith("#elif") || line.StartsWith("#endif"))
-                {
-                    _logError($"Unsupported preprocessor directive in '{_filePath}' at line {_lineNumber}: {line}");
                     return true;
                 }
 
                 return false;
             }
 
-            internal void Complete()
+            public bool IsActiveSection
             {
-                if (_activeSections.Count != 0)
-                    _logError($"Unterminated preprocessor condition in '{_filePath}' at line {_lineNumber}.");
-            }
-
-            internal bool IsActiveSection => _activeSections.Count == 0 || _activeSections.Peek() == true;
-
-            static bool IsIdentifier(string text)
-            {
-                if (text.Length == 0)
-                    return false;
-
-                for (int i = 0; i < text.Length; i++)
-                {
-                    char c = text[i];
-                    if (c != '_' && !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') &&
-                        !(i > 0 && c >= '0' && c <= '9'))
-                        return false;
-                }
-
-                return true;
+                get => activeSections.Count == 0 || activeSections.Peek() == true;
             }
         }
-#nullable restore
     }
 }

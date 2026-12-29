@@ -48,7 +48,7 @@ class DynamicResolver
 {
 public:
     // Keep in sync with dynamicIlGenerator.cs
-    enum SecurityControlFlags : int32_t
+    enum SecurityControlFlags
     {
         Default = 0,
         SkipVisibilityChecks = 0x1,
@@ -92,7 +92,7 @@ public:
 
     //
     // jit interface api
-    virtual STRINGREF* ConstructStringLiteral(mdToken metaTok) = 0;
+    virtual OBJECTHANDLE ConstructStringLiteral(mdToken metaTok) = 0;
     virtual BOOL IsValidStringRef(mdToken metaTok) = 0;
     virtual STRINGREF GetStringLiteral(mdToken metaTok) = 0;
     virtual void ResolveToken(mdToken token, ResolvedToken* resolvedToken) = 0;
@@ -158,7 +158,7 @@ public:
     BYTE* GetCodeInfo(unsigned *pCodeSize, unsigned *pStackSize, CorInfoOptions *pOptions, unsigned* pEHSize);
     SigPointer GetLocalSig();
 
-    STRINGREF* ConstructStringLiteral(mdToken metaTok);
+    OBJECTHANDLE ConstructStringLiteral(mdToken metaTok);
     BOOL IsValidStringRef(mdToken metaTok);
     void ResolveToken(mdToken token, ResolvedToken* resolvedToken);
     SigPointer ResolveSignature(mdToken token);
@@ -318,8 +318,6 @@ class HostCodeHeap final : public CodeHeap
 
     VPTR_VTABLE_CLASS(HostCodeHeap, CodeHeap)
 
-    friend struct ::cdac_data<HostCodeHeap>;
-
 private:
     // pointer back to jit manager info
     PTR_HeapList m_pHeapList;
@@ -380,13 +378,6 @@ public:
 
     PTR_EECodeGenManager GetJitManager() { return m_pJitManager; }
 }; // class HostCodeHeap
-
-template<>
-struct cdac_data<HostCodeHeap>
-{
-    static constexpr size_t BaseAddress    = offsetof(HostCodeHeap, m_pBaseAddr);
-    static constexpr size_t CurrentAddress = offsetof(HostCodeHeap, m_pLastAvailableCommittedAddr);
-};
 
 //---------------------------------------------------------------------------------------
 //

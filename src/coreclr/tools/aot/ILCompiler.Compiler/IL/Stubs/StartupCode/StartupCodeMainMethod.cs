@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 
-using Internal.Text;
 using Internal.TypeSystem;
 using Debug = System.Diagnostics.Debug;
 
@@ -46,11 +45,11 @@ namespace Internal.IL.Stubs.StartupCode
             }
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "StartupCodeMain"u8;
+                return "StartupCodeMain";
             }
         }
 
@@ -79,12 +78,12 @@ namespace Internal.IL.Stubs.StartupCode
                 }
             }
 
-            MetadataType startup = Context.GetOptionalHelperType("StartupCodeHelpers"u8);
+            MetadataType startup = Context.GetOptionalHelperType("StartupCodeHelpers");
 
             // Initialize command line args if the class library supports this
-            ReadOnlySpan<byte> initArgsName  = (Context.Target.OperatingSystem == TargetOS.Windows)
-                                ? "InitializeCommandLineArgsW"u8
-                                : "InitializeCommandLineArgs"u8;
+            string initArgsName = (Context.Target.OperatingSystem == TargetOS.Windows)
+                                ? "InitializeCommandLineArgsW"
+                                : "InitializeCommandLineArgs";
             MethodDesc initArgs = startup?.GetMethod(initArgsName, null);
             if (initArgs != null)
             {
@@ -94,7 +93,7 @@ namespace Internal.IL.Stubs.StartupCode
             }
 
             // Initialize the entrypoint assembly if the class library supports this
-            MethodDesc initEntryAssembly = startup?.GetMethod("InitializeEntryAssembly"u8, null);
+            MethodDesc initEntryAssembly = startup?.GetMethod("InitializeEntryAssembly", null);
             if (initEntryAssembly != null)
             {
                 ModuleDesc entrypointModule = ((MetadataType)_mainMethod.WrappedMethod.OwningType).Module;
@@ -103,7 +102,7 @@ namespace Internal.IL.Stubs.StartupCode
             }
 
             // Initialize COM apartment
-            MethodDesc initApartmentState = startup?.GetMethod("InitializeApartmentState"u8, null);
+            MethodDesc initApartmentState = startup?.GetMethod("InitializeApartmentState", null);
             if (initApartmentState != null)
             {
                 if (_mainMethod.WrappedMethod.HasCustomAttribute("System", "STAThreadAttribute"))
@@ -120,7 +119,7 @@ namespace Internal.IL.Stubs.StartupCode
             }
 
             // Run module initializers
-            MethodDesc runModuleInitializers = startup?.GetMethod("RunModuleInitializers"u8, null);
+            MethodDesc runModuleInitializers = startup?.GetMethod("RunModuleInitializers", null);
             if (_generateLibraryAndModuleInitializers && runModuleInitializers != null)
             {
                 codeStream.Emit(ILOpcode.call, emitter.NewToken(runModuleInitializers));
@@ -133,15 +132,15 @@ namespace Internal.IL.Stubs.StartupCode
                 if (initArgs == null)
                     throw new Exception("Main() has parameters, but the class library doesn't support them");
 
-                codeStream.Emit(ILOpcode.call, emitter.NewToken(startup.GetKnownMethod("GetMainMethodArguments"u8, null)));
+                codeStream.Emit(ILOpcode.call, emitter.NewToken(startup.GetKnownMethod("GetMainMethodArguments", null)));
             }
 
             if (Context.Target.IsWindows)
                 codeStream.MarkDebuggerStepInPoint();
             codeStream.Emit(ILOpcode.call, emitter.NewToken(_mainMethod));
 
-            MethodDesc setLatchedExitCode = startup?.GetMethod("SetLatchedExitCode"u8, null);
-            MethodDesc shutdown = startup?.GetMethod("Shutdown"u8, null);
+            MethodDesc setLatchedExitCode = startup?.GetMethod("SetLatchedExitCode", null);
+            MethodDesc shutdown = startup?.GetMethod("Shutdown", null);
 
             // The class library either supports "advanced shutdown", or doesn't. No half-implementations allowed.
             Debug.Assert((setLatchedExitCode != null) == (shutdown != null));
@@ -231,11 +230,11 @@ namespace Internal.IL.Stubs.StartupCode
                 get;
             }
 
-            public override Utf8Span Name
+            public override string Name
             {
                 get
                 {
-                    return "MainMethodWrapper"u8;
+                    return "MainMethodWrapper";
                 }
             }
 

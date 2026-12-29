@@ -112,11 +112,11 @@ namespace System.Security.Cryptography.X509Certificates
                 case Oids.Rsa or Oids.RsaPss:
                     return new AsymmetricAlgorithmPkcs12PrivateKey(
                         pkcs8,
-                        static () => new RSAImplementation.RSAAppleCrypto());
+                        static () => new RSAImplementation.RSASecurityTransforms());
                 case Oids.EcPublicKey or Oids.EcDiffieHellman:
                     return new AsymmetricAlgorithmPkcs12PrivateKey(
                         pkcs8,
-                        static () => new ECDsaImplementation.ECDsaAppleCrypto());
+                        static () => new ECDsaImplementation.ECDsaSecurityTransforms());
 
                 default:
                     // No DSA or PQC support on iOS / tvOS.
@@ -128,7 +128,7 @@ namespace System.Security.Cryptography.X509Certificates
         {
             ReadOnlySpan<byte> span = data.Span;
 
-            ValueAsnReader reader = new ValueAsnReader(span, AsnEncodingRules.DER);
+            AsnValueReader reader = new AsnValueReader(span, AsnEncodingRules.DER);
             reader.ReadSequence();
             reader.ThrowIfNotEmpty();
 

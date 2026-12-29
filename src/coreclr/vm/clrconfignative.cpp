@@ -8,13 +8,12 @@
 #include "clrconfignative.h"
 #include <configuration.h>
 
-extern "C" BOOL QCALLTYPE ClrConfig_GetConfigBoolValue(LPCWSTR name, BOOL *exist, QCallExceptionStatus* qcallError)
+extern "C" BOOL QCALLTYPE ClrConfig_GetConfigBoolValue(LPCWSTR name, BOOL *exist)
 {
     QCALL_CONTRACT;
 
-    *exist = FALSE;
     BOOL retValue = FALSE;
-
+    *exist = FALSE;
     BEGIN_QCALL;
 
     if (Configuration::GetKnobStringValue(name) != nullptr)

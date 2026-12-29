@@ -24,7 +24,9 @@ public unsafe static class ExceptionInterop
     private static int s_nativeExceptionFromCatchCount;
     private static int s_managedExceptionFromCatchCount;
 
-    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsExceptionInteropSupported))]
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [SkipOnMono("Exception interop not supported on Mono.")]
     public static void ThrowNativeExceptionAndCatchInFrame()
     {
         bool caughtException = false;
@@ -42,7 +44,9 @@ public unsafe static class ExceptionInterop
         Assert.True(caughtException);
     }
 
-    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsExceptionInteropSupported))]
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [SkipOnMono("Exception interop not supported on Mono.")]
     public static void ThrowManagedExceptionThroughNativeAndCatchInFrame()
     {
         bool caughtException = false;
@@ -66,7 +70,9 @@ public unsafe static class ExceptionInterop
         }
     }
 
-    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsExceptionInteropSupported))]
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [SkipOnMono("Exception interop not supported on Mono.")]
     public static void ThrowNativeExceptionAndCatchInFrameWithFilter()
     {
         bool caughtException = false;
@@ -92,7 +98,9 @@ public unsafe static class ExceptionInterop
         }
     }
 
-    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsExceptionInteropSupported))]
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [SkipOnMono("Exception interop not supported on Mono.")]
     public static void ThrowNativeExceptionAndCatchInFrameWithFinally()
     {
         bool caughtException = false;
@@ -118,7 +126,9 @@ public unsafe static class ExceptionInterop
         Assert.True(caughtException);
     }
 
-    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsExceptionInteropSupported))]
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [SkipOnMono("Exception interop not supported on Mono.")]
     public static void ThrowNativeExceptionInFrameWithFinallyCatchInOuterFrame()
     {
         bool caughtException = false;
@@ -212,7 +222,9 @@ public unsafe static class ExceptionInterop
         }
     }
 
-    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsExceptionInteropSupported))]
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [SkipOnMono("Exception interop not supported on Mono.")]
     public static void PropagateAndRethrowCppException()
     {
         try
@@ -228,7 +240,9 @@ public unsafe static class ExceptionInterop
     [DllImport(nameof(ExceptionInteropNative))]
     public static extern void InvokeCallbackOnNewThread(delegate*unmanaged<void> callBack);
 
-    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsExceptionInteropSupported))]
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [SkipOnMono("Exception interop not supported on Mono.")]
     public static void PropagateAndCatchCppException()
     {
         bool reportedUnhandledException = false;
@@ -244,7 +258,9 @@ public unsafe static class ExceptionInterop
         Assert.False(reportedUnhandledException, "Exception should not be reported as unhandled");
     }
 
-    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsExceptionInteropSupported))]
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [SkipOnMono("Exception interop not supported on Mono.")]
     public static void ThrowNativeExceptionFromCatchInUnmanagedCallersOnlyCallback()
     {
         s_nativeExceptionFromCatchCount = 0;
@@ -263,7 +279,9 @@ public unsafe static class ExceptionInterop
         Assert.IsType<SEHException>(exception);
     }
 
-    [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsExceptionInteropSupported))]
+    [Fact]
+    [PlatformSpecific(TestPlatforms.Windows)]
+    [SkipOnMono("Exception interop not supported on Mono.")]
     public static void ThrowManagedExceptionFromCatchInUnmanagedCallersOnlyCallback()
     {
         s_managedExceptionFromCatchCount = 0;

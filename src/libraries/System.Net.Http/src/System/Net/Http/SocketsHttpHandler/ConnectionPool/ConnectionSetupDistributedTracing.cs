@@ -73,7 +73,10 @@ namespace System.Net.Http
         public static Activity? StartWaitForConnectionActivity(HttpAuthority authority)
         {
             Activity? activity = s_connectionsActivitySource.StartActivity(DiagnosticsHandlerLoggingStrings.WaitForConnectionActivityName);
-            activity?.DisplayName = $"HTTP wait_for_connection {authority.HostValue}:{authority.Port}";
+            if (activity is not null)
+            {
+                activity.DisplayName = $"HTTP wait_for_connection {authority.HostValue}:{authority.Port}";
+            }
 
             return activity;
         }

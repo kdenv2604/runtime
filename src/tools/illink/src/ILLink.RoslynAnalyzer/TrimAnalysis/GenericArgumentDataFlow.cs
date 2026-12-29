@@ -4,87 +4,64 @@
 using System;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
 using ILLink.Shared.DataFlow;
 using ILLink.Shared.TrimAnalysis;
 using Microsoft.CodeAnalysis;
-using ILLink.Shared;
-using ILLink.RoslynAnalyzer.DataFlow;
 
 namespace ILLink.RoslynAnalyzer.TrimAnalysis
 {
-    internal readonly struct GenericArgumentDataFlow
+    internal static class GenericArgumentDataFlow
     {
-        private readonly IGenericInstantiationAnalysis? _analyzer;
-        private readonly FeatureContext _featureContext;
-        private readonly TypeNameResolver _typeNameResolver;
-        private readonly ISymbol _owningSymbol;
-        private readonly Location _location;
-        private readonly Action<Diagnostic>? _reportDiagnostic;
-
-        public GenericArgumentDataFlow(
-            IGenericInstantiationAnalysis? analyzer,
-            FeatureContext featureContext,
-            TypeNameResolver typeNameResolver,
-            ISymbol owningSymbol,
-            Location location,
-            Action<Diagnostic>? reportDiagnostic)
-        {
-            _analyzer = analyzer;
-            _featureContext = featureContext;
-            _typeNameResolver = typeNameResolver;
-            _owningSymbol = owningSymbol;
-            _location = location;
-            _reportDiagnostic = reportDiagnostic;
-        }
-
-        public void ProcessGenericArgumentDataFlow(INamedTypeSymbol type)
+        public static void ProcessGenericArgumentDataFlow(TypeNameResolver typeNameResolver, Location location, INamedTypeSymbol type, Action<Diagnostic>? reportDiagnostic)
         {
             while (type is { IsGenericType: true })
             {
-                ProcessGenericArgumentDataFlow(type.TypeArguments, type.TypeParameters);
+                ProcessGenericArgumentDataFlow(typeNameResolver, location, type.TypeArguments, type.TypeParameters, reportDiagnostic);
                 type = type.ContainingType;
             }
         }
 
-        public void ProcessGenericArgumentDataFlow(IMethodSymbol method)
+        public static void ProcessGenericArgumentDataFlow(TypeNameResolver typeNameResolver, Location location, IMethodSymbol method, Action<Diagnostic>? reportDiagnostic)
         {
-            ProcessGenericArgumentDataFlow(method.TypeArguments, method.TypeParameters);
+            ProcessGenericArgumentDataFlow(typeNameResolver, location, method.TypeArguments, method.TypeParameters, reportDiagnostic);
 
-            ProcessGenericArgumentDataFlow(method.ContainingType);
+            ProcessGenericArgumentDataFlow(typeNameResolver, location, method.ContainingType, reportDiagnostic);
         }
 
-        public void ProcessGenericArgumentDataFlow(IFieldSymbol field)
+        public static void ProcessGenericArgumentDataFlow(TypeNameResolver typeNameResolver, Location location, IFieldSymbol field, Action<Diagnostic>? reportDiagnostic)
         {
-            ProcessGenericArgumentDataFlow(field.ContainingType);
+            ProcessGenericArgumentDataFlow(typeNameResolver, location, field.ContainingType, reportDiagnostic);
         }
 
-        public void ProcessGenericArgumentDataFlow(IPropertySymbol property)
+        public static void ProcessGenericArgumentDataFlow(TypeNameResolver typeNameResolver, Location location, IPropertySymbol property, Action<Diagnostic> reportDiagnostic)
         {
-            ProcessGenericArgumentDataFlow(property.ContainingType);
+            ProcessGenericArgumentDataFlow(typeNameResolver, location, property.ContainingType, reportDiagnostic);
         }
 
-        private void ProcessGenericArgumentDataFlow(
+        private static void ProcessGenericArgumentDataFlow(
+            TypeNameResolver typeNameResolver,
+            Location location,
             ImmutableArray<ITypeSymbol> typeArguments,
-            ImmutableArray<ITypeParameterSymbol> typeParameters)
+            ImmutableArray<ITypeParameterSymbol> typeParameters,
+            Action<Diagnostic>? reportDiagnostic)
         {
+            var diagnosticContext = new DiagnosticContext(location, reportDiagnostic);
             for (int i = 0; i < typeArguments.Length; i++)
             {
                 var typeArgument = typeArguments[i];
-                var typeParameter = typeParameters[i];
-
-                _analyzer?.ProcessGenericInstantiation(
-                    typeArgument,
-                    typeParameter,
-                    _featureContext,
-                    _typeNameResolver,
-                    _owningSymbol,
-                    _location,
-                    _reportDiagnostic);
+                // Apply annotations to the generic argument
+                var genericParameterValue = new GenericParameterValue(typeParameters[i]);
+                if (genericParameterValue.DynamicallyAccessedMemberTypes != DynamicallyAccessedMemberTypes.None)
+                {
+                    SingleValue genericArgumentValue = SingleValueExtensions.FromTypeSymbol(typeArgument)!;
+                    var reflectionAccessAnalyzer = new ReflectionAccessAnalyzer(reportDiagnostic, typeNameResolver, typeHierarchyType: null);
+                    var requireDynamicallyAccessedMembersAction = new RequireDynamicallyAccessedMembersAction(typeNameResolver, location, reportDiagnostic, reflectionAccessAnalyzer);
+                    requireDynamicallyAccessedMembersAction.Invoke(genericArgumentValue, genericParameterValue);
+                }
 
                 // Recursively process generic argument data flow on the generic argument if it itself is generic
                 if (typeArgument is INamedTypeSymbol namedTypeArgument && namedTypeArgument.IsGenericType)
-                    ProcessGenericArgumentDataFlow(namedTypeArgument);
+                    ProcessGenericArgumentDataFlow(typeNameResolver, location, namedTypeArgument, reportDiagnostic);
             }
         }
 
@@ -140,9 +117,6 @@ namespace ILLink.RoslynAnalyzer.TrimAnalysis
         {
             foreach (var typeParameter in typeParameters)
             {
-                if (typeParameter.HasConstructorConstraint)
-                    return true;
-
                 var genericParameterValue = new GenericParameterValue(typeParameter);
                 if (genericParameterValue.DynamicallyAccessedMemberTypes != DynamicallyAccessedMemberTypes.None)
                     return true;

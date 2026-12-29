@@ -48,7 +48,6 @@ namespace System.Security.Cryptography.X509Certificates.Tests.Common
         private static readonly Asn1Tag s_context1 = new Asn1Tag(TagClass.ContextSpecific, 1);
         private static readonly Asn1Tag s_context2 = new Asn1Tag(TagClass.ContextSpecific, 2);
         private static readonly KeyFactory[] s_variantKeyFactories = KeyFactory.BuildVariantFactories();
-        private static readonly KeyFactory[] s_tlsVariantKeyFactories = KeyFactory.BuildTlsVariantFactories();
 
         private static readonly X500DistinguishedName s_nonParticipatingName =
             new X500DistinguishedName("CN=The Ghost in the Machine");
@@ -99,6 +98,7 @@ namespace System.Security.Cryptography.X509Certificates.Tests.Common
         internal string CdpUri { get; }
         internal string OcspUri { get; }
 
+        internal bool CorruptSignatureAlgorithmId { get; set; }
         internal bool CorruptRevocationSignature { get; set; }
         internal DateTimeOffset? RevocationExpiration { get; set; }
         internal bool CorruptRevocationIssuerName { get; set; }
@@ -136,6 +136,15 @@ namespace System.Security.Cryptography.X509Certificates.Tests.Common
             return X509CertificateLoader.LoadCertificate(_cert.RawData);
         }
 
+        internal X509Certificate2 CloneIssuerCertWithPrivateKey()
+        {
+            using (X509Certificate2 temp = CloneIssuerCert())
+            using (KeyHolder key = new KeyHolder(_cert))
+            {
+                return key.OntoCertificate(temp);
+            }
+        }
+
         internal void Revoke(X509Certificate2 certificate, DateTimeOffset revocationTime)
         {
             if (!certificate.IssuerName.RawData.SequenceEqual(_cert.SubjectName.RawData))
@@ -156,63 +165,22 @@ namespace System.Security.Cryptography.X509Certificates.Tests.Common
         internal X509Certificate2 CreateSubordinateCA(
             string subject,
             PublicKey publicKey,
-            int? depthLimit = null,
-            IEnumerable<X509Extension> extraExtensions = null)
+            int? depthLimit = null)
         {
-            return CreateSubordinateCA(
-                new X500DistinguishedName(subject),
-                publicKey,
-                depthLimit,
-                extraExtensions);
-        }
-
-        internal X509Certificate2 CreateSubordinateCA(
-            X500DistinguishedName subject,
-            PublicKey publicKey,
-            int? depthLimit = null,
-            IEnumerable<X509Extension> extraExtensions = null)
-        {
-            X509ExtensionCollection extensions = new X509ExtensionCollection
-            {
-                new X509BasicConstraintsExtension(
-                    certificateAuthority: true,
-                    depthLimit.HasValue,
-                    depthLimit.GetValueOrDefault(),
-                    critical: true),
-                s_caKeyUsage,
-            };
-
-            if (extraExtensions is not null)
-            {
-                foreach (X509Extension extension in extraExtensions)
-                {
-                    extensions.Add(extension);
-                }
-            }
-
             return CreateCertificate(
                 subject,
                 publicKey,
                 TimeSpan.FromMinutes(1),
-                extensions);
+                new X509ExtensionCollection() {
+                    new X509BasicConstraintsExtension(
+                        certificateAuthority: true,
+                        depthLimit.HasValue,
+                        depthLimit.GetValueOrDefault(),
+                        critical: true),
+                    s_caKeyUsage });
         }
 
-        internal X509Certificate2 CreateEndEntity(
-            string subject,
-            PublicKey publicKey,
-            X509ExtensionCollection extensions)
-        {
-            return CreateCertificate(
-                new X500DistinguishedName(subject),
-                publicKey,
-                TimeSpan.FromSeconds(2),
-                extensions);
-        }
-
-        internal X509Certificate2 CreateEndEntity(
-            X500DistinguishedName subject,
-            PublicKey publicKey,
-            X509ExtensionCollection extensions)
+        internal X509Certificate2 CreateEndEntity(string subject, PublicKey publicKey, X509ExtensionCollection extensions)
         {
             return CreateCertificate(
                 subject,
@@ -296,18 +264,6 @@ namespace System.Security.Cryptography.X509Certificates.Tests.Common
             X509ExtensionCollection extensions,
             bool ocspResponder = false)
         {
-            X500DistinguishedName name = new(subject);
-
-            return CreateCertificate(name, publicKey, nestingBuffer, extensions, ocspResponder);
-        }
-
-        private X509Certificate2 CreateCertificate(
-            X500DistinguishedName subject,
-            PublicKey publicKey,
-            TimeSpan nestingBuffer,
-            X509ExtensionCollection extensions,
-            bool ocspResponder = false)
-        {
             if (_cdpExtension == null && CdpUri != null)
             {
                 _cdpExtension = CreateCdpExtension(CdpUri);
@@ -324,7 +280,7 @@ namespace System.Security.Cryptography.X509Certificates.Tests.Common
             }
 
             CertificateRequest request = new CertificateRequest(
-                subject,
+                new X500DistinguishedName(subject),
                 publicKey,
                 HashAlgorithmIfNeeded(_cert.GetKeyAlgorithm()),
                 RSASignaturePadding.Pkcs1);
@@ -691,7 +647,18 @@ SingleResponse ::= SEQUENCE {
 
                 using (KeyHolder key = new KeyHolder(responder))
                 {
-                    writer.WriteEncodedValue(key.GetSignatureAlgorithmIdentifier());
+                    if (CorruptSignatureAlgorithmId)
+                    {
+                        using (writer.PushSequence())
+                        {
+                            // X.500 DN "Common Name" attribute is not a valid signature algorithm.
+                            writer.WriteObjectIdentifier("2.5.4.3");
+                        }
+                    }
+                    else
+                    {
+                        writer.WriteEncodedValue(key.GetSignatureAlgorithmIdentifier());
+                    }
 
                     byte[] signature = key.Sign(tbsResponseData);
 
@@ -858,80 +825,6 @@ SingleResponse ::= SEQUENCE {
             bool pkiOptionsInSubject = false,
             string subjectName = null,
             KeyFactory keyFactory = null,
-            bool forTls = false,
-            X509ExtensionCollection extensions = null,
-            IEnumerable<X509Extension>[] intermediateExtensions = null)
-        {
-            BuildPrivatePkiCore(
-                pkiOptions,
-                out responder,
-                out rootAuthority,
-                out intermediateAuthorities,
-                out endEntityCert,
-                BuildSubject("A Revocation Test Root", testName, pkiOptions, pkiOptionsInSubject),
-                index => BuildSubject($"A Revocation Test CA {index}", testName, pkiOptions, pkiOptionsInSubject),
-                index => intermediateExtensions?[index],
-                intermediateAuthorityCount,
-                BuildSubject(subjectName ?? "A Revocation Test Cert", testName, pkiOptions, pkiOptionsInSubject),
-                keyFactoryHashSubjectName: subjectName,
-                testName,
-                registerAuthorities,
-                keyFactory,
-                forTls,
-                extensions);
-        }
-
-        internal static void BuildPrivatePki(
-            PkiOptions pkiOptions,
-            out RevocationResponder responder,
-            X500DistinguishedName rootName,
-            out CertificateAuthority rootAuthority,
-            X500DistinguishedName[] intermediateNames,
-            out CertificateAuthority[] intermediateAuthorities,
-            X500DistinguishedName endEntityName,
-            out X509Certificate2 endEntityCert,
-            string testName = null,
-            bool registerAuthorities = true,
-            KeyFactory keyFactory = null,
-            bool forTls = false,
-            X509ExtensionCollection extensions = null,
-            IEnumerable<X509Extension>[] intermediateExtensions = null)
-        {
-            BuildPrivatePkiCore(
-                pkiOptions,
-                out responder,
-                out rootAuthority,
-                out intermediateAuthorities,
-                out endEntityCert,
-                rootName,
-                index => intermediateNames[index],
-                index => intermediateExtensions?[index],
-                intermediateNames.Length,
-                endEntityName: endEntityName,
-                keyFactoryHashSubjectName: null,
-                testName,
-                registerAuthorities,
-                keyFactory,
-                forTls,
-                extensions);
-        }
-
-        private static void BuildPrivatePkiCore(
-            PkiOptions pkiOptions,
-            out RevocationResponder responder,
-            out CertificateAuthority rootAuthority,
-            out CertificateAuthority[] intermediateAuthorities,
-            out X509Certificate2 endEntityCert,
-            X500DistinguishedName rootName,
-            Func<int, X500DistinguishedName> intermediateAuthorityNameFactory,
-            Func<int, IEnumerable<X509Extension>> intermediateAuthorityExtensionsFactory,
-            int intermediateAuthorityCount,
-            X500DistinguishedName endEntityName,
-            string keyFactoryHashSubjectName,
-            string testName = null,
-            bool registerAuthorities = true,
-            KeyFactory keyFactory = null,
-            bool forTls = false,
             X509ExtensionCollection extensions = null)
         {
             bool rootDistributionViaHttp = !pkiOptions.HasFlag(PkiOptions.NoRootCertDistributionUri);
@@ -964,23 +857,23 @@ SingleResponse ::= SEQUENCE {
                     hasher.AppendData(MemoryMarshal.AsBytes(new ReadOnlySpan<PkiOptions>(ref pkiOptions)));
                     hasher.AppendData(MemoryMarshal.AsBytes(new ReadOnlySpan<int>(ref intermediateAuthorityCount)));
                     hasher.AppendData(MemoryMarshal.AsBytes(testName.AsSpan()));
-                    hasher.AppendData(MemoryMarshal.AsBytes(keyFactoryHashSubjectName.AsSpan()));
+                    hasher.AppendData(MemoryMarshal.AsBytes(subjectName.AsSpan()));
 
                     Span<byte> hash = stackalloc byte[256 / 8];
                     int written = hasher.GetCurrentHash(hash);
                     Debug.Assert(written == hash.Length);
 
-                    // Using mod here will create an imbalance any time the key factories array isn't a power of 2,
+                    // Using mod here will create an imbalance any time s_variantKeyFactories isn't a power of 2,
                     // but that's OK.
-                    KeyFactory[] keyFactories = forTls ? s_tlsVariantKeyFactories : s_variantKeyFactories;
-                    keyFactory = keyFactories[hash[0] % keyFactories.Length];
+                    keyFactory = s_variantKeyFactories[hash[0] % s_variantKeyFactories.Length];
                 }
             }
 
             using (KeyHolder rootKey = KeyHolder.CreateKey(keyFactory))
             using (KeyHolder eeKey = KeyHolder.CreateKey(keyFactory))
             {
-                CertificateRequest rootReq = rootKey.CreateRequest(rootName);
+                CertificateRequest rootReq = rootKey.CreateRequest(
+                    BuildSubject("A Revocation Test Root", testName, pkiOptions, pkiOptionsInSubject));
 
                 X509BasicConstraintsExtension caConstraints =
                     new X509BasicConstraintsExtension(true, false, 0, true);
@@ -1019,9 +912,8 @@ SingleResponse ::= SEQUENCE {
 
                     {
                         X509Certificate2 intermedPub = issuingAuthority.CreateSubordinateCA(
-                            intermediateAuthorityNameFactory(intermediateIndex),
-                            intermediateKey.ToPublicKey(),
-                            extraExtensions: intermediateAuthorityExtensionsFactory(intermediateIndex));
+                            BuildSubject($"A Revocation Test CA {intermediateIndex}", testName, pkiOptions, pkiOptionsInSubject),
+                            intermediateKey.ToPublicKey());
                         intermedCert = intermediateKey.OntoCertificate(intermedPub);
                         intermedPub.Dispose();
                     }
@@ -1044,7 +936,7 @@ SingleResponse ::= SEQUENCE {
                 }
 
                 endEntityCert = issuingAuthority.CreateEndEntity(
-                    endEntityName,
+                    BuildSubject(subjectName ?? "A Revocation Test Cert", testName, pkiOptions, pkiOptionsInSubject),
                     eeKey.ToPublicKey(),
                     extensions);
 
@@ -1075,9 +967,7 @@ SingleResponse ::= SEQUENCE {
             bool pkiOptionsInSubject = false,
             string subjectName = null,
             KeyFactory keyFactory = null,
-            bool forTls = false,
-            X509ExtensionCollection extensions = null,
-            IEnumerable<X509Extension> intermediateExtensions = null)
+            X509ExtensionCollection extensions = null)
         {
             BuildPrivatePki(
                 pkiOptions,
@@ -1091,14 +981,12 @@ SingleResponse ::= SEQUENCE {
                 pkiOptionsInSubject: pkiOptionsInSubject,
                 subjectName: subjectName,
                 keyFactory: keyFactory,
-                forTls: forTls,
-                extensions: extensions,
-                intermediateExtensions: intermediateExtensions is null ? null : new[] { intermediateExtensions });
+                extensions: extensions);
 
             intermediateAuthority = intermediateAuthorities.Single();
         }
 
-        private static X500DistinguishedName BuildSubject(
+        private static string BuildSubject(
             string cn,
             string testName,
             PkiOptions pkiOptions,
@@ -1107,8 +995,7 @@ SingleResponse ::= SEQUENCE {
             string testNamePart = !string.IsNullOrWhiteSpace(testName) ? $", O=\"{testName}\"" : "";
             string pkiOptionsPart = includePkiOptions ? $", OU=\"{pkiOptions}\"" : "";
 
-            string subject = $"CN=\"{cn}\"" + testNamePart + pkiOptionsPart;
-            return new X500DistinguishedName(subject);
+            return $"CN=\"{cn}\"" + testNamePart + pkiOptionsPart;
         }
 
         private static HashAlgorithmName HashAlgorithmIfNeeded(string publicKeyOid)
@@ -1186,29 +1073,6 @@ SingleResponse ::= SEQUENCE {
 
                 return factories.ToArray();
             }
-
-            internal static KeyFactory[] BuildTlsVariantFactories()
-            {
-                List<KeyFactory> factories = [RSASize(2048), ECDsa];
-
-                if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                {
-                    if (Cryptography.MLDsa.IsSupported)
-                    {
-                        factories.Add(MLDsa);
-                    }
-
-                    // OpenSSL default provider does not advertise SLH-DSA in TLS-SIGALG capability,
-                    // causing it to not recognize SLH-DSA certificates for use in TLS connections
-                    // [ActiveIssue("https://github.com/dotnet/runtime/issues/119573")]
-                    if (!PlatformDetection.IsOpenSslSupported && Cryptography.SlhDsa.IsSupported)
-                    {
-                        factories.Add(SlhDsa);
-                    }
-                }
-
-                return factories.ToArray();
-            }
         }
 
         private sealed class KeyHolder : IDisposable
@@ -1243,7 +1107,7 @@ SingleResponse ::= SEQUENCE {
                 return new KeyHolder(factory.CreateKey());
             }
 
-            internal CertificateRequest CreateRequest(X500DistinguishedName subject)
+            internal CertificateRequest CreateRequest(string subject)
             {
                 return _key switch
                 {

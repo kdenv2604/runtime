@@ -10,7 +10,7 @@ using System.Threading;
 namespace System.Net
 {
     [EventSource(Name = "System.Net.NameResolution")]
-    internal sealed partial class NameResolutionTelemetry : EventSource
+    internal sealed class NameResolutionTelemetry : EventSource
     {
         public static readonly NameResolutionTelemetry Log = new NameResolutionTelemetry();
 
@@ -195,7 +195,6 @@ namespace System.Net
                         string[]? answerValues = answer switch
                         {
                             string h => [h],
-                            string[] values => values,
                             IPAddress[] addresses => GetStringValues(addresses),
                             IPHostEntry entry => GetStringValues(entry.AddressList),
                             _ => null

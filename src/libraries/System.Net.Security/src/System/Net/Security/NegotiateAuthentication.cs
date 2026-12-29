@@ -14,11 +14,6 @@ namespace System.Net.Security
     /// Represents a stateful authentication exchange that uses the Negotiate, NTLM or Kerberos security protocols
     /// to authenticate the client or server, in client-server communication.
     /// </summary>
-    /// <remarks>
-    /// NTLM is a legacy authentication protocol and should be used only when required for
-    /// compatibility with existing systems. Prefer Kerberos or another modern authentication
-    /// protocol when possible. Negotiate can select NTLM when Kerberos is unavailable.
-    /// </remarks>
     public sealed class NegotiateAuthentication : IDisposable
     {
         private readonly NegotiateAuthenticationPal _pal;
@@ -26,7 +21,6 @@ namespace System.Net.Security
         private readonly bool _isServer;
         private readonly TokenImpersonationLevel _requiredImpersonationLevel;
         private readonly ProtectionLevel _requiredProtectionLevel;
-        private readonly bool _requiredMutualAuthentication;
         private readonly ExtendedProtectionPolicy? _extendedProtectionPolicy;
         private readonly bool _isSecureConnection;
         private bool _isDisposed;
@@ -37,12 +31,7 @@ namespace System.Net.Security
         /// for client-side authentication session.
         /// </summary>
         /// <param name="clientOptions">The property bag for the authentication options.</param>
-        public NegotiateAuthentication(NegotiateAuthenticationClientOptions clientOptions) :
-            this(clientOptions, enforceMutualAuthentication: true)
-        {
-        }
-
-        internal NegotiateAuthentication(NegotiateAuthenticationClientOptions clientOptions, bool enforceMutualAuthentication)
+        public NegotiateAuthentication(NegotiateAuthenticationClientOptions clientOptions)
         {
             ArgumentNullException.ThrowIfNull(clientOptions);
 
@@ -50,7 +39,6 @@ namespace System.Net.Security
             _requestedPackage = clientOptions.Package;
             _requiredImpersonationLevel = TokenImpersonationLevel.None;
             _requiredProtectionLevel = clientOptions.RequiredProtectionLevel;
-            _requiredMutualAuthentication = enforceMutualAuthentication && clientOptions.RequireMutualAuthentication;
             _pal = NegotiateAuthenticationPal.Create(clientOptions);
         }
 
@@ -96,22 +84,9 @@ namespace System.Net.Security
         }
 
         /// <summary>
-        /// Gets a value that indicates whether the authentication exchange has completed.
+        /// Indicates whether authentication was successfully completed and the session
+        /// was established.
         /// </summary>
-        /// <value>
-        /// <see langword="true" /> if the authentication exchange has completed; otherwise, <see langword="false" />.
-        /// </value>
-        /// <remarks>
-        /// This property indicates whether the authentication exchange has completed, not whether authentication
-        /// succeeded. A <see langword="true" /> value can be returned after either successful authentication or a
-        /// terminal authentication failure.
-        ///
-        /// To determine whether authentication actually succeeded, inspect the <see cref="NegotiateAuthenticationStatusCode" />
-        /// returned by the most recent call to <see cref="GetOutgoingBlob(ReadOnlySpan{byte}, out NegotiateAuthenticationStatusCode)" />
-        /// or <see cref="GetOutgoingBlob(string, out NegotiateAuthenticationStatusCode)" />. The status is
-        /// <see cref="NegotiateAuthenticationStatusCode.Completed" /> on success; any other value indicates that
-        /// authentication didn't complete successfully.
-        /// </remarks>
         public bool IsAuthenticated => _isDisposed ? false : _pal.IsAuthenticated;
 
         /// <summary>
@@ -142,10 +117,7 @@ namespace System.Net.Security
         /// <summary>
         /// Indicates whether both server and client have been authenticated.
         /// </summary>
-        public bool IsMutuallyAuthenticated =>
-            !_isDisposed &&
-            !string.Equals(Package, NegotiationInfoClass.NTLM) &&
-            _pal.IsMutuallyAuthenticated;
+        public bool IsMutuallyAuthenticated => _isDisposed ? false : _pal.IsMutuallyAuthenticated;
 
         /// <summary>
         /// Indicates whether the local side of the authentication is representing
@@ -175,7 +147,7 @@ namespace System.Net.Security
         /// </summary>
         /// <remarks>
         /// For server-side of the authentication the property returns the target name
-        /// specified by the client after authentication completes successfully.
+        /// specified by the client after successful authentication (see <see cref="IsAuthenticated" />).
         ///
         /// For client-side of the authentication the property returns the target name
         /// specified in <see cref="NegotiateAuthenticationClientOptions.TargetName" />.
@@ -263,10 +235,6 @@ namespace System.Net.Security
                 {
                     statusCode = NegotiateAuthenticationStatusCode.SecurityQosFailed;
                 }
-                else if (_requiredMutualAuthentication && !IsMutuallyAuthenticated)
-                {
-                    statusCode = NegotiateAuthenticationStatusCode.SecurityQosFailed;
-                }
             }
 
             return blob;
@@ -291,39 +259,20 @@ namespace System.Net.Security
         /// </remarks>
         public string? GetOutgoingBlob(string? incomingBlob, out NegotiateAuthenticationStatusCode statusCode)
         {
-            byte[]? rentedBuffer = null;
-            try
+            byte[]? decodedIncomingBlob = null;
+            if (!string.IsNullOrEmpty(incomingBlob))
             {
-                ReadOnlySpan<byte> decodedIncomingBlob = default;
-                if (!string.IsNullOrEmpty(incomingBlob))
-                {
-                    rentedBuffer = ArrayPool<byte>.Shared.Rent((incomingBlob.Length / 4) * 3);
-                    if (!Convert.TryFromBase64String(incomingBlob, rentedBuffer, out int decodedLength))
-                    {
-                        statusCode = NegotiateAuthenticationStatusCode.InvalidToken;
-                        return null;
-                    }
-
-                    decodedIncomingBlob = rentedBuffer.AsSpan(0, decodedLength);
-                }
-
-                byte[]? decodedOutgoingBlob = GetOutgoingBlob(decodedIncomingBlob, out statusCode);
-
-                string? outgoingBlob = null;
-                if (decodedOutgoingBlob != null && decodedOutgoingBlob.Length > 0)
-                {
-                    outgoingBlob = Convert.ToBase64String(decodedOutgoingBlob);
-                }
-
-                return outgoingBlob;
+                decodedIncomingBlob = Convert.FromBase64String(incomingBlob);
             }
-            finally
+            byte[]? decodedOutgoingBlob = GetOutgoingBlob(decodedIncomingBlob, out statusCode);
+
+            string? outgoingBlob = null;
+            if (decodedOutgoingBlob != null && decodedOutgoingBlob.Length > 0)
             {
-                if (rentedBuffer is not null)
-                {
-                    ArrayPool<byte>.Shared.Return(rentedBuffer, clearArray: true);
-                }
+                outgoingBlob = Convert.ToBase64String(decodedOutgoingBlob);
             }
+
+            return outgoingBlob;
         }
 
         /// <summary>

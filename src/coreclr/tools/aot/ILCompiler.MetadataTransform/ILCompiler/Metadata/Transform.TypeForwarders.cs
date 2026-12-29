@@ -10,6 +10,10 @@ using Cts = Internal.TypeSystem;
 using Ecma = System.Reflection.Metadata;
 
 using Debug = System.Diagnostics.Debug;
+using AssemblyNameInfo = System.Reflection.Metadata.AssemblyNameInfo;
+using AssemblyContentType = System.Reflection.AssemblyContentType;
+using AssemblyNameFlags = System.Reflection.AssemblyNameFlags;
+using AssemblyFlags = System.Reflection.AssemblyFlags;
 
 namespace ILCompiler.Metadata
 {
@@ -58,10 +62,20 @@ namespace ILCompiler.Metadata
                 case Ecma.HandleKind.AssemblyReference:
                     {
                         string ns = reader.GetString(exportedType.Namespace);
-                        Cts.ModuleDesc targetModule = (Cts.ModuleDesc)module.GetObject(exportedType.Implementation);
-                        record.Namespace = HandleNamespaceReference(targetModule, ns);
+                        NamespaceDefinition namespaceDefinition = HandleNamespaceDefinition(module, ns);
 
-                        HandleScopeDefinition(module).TypeForwarders.Add(record);
+                        Ecma.AssemblyReference assemblyRef = reader.GetAssemblyReference((Ecma.AssemblyReferenceHandle)exportedType.Implementation);
+                        AssemblyNameInfo refName = new AssemblyNameInfo
+                        (
+                            name: reader.GetString(assemblyRef.Name),
+                            version: assemblyRef.Version,
+                            cultureName: reader.GetString(assemblyRef.Culture),
+                            flags: (AssemblyNameFlags)assemblyRef.Flags,
+                            publicKeyOrToken: reader.GetBlobContent(assemblyRef.PublicKeyOrToken)
+                        );
+                        record.Scope = HandleScopeReference(refName);
+
+                        namespaceDefinition.TypeForwarders.Add(record);
                     }
                     break;
 
@@ -69,7 +83,7 @@ namespace ILCompiler.Metadata
                     {
                         TypeForwarder scope = HandleTypeForwarder(module, (Ecma.ExportedTypeHandle)exportedType.Implementation);
 
-                        record.Namespace = scope.Namespace;
+                        record.Scope = scope.Scope;
 
                         scope.NestedTypes.Add(record);
                     }

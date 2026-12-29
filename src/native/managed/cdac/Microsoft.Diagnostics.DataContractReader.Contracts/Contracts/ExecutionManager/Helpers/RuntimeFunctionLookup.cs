@@ -7,34 +7,24 @@ namespace Microsoft.Diagnostics.DataContractReader.ExecutionManagerHelpers;
 
 internal sealed class RuntimeFunctionLookup
 {
-    private const uint WasmFuncletFlag = 0x80000000;
+    public static RuntimeFunctionLookup Create(Target target)
+        => new RuntimeFunctionLookup(target);
 
-    public static RuntimeFunctionLookup Create(Target target, bool isWasm = false)
-        => new RuntimeFunctionLookup(target, isWasm);
-
-    private readonly bool _isWasm;
     private readonly uint _runtimeFunctionSize;
     private readonly Target _target;
 
-    private RuntimeFunctionLookup(Target target, bool isWasm)
+    private RuntimeFunctionLookup(Target target)
     {
         _target = target;
-        _isWasm = isWasm;
-        _runtimeFunctionSize = Data.RuntimeFunction.GetSize(target);
+        _runtimeFunctionSize = target.GetTypeInfo(DataType.RuntimeFunction).Size!.Value;
     }
 
-    public uint GetBeginAddress(Data.RuntimeFunction function)
-        => _isWasm ? function.BeginAddress & ~WasmFuncletFlag : function.BeginAddress;
-
-    public bool IsFunclet(Data.RuntimeFunction function)
-        => _isWasm && (function.BeginAddress & WasmFuncletFlag) != 0;
-
-    public uint GetFunctionLength(TargetPointer imageBase, Data.RuntimeFunction function)
+    public uint GetFunctionLength(Data.RuntimeFunction function)
     {
         if (function.EndAddress.HasValue)
-            return function.EndAddress.Value - GetBeginAddress(function);
+            return function.EndAddress.Value - function.BeginAddress;
 
-        Data.UnwindInfo unwindInfo = _target.ProcessedData.GetOrAdd<Data.UnwindInfo>(imageBase + function.UnwindData);
+        Data.UnwindInfo unwindInfo = _target.ProcessedData.GetOrAdd<Data.UnwindInfo>(function.UnwindData);
         if (unwindInfo.FunctionLength.HasValue)
             return unwindInfo.FunctionLength.Value;
 
@@ -48,10 +38,6 @@ internal sealed class RuntimeFunctionLookup
 
     public bool TryGetRuntimeFunctionIndexForAddress(TargetPointer runtimeFunctions, uint numRuntimeFunctions, TargetPointer relativeAddress, out uint index)
     {
-        index = 0;
-        if (numRuntimeFunctions == 0)
-            return false;
-
         // NativeUnwindInfoLookupTable::LookupUnwindInfoForMethod
         uint start = 0;
         uint end = numRuntimeFunctions - 1;
@@ -63,7 +49,7 @@ internal sealed class RuntimeFunctionLookup
         bool Compare(uint index)
         {
             Data.RuntimeFunction func = GetRuntimeFunction(runtimeFunctions, index);
-            return relativeAddress < GetBeginAddress(func);
+            return relativeAddress < func.BeginAddress;
         };
 
         bool Match(uint index)
@@ -72,12 +58,12 @@ internal sealed class RuntimeFunctionLookup
             if (index < numRuntimeFunctions - 1)
             {
                 Data.RuntimeFunction nextFunc = GetRuntimeFunction(runtimeFunctions, index + 1);
-                if (relativeAddress >= GetBeginAddress(nextFunc))
+                if (relativeAddress >= nextFunc.BeginAddress)
                     return false;
             }
 
             Data.RuntimeFunction func = GetRuntimeFunction(runtimeFunctions, index);
-            return relativeAddress >= GetBeginAddress(func);
+            return relativeAddress >= func.BeginAddress;
         }
     }
 

@@ -12,7 +12,6 @@ variables:
   - template: /eng/pipelines/common/variables.yml
   - name: enableHelixJobMonitor
     value: true
-  - template: /eng/pipelines/helix-platforms.yml
 
 extends:
   template:  /eng/pipelines/common/templates/pipeline-with-resources.yml
@@ -26,6 +25,7 @@ extends:
             helixAccessToken: $(HelixApiAccessToken)
             timeoutInMinutes: 720
             allowNoHelixJobs: true
+
 
       - template: /eng/pipelines/common/platform-matrix.yml
         parameters:
@@ -74,12 +74,10 @@ extends:
           helixQueuesTemplate: /eng/pipelines/coreclr/templates/helix-queues-setup.yml
           buildConfig: checked
           platforms:
-          - linux_arm
           - linux_x64
           - linux_arm64
           - osx_arm64
           - osx_x64
-          - windows_x86
           - windows_x64
           - windows_arm64
           jobParameters:
@@ -88,25 +86,6 @@ extends:
             readyToRun: true
             compositeBuildMode: true
             displayNameArgs: R2R_Composite
-            liveLibrariesBuildConfig: Release
-            unifiedArtifactsName: Checked_CoreCLR_$(osGroup)$(osSubgroup)_$(archType)_$(_BuildConfig)
-
-      # Composite mode with large version bubble (inputbubble)
-      - template: /eng/pipelines/common/platform-matrix.yml
-        parameters:
-          jobTemplate: /eng/pipelines/common/templates/runtimes/run-test-job.yml
-          helixQueuesTemplate: /eng/pipelines/coreclr/templates/helix-queues-setup.yml
-          buildConfig: checked
-          platforms:
-          - linux_x64
-          - windows_x64
-          jobParameters:
-            useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
-            testGroup: outerloop
-            readyToRun: true
-            compositeBuildMode: true
-            largeVersionBubble: true
-            displayNameArgs: R2R_Composite_LargeVersionBubble
             liveLibrariesBuildConfig: Release
             unifiedArtifactsName: Checked_CoreCLR_$(osGroup)$(osSubgroup)_$(archType)_$(_BuildConfig)
 

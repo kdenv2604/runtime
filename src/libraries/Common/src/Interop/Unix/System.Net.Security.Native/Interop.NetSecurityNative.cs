@@ -2,9 +2,8 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
-using System.Net.Security;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Authentication.ExtendedProtection;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -13,8 +12,8 @@ internal static partial class Interop
     internal static partial class NetSecurityNative
     {
         [LibraryImport(Interop.Libraries.NetSecurityNative, EntryPoint = "NetSecurityNative_ReleaseGssBuffer")]
-        internal static unsafe partial void ReleaseGssBuffer(
-            byte* bufferPtr,
+        internal static partial void ReleaseGssBuffer(
+            IntPtr bufferPtr,
             ulong length);
 
         [LibraryImport(Interop.Libraries.NetSecurityNative, EntryPoint = "NetSecurityNative_DisplayMinorStatus")]
@@ -135,7 +134,8 @@ internal static partial class Interop
             SafeGssCredHandle initiatorCredHandle,
             ref SafeGssContextHandle contextHandle,
             PackageType packageType,
-            ChannelBinding channelBinding,
+            IntPtr cbt,
+            int cbtSize,
             SafeGssNameHandle? targetName,
             uint reqFlags,
             ReadOnlySpan<byte> inputBytes,
@@ -143,73 +143,20 @@ internal static partial class Interop
             out uint retFlags,
             out bool isNtlmUsed)
         {
-            // Ref-count the channel binding handle so it cannot be released while the native
-            // call, which receives a raw pointer into the application-specific data, is in flight.
-            bool refAdded = false;
-            try
-            {
-                channelBinding.DangerousAddRef(ref refAdded);
-                if (!TryGetChannelBindingApplicationData(channelBinding, out IntPtr cbtAppData, out int cbtAppDataSize))
-                {
-                    // Invalid or malformed channel binding; fail rather than passing a bogus pointer to interop.
-                    minorStatus = Status.GSS_S_COMPLETE;
-                    retFlags = 0;
-                    isNtlmUsed = false;
-                    return Status.GSS_S_BAD_BINDINGS;
-                }
-
-                return InitSecContext(
-                    out minorStatus,
-                    initiatorCredHandle,
-                    ref contextHandle,
-                    packageType,
-                    cbtAppData,
-                    cbtAppDataSize,
-                    targetName,
-                    reqFlags,
-                    ref MemoryMarshal.GetReference(inputBytes),
-                    inputBytes.Length,
-                    ref token,
-                    out retFlags,
-                    out isNtlmUsed);
-            }
-            finally
-            {
-                if (refAdded)
-                {
-                    channelBinding.DangerousRelease();
-                }
-            }
-        }
-
-        // Resolves the application-specific data inside a SecChannelBindings buffer, honoring the
-        // ApplicationDataOffset/ApplicationDataLength fields rather than assuming the data starts
-        // immediately after the header. Returns false for invalid handles or out-of-bounds ranges.
-        // The caller must hold a ref on the handle (DangerousAddRef) while using the returned pointer.
-        private static unsafe bool TryGetChannelBindingApplicationData(ChannelBinding channelBinding, out IntPtr applicationData, out int applicationDataSize)
-        {
-            applicationData = IntPtr.Zero;
-            applicationDataSize = 0;
-
-            int size = channelBinding.Size;
-            if (channelBinding.IsInvalid || size < sizeof(SecChannelBindings))
-            {
-                return false;
-            }
-
-            SecChannelBindings* bindings = (SecChannelBindings*)channelBinding.DangerousGetHandle();
-            int offset = bindings->ApplicationDataOffset;
-            int length = bindings->ApplicationDataLength;
-
-            // The application data must lie entirely within the buffer, after the fixed header.
-            if (offset < sizeof(SecChannelBindings) || length < 0 || (long)offset + length > size)
-            {
-                return false;
-            }
-
-            applicationData = (IntPtr)((byte*)bindings + offset);
-            applicationDataSize = length;
-            return true;
+            return InitSecContext(
+                out minorStatus,
+                initiatorCredHandle,
+                ref contextHandle,
+                packageType,
+                cbt,
+                cbtSize,
+                targetName,
+                reqFlags,
+                ref MemoryMarshal.GetReference(inputBytes),
+                inputBytes.Length,
+                ref token,
+                out retFlags,
+                out isNtlmUsed);
         }
 
         [LibraryImport(Interop.Libraries.NetSecurityNative, EntryPoint = "NetSecurityNative_AcceptSecContext")]
@@ -217,73 +164,30 @@ internal static partial class Interop
             out Status minorStatus,
             SafeGssCredHandle acceptorCredHandle,
             ref SafeGssContextHandle acceptContextHandle,
-            IntPtr cbt,
-            int cbtSize,
             ref byte inputBytes,
             int inputLength,
             ref GssBuffer token,
             out uint retFlags,
             [MarshalAs(UnmanagedType.Bool)] out bool isNtlmUsed);
 
-        internal static unsafe Status AcceptSecContext(
+        internal static Status AcceptSecContext(
             out Status minorStatus,
             SafeGssCredHandle acceptorCredHandle,
             ref SafeGssContextHandle acceptContextHandle,
-            ChannelBinding? channelBinding,
             ReadOnlySpan<byte> inputBytes,
             ref GssBuffer token,
             out uint retFlags,
             out bool isNtlmUsed)
         {
-            if (channelBinding is null)
-            {
-                return AcceptSecContext(
-                    out minorStatus,
-                    acceptorCredHandle,
-                    ref acceptContextHandle,
-                    IntPtr.Zero,
-                    0,
-                    ref MemoryMarshal.GetReference(inputBytes),
-                    inputBytes.Length,
-                    ref token,
-                    out retFlags,
-                    out isNtlmUsed);
-            }
-
-            // Ref-count the channel binding handle so it cannot be released while the native
-            // call, which receives a raw pointer into the application-specific data, is in flight.
-            bool refAdded = false;
-            try
-            {
-                channelBinding.DangerousAddRef(ref refAdded);
-                if (!TryGetChannelBindingApplicationData(channelBinding, out IntPtr cbtAppData, out int cbtAppDataSize))
-                {
-                    // Invalid or malformed channel binding; fail rather than passing a bogus pointer to interop.
-                    minorStatus = Status.GSS_S_COMPLETE;
-                    retFlags = 0;
-                    isNtlmUsed = false;
-                    return Status.GSS_S_BAD_BINDINGS;
-                }
-
-                return AcceptSecContext(
-                    out minorStatus,
-                    acceptorCredHandle,
-                    ref acceptContextHandle,
-                    cbtAppData,
-                    cbtAppDataSize,
-                    ref MemoryMarshal.GetReference(inputBytes),
-                    inputBytes.Length,
-                    ref token,
-                    out retFlags,
-                    out isNtlmUsed);
-            }
-            finally
-            {
-                if (refAdded)
-                {
-                    channelBinding.DangerousRelease();
-                }
-            }
+            return AcceptSecContext(
+                out minorStatus,
+                acceptorCredHandle,
+                ref acceptContextHandle,
+                ref MemoryMarshal.GetReference(inputBytes),
+                inputBytes.Length,
+                ref token,
+                out retFlags,
+                out isNtlmUsed);
         }
 
         [LibraryImport(Interop.Libraries.NetSecurityNative, EntryPoint = "NetSecurityNative_DeleteSecContext")]

@@ -11,7 +11,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-using Internal.Metadata.NativeFormat;
 using Internal.Reflection.Augments;
 using Internal.Reflection.Core.Execution;
 using Internal.Runtime;
@@ -20,7 +19,7 @@ using Debug = System.Diagnostics.Debug;
 
 namespace System
 {
-    internal sealed unsafe partial class RuntimeType : TypeInfo, ICloneable
+    internal sealed unsafe class RuntimeType : TypeInfo, ICloneable
     {
         private MethodTable* _pUnderlyingEEType;
         private IntPtr _runtimeTypeInfoHandle;
@@ -123,19 +122,6 @@ namespace System
             return Enum.InternalGetUnderlyingType(this);
         }
 
-        public override Type? GetNullableUnderlyingType()
-        {
-            MethodTable* pEEType = _pUnderlyingEEType;
-            if (pEEType != null)
-            {
-                if (!pEEType->IsNullable)
-                    return null;
-                if (!pEEType->IsGenericTypeDefinition)
-                    return GetTypeFromMethodTable(pEEType->NullableType);
-            }
-            return GetRuntimeTypeInfo().GetNullableUnderlyingType();
-        }
-
         public override bool IsEnumDefined(object value)
         {
             ArgumentNullException.ThrowIfNull(value);
@@ -212,15 +198,7 @@ namespace System
         {
             MethodTable* pEEType = _pUnderlyingEEType;
             if (pEEType != null)
-            {
-                // Fibonacci hashing moves the entropy in aligned handles into the high bits.
-#if TARGET_64BIT
-                return (int)(((ulong)(nuint)pEEType * 0x9E3779B97F4A7C15UL) >> 32);
-#else
-                uint hash = (uint)(nuint)pEEType * 0x9E3779B9U;
-                return (int)(hash ^ (hash >> 16));
-#endif
-            }
+                return ((nuint)pEEType).GetHashCode();
             return RuntimeHelpers.GetHashCode(this);
         }
 
@@ -371,7 +349,7 @@ namespace System
             {
                 int count = pEEType->NumInterfaces;
                 if (count == 0)
-                    return [];
+                    return EmptyTypes;
 
                 Type[] result = new Type[count];
                 for (int i = 0; i < result.Length; i++)
@@ -448,7 +426,7 @@ namespace System
                 if (pEEType != null)
                 {
                     if (!pEEType->IsGeneric)
-                        return [];
+                        return EmptyTypes;
 
                     MethodTableList genericArguments = pEEType->GenericArguments;
 
@@ -470,7 +448,7 @@ namespace System
                 return GenericTypeArguments;
             if (IsGenericTypeDefinition)
                 return GenericTypeParameters;
-            return [];
+            return EmptyTypes;
         }
 
         public override bool IsGenericParameter
@@ -587,7 +565,7 @@ namespace System
 
                 uint count = pEEType->NumFunctionPointerParameters;
                 if (count == 0)
-                    return [];
+                    return EmptyTypes;
 
                 MethodTableList parameterTypes = pEEType->FunctionPointerParameters;
 
@@ -712,7 +690,7 @@ namespace System
                 throw new InvalidOperationException(SR.InvalidOperation_NotFunctionPointer);
 
             // Requires a modified type to return the modifiers.
-            return [];
+            return EmptyTypes;
         }
 
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.NonPublicConstructors)]
@@ -805,38 +783,30 @@ namespace System
             => GetRuntimeTypeInfo().GetDefaultMembers();
 
         public override bool IsDefined(Type attributeType, bool inherit)
-        {
-            ArgumentNullException.ThrowIfNull(attributeType);
-
-            if (attributeType.UnderlyingSystemType is not RuntimeType attributeRuntimeType)
-                throw new ArgumentException(SR.Arg_MustBeType, nameof(attributeType));
-
-            return RuntimeCustomAttribute.IsDefined(this, attributeRuntimeType, inherit);
-        }
+            => GetRuntimeTypeInfo().IsDefined(attributeType, inherit);
 
         public override object[] GetCustomAttributes(bool inherit)
         {
-            return RuntimeCustomAttribute.GetCustomAttributes(this, (RuntimeType)typeof(object), inherit);
+            return GetRuntimeTypeInfo().GetCustomAttributes(inherit);
         }
 
         public override object[] GetCustomAttributes(Type attributeType, bool inherit)
         {
-            ArgumentNullException.ThrowIfNull(attributeType);
+            return GetRuntimeTypeInfo().GetCustomAttributes(attributeType, inherit);
+        }
 
-            if (attributeType.UnderlyingSystemType is not RuntimeType attributeRuntimeType)
-                throw new ArgumentException(SR.Arg_MustBeType, nameof(attributeType));
-
-            return RuntimeCustomAttribute.GetCustomAttributes(this, attributeRuntimeType, inherit);
+        public override IEnumerable<CustomAttributeData> CustomAttributes
+        {
+            get
+            {
+                return GetRuntimeTypeInfo().CustomAttributes;
+            }
         }
 
         public override IList<CustomAttributeData> GetCustomAttributesData()
         {
-            return RuntimeCustomAttributeData.GetCustomAttributesInternal(this);
+            return GetRuntimeTypeInfo().GetCustomAttributesData();
         }
-
-        internal MetadataReader? GetMetadataReader() => GetRuntimeTypeInfo().GetMetadataReader();
-
-        internal CustomAttributeHandleCollection GetCustomAttributeHandles() => GetRuntimeTypeInfo().GetCustomAttributeHandles();
 
         public override string Name
         {
@@ -885,9 +855,6 @@ namespace System
         [RequiresDynamicCode("The code for an array of the specified type might not be available.")]
         public override Type MakeArrayType(int rank)
             => GetRuntimeTypeInfo().MakeArrayType(rank);
-
-        public override Type MakeFunctionPointerType(Type[]? parameterTypes, bool isUnmanaged = false)
-            => GetRuntimeTypeInfo().MakeFunctionPointerType(parameterTypes, isUnmanaged);
 
         [RequiresDynamicCode("The native code for this instantiation might not be available at runtime.")]
         [RequiresUnreferencedCode("If some of the generic arguments are annotated (either with DynamicallyAccessedMembersAttribute, or generic constraints), trimming can't validate that the requirements of those annotations are met.")]

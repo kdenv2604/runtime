@@ -1238,7 +1238,7 @@ namespace System.Net.Http.Functional.Tests
             yield return new object[] { false, ActivityIdFormat.W3C };
         }
 
-        [ConditionalTheory(typeof(DiagnosticsTest), nameof(EnableActivityPropagationEnvironmentVariableIsNotSetAndRemoteExecutorSupported))]
+        [ConditionalTheory(nameof(EnableActivityPropagationEnvironmentVariableIsNotSetAndRemoteExecutorSupported))]
         [InlineData("true")]
         [InlineData("1")]
         [InlineData("0")]
@@ -1581,43 +1581,33 @@ namespace System.Net.Http.Functional.Tests
             const string FirstTraceParent = "00-F";
             const string FirstTraceState = "first";
 
-            await GetFactoryForVersion(UseVersion).CreateClientAndServerAsync(async uri =>
+            await GetFactoryForVersion(UseVersion).CreateServerAsync(async (server, uri) =>
             {
                 SendMultipleTimesHandler handler = new SendMultipleTimesHandler(CreateSocketsHttpHandler(allowAllCertificates: true), parent0, parent1, parent2);
                 using HttpClient client = new HttpClient(handler);
-                using HttpRequestMessage request = CreateRequest(HttpMethod.Get, uri, UseVersion, exactVersion: true);
+                HttpRequestMessage request = CreateRequest(HttpMethod.Get, uri, UseVersion, exactVersion: true);
 
                 request.Headers.Add("traceparent", FirstTraceParent);
                 request.Headers.Add("tracestate", FirstTraceState);
 
-                using HttpResponseMessage response = TestAsync ? await client.SendAsync(request) : await Task.Run(() => client.Send(request));
-                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            }, async server =>
-            {
-                await server.AcceptConnectionAsync(async connection =>
-                {
-                    HttpRequestData requestData = await connection.ReadRequestDataAsync();
+                Task clientTask = TestAsync ? client.SendAsync(request) : Task.Run(() => client.Send(request));
 
-                    // On the first send DiagnosticsHandler should keep user-supplied headers.
-                    string traceparent = GetHeaderValue(requestData, "traceparent");
-                    string tracestate = GetHeaderValue(requestData, "tracestate");
-                    Assert.Equal(FirstTraceParent, traceparent);
-                    Assert.Equal(FirstTraceState, tracestate);
+                HttpRequestData requestData = await server.AcceptConnectionSendResponseAndCloseAsync(statusCode: HttpStatusCode.InternalServerError);
 
-                    await connection.SendResponseAsync(HttpStatusCode.InternalServerError);
-                    connection.CompleteRequestProcessing();
+                // On the first send DiagnosticsHandler should keep user-supplied headers.
+                string traceparent = GetHeaderValue(requestData, "traceparent");
+                string tracestate = GetHeaderValue(requestData, "tracestate");
+                Assert.Equal(FirstTraceParent, traceparent);
+                Assert.Equal(FirstTraceState, tracestate);
 
-                    requestData = await connection.ReadRequestDataAsync();
+                requestData = await server.AcceptConnectionSendResponseAndCloseAsync(statusCode: HttpStatusCode.InternalServerError);
 
-                    // Headers should be overridden on each subsequent send.
-                    AssertHeadersAreInjected(requestData, parent1);
-                    await connection.SendResponseAsync(HttpStatusCode.InternalServerError);
-                    connection.CompleteRequestProcessing();
+                // Headers should be overridden on each subsequent send.
+                AssertHeadersAreInjected(requestData, parent1);
+                requestData = await server.AcceptConnectionSendResponseAndCloseAsync(statusCode: HttpStatusCode.OK);
+                AssertHeadersAreInjected(requestData, parent2);
 
-                    requestData = await connection.ReadRequestDataAsync();
-                    AssertHeadersAreInjected(requestData, parent2);
-                    await connection.SendResponseAsync(HttpStatusCode.OK);
-                });
+                await clientTask;
             });
         }
 

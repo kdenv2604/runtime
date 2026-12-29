@@ -172,7 +172,7 @@ namespace System.Reflection.Runtime.General
         {
             TypeReference typeReference = typeReferenceHandle.GetTypeReference(reader);
             string name = typeReference.TypeName.GetString(reader);
-            Handle parent = typeReference.NamespaceOrEnclosingType;
+            Handle parent = typeReference.ParentNamespaceOrType;
             HandleType parentType = parent.HandleType;
             RuntimeTypeInfo? outerTypeInfo = null;
 
@@ -207,7 +207,13 @@ namespace System.Reflection.Runtime.General
             {
                 NamespaceReferenceHandle namespaceReferenceHandle = parent.ToNamespaceReferenceHandle(reader);
                 string fullName = namespaceReferenceHandle.ToFullyQualifiedTypeName(name, reader);
-                ScopeReferenceHandle scopeReferenceHandle = namespaceReferenceHandle.GetNamespaceReference(reader).Scope;
+                Handle parentHandleToSearch = parent;
+
+                while (parentHandleToSearch.HandleType != HandleType.ScopeReference)
+                {
+                    parentHandleToSearch = parentHandleToSearch.ToNamespaceReferenceHandle(reader).GetNamespaceReference(reader).ParentScopeOrNamespace;
+                }
+                ScopeReferenceHandle scopeReferenceHandle = parentHandleToSearch.ToScopeReferenceHandle(reader);
 
                 RuntimeAssemblyName assemblyName = scopeReferenceHandle.ToRuntimeAssemblyName(reader);
                 RuntimeAssemblyInfo runtimeAssembly;

@@ -94,7 +94,7 @@ unsafe static class SuppressGCTransitionNative
             $"lib{nameof(SuppressGCTransitionNative)}.dylib",
         };
 
-        string binDir = AppContext.BaseDirectory;
+        string binDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
         foreach (var ln in libNames)
         {
             if (NativeLibrary.TryLoad(Path.Combine(binDir, ln), out IntPtr mod))
@@ -109,7 +109,7 @@ unsafe static class SuppressGCTransitionNative
 
 public unsafe class SuppressGCTransitionTest
 {
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static int ReturnInt(int value)
     {
         return value;

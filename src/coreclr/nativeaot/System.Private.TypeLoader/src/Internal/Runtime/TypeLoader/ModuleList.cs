@@ -53,7 +53,15 @@ namespace Internal.Runtime.TypeLoader
 
         internal unsafe bool TryFindBlob(ReflectionMapBlob blobId, out byte* pBlob, out uint cbBlob)
         {
-            return TryFindBlob((int)blobId, out pBlob, out cbBlob);
+            pBlob = null;
+            cbBlob = 0;
+            fixed (byte** ppBlob = &pBlob)
+            {
+                fixed (uint* pcbBlob = &cbBlob)
+                {
+                    return RuntimeAugments.FindBlob(Handle, (int)blobId, new IntPtr(ppBlob), new IntPtr(pcbBlob));
+                }
+            }
         }
 
         public unsafe bool TryFindBlob(int blobId, out byte* pBlob, out uint cbBlob)
@@ -71,7 +79,10 @@ namespace Internal.Runtime.TypeLoader
     }
 
     /// <summary>
-    /// The initially loaded modules and a mapping from module handles to their indices.
+    /// This class represents a linear module list and a dictionary mapping module handles
+    /// to its indices. When a new module is registered, a new instance of this class gets
+    /// constructed and atomically updates the _loadedModuleMap so that at any point in time
+    /// all threads see the map as consistent.
     /// </summary>
     internal sealed class ModuleMap
     {
@@ -228,7 +239,7 @@ namespace Internal.Runtime.TypeLoader
     /// </summary>
     public sealed class ModuleList
     {
-        private readonly ModuleMap _loadedModuleMap;
+        private ModuleMap _loadedModuleMap;
 
         /// <summary>
         /// Module list is a process-wide singleton that physically lives in the TypeLoaderEnvironment instance.
@@ -351,7 +362,18 @@ namespace Internal.Runtime.TypeLoader
         /// <returns>Module handle of the module containing the given reader</returns>
         public TypeManagerHandle GetModuleForMetadataReader(MetadataReader reader)
         {
-            return GetModuleInfoForMetadataReader(reader)?.Handle ?? default;
+            foreach (ModuleInfo moduleInfo in _loadedModuleMap.Modules)
+            {
+                NativeFormatModuleInfo nativeFormatModuleInfo = moduleInfo as NativeFormatModuleInfo;
+                if (nativeFormatModuleInfo != null && nativeFormatModuleInfo.MetadataReader == reader)
+                {
+                    return moduleInfo.Handle;
+                }
+            }
+
+            // We should never have a reader that is not associated with a module (where does it come from?!)
+            Debug.Assert(false);
+            return default(TypeManagerHandle);
         }
 
         /// <summary>

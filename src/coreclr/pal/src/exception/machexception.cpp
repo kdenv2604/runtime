@@ -26,10 +26,12 @@ SET_DEFAULT_DEBUG_CHANNEL(EXCEPT); // some headers have code with asserts, so do
 #include "pal/utils.h"
 #include "pal/context.h"
 #include "pal/process.h"
+#include "pal/virtual.h"
+#include "pal/map.hpp"
+#include "pal/environ.h"
 
 #include <minipal/debugger.h>
 #include <minipal/utils.h>
-#include <minipal/ospagesize.h>
 
 #include "machmessage.h"
 
@@ -170,10 +172,11 @@ GetExceptionMask()
     {
         exMode = MachException_Default;
 
-        const char* exceptionSettings = getenv(PAL_MACH_EXCEPTION_MODE);
+        char* exceptionSettings = EnvironGetenv(PAL_MACH_EXCEPTION_MODE);
         if (exceptionSettings)
         {
             exMode = (MachExceptionMode)atoi(exceptionSettings);
+            free(exceptionSettings);
         }
         else
         {
@@ -748,7 +751,7 @@ HijackFaultingThread(
     if (exceptionRecord.ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
     {
         // Calculate the page base addresses for the fault and the faulting thread's SP.
-        int cbPage = minipal_getpagesize();
+        int cbPage = getpagesize();
         char *pFaultPage = (char*)(exceptionRecord.ExceptionInformation[1] & ~(cbPage - 1));
         char *pStackTopPage = (char*)((size_t)targetSP & ~(cbPage - 1));
 
@@ -848,10 +851,10 @@ HijackFaultingThread(
         // Allocate the minimal stack necessary for handling stack overflow
         int stackOverflowStackSize = 15 * 4096;
         // Align the size to virtual page size and add one virtual page as a stack guard
-        stackOverflowStackSize = ALIGN_UP(stackOverflowStackSize, minipal_getpagesize()) + minipal_getpagesize();
+        stackOverflowStackSize = ALIGN_UP(stackOverflowStackSize, GetVirtualPageSize()) + GetVirtualPageSize();
         void* stackOverflowHandlerStack = mmap(NULL, stackOverflowStackSize, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
 
-        if ((stackOverflowHandlerStack == MAP_FAILED) || mprotect((void*)stackOverflowHandlerStack, minipal_getpagesize(), PROT_NONE) != 0)
+        if ((stackOverflowHandlerStack == MAP_FAILED) || mprotect((void*)stackOverflowHandlerStack, GetVirtualPageSize(), PROT_NONE) != 0)
         {
             // We are out of memory or we've failed to protect the guard page, so resort to just printing a stack overflow message and abort
             write(STDERR_FILENO, StackOverflowMessage, sizeof(StackOverflowMessage) - 1);

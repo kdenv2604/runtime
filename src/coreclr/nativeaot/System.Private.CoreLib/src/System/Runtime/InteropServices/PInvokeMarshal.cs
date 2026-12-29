@@ -180,7 +180,7 @@ namespace System.Runtime.InteropServices
                 // TODO: Free s_thunkPoolHeap if the thread lose the race
                 Interlocked.CompareExchange(
                     ref s_thunkPoolHeap,
-                    RuntimeAugments.CreateThunksHeap(),
+                    RuntimeAugments.CreateThunksHeap(RuntimeImports.GetInteropCommonStubAddress()),
                     null
                 );
                 Debug.Assert(s_thunkPoolHeap != null);
@@ -244,8 +244,14 @@ namespace System.Runtime.InteropServices
         /// <summary>
         /// Retrieves the function pointer for the current open static delegate that is being called
         /// </summary>
-        public static IntPtr GetCurrentCalleeOpenStaticDelegateFunctionPointer(IntPtr pContext)
+        public static IntPtr GetCurrentCalleeOpenStaticDelegateFunctionPointer()
         {
+            //
+            // RH keeps track of the current thunk that is being called through a secret argument / thread
+            // statics. No matter how that's implemented, we get the current thunk which we can use for
+            // look up later
+            //
+            IntPtr pContext = RuntimeImports.GetCurrentInteropThunkContext();
             Debug.Assert(pContext != IntPtr.Zero);
 
             IntPtr fnPtr;
@@ -262,8 +268,15 @@ namespace System.Runtime.InteropServices
         /// <summary>
         /// Retrieves the current delegate that is being called
         /// </summary>
-        public static T GetCurrentCalleeDelegate<T>(IntPtr pContext) where T : Delegate
+        public static T GetCurrentCalleeDelegate<T>() where T : Delegate
         {
+            //
+            // RH keeps track of the current thunk that is being called through a secret argument / thread
+            // statics. No matter how that's implemented, we get the current thunk which we can use for
+            // look up later
+            //
+            IntPtr pContext = RuntimeImports.GetCurrentInteropThunkContext();
+
             Debug.Assert(pContext != IntPtr.Zero);
 
             WeakGCHandle<Delegate> handle;
@@ -486,9 +499,14 @@ namespace System.Runtime.InteropServices
         }
 
         // c# string (UTF-16) to UTF-8 encoded byte array
+        // If specified, nativeByteLength represents the length of the output buffer and this function
+        // will not write more than that many bytes. If negative, this function writes as many bytes
+        // as needed to encode the string.
         internal static unsafe byte* StringToAnsiString(char* pManaged, int lenUnicode, byte* pNative, bool terminateWithNull,
-            bool bestFit, bool throwOnUnmappableChar)
+            bool bestFit, bool throwOnUnmappableChar, int nativeByteLength = -1)
         {
+            Debug.Assert(pNative != null || nativeByteLength == -1, "Native buffer should not be null when nativeByteLength is specified.");
+
             bool allAscii = Ascii.IsValid(new ReadOnlySpan<char>(pManaged, lenUnicode));
             int length;
 
@@ -499,6 +517,18 @@ namespace System.Runtime.InteropServices
             else // otherwise, let OS count number of ANSI chars
             {
                 length = GetByteCount(pManaged, lenUnicode);
+            }
+
+            // Clamp to nativeByteLength when caller provides a bounded output buffer (ByValTStr).
+            // For non-ASCII, ConvertWideCharToMultiByte will throw (Unix) or truncate (Windows)
+            // when the encoded bytes exceed the clamped length. This matches CoreCLR behavior.
+            if (nativeByteLength >= 0)
+            {
+                int maxBytesToWrite = terminateWithNull ? Math.Max(0, nativeByteLength - 1) : nativeByteLength;
+                if (length > maxBytesToWrite)
+                {
+                    length = maxBytesToWrite;
+                }
             }
 
             if (pNative == null)
@@ -520,8 +550,8 @@ namespace System.Runtime.InteropServices
                                            throwOnUnmappableChar);
             }
 
-            // Zero terminate
-            if (terminateWithNull)
+            // Zero terminate if requested and the buffer is not specified to be size 0.
+            if (terminateWithNull && nativeByteLength != 0)
                 *(pNative + length) = 0;
 
             return pNative;

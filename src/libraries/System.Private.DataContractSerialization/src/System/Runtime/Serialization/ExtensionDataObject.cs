@@ -197,7 +197,7 @@ namespace System.Runtime.Serialization
 
         internal ClassDataNode()
         {
-            dataType = typeof(ClassDataNode);
+            dataType = Globals.TypeOfClassDataNode;
         }
 
         internal IList<ExtensionDataMember>? Members
@@ -221,7 +221,7 @@ namespace System.Runtime.Serialization
 
         internal XmlDataNode()
         {
-            dataType = typeof(XmlDataNode);
+            dataType = Globals.TypeOfXmlDataNode;
         }
 
         internal IList<XmlAttribute>? XmlAttributes
@@ -260,7 +260,7 @@ namespace System.Runtime.Serialization
 
         internal CollectionDataNode()
         {
-            dataType = typeof(CollectionDataNode);
+            dataType = Globals.TypeOfCollectionDataNode;
         }
 
         internal IList<IDataNode?>? Items
@@ -310,7 +310,7 @@ namespace System.Runtime.Serialization
 
         internal ISerializableDataNode()
         {
-            dataType = typeof(ISerializableDataNode);
+            dataType = Globals.TypeOfISerializableDataNode;
         }
 
         internal string? FactoryTypeName

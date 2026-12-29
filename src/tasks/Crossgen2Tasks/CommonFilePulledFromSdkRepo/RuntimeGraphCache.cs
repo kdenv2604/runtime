@@ -1,14 +1,16 @@
 ﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-#nullable disable
-
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using Microsoft.Build.Framework;
 using NuGet.RuntimeModel;
 
 namespace Microsoft.NET.Build.Tasks
 {
-    internal class RuntimeGraphCache
+    internal sealed class RuntimeGraphCache
     {
         private IBuildEngine4 _buildEngine;
         private Logger _log;

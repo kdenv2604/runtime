@@ -125,13 +125,8 @@ struct Limit
     {
         return type == keConstant;
     }
-    bool IsConstantOrBinOp() const
-    {
-        return (type == keConstant) || (type == keBinOpArray);
-    }
     int GetConstant() const
     {
-        assert(IsConstantOrBinOp());
         return cns;
     }
     bool IsBinOpArray() const
@@ -151,6 +146,49 @@ struct Limit
                     return false;
                 }
                 cns += i;
+                return true;
+            case keUndef:
+            case keUnknown:
+                // For these values of 'type', conservatively return false
+                break;
+        }
+
+        return false;
+    }
+    bool MultiplyConstant(int i)
+    {
+        switch (type)
+        {
+            case keDependent:
+                return true;
+            case keBinOpArray:
+            case keConstant:
+                if (CheckedOps::MulOverflows(cns, i, CheckedOps::Signed))
+                {
+                    return false;
+                }
+                cns *= i;
+                return true;
+            case keUndef:
+            case keUnknown:
+                // For these values of 'type', conservatively return false
+                break;
+        }
+
+        return false;
+    }
+
+    bool ShiftRightConstant(int i)
+    {
+        switch (type)
+        {
+            case keDependent:
+                return true;
+            case keBinOpArray:
+            case keConstant:
+                // >> never overflows
+                assert((unsigned)i <= 31);
+                cns >>= i;
                 return true;
             case keUndef:
             case keUnknown:
@@ -273,298 +311,164 @@ struct Range
 
         return true;
     }
-
-    bool IsConstantRange() const
-    {
-        return lLimit.IsConstant() && uLimit.IsConstant() && IsValid();
-    }
-
-    bool IsUndef() const
-    {
-        return lLimit.IsUndef() && uLimit.IsUndef();
-    }
-
-    bool IsFullRange() const
-    {
-        return lLimit.IsConstant() && uLimit.IsConstant() && (lLimit.GetConstant() == INT32_MIN) &&
-               (uLimit.GetConstant() == INT32_MAX);
-    }
-
-    bool IsSingleValueConstant(int* cns = nullptr) const
-    {
-        if (lLimit.IsConstant() && uLimit.IsConstant() && (lLimit.GetConstant() == uLimit.GetConstant()))
-        {
-            if (cns != nullptr)
-            {
-                *cns = lLimit.GetConstant();
-            }
-            return true;
-        }
-        return false;
-    }
 };
 
 // Helpers for operations performed on ranges
 struct RangeOps
 {
-    // Given two ranges "r1" and "r2", perform a generic 'op' operation on the ranges.
-    template <typename Operation>
-    static Range ApplyRangeOp(const Range& r1, const Range& r2, Operation op)
+    // Perform 'value' + 'cns'
+    static Limit AddConstantLimit(const Limit& value, const Limit& cns)
     {
-        const Limit& r1lo = r1.LowerLimit();
-        const Limit& r1hi = r1.UpperLimit();
-        const Limit& r2lo = r2.LowerLimit();
-        const Limit& r2hi = r2.UpperLimit();
-
-        Range result = Limit(Limit::keUnknown);
-        // If either limit is dependent, the result is dependent.
-        // otherwise, apply the operation.
-        result.lLimit = (r1lo.IsDependent() || r2lo.IsDependent()) ? Limit(Limit::keDependent) : op(r1lo, r2lo);
-        result.uLimit = (r1hi.IsDependent() || r2hi.IsDependent()) ? Limit(Limit::keDependent) : op(r1hi, r2hi);
-        return result;
+        assert(cns.IsConstant());
+        Limit l = value;
+        if (l.AddConstant(cns.GetConstant()))
+        {
+            return l;
+        }
+        return Limit(Limit::keUnknown);
     }
 
-    static Range Add(const Range& r1, const Range& r2, bool unsignedAdd = false)
+    // Perform 'value' * 'cns'
+    static Limit MultiplyConstantLimit(const Limit& value, const Limit& cns)
     {
-        if (unsignedAdd)
+        assert(cns.IsConstant());
+        Limit l = value;
+        if (l.MultiplyConstant(cns.GetConstant()))
         {
-            bool r1StraddlesZero =
-                r1.IsConstantRange() && (r1.LowerLimit().GetConstant() < 0) && (r1.UpperLimit().GetConstant() >= 0);
-            bool r2StraddlesZero =
-                r2.IsConstantRange() && (r2.LowerLimit().GetConstant() < 0) && (r2.UpperLimit().GetConstant() >= 0);
-            if (r1StraddlesZero || r2StraddlesZero)
-            {
-                // Signed intervals that straddle zero are not monotonic when interpreted as unsigned.
-                return Limit(Limit::keUnknown);
-            }
+            return l;
         }
-
-        return ApplyRangeOp(r1, r2, [unsignedAdd](const Limit& a, const Limit& b) {
-            // For Add we support:
-            //   keConstant + keConstant  => keConstant
-            //   keBinOpArray + keConstant => keBinOpArray
-            //   keConstant + keBinOpArray => keBinOpArray
-            if (a.IsConstantOrBinOp() && b.IsConstantOrBinOp())
-            {
-                if (a.IsBinOpArray() && b.IsBinOpArray())
-                {
-                    // We can't represent the sum of two BinOpArrays.
-                    return Limit(Limit::keUnknown);
-                }
-
-                static_assert(CheckedOps::Unsigned == true);
-                // For unsigned adds, require both unsigned and signed endpoint sums to not overflow.
-                bool requestedAddOverflows = CheckedOps::AddOverflows(a.GetConstant(), b.GetConstant(), unsignedAdd);
-                bool signedEndpointOverflows =
-                    unsignedAdd && CheckedOps::AddOverflows(a.GetConstant(), b.GetConstant(), CheckedOps::Signed);
-                if (!requestedAddOverflows && !signedEndpointOverflows)
-                {
-                    if (a.IsConstant() && b.IsConstant())
-                    {
-                        return Limit(Limit::keConstant, a.GetConstant() + b.GetConstant());
-                    }
-
-                    return Limit(Limit::keBinOpArray, a.IsBinOpArray() ? a.vn : b.vn,
-                                 a.GetConstant() + b.GetConstant());
-                }
-            }
-            return Limit(Limit::keUnknown);
-        });
+        return Limit(Limit::keUnknown);
     }
 
-    static Range Subtract(const Range& r1, const Range& r2, bool unsignedSub = false)
+    // Perform 'value' >> 'cns'
+    static Limit ShiftRightConstantLimit(const Limit& value, const Limit& cns)
     {
-        if (unsignedSub)
-        {
-            return Limit(Limit::keUnknown); // Give up on unsigned subtraction for now
-        }
-
-        // Delegate to Add after negating the second operand. Possible overflows will be handled there.
-        return Add(r1, Negate(r2));
-    }
-
-    static Range Multiply(const Range& r1, const Range& r2, bool unsignedMul = false)
-    {
-        if (!r1.IsConstantRange() || !r2.IsConstantRange())
-        {
-            Range result = Limit(Limit::keUnknown);
-            // Propagate the "dependent" property if either of the limits is dependent.
-            result.lLimit = r1.LowerLimit().IsDependent() || r2.LowerLimit().IsDependent() ? Limit(Limit::keDependent)
-                                                                                           : Limit(Limit::keUnknown);
-            result.uLimit = r1.UpperLimit().IsDependent() || r2.UpperLimit().IsDependent() ? Limit(Limit::keDependent)
-                                                                                           : Limit(Limit::keUnknown);
-            return result;
-        }
-
-        int r1lo = r1.LowerLimit().GetConstant();
-        int r1hi = r1.UpperLimit().GetConstant();
-        int r2lo = r2.LowerLimit().GetConstant();
-        int r2hi = r2.UpperLimit().GetConstant();
-
-        static_assert(CheckedOps::Unsigned == true);
-        if (CheckedOps::MulOverflows(r1lo, r2lo, unsignedMul) || CheckedOps::MulOverflows(r1lo, r2hi, unsignedMul) ||
-            CheckedOps::MulOverflows(r1hi, r2lo, unsignedMul) || CheckedOps::MulOverflows(r1hi, r2hi, unsignedMul))
-        {
-            return Limit(Limit::keUnknown);
-        }
-
-        int lo = min(min(r1lo * r2lo, r1lo * r2hi), min(r1hi * r2lo, r1hi * r2hi));
-        int hi = max(max(r1lo * r2lo, r1lo * r2hi), max(r1hi * r2lo, r1hi * r2hi));
-        assert(hi >= lo);
-        return Range(Limit(Limit::keConstant, lo), Limit(Limit::keConstant, hi));
-    }
-
-    static Range ShiftRight(const Range& r1, const Range& r2, bool logical)
-    {
-        Range result = Limit(Limit::keUnknown);
-
-        // For SHR we require the rhs to be a constant range within [0..31].
-        // We only perform the shift if the lhs is also a constant range (never-negative for now
-        // to handle both logical and arithmetic shifts uniformly).
-        if (!r2.IsConstantRange() || (static_cast<unsigned>(r2.LowerLimit().GetConstant()) > 31) ||
-            (static_cast<unsigned>(r2.UpperLimit().GetConstant()) > 31))
+        assert(value.IsConstant());
+        Limit result = value;
+        if (result.ShiftRightConstant(cns.GetConstant()))
         {
             return result;
         }
+        return Limit(Limit::keUnknown);
+    }
 
-        // We shift by r2.UpperLimit() for the lower limit and by r2.LowerLimit() for the upper limit.
-        // Example: [0..65535] >> [0..3] = [0 >> 3 .. 65535 >> 0] = [0..65535]
-        //          [0..65535] >> [2..2] = [0 >> 2 .. 65535 >> 2] = [0..16383]
-        if (r1.LowerLimit().IsConstant() && (r1.LowerLimit().GetConstant() >= 0))
+    // Given two ranges "r1" and "r2", perform an add operation on the
+    // ranges.
+    static Range Add(Range& r1, Range& r2)
+    {
+        Limit& r1lo = r1.LowerLimit();
+        Limit& r1hi = r1.UpperLimit();
+        Limit& r2lo = r2.LowerLimit();
+        Limit& r2hi = r2.UpperLimit();
+
+        Range result = Limit(Limit::keUnknown);
+
+        // Check lo ranges if they are dependent and not unknown.
+        if ((r1lo.IsDependent() && !r1lo.IsUnknown()) || (r2lo.IsDependent() && !r2lo.IsUnknown()))
         {
-            result.lLimit = Limit(Limit::keConstant, r1.LowerLimit().GetConstant() >> r2.UpperLimit().GetConstant());
+            result.lLimit = Limit(Limit::keDependent);
         }
-        if (r1.UpperLimit().IsConstant() && (r1.UpperLimit().GetConstant() >= 0))
+        // Check hi ranges if they are dependent and not unknown.
+        if ((r1hi.IsDependent() && !r1hi.IsUnknown()) || (r2hi.IsDependent() && !r2hi.IsUnknown()))
         {
-            result.uLimit = Limit(Limit::keConstant, r1.UpperLimit().GetConstant() >> r2.LowerLimit().GetConstant());
+            result.uLimit = Limit(Limit::keDependent);
         }
 
-        // For RSZ by N >= 1, result is in [0, UINT_MAX >> N] regardless of r1's signedness.
-        // When r1 isn't proven non-negative, the bound above is unsound (negative r1 reinterprets
-        // as large unsigned), so override with the type-based bound.
-        if (logical && !(r1.LowerLimit().IsConstant() && (r1.LowerLimit().GetConstant() >= 0)))
+        if (r1lo.IsConstant())
         {
-            if (r2.LowerLimit().GetConstant() == 0)
-            {
-                // A shift by 0 may preserve a negative r1, so nothing is known.
-                return Limit(Limit::keUnknown);
-            }
-            result.lLimit = Limit(Limit::keConstant, 0);
-            result.uLimit = Limit(Limit::keConstant, (int)(UINT32_MAX >> r2.LowerLimit().GetConstant()));
+            result.lLimit = AddConstantLimit(r2lo, r1lo);
+        }
+        if (r2lo.IsConstant())
+        {
+            result.lLimit = AddConstantLimit(r1lo, r2lo);
+        }
+        if (r1hi.IsConstant())
+        {
+            result.uLimit = AddConstantLimit(r2hi, r1hi);
+        }
+        if (r2hi.IsConstant())
+        {
+            result.uLimit = AddConstantLimit(r1hi, r2hi);
         }
         return result;
     }
 
-    static Range ShiftLeft(const Range& r1, const Range& r2)
+    static Range ShiftRight(Range& r1, Range& r2)
     {
-        // help the next step a bit, convert the LSH rhs to a multiply
-        Range convertedOp2Range = ConvertShiftToMultiply(r2);
-        return Multiply(r1, convertedOp2Range);
+        Limit& r1lo = r1.LowerLimit();
+        Limit& r1hi = r1.UpperLimit();
+        Limit& r2lo = r2.LowerLimit();
+        Limit& r2hi = r2.UpperLimit();
+
+        Range result = Limit(Limit::keUnknown);
+
+        // For now we only support r1 >> positive_cns (to simplify)
+        if (!r2lo.IsConstant() || !r2hi.IsConstant() || (r2lo.cns < 0) || (r2hi.cns < 0))
+        {
+            return result;
+        }
+
+        // Check lo ranges if they are dependent and not unknown.
+        if (r1lo.IsDependent())
+        {
+            result.lLimit = Limit(Limit::keDependent);
+        }
+        else if (r1lo.IsConstant())
+        {
+            result.lLimit = ShiftRightConstantLimit(r1lo, r2lo);
+        }
+
+        if (r1hi.IsDependent())
+        {
+            result.uLimit = Limit(Limit::keDependent);
+        }
+        else if (r1hi.IsConstant())
+        {
+            result.uLimit = ShiftRightConstantLimit(r1hi, r2hi);
+        }
+
+        return result;
     }
 
-    static Range Or(const Range& r1, const Range& r2)
+    // Given two ranges "r1" and "r2", perform an multiply operation on the
+    // ranges.
+    static Range Multiply(Range& r1, Range& r2)
     {
-        // For OR we require both operands to be non-negative constant ranges.
-        //
-        // Example: [0..3] | [1..255] = [1..255]
-        //          [X..Y] | [1..255] = [unknown..unknown]
-        //
-        if (!r1.IsConstantRange() || !r2.IsConstantRange())
+        Limit& r1lo = r1.LowerLimit();
+        Limit& r1hi = r1.UpperLimit();
+        Limit& r2lo = r2.LowerLimit();
+        Limit& r2hi = r2.UpperLimit();
+
+        Range result = Limit(Limit::keUnknown);
+
+        // Check lo ranges if they are dependent and not unknown.
+        if ((r1lo.IsDependent() && !r1lo.IsUnknown()) || (r2lo.IsDependent() && !r2lo.IsUnknown()))
         {
-            return Range(Limit(Limit::keUnknown));
+            result.lLimit = Limit(Limit::keDependent);
+        }
+        // Check hi ranges if they are dependent and not unknown.
+        if ((r1hi.IsDependent() && !r1hi.IsUnknown()) || (r2hi.IsDependent() && !r2hi.IsUnknown()))
+        {
+            result.uLimit = Limit(Limit::keDependent);
         }
 
-        const int r1lo = r1.LowerLimit().GetConstant();
-        const int r1hi = r1.UpperLimit().GetConstant();
-        const int r2lo = r2.LowerLimit().GetConstant();
-        const int r2hi = r2.UpperLimit().GetConstant();
-
-        if ((r1lo < 0) || (r2lo < 0))
+        if (r1lo.IsConstant())
         {
-            return Range(Limit(Limit::keUnknown));
+            result.lLimit = MultiplyConstantLimit(r2lo, r1lo);
         }
-
-        // a | b >= max(a, b), so max(r1lo, r2lo) is a sound lower bound.
-        const int lo = max(r1lo, r2lo);
-
-        // a | b cannot set any bit above the most-significant set bit of max(r1hi, r2hi), so it is
-        // bounded above by that value with all lower bits filled in (smallest 2^k - 1 >= the max).
-        int hi = max(r1hi, r2hi);
-        hi |= hi >> 1;
-        hi |= hi >> 2;
-        hi |= hi >> 4;
-        hi |= hi >> 8;
-        hi |= hi >> 16;
-
-        return Range(Limit(Limit::keConstant, lo), Limit(Limit::keConstant, hi));
-    }
-
-    static Range And(const Range& r1, const Range& r2)
-    {
-        // Conservatively expect at least one operand to be a single-value constant.
-        // The math gets too complicated otherwise (and rarely useful in practice).
-        int  r1ConstVal;
-        int  r2ConstVal;
-        bool r1IsConstVal = r1.IsSingleValueConstant(&r1ConstVal);
-        bool r2IsConstVal = r2.IsSingleValueConstant(&r2ConstVal);
-
-        // Both ranges are single constant values.
-        // Example: [7..7] & [3..3] = [3..3]
-        if (r1IsConstVal && r2IsConstVal)
+        if (r2lo.IsConstant())
         {
-            return Range(Limit(Limit::keConstant, r1ConstVal & r2ConstVal));
+            result.lLimit = MultiplyConstantLimit(r1lo, r2lo);
         }
-
-        // One of the ranges is a single constant value.
-        // Example: [unknown..unknown] & [3..3] = [0..3]
-        if (r1IsConstVal && (r1ConstVal >= 0))
+        if (r1hi.IsConstant())
         {
-            return Range(Limit(Limit::keConstant, 0), Limit(Limit::keConstant, r1ConstVal));
+            result.uLimit = MultiplyConstantLimit(r2hi, r1hi);
         }
-        if (r2IsConstVal && (r2ConstVal >= 0))
+        if (r2hi.IsConstant())
         {
-            return Range(Limit(Limit::keConstant, 0), Limit(Limit::keConstant, r2ConstVal));
+            result.uLimit = MultiplyConstantLimit(r1hi, r2hi);
         }
-
-        // Otherwise, we cannot determine the result range.
-        return Range(Limit(Limit::keUnknown));
-    }
-
-    static Range UnsignedMod(const Range& r1, const Range& r2)
-    {
-        // For X UMOD Y we only handle the case when Y is a fixed positive constant.
-        // Example: X % 5 -> [0..4]
-        int r2ConstVal;
-        if (r2.IsSingleValueConstant(&r2ConstVal) && (r2ConstVal > 0))
-        {
-            return Range(Limit(Limit::keConstant, 0), Limit(Limit::keConstant, r2ConstVal - 1));
-        }
-        return Range(Limit(Limit::keUnknown));
-    }
-
-    static Range UnsignedDivide(const Range& r1, const Range& r2)
-    {
-        // We only handle constant ranges for both operands.
-        if (!r1.IsConstantRange() || !r2.IsConstantRange())
-        {
-            return Range(Limit(Limit::keUnknown));
-        }
-
-        const int numLo = r1.LowerLimit().GetConstant();
-        const int numHi = r1.UpperLimit().GetConstant();
-        const int divLo = r2.LowerLimit().GetConstant();
-        const int divHi = r2.UpperLimit().GetConstant();
-
-        // Require a non-negative dividend and a strictly-positive divisor so that the signed
-        // [lo..hi] bounds coincide with their unsigned interpretation (and no division by zero).
-        if ((numLo < 0) || (divLo <= 0))
-        {
-            return Range(Limit(Limit::keUnknown));
-        }
-
-        // (uint)x / (uint)y is maximized by the largest dividend over the smallest divisor and
-        // minimized by the smallest dividend over the largest divisor.
-        return Range(Limit(Limit::keConstant, numLo / divHi), Limit(Limit::keConstant, numHi / divLo));
+        return result;
     }
 
     // Given two ranges "r1" and "r2", do a Phi merge. If "monIncreasing" is true,
@@ -637,26 +541,22 @@ struct RangeOps
         // and we have to be careful by not masking possible overflows.
 
         // Widen Upper Limit => Max(k, ($bnd + n)) yields ($bnd + n),
-        // This is correct if n >= k, since $bnd always >= 0 (so $bnd + n >= n >= k).
+        // This is correct if k >= 0 and n >= k, since $bnd always >= 0
         // ($bnd + n) could overflow, but the result ($bnd + n) also
         // preserves the overflow.
         //
-        if (r1hi.IsConstant() && r2hi.IsBinOpArray() && r2hi.GetConstant() >= r1hi.GetConstant())
+        if (r1hi.IsConstant() && r1hi.GetConstant() >= 0 && r2hi.IsBinOpArray() &&
+            r2hi.GetConstant() >= r1hi.GetConstant())
         {
             result.uLimit = r2hi;
         }
-        if (r2hi.IsConstant() && r1hi.IsBinOpArray() && r1hi.GetConstant() >= r2hi.GetConstant())
+        if (r2hi.IsConstant() && r2hi.GetConstant() >= 0 && r1hi.IsBinOpArray() &&
+            r1hi.GetConstant() >= r2hi.GetConstant())
         {
             result.uLimit = r1hi;
         }
 
         // Rule: <$bnd + cns1, ...> U <cns2, ...> = <min(cns1, cns2), ...> when cns1 <= 0
-        //
-        // $bnd is always >= 0, so when cns1 <= 0 the expression ($bnd + cns1) cannot overflow and
-        // its smallest value is exactly cns1, making min(cns1, cns2) a sound lower bound. We must
-        // keep the cns1 <= 0 guard: for cns1 > 0, ($bnd + cns1) can overflow (e.g. a Span length is
-        // bounded by INT_MAX, so $bnd + 1 may wrap to INT_MIN), which would make the collapsed
-        // constant an unsound (too-high) lower bound.
         //
         // Example: <$bnd - 3, ...> U <0, ...> = <-3, ...>
         //
@@ -693,10 +593,10 @@ struct RangeOps
 
     // Given a Range C from an op (x << C), convert it to be used as
     // (x * C'), where C' is a power of 2.
-    static Range ConvertShiftToMultiply(const Range& r1)
+    static Range ConvertShiftToMultiply(Range& r1)
     {
-        const Limit& r1lo = r1.LowerLimit();
-        const Limit& r1hi = r1.UpperLimit();
+        Limit& r1lo = r1.LowerLimit();
+        Limit& r1hi = r1.UpperLimit();
 
         if (!r1lo.IsConstant() || !r1hi.IsConstant())
         {
@@ -717,10 +617,10 @@ struct RangeOps
         return result;
     }
 
-    static Range Negate(const Range& range)
+    static Range Negate(Range& range)
     {
         // Only constant ranges can be negated.
-        if (!range.IsConstantRange())
+        if (!range.LowerLimit().IsConstant() || !range.UpperLimit().IsConstant())
         {
             return Limit(Limit::keUnknown);
         }
@@ -741,6 +641,13 @@ struct RangeOps
         return result;
     }
 
+    enum class RelationKind
+    {
+        AlwaysTrue,
+        AlwaysFalse,
+        Unknown
+    };
+
     //------------------------------------------------------------------------
     // EvalRelop: Evaluate the relation between two ranges for the given relop
     //    Example: "x >= y" is AlwaysTrue when "x.LowerLimit() >= y.UpperLimit()"
@@ -752,9 +659,11 @@ struct RangeOps
     //    y          - The right range
     //
     // Returns:
-    //    Either [0..0] (AlwaysFalse), [1..1] (AlwaysTrue), or [0..1] (all relops are guaranteed to return 0 or 1)
+    //    AlwaysTrue when the given relop always evaluates to true for the given ranges
+    //    AlwaysFalse when the given relop always evaluates to false for the given ranges
+    //    Otherwise Unknown
     //
-    static Range EvalRelop(const genTreeOps relop, bool isUnsigned, const Range& x, const Range& y)
+    static RelationKind EvalRelop(const genTreeOps relop, bool isUnsigned, const Range& x, const Range& y)
     {
         assert(x.IsValid());
         assert(y.IsValid());
@@ -764,79 +673,50 @@ struct RangeOps
         const Limit& xUpper = x.UpperLimit();
         const Limit& yUpper = y.UpperLimit();
 
-        // Computes "a - b" when both limits are constants or both are "$bnd + cns" with the same $bnd.
-        // $bnd is never negative, so "$bnd + cns" can't overflow (and is exact) when cns <= 0.
-        auto limitDiff = [](const Limit& a, const Limit& b, int64_t* diff) -> bool {
-            if ((a.IsConstant() && b.IsConstant()) || (a.IsBinOpArray() && b.IsBinOpArray() && (a.vn == b.vn) &&
-                                                       (a.GetConstant() <= 0) && (b.GetConstant() <= 0)))
-            {
-                *diff = (int64_t)a.GetConstant() - (int64_t)b.GetConstant();
-                return true;
-            }
-            return false;
-        };
-
         // For unsigned comparisons, we only support non-negative ranges.
-        // NOTE: it's not applicable for EQ and NE.
-        if (isUnsigned && (relop != GT_EQ) && (relop != GT_NE))
+        if (isUnsigned)
         {
-            auto isNonNegative = [](const Limit& l) {
-                return (l.IsConstant() && (l.GetConstant() >= 0)) || (l.IsBinOpArray() && (l.GetConstant() == 0));
-            };
-
-            if (!isNonNegative(xLower) || !isNonNegative(yLower))
+            if (!xLower.IsConstant() || !yUpper.IsConstant() || (xLower.GetConstant() < 0) ||
+                (yLower.GetConstant() < 0))
             {
-                // Relops always return either 0 or 1.
-                return Range(Limit(Limit::keConstant, 0), Limit(Limit::keConstant, 1));
+                return RelationKind::Unknown;
             }
         }
 
-        int64_t diff;
         switch (relop)
         {
             case GT_GE:
             case GT_LT:
-                if (limitDiff(xLower, yUpper, &diff) && (diff >= 0))
+                if (xLower.IsConstant() && yUpper.IsConstant() && (xLower.GetConstant() >= yUpper.GetConstant()))
                 {
-                    return Range(Limit(Limit::keConstant, relop == GT_GE ? 1 : 0));
+                    return relop == GT_GE ? RelationKind::AlwaysTrue : RelationKind::AlwaysFalse;
                 }
 
-                if (limitDiff(xUpper, yLower, &diff) && (diff < 0))
+                if (xUpper.IsConstant() && yLower.IsConstant() && (xUpper.GetConstant() < yLower.GetConstant()))
                 {
-                    return Range(Limit(Limit::keConstant, relop == GT_GE ? 0 : 1));
+                    return relop == GT_GE ? RelationKind::AlwaysFalse : RelationKind::AlwaysTrue;
                 }
                 break;
 
             case GT_GT:
             case GT_LE:
-                if (limitDiff(xLower, yUpper, &diff) && (diff > 0))
+                if (xLower.IsConstant() && yUpper.IsConstant() && (xLower.GetConstant() > yUpper.GetConstant()))
                 {
-                    return Range(Limit(Limit::keConstant, relop == GT_GT ? 1 : 0));
+                    return relop == GT_GT ? RelationKind::AlwaysTrue : RelationKind::AlwaysFalse;
                 }
 
-                if (limitDiff(xUpper, yLower, &diff) && (diff <= 0))
+                if (xUpper.IsConstant() && yLower.IsConstant() && (xUpper.GetConstant() <= yLower.GetConstant()))
                 {
-                    return Range(Limit(Limit::keConstant, relop == GT_GT ? 0 : 1));
+                    return relop == GT_GT ? RelationKind::AlwaysFalse : RelationKind::AlwaysTrue;
                 }
                 break;
 
             case GT_EQ:
             case GT_NE:
-                // If the ranges do not overlap, then EQ is always false, NE is always true.
-                // Example: x = [6..10], y = [0..5] -> EQ is always false, NE is always true.
-                if ((limitDiff(xLower, yUpper, &diff) && (diff > 0)) ||
-                    (limitDiff(xUpper, yLower, &diff) && (diff < 0)))
+                if ((xLower.IsConstant() && yUpper.IsConstant() && (xLower.GetConstant() > yUpper.GetConstant())) ||
+                    (xUpper.IsConstant() && yLower.IsConstant() && (xUpper.GetConstant() < yLower.GetConstant())))
                 {
-                    return Range(Limit(Limit::keConstant, relop == GT_EQ ? 0 : 1));
-                }
-
-                // If both ranges are single constant and equal, then EQ is always true, NE is always false.
-                // Example: x = [5..5], y = [5..5] -> EQ is always true, NE is always false.
-                if (x.LowerLimit().IsConstant() && y.LowerLimit().IsConstant() &&
-                    x.LowerLimit().Equals(x.UpperLimit()) && y.LowerLimit().Equals(y.UpperLimit()) &&
-                    x.LowerLimit().GetConstant() == y.LowerLimit().GetConstant())
-                {
-                    return Range(Limit(Limit::keConstant, relop == GT_EQ ? 1 : 0));
+                    return relop == GT_EQ ? RelationKind::AlwaysFalse : RelationKind::AlwaysTrue;
                 }
                 break;
 
@@ -844,8 +724,7 @@ struct RangeOps
                 assert(!"unknown comparison operator");
                 break;
         }
-        // Relops always return either 0 or 1.
-        return Range(Limit(Limit::keConstant, 0), Limit(Limit::keConstant, 1));
+        return RelationKind::Unknown;
     }
 };
 
@@ -855,34 +734,19 @@ public:
     // Constructor
     RangeCheck(Compiler* pCompiler);
 
-    void SetBudget(int budget)
-    {
-        m_nVisitBudget = budget;
-    }
-
     // Entry point to optimize range checks in the method. Assumes value numbering
     // and assertion prop phases are completed.
     bool OptimizeRangeChecks();
 
-    bool TryGetRange(BasicBlock* block, GenTree* expr, Range* pRange, ValueNum preferredBoundVN = ValueNumStore::NoVN);
+    bool TryGetRange(BasicBlock* block, GenTree* expr, Range* pRange);
 
     // Cheaper version of TryGetRange that is based only on incoming assertions.
-    static Range GetRangeFromAssertions(Compiler* comp, GenTree* tree, ASSERT_VALARG_TP assertions, int budget = 10);
-    static Range GetRangeFromAssertions(Compiler* comp, ValueNum vn, ASSERT_VALARG_TP assertions, int budget = 10);
-
-    // Compute the range from the given type
-    static Range GetRangeFromType(var_types type);
+    static bool TryGetRangeFromAssertions(Compiler* comp, ValueNum num, ASSERT_VALARG_TP assertions, Range* pRange);
 
 private:
+    typedef JitHashTable<GenTree*, JitPtrKeyFuncs<GenTree>, bool>        OverflowMap;
     typedef JitHashTable<GenTree*, JitPtrKeyFuncs<GenTree>, Range*>      RangeMap;
     typedef JitHashTable<GenTree*, JitPtrKeyFuncs<GenTree>, BasicBlock*> SearchPath;
-
-    // Cheaper version of TryGetRange that is based only on incoming assertions.
-    static Range GetRangeFromAssertionsWorker(Compiler*                        comp,
-                                              ValueNum                         num,
-                                              ASSERT_VALARG_TP                 assertions,
-                                              int                              budget,
-                                              ValueNumStore::SmallValueNumSet* visited);
 
     int GetArrLength(ValueNum vn);
 
@@ -900,9 +764,12 @@ private:
     // Internal worker for GetRange.
     Range GetRangeWorker(BasicBlock* block, GenTree* expr, bool monIncreasing DEBUGARG(int indent));
 
+    // Compute the range from the given type
+    Range GetRangeFromType(var_types type);
+
     // Given the local variable, first find the definition of the local and find the range of the rhs.
     // Helper for GetRangeWorker.
-    Range ComputeRangeForLocalDef(GenTreeLclVarCommon* lcl, bool monIncreasing DEBUGARG(int indent));
+    Range ComputeRangeForLocalDef(BasicBlock* block, GenTreeLclVarCommon* lcl, bool monIncreasing DEBUGARG(int indent));
 
     // Compute the range, rather than retrieve a cached value. Helper for GetRangeWorker.
     Range ComputeRange(BasicBlock* block, GenTree* expr, bool monIncreasing DEBUGARG(int indent));
@@ -918,8 +785,6 @@ private:
     // refine the "pRange" value.
     void MergeEdgeAssertions(GenTreeLclVarCommon* lcl, ASSERT_VALARG_TP assertions, Range* pRange);
 
-    static Limit TightenLimit(Limit l1, Limit l2, ValueNum preferredBound, bool isLower);
-
     // Inspect the assertions about the current ValueNum to refine pRange
     static void MergeEdgeAssertions(Compiler*        comp,
                                     ValueNum         num,
@@ -928,27 +793,12 @@ private:
                                     Range*           pRange,
                                     bool             canUseCheckedBounds = true);
 
-    // Internal worker used by GetRangeFromAssertionsWorker: same as the public overload
-    // but threads a recursion budget and visited set so that VN-to-VN assertions can be
-    // resolved by recursing into GetRangeFromAssertionsWorker without unbounded work.
-    static void MergeEdgeAssertionsWorker(Compiler*                        comp,
-                                          ValueNum                         num,
-                                          ValueNum                         preferredBoundVN,
-                                          ASSERT_VALARG_TP                 assertions,
-                                          Range*                           pRange,
-                                          bool                             canUseCheckedBounds,
-                                          int                              budget,
-                                          ValueNumStore::SmallValueNumSet* visited);
-
     // The maximum possible value of the given "limit". If such a value could not be determined
     // return "false". For example: CORINFO_Array_MaxLength for array length.
-    bool GetLimitMax(const Limit& limit, int* pMax);
+    bool GetLimitMax(Limit& limit, int* pMax);
 
-    // The minimum possible value of the given "limit", or INT_MIN if it could not be determined.
-    static int GetLimitMin(const Limit& limit);
-
-    // Does the addition of the two ranges overflow (or underflow)?
-    bool AddOverflows(const Range& range1, const Range& range2);
+    // Does the addition of the two limits overflow?
+    bool AddOverflows(Limit& limit1, Limit& limit2);
 
     // Does the multiplication of the two limits overflow?
     bool MultiplyOverflows(Limit& limit1, Limit& limit2);
@@ -964,6 +814,8 @@ private:
     bool DoesVarDefOverflow(BasicBlock* block, GenTreeLclVarCommon* lcl, const Range& range);
 
     // Does the current "expr", which is a use, involve a definition that overflows.
+    bool DoesOverflow(BasicBlock* block, GenTree* tree, const Range& range);
+
     bool ComputeDoesOverflow(BasicBlock* block, GenTree* expr, const Range& range);
 
     // Widen the range by first checking if the induction variable is monotonically increasing.
@@ -971,7 +823,7 @@ private:
     void Widen(BasicBlock* block, GenTree* tree, Range* pRange);
 
     // Is the binary operation increasing the value.
-    bool IsBinOpMonotonicallyIncreasing(GenTreeOp* binop, bool rejectNegativeConst);
+    bool IsBinOpMonotonicallyIncreasing(GenTreeOp* binop);
 
     // Given an expression trace its value to check if it is monotonically increasing.
     bool IsMonotonicallyIncreasing(GenTree* tree, bool rejectNegativeConst);
@@ -987,6 +839,11 @@ private:
     // When we have this bound and a constant, we prefer to use this bound (if set)
     ValueNum m_preferredBound;
 
+    // Get the cached overflow values.
+    OverflowMap* GetOverflowMap();
+    void         ClearOverflowMap();
+    OverflowMap* m_pOverflowMap;
+
     // Get the cached range values.
     RangeMap* GetRangeMap();
     void      ClearRangeMap();
@@ -996,7 +853,7 @@ private:
     void        ClearSearchPath();
     SearchPath* m_pSearchPath;
 
-    Compiler*     m_compiler;
+    Compiler*     m_pCompiler;
     CompAllocator m_alloc;
 
     // The number of nodes for which range is computed throughout the current method.

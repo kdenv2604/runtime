@@ -291,16 +291,17 @@ struct REGDISPLAY
 
 struct REGDISPLAY
 {
+    // TODO: WebAssembly doesn't really have registers. What exactly do we need here?
+
     uintptr_t   SP;
-    uintptr_t   FP;
-    PCODE       IP;
+    PCODE        IP;
 
-    inline PCODE GetIP() { return IP; }
-    inline uintptr_t GetSP() { return SP; }
-    inline uintptr_t GetFP() { return FP; }
+    inline PCODE GetIP() { return NULL; }
+    inline uintptr_t GetSP() { return 0; }
+    inline uintptr_t GetFP() { return 0; }
 
-    inline void SetIP(PCODE IP) { this->IP = IP; }
-    inline void SetSP(uintptr_t SP) { this->SP = SP; }
+    inline void SetIP(PCODE IP) { }
+    inline void SetSP(uintptr_t SP) { }
 };
 #endif
 

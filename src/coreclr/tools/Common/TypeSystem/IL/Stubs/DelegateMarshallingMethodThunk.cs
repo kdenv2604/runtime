@@ -3,13 +3,10 @@
 
 using System;
 using System.Runtime.InteropServices;
-
-using Internal.Text;
 using Internal.TypeSystem;
-using Internal.TypeSystem.Ecma;
 using Internal.TypeSystem.Interop;
-
 using Debug = System.Diagnostics.Debug;
+using Internal.TypeSystem.Ecma;
 
 namespace Internal.IL.Stubs
 {
@@ -67,7 +64,7 @@ namespace Internal.IL.Stubs
         {
             _owningType = owningType;
             _delegateType = delegateType;
-            _invokeMethod = delegateType.GetMethod("Invoke"u8, null);
+            _invokeMethod = delegateType.GetMethod("Invoke", null);
             _interopStateManager = interopStateManager;
             Kind = kind;
         }
@@ -139,22 +136,6 @@ namespace Internal.IL.Stubs
                             flags = ecmaType.GetDelegatePInvokeFlags();
                         }
 
-                        MethodSignatureFlags unmanagedCallingConvention = flags.UnmanagedCallingConvention;
-                        if (unmanagedCallingConvention == MethodSignatureFlags.None)
-                            unmanagedCallingConvention = MethodSignatureFlags.UnmanagedCallingConvention;
-
-                        MethodSignature delegateSignature = _invokeMethod.Signature;
-                        if (!MarshalHelpers.IsRuntimeMarshallingEnabled(_delegateType.Module))
-                        {
-                            // When runtime marshalling is disabled, arguments and the return value are passed
-                            // through blittably, so the native signature matches the managed signature.
-                            var builder = new MethodSignatureBuilder(delegateSignature);
-                            builder.Flags = MethodSignatureFlags.Static | unmanagedCallingConvention;
-                            MethodSignature blittableSignature = builder.ToSignature();
-                            _signature = CreateSignatureWithSecretStubArgument(blittableSignature, blittableSignature.Flags);
-                            return _signature;
-                        }
-
                         // Mirror CharSet normalization from Marshaller.CreateMarshaller
                         bool isAnsi = flags.CharSet switch
                         {
@@ -164,6 +145,7 @@ namespace Internal.IL.Stubs
                             _ => true
                         };
 
+                        MethodSignature delegateSignature = _invokeMethod.Signature;
                         TypeDesc[] nativeParameterTypes = new TypeDesc[delegateSignature.Length];
                         ParameterMetadata[] parameterMetadataArray = _invokeMethod.GetParameterMetadata();
                         int parameterIndex = 0;
@@ -207,12 +189,11 @@ namespace Internal.IL.Stubs
                             nativeParameterTypes[i] = isByRefType ? nativeType.MakePointerType() : nativeType;
                         }
 
-                        MethodSignature nativeSignature = new MethodSignature(
-                            MethodSignatureFlags.Static | unmanagedCallingConvention,
-                            0,
-                            nativeReturnType,
-                            nativeParameterTypes);
-                        _signature = CreateSignatureWithSecretStubArgument(nativeSignature, nativeSignature.Flags);
+                        MethodSignatureFlags unmanagedCallingConvention = flags.UnmanagedCallingConvention;
+                        if (unmanagedCallingConvention == MethodSignatureFlags.None)
+                            unmanagedCallingConvention = MethodSignatureFlags.UnmanagedCallingConvention;
+
+                        _signature = new MethodSignature(MethodSignatureFlags.Static | unmanagedCallingConvention, 0, nativeReturnType, nativeParameterTypes);
                     }
                 }
                 return _signature;
@@ -237,30 +218,30 @@ namespace Internal.IL.Stubs
             }
         }
 
-        private Utf8Span NamePrefix
+        private string NamePrefix
         {
             get
             {
                 switch (Kind)
                 {
                     case DelegateMarshallingMethodThunkKind.ReverseOpenStatic:
-                        return "ReverseOpenStaticDelegateStub"u8;
+                        return "ReverseOpenStaticDelegateStub";
                     case DelegateMarshallingMethodThunkKind.ReverseClosed:
-                        return "ReverseDelegateStub"u8;
+                        return "ReverseDelegateStub";
                     case DelegateMarshallingMethodThunkKind.ForwardNativeFunctionWrapper:
-                        return "ForwardNativeFunctionWrapper"u8;
+                        return "ForwardNativeFunctionWrapper";
                     default:
                         Debug.Fail("Unexpected DelegateMarshallingMethodThunkKind.");
-                        return Array.Empty<byte>();
+                        return string.Empty;
                 }
             }
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return NamePrefix.Append("__"u8, DelegateType.Name);
+                return NamePrefix + "__" + DelegateType.Name;
             }
         }
 
@@ -268,7 +249,7 @@ namespace Internal.IL.Stubs
         {
             get
             {
-                return GetName();
+                return NamePrefix + "__" + DelegateType.DiagnosticName;
             }
         }
 

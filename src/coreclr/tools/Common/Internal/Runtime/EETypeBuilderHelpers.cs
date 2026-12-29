@@ -187,8 +187,8 @@ namespace Internal.Runtime
 
             if (type is MetadataType mdType &&
                             mdType.Module == mdType.Context.SystemModule &&
-                            (mdType.Name == "WeakReference"u8 || mdType.Name == "WeakReference`1"u8) &&
-                            mdType.Namespace == "System"u8)
+                            mdType.Name is "WeakReference" or "WeakReference`1" &&
+                            mdType.Namespace == "System")
             {
                 flagsEx |= (ushort)EETypeFlagsEx.HasEagerFinalizerFlag;
             }
@@ -244,7 +244,7 @@ namespace Internal.Runtime
 
             if (type.IsNullable)
             {
-                FieldDesc field = type.GetField("value"u8);
+                FieldDesc field = type.GetField("value");
 
                 int nullableValueOffset = field.Offset.AsInt;
 
@@ -273,8 +273,8 @@ namespace Internal.Runtime
 
                 if (type is MetadataType mdType &&
                             mdType.Module == mdType.Context.SystemModule &&
-                            mdType.Name == "CriticalFinalizerObject"u8 &&
-                            mdType.Namespace == "System.Runtime.ConstrainedExecution"u8)
+                            mdType.Name == "CriticalFinalizerObject" &&
+                            mdType.Namespace == "System.Runtime.ConstrainedExecution")
                     return true;
 
                 type = type.BaseType;

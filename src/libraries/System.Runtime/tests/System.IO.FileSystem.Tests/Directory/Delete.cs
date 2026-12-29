@@ -14,6 +14,10 @@ namespace System.IO.Tests
 
         static bool IsBindMountSupportedAndPrivilegedProcess => IsBindMountSupported && PlatformDetection.IsPrivilegedProcess;
 
+        static bool IsRemoteExecutorSupportedAndUsingNewNormalization => RemoteExecutor.IsSupported && UsingNewNormalization;
+
+        static bool IsRemoteExecutorSupportedAndLongPathsAreNotBlockedAndUsingNewNormalization => RemoteExecutor.IsSupported && LongPathsAreNotBlocked && UsingNewNormalization;
+
         #region Utilities
 
         protected virtual void Delete(string path)
@@ -122,7 +126,7 @@ namespace System.IO.Tests
             Assert.False(Directory.Exists(linkPath), "linkPath should no longer exist");
         }
 
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
+        [ConditionalFact(nameof(IsRemoteExecutorSupportedAndUsingNewNormalization))]
         public void ExtendedDirectoryWithSubdirectories()
         {
             RemoteExecutor.Invoke(() =>
@@ -135,7 +139,7 @@ namespace System.IO.Tests
             }).Dispose();
         }
 
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
+        [ConditionalFact(nameof(IsRemoteExecutorSupportedAndLongPathsAreNotBlockedAndUsingNewNormalization))]
         public void LongPathExtendedDirectory()
         {
             RemoteExecutor.Invoke(() =>
@@ -162,7 +166,7 @@ namespace System.IO.Tests
             testDir.Attributes = FileAttributes.Normal;
         }
 
-        [Fact]
+        [ConditionalFact(nameof(UsingNewNormalization))]
         [PlatformSpecific(TestPlatforms.Windows)]  // Deleting extended readonly directory throws IOException
         public void WindowsDeleteExtendedReadOnlyDirectory()
         {
@@ -193,7 +197,7 @@ namespace System.IO.Tests
             Assert.False(testDir.Exists);
         }
 
-        [Fact]
+        [ConditionalFact(nameof(UsingNewNormalization))]
         [PlatformSpecific(TestPlatforms.Windows)]  // Deleting extended hidden directory succeeds
         public void WindowsShouldBeAbleToDeleteExtendedHiddenDirectory()
         {
@@ -214,7 +218,7 @@ namespace System.IO.Tests
             Assert.False(Directory.Exists(testDir));
         }
 
-        [ConditionalFact(typeof(Directory_Delete_str), nameof(IsBindMountSupportedAndPrivilegedProcess))]
+        [ConditionalFact(nameof(IsBindMountSupportedAndPrivilegedProcess))]
         [OuterLoop("Needs sudo access")]
         [PlatformSpecific(TestPlatforms.Linux)]
         public void Unix_NotFoundDirectory_ReadOnlyVolume()

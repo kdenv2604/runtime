@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Buffers;
@@ -17,6 +17,7 @@ namespace System.Security.Cryptography.X509Certificates
     {
         private const int CRYPT_E_BAD_DECODE = unchecked((int)0x80092002);
         private const int ERROR_INVALID_PASSWORD = unchecked((int)0x80070056);
+        private const int MaxRetainedDuplicateAttributeCount = 10_000;
 
 #if NET
         private const int NTE_FAIL = unchecked((int)0x80090020);
@@ -187,8 +188,8 @@ namespace System.Security.Cryptography.X509Certificates
                     bagState.ConfirmPassword();
                 }
 
-                ValueAsnReader outer = new ValueAsnReader(authSafeContents, AsnEncodingRules.BER);
-                ValueAsnReader reader = outer.ReadSequence();
+                AsnValueReader outer = new AsnValueReader(authSafeContents, AsnEncodingRules.BER);
+                AsnValueReader reader = outer.ReadSequence();
                 outer.ThrowIfNotEmpty();
 
                 ReadOnlyMemory<byte> rebind = pfxAsn.AuthSafe.Content;
@@ -276,8 +277,8 @@ namespace System.Security.Cryptography.X509Certificates
             ref int? workRemaining,
             ref BagState bagState)
         {
-            ValueAsnReader outer = new ValueAsnReader(contentData.Span, AsnEncodingRules.BER);
-            ValueAsnReader reader = outer.ReadSequence();
+            AsnValueReader outer = new AsnValueReader(contentData.Span, AsnEncodingRules.BER);
+            AsnValueReader reader = outer.ReadSequence();
             outer.ThrowIfNotEmpty();
 
             HashSet<string> duplicateAttributeCheck = new();
@@ -291,7 +292,7 @@ namespace System.Security.Cryptography.X509Certificates
                 {
                     if (bag.BagAttributes is not null && !loaderLimits.AllowDuplicateAttributes)
                     {
-                        RejectDuplicateAttributes(bag.BagAttributes, duplicateAttributeCheck);
+                        RejectDuplicateAttributes(bag.BagAttributes, ref duplicateAttributeCheck);
                     }
 
                     CertBagAsn certBag = CertBagAsn.Decode(bag.BagValue, AsnEncodingRules.BER);
@@ -324,7 +325,7 @@ namespace System.Security.Cryptography.X509Certificates
                 {
                     if (bag.BagAttributes is not null && !loaderLimits.AllowDuplicateAttributes)
                     {
-                        RejectDuplicateAttributes(bag.BagAttributes, duplicateAttributeCheck);
+                        RejectDuplicateAttributes(bag.BagAttributes, ref duplicateAttributeCheck);
                     }
 
                     if (loaderLimits.IgnorePrivateKeys)
@@ -433,9 +434,16 @@ namespace System.Security.Cryptography.X509Certificates
             }
         }
 
-        private static void RejectDuplicateAttributes(AttributeAsn[] bagAttributes, HashSet<string> duplicateAttributeCheck)
+        private static void RejectDuplicateAttributes(AttributeAsn[] bagAttributes, ref HashSet<string> duplicateAttributeCheck)
         {
-            duplicateAttributeCheck.Clear();
+            if (duplicateAttributeCheck.Count <= MaxRetainedDuplicateAttributeCount)
+            {
+                duplicateAttributeCheck.Clear();
+            }
+            else
+            {
+                duplicateAttributeCheck = new HashSet<string>();
+            }
 
             foreach (AttributeAsn attrSet in bagAttributes)
             {
@@ -577,17 +585,15 @@ namespace System.Security.Cryptography.X509Certificates
                     case Oids.Pkcs12PbeWithShaAnd2Key3Des:
                     case Oids.Pkcs12PbeWithShaAnd128BitRC2:
                     case Oids.Pkcs12PbeWithShaAnd40BitRC2:
-                        ValuePBEParameter.Decode(
-                            algorithmIdentifier.Parameters.Value.Span,
-                            AsnEncodingRules.BER,
-                            out ValuePBEParameter pbeParameter);
+                        PBEParameter pbeParameter = PBEParameter.Decode(
+                            algorithmIdentifier.Parameters.Value,
+                            AsnEncodingRules.BER);
 
                         return pbeParameter.IterationCount;
                     case Oids.PasswordBasedEncryptionScheme2:
-                        ValuePBES2Params.Decode(
-                            algorithmIdentifier.Parameters.Value.Span,
-                            AsnEncodingRules.BER,
-                            out ValuePBES2Params pbes2Params);
+                        PBES2Params pbes2Params = PBES2Params.Decode(
+                            algorithmIdentifier.Parameters.Value,
+                            AsnEncodingRules.BER);
 
                         if (pbes2Params.KeyDerivationFunc.Algorithm != Oids.Pbkdf2)
                         {
@@ -597,15 +603,14 @@ namespace System.Security.Cryptography.X509Certificates
                                     pbes2Params.EncryptionScheme.Algorithm));
                         }
 
-                        if (!pbes2Params.KeyDerivationFunc.HasParameters)
+                        if (!pbes2Params.KeyDerivationFunc.Parameters.HasValue)
                         {
                             throw new CryptographicException(SR.Cryptography_Der_Invalid_Encoding);
                         }
 
-                        ValuePbkdf2Params.Decode(
-                            pbes2Params.KeyDerivationFunc.Parameters,
-                            AsnEncodingRules.BER,
-                            out ValuePbkdf2Params pbkdf2Params);
+                        Pbkdf2Params pbkdf2Params = Pbkdf2Params.Decode(
+                            pbes2Params.KeyDerivationFunc.Parameters.Value,
+                            AsnEncodingRules.BER);
 
                         return pbkdf2Params.IterationCount;
                     default:
@@ -1005,7 +1010,7 @@ namespace System.Security.Cryptography.X509Certificates
 
                     try
                     {
-                        ValueAsnReader reader = new ValueAsnReader(
+                        AsnValueReader reader = new AsnValueReader(
                             _decryptBuffer.AsSpan(saveOffset, written),
                             AsnEncodingRules.BER);
 
@@ -1112,12 +1117,12 @@ namespace System.Security.Cryptography.X509Certificates
                             {
                                 decrypted = KeyFormatHelper.DecryptPkcs8(
                                     password,
-                                    bag.BagValue.Span,
+                                    bag.BagValue,
                                     out contentRead);
 
                                 try
                                 {
-                                    ValueAsnReader reader = new ValueAsnReader(decrypted, AsnEncodingRules.BER);
+                                    AsnValueReader reader = new AsnValueReader(decrypted, AsnEncodingRules.BER);
                                     reader.ReadSequence();
                                     reader.ThrowIfNotEmpty();
                                 }
@@ -1140,12 +1145,12 @@ namespace System.Security.Cryptography.X509Certificates
                             {
                                 decrypted = KeyFormatHelper.DecryptPkcs8(
                                     password,
-                                    bag.BagValue.Span,
+                                    bag.BagValue,
                                     out contentRead);
 
                                 try
                                 {
-                                    ValueAsnReader reader = new ValueAsnReader(decrypted, AsnEncodingRules.BER);
+                                    AsnValueReader reader = new AsnValueReader(decrypted, AsnEncodingRules.BER);
                                     reader.ReadSequence();
                                     reader.ThrowIfNotEmpty();
                                 }
@@ -1192,7 +1197,11 @@ namespace System.Security.Cryptography.X509Certificates
                 }
             }
 
-            internal unsafe ArraySegment<byte> ToPfx(ReadOnlySpan<char> password)
+            internal
+#if !NET
+                unsafe
+#endif
+                ArraySegment<byte> ToPfx(ReadOnlySpan<char> password)
             {
                 Debug.Assert(_certBags is not null);
                 Debug.Assert(_keyBags is not null);

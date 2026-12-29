@@ -100,7 +100,7 @@ namespace System.Runtime.InteropServices
         /// Since multicast delegate's built-in chaining supports only chaining instances of the same type,
         /// we need to complement this design by using an explicit linked list data structure.
         /// </summary>
-        private DelegateWrapper[] _delegateWrappers = [];
+        private DelegateWrapper[] _delegateWrappers = Array.Empty<DelegateWrapper>();
 
         private readonly int _dispid;
         private ComEventsMethod? _next;
@@ -144,7 +144,10 @@ namespace System.Runtime.InteropServices
                     current = current._next;
                 }
 
-                current?._next = method._next;
+                if (current != null)
+                {
+                    current._next = method._next;
+                }
 
                 return methods;
             }
@@ -204,7 +207,9 @@ namespace System.Runtime.InteropServices
             do
             {
                 wrappers = _delegateWrappers;
-                newWrappers = Array.FindAll(wrappers, w => !condition(w.Delegate));
+                List<DelegateWrapper> tmp = new(wrappers);
+                tmp.RemoveAll(w => condition(w.Delegate));
+                newWrappers = tmp.ToArray();
             }
             while (!PublishNewWrappers(newWrappers, wrappers));
         }

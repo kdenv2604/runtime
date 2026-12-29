@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
+using System.Reflection.Runtime.CustomAttributes;
 using System.Reflection.Runtime.General;
 using System.Reflection.Runtime.MethodInfos;
 using System.Reflection.Runtime.TypeInfos;
@@ -24,9 +25,13 @@ namespace System.Reflection.Runtime.TypeInfos.NativeFormat
             _genericParameter = genericParameter;
         }
 
-        internal sealed override MetadataReader GetMetadataReader() => Reader;
-
-        internal sealed override CustomAttributeHandleCollection GetCustomAttributeHandles() => _genericParameter.CustomAttributes;
+        public sealed override IEnumerable<CustomAttributeData> CustomAttributes
+        {
+            get
+            {
+                return RuntimeCustomAttributeData.GetCustomAttributes(Reader, _genericParameter.CustomAttributes);
+            }
+        }
 
         public sealed override GenericParameterAttributes GenericParameterAttributes
         {

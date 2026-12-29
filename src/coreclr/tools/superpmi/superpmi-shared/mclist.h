@@ -16,7 +16,7 @@ public:
     MCList()
     {
         // Initialize the static file handle
-        hMCLFile = nullptr;
+        hMCLFile = INVALID_HANDLE_VALUE;
     }
 
     // Methods to create an MCL file
@@ -28,6 +28,6 @@ private:
     static bool getLineData(const char* nameOfInput, /* OUT */ int* pIndexCount, /* OUT */ int** pIndexes);
 
     // File handle for MCL file
-    FILE* hMCLFile;
+    HANDLE hMCLFile;
 };
 #endif

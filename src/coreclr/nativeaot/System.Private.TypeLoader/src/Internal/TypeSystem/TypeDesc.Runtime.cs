@@ -202,21 +202,27 @@ namespace Internal.TypeSystem
             return;
         }
 
-        internal TypeDesc ComputeTemplate()
+        internal TypeDesc ComputeTemplate(bool templateRequired = true)
         {
-            return ComputeTemplate(GetOrCreateTypeBuilderState());
+            return ComputeTemplate(GetOrCreateTypeBuilderState(), templateRequired);
         }
 
-        internal static TypeDesc ComputeTemplate(TypeBuilderState state)
+        internal static TypeDesc ComputeTemplate(TypeBuilderState state, bool templateRequired = true)
         {
             TypeDesc templateType = state.TemplateType;
 
-            if (templateType is null)
+            if (templateRequired && (templateType == null))
             {
                 throw new TypeBuilder.MissingTemplateException();
             }
 
             return templateType;
+        }
+
+        internal bool IsTemplateCanonical()
+        {
+            TypeDesc templateType = ComputeTemplate(false);
+            return templateType != null;
         }
     }
 }

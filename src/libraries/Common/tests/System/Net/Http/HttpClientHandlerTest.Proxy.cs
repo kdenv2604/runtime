@@ -27,7 +27,6 @@ namespace System.Net.Http.Functional.Tests
         public HttpClientHandler_Proxy_Test(ITestOutputHelper output) : base(output) { }
 
         [Fact]
-        [SkipOnPlatform(TestPlatforms.Wasi, "WASI HttpHandler does not support proxy")]
         public async Task Dispose_HandlerWithProxy_ProxyNotDisposed()
         {
             if (IsWinHttpHandler && UseVersion >= HttpVersion20.Value)
@@ -57,6 +56,7 @@ namespace System.Net.Http.Functional.Tests
             Assert.False(proxy.Disposed);
         }
 
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/1507")]
         [OuterLoop("Uses external servers")]
         [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsNotWindowsNanoServer))]
         [InlineData(AuthenticationSchemes.Ntlm, true, false)]
@@ -116,7 +116,7 @@ namespace System.Net.Http.Functional.Tests
         public static bool IsSocketsHttpHandlerAndRemoteExecutorSupported => !HttpClientHandlerTestBase.IsWinHttpHandler && RemoteExecutor.IsSupported;
 
         [OuterLoop("Uses external servers")]
-        [ConditionalFact(typeof(HttpClientHandler_Proxy_Test), nameof(IsSocketsHttpHandlerAndRemoteExecutorSupported))]
+        [ConditionalFact(nameof(IsSocketsHttpHandlerAndRemoteExecutorSupported))]
         public async Task Proxy_UseEnvironmentVariableToSetSystemProxy_RequestGoesThruProxy()
         {
             await RemoteExecutor.Invoke(async (useVersionString) =>
@@ -280,7 +280,7 @@ namespace System.Net.Http.Functional.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsTlsSupported))]
+        [Fact]
         public async Task AuthenticatedProxyTunnelRequest_PostAsyncWithNoCreds_Throws()
         {
             if (IsWinHttpHandler)
@@ -309,7 +309,7 @@ namespace System.Net.Http.Functional.Tests
             }
         }
 
-        [ConditionalFact(typeof(HttpClientHandler_Proxy_Test), nameof(HttpClientHandlerTestBase.IsWinHttpHandler))]
+        [ConditionalFact(nameof(HttpClientHandlerTestBase.IsWinHttpHandler))]
         public async Task Proxy_SslProxyUnsupported_Throws()
         {
             using (HttpClientHandler handler = CreateHttpClientHandler())
@@ -325,7 +325,7 @@ namespace System.Net.Http.Functional.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsTlsSupported))]
+        [Fact]
         public async Task ProxyTunnelRequest_GetAsync_Success()
         {
             if (IsWinHttpHandler)
@@ -360,7 +360,7 @@ namespace System.Net.Http.Functional.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsTlsSupported))]
+        [Fact]
         public async Task ProxyTunnelRequest_MaxConnectionsSetButDoesNotApplyToProxyConnect_Success()
         {
             if (IsWinHttpHandler)
@@ -416,7 +416,7 @@ namespace System.Net.Http.Functional.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsTlsSupported))]
+        [Fact]
         public async Task ProxyTunnelRequest_OriginServerSendsProxyAuthChallenge_NoProxyAuthPerformed()
         {
             if (IsWinHttpHandler)
@@ -448,7 +448,7 @@ namespace System.Net.Http.Functional.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNotWindowsNanoServer), nameof(PlatformDetection.IsMD5Supported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNotWindowsNanoServer))]
         public async Task ProxyAuth_Digest_Succeeds()
         {
             const string expectedUsername = "user";
@@ -565,65 +565,6 @@ namespace System.Net.Http.Functional.Tests
             }
         }
 
-        [Fact]
-        [PlatformSpecific(TestPlatforms.Windows)]
-        public async Task MultiProxy_PAC_Failover_CredentialsNotSent_Succeeds()
-        {
-            if (IsWinHttpHandler)
-            {
-                // PAC-based failover is only supported on Windows/SocketsHttpHandler
-                return;
-            }
-
-            using LoopbackProxyServer failingProxyServer = LoopbackProxyServer.Create(new LoopbackProxyServer.Options
-            {
-                AuthenticationSchemes = AuthenticationSchemes.Basic,
-                ConnectionCloseAfter407 = true,
-                KillConnectionAfterAuth = true
-            });
-            using LoopbackProxyServer succeedingProxyServer = LoopbackProxyServer.Create();
-            string proxyConfigString = $"{failingProxyServer.Uri.Host}:{failingProxyServer.Uri.Port} {succeedingProxyServer.Uri.Host}:{succeedingProxyServer.Uri.Port}";
-
-            // Create a WinInetProxyHelper and override its values with our own.
-            Type winInetProxyHelperType = Type.GetType("System.Net.Http.WinInetProxyHelper, System.Net.Http", true);
-            object winInetProxyHelper = Activator.CreateInstance(winInetProxyHelperType, true);
-            winInetProxyHelperType.GetField("_autoConfigUrl", Reflection.BindingFlags.Instance | Reflection.BindingFlags.NonPublic).SetValue(winInetProxyHelper, null);
-            winInetProxyHelperType.GetField("_autoDetect", Reflection.BindingFlags.Instance | Reflection.BindingFlags.NonPublic).SetValue(winInetProxyHelper, false);
-            winInetProxyHelperType.GetField("_proxy", Reflection.BindingFlags.Instance | Reflection.BindingFlags.NonPublic).SetValue(winInetProxyHelper, proxyConfigString);
-            winInetProxyHelperType.GetField("_proxyBypass", Reflection.BindingFlags.Instance | Reflection.BindingFlags.NonPublic).SetValue(winInetProxyHelper, null);
-
-            // Create a HttpWindowsProxy with our custom WinInetProxyHelper.
-            IWebProxy httpWindowsProxy = (IWebProxy)Activator.CreateInstance(Type.GetType("System.Net.Http.HttpWindowsProxy, System.Net.Http", true), Reflection.BindingFlags.Public | Reflection.BindingFlags.NonPublic| Reflection.BindingFlags.Instance, null, new[] { winInetProxyHelper }, null);
-
-            // Run a request with that proxy.
-            Task requestTask = LoopbackServerFactory.CreateClientAndServerAsync(
-                async uri =>
-                {
-                    using HttpClientHandler handler = CreateHttpClientHandler();
-                    using HttpClient client = CreateHttpClient(handler);
-                    handler.Proxy = httpWindowsProxy;
-                    handler.Proxy.Credentials = new NetworkCredential("username", "password", $"{failingProxyServer.Uri.Host}:{failingProxyServer.Uri.Port}");
-
-                    // First request is expected to hit the failing proxy server, then failover to the succeeding proxy server.
-                    Assert.Equal("foo", await client.GetStringAsync(uri));
-                    Assert.Equal("bar", await client.GetStringAsync(uri));
-                },
-                async server =>
-                {
-                    await server.HandleRequestAsync(statusCode: HttpStatusCode.OK, content: "foo");
-                    await server.HandleRequestAsync(statusCode: HttpStatusCode.OK, content: "bar");
-                });
-
-            // Wait for request to finish.
-            await requestTask;
-
-            Assert.Equal(2, succeedingProxyServer.Requests.Count);
-            foreach (var request in succeedingProxyServer.Requests)
-            {
-                Assert.Null(request.AuthorizationHeaderValueToken);
-            }
-        }
-
         [Theory]
         [InlineData("1.2.3.4")]
         [InlineData("1.2.3.4:8080")]
@@ -685,7 +626,7 @@ namespace System.Net.Http.Functional.Tests
             Assert.True(connectionAccepted);
         }
 
-        [ConditionalTheory(typeof(PlatformDetection), nameof(PlatformDetection.IsTlsSupported))]
+        [Theory]
         [MemberData(nameof(DestinationHost_MemberData))]
         public async Task ProxyTunnelRequest_PortSpecified_NotStrippedOffInUri(string host)
         {
@@ -715,7 +656,6 @@ namespace System.Net.Http.Functional.Tests
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
-        [SkipOnPlatform(TestPlatforms.Wasi, "WASI HttpHandler does not support proxy")]
         public async Task ProxyTunnelRequest_UserAgentHeaderAdded(bool addUserAgentHeader)
         {
             if (IsWinHttpHandler)
@@ -782,7 +722,7 @@ namespace System.Net.Http.Functional.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsTlsSupported))]
+        [Fact]
         public async Task ProxiedRequest_HttpToHttpsRedirect_ProxyAuthNotSentToServer()
         {
             if (IsWinHttpHandler)

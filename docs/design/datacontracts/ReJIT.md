@@ -8,19 +8,14 @@ This contract encapsulates support for [ReJIT](../features/code-versioning.md) i
 public enum RejitState
 {
     Requested,
-    Active,
-    Unknown,
+    Active
 }
 ```
-
-`GetRejitState` returns `Unknown` for any ReJIT state value that the contract does not recognize.
 
 ```csharp
 bool IsEnabled();
 
 RejitState GetRejitState(ILCodeVersionHandle codeVersionHandle);
-
-bool IsDeoptimized(ILCodeVersionHandle codeVersionHandle);
 
 TargetNUInt GetRejitId(ILCodeVersionHandle codeVersionHandle);
 
@@ -29,28 +24,22 @@ IEnumerable<TargetNUInt> GetRejitIds(TargetPointer methodDesc)
 
 ## Version 1
 
-<!-- BEGIN GENERATED: usage contract=ReJIT version=c1 -->
-### Data descriptors used
-
-| Data Descriptor | Field | Type | Meaning |
-| --- | --- | --- | --- |
-| `ILCodeVersionNode` | `Deoptimized` | `uint32` | whether this IL code version has been deoptimized |
-| `ILCodeVersionNode` | `RejitState` | `uint32` | a RejitFlags value |
-| `ILCodeVersionNode` | `VersionId` | `nuint` | Unique IL code version ID of the IL code version node (used as a ReJIT ID when Source is ReJIT) |
-| `ProfControlBlock` | `GlobalEventMask` | `uint64` | an ICorProfiler COR_PRF_MONITOR value |
-| `ProfControlBlock` | `RejitOnAttachEnabled` | `uint8` | cached value of the ProfAPI_RejitOnAttach configuration knob |
-
-### Global variables used
-
-| Global | Type | Meaning |
+Data descriptors used:
+| Data Descriptor Name | Field | Meaning |
 | --- | --- | --- |
-| `ProfilerControlBlock` | `pointer` | pointer to the ProfControlBlock |
+| ProfControlBlock | GlobalEventMask | an `ICorProfiler` `COR_PRF_MONITOR` value |
+| ILCodeVersionNode | VersionId | `ILCodeVersion` ReJIT ID
+| ILCodeVersionNode | RejitState | a `RejitFlags` value |
 
-### Contracts used
+Global variables used:
+| Global Name | Type | Purpose |
+| --- | --- | --- |
+|ProfilerControlBlock | TargetPointer | pointer to the `ProfControlBlock` |
 
-_None._
-<!-- END GENERATED: usage contract=ReJIT version=c1 -->
-
+Contracts used:
+| Contract Name |
+| --- |
+| CodeVersions |
 
 ```csharp
 // see src/coreclr/inc/corprof.idl
@@ -66,18 +55,22 @@ public enum RejitFlags : uint
 {
     kStateRequested = 0x00000000,
 
+    kStateGettingReJITParameters = 0x00000001,
+
     kStateActive = 0x00000002,
 
-    kStateMask = 0x0000000F
+    kStateMask = 0x0000000F,
+
+    kSuppressParams = 0x80000000
 }
 
 bool IsEnabled()
 {
     TargetPointer address = target.ReadGlobalPointer("ProfilerControlBlock");
     ulong globalEventMask = target.Read<ulong>(address + /* ProfControlBlock::GlobalEventMask offset*/);
-    bool profEnabledReJIT = (globalEventMask & (ulong)COR_PRF_MONITOR.COR_PRF_ENABLE_REJIT) != 0;
-    bool rejitOnAttachEnabled = target.Read<uint>(address + /* ProfControlBlock::RejitOnAttachEnabled offset*/) != 0;
-    return profEnabledReJIT || rejitOnAttachEnabled;
+    bool profEnabledReJIT = (GlobalEventMask & (ulong)COR_PRF_MONITOR.COR_PRF_ENABLE_REJIT) != 0;
+    bool clrConfigEnabledReJit = /* host process does not have environment variable DOTNET_ProfAPI_ReJitOnAttach set to 0 */;
+    return profEnabledReJIT || clrConfigEnabledReJIT;
 }
 
 RejitState GetRejitState(ILCodeVersionHandle codeVersion)
@@ -96,23 +89,8 @@ RejitState GetRejitState(ILCodeVersionHandle codeVersion)
         {
             RejitFlags.kStateRequested => RejitState.Requested,
             RejitFlags.kStateActive => RejitState.Active,
-            _ => RejitState.Unknown,
+            _ => throw new NotImplementedException($"Unknown ReJIT state: {ilCodeVersionNode.RejitState}"),
         };
-    }
-}
-
-bool IsDeoptimized(ILCodeVersionHandle codeVersion)
-{
-    // ILCodeVersion::IsDeoptimized
-    if (codeVersion is not explicit)
-    {
-        return false;
-    }
-    else
-    {
-        // ILCodeVersionNode::IsDeoptimized
-        ILCodeVersionNode codeVersionNode = AsNode(codeVersion);
-        return codeVersionNode.Deoptimized;
     }
 }
 
@@ -140,7 +118,7 @@ IEnumerable<TargetNUInt> GetRejitIds(TargetPointer methodDesc)
 
     foreach (ILCodeVersionHandle ilCodeVersionHandle in ilCodeVersions)
     {
-        if (cv.GetSource(ilCodeVersionHandle) == CodeVersionSource.ReJIT && GetRejitState(ilCodeVersionHandle) == RejitState.Active)
+        if (GetRejitState(ilCodeVersionHandle) == RejitState.Active)
         {
             yield return GetRejitId(ilCodeVersionHandle);
         }

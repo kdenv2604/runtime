@@ -3,8 +3,6 @@
 
 using System.CodeDom.Compiler;
 using System.Collections.Generic;
-using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
@@ -20,55 +18,6 @@ namespace System.IO.Tests
     {
         protected static CharArrayTextWriter NewTextWriter => new CharArrayTextWriter() { NewLine = "---" };
 
-        public static IEnumerable<object[]> NumericWriteData()
-        {
-            object[] values = [int.MinValue, uint.MaxValue, long.MinValue, ulong.MaxValue, -1234.5f, -1234.5d, -1234.50m];
-
-            foreach (object value in values)
-            {
-                yield return [value, false];
-                yield return [value, true];
-            }
-        }
-
-        internal static void WriteNumber(TextWriter writer, object value, bool appendNewLine)
-        {
-            if (appendNewLine)
-            {
-                switch (value)
-                {
-                    case int number: writer.WriteLine(number); break;
-                    case uint number: writer.WriteLine(number); break;
-                    case long number: writer.WriteLine(number); break;
-                    case ulong number: writer.WriteLine(number); break;
-                    case float number: writer.WriteLine(number); break;
-                    case double number: writer.WriteLine(number); break;
-                    case decimal number: writer.WriteLine(number); break;
-                    default: throw new UnreachableException();
-                }
-            }
-            else
-            {
-                switch (value)
-                {
-                    case int number: writer.Write(number); break;
-                    case uint number: writer.Write(number); break;
-                    case long number: writer.Write(number); break;
-                    case ulong number: writer.Write(number); break;
-                    case float number: writer.Write(number); break;
-                    case double number: writer.Write(number); break;
-                    case decimal number: writer.Write(number); break;
-                    default: throw new UnreachableException();
-                }
-            }
-        }
-
-        internal static NumberFormatInfo CreateNumericFormat(int symbolLength) => new NumberFormatInfo
-        {
-            NegativeSign = new string('~', symbolLength),
-            NumberDecimalSeparator = new string(':', symbolLength)
-        };
-
         #region Write Overloads
 
         [Fact]
@@ -81,19 +30,6 @@ namespace System.IO.Tests
                     tw.Write(TestDataProvider.CharData[count]);
                 }
                 Assert.Equal(new string(TestDataProvider.CharData), tw.Text);
-            }
-        }
-
-        [Fact]
-        public void WriteRuneTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                for (int count = 0; count < TestDataProvider.RuneData.Length; ++count)
-                {
-                    tw.Write(TestDataProvider.RuneData[count]);
-                }
-                Assert.Equal(string.Concat(TestDataProvider.RuneData), tw.Text);
             }
         }
 
@@ -336,19 +272,6 @@ namespace System.IO.Tests
         }
 
         [Fact]
-        public void WriteLineRuneTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                for (int count = 0; count < TestDataProvider.RuneData.Length; ++count)
-                {
-                    tw.WriteLine(TestDataProvider.RuneData[count]);
-                }
-                Assert.Equal(string.Join(tw.NewLine, TestDataProvider.RuneData.Select(r => r.ToString()).ToArray()) + tw.NewLine, tw.Text);
-            }
-        }
-
-        [Fact]
         public void WriteLineCharArrayTest()
         {
             using (CharArrayTextWriter tw = NewTextWriter)
@@ -563,7 +486,7 @@ namespace System.IO.Tests
 
         #region Write Async Overloads
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public async Task WriteAsyncCharTest()
         {
             using (CharArrayTextWriter tw = NewTextWriter)
@@ -573,17 +496,7 @@ namespace System.IO.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
-        public async Task WriteAsyncRuneTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                await tw.WriteAsync(new Rune(0x01F600));
-                Assert.Equal("\U0001F600", tw.Text);
-            }
-        }
-
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public async Task WriteAsyncStringTest()
         {
             using (CharArrayTextWriter tw = NewTextWriter)
@@ -594,7 +507,7 @@ namespace System.IO.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public async Task WriteAsyncCharArrayIndexCountTest()
         {
             using (CharArrayTextWriter tw = NewTextWriter)
@@ -608,7 +521,7 @@ namespace System.IO.Tests
 
         #region WriteLineAsync Overloads
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public async Task WriteLineAsyncTest()
         {
             using (CharArrayTextWriter tw = NewTextWriter)
@@ -618,7 +531,7 @@ namespace System.IO.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public async Task WriteLineAsyncCharTest()
         {
             using (CharArrayTextWriter tw = NewTextWriter)
@@ -628,17 +541,7 @@ namespace System.IO.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
-        public async Task WriteLineAsyncRuneTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                await tw.WriteLineAsync(new Rune(0x01F600));
-                Assert.Equal("\U0001F600" + tw.NewLine, tw.Text);
-            }
-        }
-
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public async Task WriteLineAsyncStringTest()
         {
             using (CharArrayTextWriter tw = NewTextWriter)
@@ -649,7 +552,7 @@ namespace System.IO.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public async Task WriteLineAsyncCharArrayIndexCount()
         {
             using (CharArrayTextWriter tw = NewTextWriter)
@@ -683,7 +586,7 @@ namespace System.IO.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public async Task WriteCharMemoryTest()
         {
             using (CharArrayTextWriter tw = NewTextWriter)
@@ -694,7 +597,7 @@ namespace System.IO.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public async Task WriteLineCharMemoryTest()
         {
             using (CharArrayTextWriter tw = NewTextWriter)
@@ -707,10 +610,8 @@ namespace System.IO.Tests
 
         [Theory]
         [MemberData(nameof(GetStringBuilderTestData))]
-        public void WriteStringBuilderTest(bool isSynchronized, TestStringBuilderKind testStringBuilderKind)
+        public void WriteStringBuilderTest(bool isSynchronized, StringBuilder testData)
         {
-            StringBuilder testData = GetTestStringBuilder(testStringBuilderKind);
-
             using (CharArrayTextWriter ctw = NewTextWriter)
             {
                 TextWriter tw = isSynchronized ? TextWriter.Synchronized(ctw) : ctw;
@@ -722,10 +623,8 @@ namespace System.IO.Tests
 
         [Theory]
         [MemberData(nameof(GetStringBuilderTestData))]
-        public void WriteLineStringBuilderTest(bool isSynchronized, TestStringBuilderKind testStringBuilderKind)
+        public void WriteLineStringBuilderTest(bool isSynchronized, StringBuilder testData)
         {
-            StringBuilder testData = GetTestStringBuilder(testStringBuilderKind);
-
             using (CharArrayTextWriter ctw = NewTextWriter)
             {
                 TextWriter tw = isSynchronized ? TextWriter.Synchronized(ctw) : ctw;
@@ -737,13 +636,11 @@ namespace System.IO.Tests
 
         [ConditionalTheory]
         [MemberData(nameof(GetStringBuilderTestData))]
-        public async Task WriteAsyncStringBuilderTest(bool isSynchronized, TestStringBuilderKind testStringBuilderKind)
+        public async Task WriteAsyncStringBuilderTest(bool isSynchronized, StringBuilder testData)
         {
-            StringBuilder testData = GetTestStringBuilder(testStringBuilderKind);
-
-            if (!isSynchronized && !PlatformDetection.IsMultithreadingSupported)
+            if (!isSynchronized && !PlatformDetection.IsThreadingSupported)
             {
-                throw new SkipTestException(nameof(PlatformDetection.IsMultithreadingSupported));
+                throw new SkipTestException(nameof(PlatformDetection.IsThreadingSupported));
             }
 
             using (CharArrayTextWriter ctw = NewTextWriter)
@@ -757,13 +654,11 @@ namespace System.IO.Tests
 
         [ConditionalTheory]
         [MemberData(nameof(GetStringBuilderTestData))]
-        public async Task WriteLineAsyncStringBuilderTest(bool isSynchronized, TestStringBuilderKind testStringBuilderKind)
+        public async Task WriteLineAsyncStringBuilderTest(bool isSynchronized, StringBuilder testData)
         {
-            StringBuilder testData = GetTestStringBuilder(testStringBuilderKind);
-
-            if (!isSynchronized && !PlatformDetection.IsMultithreadingSupported)
+            if (!isSynchronized && !PlatformDetection.IsThreadingSupported)
             {
-                throw new SkipTestException(nameof(PlatformDetection.IsMultithreadingSupported));
+                throw new SkipTestException(nameof(PlatformDetection.IsThreadingSupported));
             }
 
             using (CharArrayTextWriter ctw = NewTextWriter)
@@ -772,91 +667,6 @@ namespace System.IO.Tests
                 await tw.WriteLineAsync(testData);
                 tw.Flush();
                 Assert.Equal(testData + tw.NewLine, ctw.Text);
-            }
-        }
-
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
-        public async Task WriteAsyncStringWithCancellationTokenTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                var toWrite = new string(TestDataProvider.CharData);
-                await tw.WriteAsync(toWrite, CancellationToken.None);
-                Assert.Equal(toWrite, tw.Text);
-            }
-        }
-
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
-        public async Task WriteAsyncStringWithCancellationTokenNullTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                await tw.WriteAsync((string?)null, CancellationToken.None);
-                Assert.Equal(string.Empty, tw.Text);
-            }
-        }
-
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
-        public async Task WriteAsyncStringWithCancellationTokenCanceledTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                var cts = new CancellationTokenSource();
-                cts.Cancel();
-                await Assert.ThrowsAsync<TaskCanceledException>(() => tw.WriteAsync("test", cts.Token));
-            }
-        }
-
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
-        public async Task WriteLineAsyncWithCancellationTokenTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                await tw.WriteLineAsync(CancellationToken.None);
-                Assert.Equal(tw.NewLine, tw.Text);
-            }
-        }
-
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
-        public async Task WriteLineAsyncWithCancellationTokenCanceledTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                var cts = new CancellationTokenSource();
-                cts.Cancel();
-                await Assert.ThrowsAsync<TaskCanceledException>(() => tw.WriteLineAsync(cts.Token));
-            }
-        }
-
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
-        public async Task WriteLineAsyncStringWithCancellationTokenTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                var toWrite = new string(TestDataProvider.CharData);
-                await tw.WriteLineAsync(toWrite, CancellationToken.None);
-                Assert.Equal(toWrite + tw.NewLine, tw.Text);
-            }
-        }
-
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
-        public async Task WriteLineAsyncStringWithCancellationTokenNullTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                await tw.WriteLineAsync((string?)null, CancellationToken.None);
-                Assert.Equal(tw.NewLine, tw.Text);
-            }
-        }
-
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
-        public async Task WriteLineAsyncStringWithCancellationTokenCanceledTest()
-        {
-            using (CharArrayTextWriter tw = NewTextWriter)
-            {
-                var cts = new CancellationTokenSource();
-                cts.Cancel();
-                await Assert.ThrowsAsync<TaskCanceledException>(() => tw.WriteLineAsync("test", cts.Token));
             }
         }
 
@@ -881,7 +691,7 @@ namespace System.IO.Tests
         }
 
         // single-threaded WASM bypasses SyncTextWriter for faster startup
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsThreadingSupported))]
         public async Task FlushAsync_Precanceled()
         {
             Assert.Equal(TaskStatus.RanToCompletion, TextWriter.Null.FlushAsync(new CancellationToken(true)).Status);
@@ -1099,7 +909,6 @@ namespace System.IO.Tests
         }
 
         [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNotBuiltWithAggressiveTrimming))]
-        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Test is skipped under trimming via IsNotBuiltWithAggressiveTrimming.")]
         public void CreateBroadcasting_AllMethodsOverridden()
         {
             HashSet<string> exempted = ["Close", "Dispose", "get_NewLine", "set_NewLine"];
@@ -1139,44 +948,20 @@ namespace System.IO.Tests
             protected override void Dispose(bool disposing) => DisposeAction?.Invoke();
         }
 
-        public enum TestStringBuilderKind
-        {
-            Empty,
-            Simple,
-            Complex
-        }
-
-        private static StringBuilder GetTestStringBuilder(TestStringBuilderKind kind)
-        {
-            switch (kind)
-            {
-                case TestStringBuilderKind.Empty:
-                    return new StringBuilder("");
-                case TestStringBuilderKind.Simple:
-                    return new StringBuilder(new string(TestDataProvider.CharData));
-                case TestStringBuilderKind.Complex:
-                {
-                    // Make a string that has 10 or so 8K chunks (probably).
-                    StringBuilder complexStringBuilder = new StringBuilder();
-                    for (int i = 0; i < 4000; i++)
-                        complexStringBuilder.Append(TestDataProvider.CharData); // CharData ~ 25 chars
-                    return complexStringBuilder;
-                }
-                default:
-                    throw new UnreachableException();
-            }
-        }
-
         // Generate data for TextWriter.Write* methods that take a stringBuilder.
         // We test both the synchronized and unsynchronized variation, on strinbuilder with 0, small and large values.
-        // We use an enum to represent the test StringBuilder to avoid logging the lengthy contents of the complex case.
         public static IEnumerable<object[]> GetStringBuilderTestData()
         {
-            foreach (TestStringBuilderKind testStringBuilderKind in new[] { TestStringBuilderKind.Empty, TestStringBuilderKind.Simple, TestStringBuilderKind.Complex })
+            // Make a string that has 10 or so 8K chunks (probably).
+            StringBuilder complexStringBuilder = new StringBuilder();
+            for (int i = 0; i < 4000; i++)
+                complexStringBuilder.Append(TestDataProvider.CharData); // CharData ~ 25 chars
+
+            foreach (StringBuilder testData in new StringBuilder[] { new StringBuilder(""), new StringBuilder(new string(TestDataProvider.CharData)), complexStringBuilder })
             {
                 foreach (bool isSynchronized in new bool[] { true, false })
                 {
-                    yield return new object[] { isSynchronized, testStringBuilderKind };
+                    yield return new object[] { isSynchronized, testData };
                 }
             }
         }

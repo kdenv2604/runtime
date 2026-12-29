@@ -1,15 +1,16 @@
 parameters:
+  useHelixMonitor: false
   continueOnError: 'false'        # optional -- determines whether to continue the build if the step errors
   helixQueues: ''                 # required -- Helix queues
   buildConfig: ''                 # required -- build configuration
   archType: ''                    # required -- targeting CPU architecture
   osGroup: ''                     # required -- operating system for the job
   osSubgroup: ''                  # optional -- operating system subgroup
-  useHelixMonitor: false
 
 steps:
   - template: /eng/pipelines/common/templates/runtimes/send-to-helix-step.yml
     parameters:
+      useHelixMonitor: ${{ parameters.useHelixMonitor }}
       displayName: 'Send job to Helix'
       helixBuild: $(Build.BuildNumber)
       helixSource: $(_HelixSource)
@@ -21,5 +22,3 @@ steps:
       osGroup: ${{ parameters.osGroup }}
       archType: ${{ parameters.archType }}
       shouldContinueOnError: ${{ parameters.continueOnError }}
-      publishTestResults: true
-      useHelixMonitor: ${{ parameters.useHelixMonitor }}

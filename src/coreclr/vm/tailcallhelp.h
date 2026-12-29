@@ -13,6 +13,9 @@ struct ArgBufferLayout;
 class TailCallHelp
 {
 public:
+    static FCDECL0(void*, GetTailCallArgBuffer);
+    static FCDECL2(void*, GetTailCallInfo, void**, void**);
+
     static void CreateTailCallHelperStubs(
         MethodDesc* pCallerMD, MethodDesc* pCalleeMD,
         MetaSig& callSiteSig, bool virt, bool thisArgByRef, bool hasInstArg,
@@ -44,12 +47,6 @@ private:
     static void* AllocateBlob(LoaderAllocator* alloc, const void* blob, size_t blobLen);
 };
 
-extern "C"
-{
-    FCDECL0(void*, RuntimeHelpers_GetTailCallArgBuffer);
-    FCDECL2(void*, RuntimeHelpers_GetTailCallInfo, void**, void**);
-}
-
-extern "C" void* QCALLTYPE TailCallHelp_AllocTailCallArgBufferInternal(int size, QCallExceptionStatus* qcallError);
+extern "C" void* QCALLTYPE TailCallHelp_AllocTailCallArgBufferInternal(int size);
 
 #endif

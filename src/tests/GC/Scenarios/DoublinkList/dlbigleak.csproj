@@ -12,7 +12,4 @@
   <ItemGroup>
     <Compile Include="dlbigleak.cs" />
   </ItemGroup>
-  <ItemGroup>
-    <ProjectReference Include="$(TestLibraryProjectPath)" />
-  </ItemGroup>
 </Project>

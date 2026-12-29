@@ -54,9 +54,16 @@ namespace System.Text.Json.Nodes
         /// </returns>
         public bool TryAdd(string propertyName, JsonNode? value, out int index)
         {
-            ArgumentNullException.ThrowIfNull(propertyName);
-
+            if (propertyName is null)
+            {
+                ThrowHelper.ThrowArgumentNullException(nameof(propertyName));
+            }
+#if NET9_0
+            bool success = Dictionary.TryAdd(propertyName, value);
+            index = success ? Dictionary.Count - 1 : Dictionary.IndexOf(propertyName);
+#else
             bool success = Dictionary.TryAdd(propertyName, value, out index);
+#endif
             if (success)
             {
                 value?.AssignParent(this);
@@ -243,33 +250,26 @@ namespace System.Text.Json.Nodes
 
             if (dictionary is null)
             {
-                OrderedDictionary<string, JsonNode?> newDictionary = CreateDictionary(Options);
+                dictionary = CreateDictionary(Options);
 
                 if (jsonElement.HasValue)
                 {
                     foreach (JsonProperty jElementProperty in jsonElement.Value.EnumerateObject())
                     {
                         JsonNode? node = JsonNodeConverter.Create(jElementProperty.Value, Options);
-                        node?.Parent = this;
+                        if (node != null)
+                        {
+                            node.Parent = this;
+                        }
 
-                        newDictionary.Add(jElementProperty.Name, node);
+                        dictionary.Add(jElementProperty.Name, node);
                     }
                 }
 
-                // Ensure only one dictionary instance is published using CompareExchange
-                OrderedDictionary<string, JsonNode?>? exchangedDictionary = Interlocked.CompareExchange(ref _dictionary, newDictionary, null);
-                if (exchangedDictionary is null)
-                {
-                    // We won the race and published our dictionary
-                    // Ensure _jsonElement is written to after _dictionary
-                    _jsonElement = null;
-                    dictionary = newDictionary;
-                }
-                else
-                {
-                    // Another thread won the race, use their dictionary
-                    dictionary = exchangedDictionary;
-                }
+                // Ensure _jsonElement is written to after _dictionary
+                _dictionary = dictionary;
+                Interlocked.MemoryBarrier();
+                _jsonElement = null;
             }
 
             return dictionary;
@@ -294,7 +294,7 @@ namespace System.Text.Json.Nodes
             // however the order of read/write operations guarantees that that's only
             // possible if the value of _dictionary is non-null.
             jsonElement = _jsonElement;
-            Volatile.ReadBarrier();
+            Interlocked.MemoryBarrier();
             dictionary = _dictionary;
         }
     }

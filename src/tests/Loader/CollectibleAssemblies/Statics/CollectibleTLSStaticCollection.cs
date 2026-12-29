@@ -143,7 +143,7 @@ namespace CollectibleThreadStaticShutdownRace
         }
 
         [ActiveIssue("https://github.com/dotnet/runtime/issues/40394", TestRuntimes.Mono)]
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported), nameof(PlatformDetection.IsCollectibleAssembliesSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsCollectibleAssembliesSupported))]
         public static void ReuseCollectibleThreadStaticIndex()
         {
             string assemblyPath = Path.Combine(AppContext.BaseDirectory, "StaticsUnloaded.dll");
@@ -160,7 +160,8 @@ namespace CollectibleThreadStaticShutdownRace
                 nameof(ThreadStaticInFlightDataAfterUnload.Set));
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsCoreCLR), nameof(PlatformDetection.IsMultithreadingSupported), nameof(PlatformDetection.IsCollectibleAssembliesSupported))]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/40394", TestRuntimes.Mono)]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsCollectibleAssembliesSupported))]
         public static void CleanupCollectibleThreadStaticsWhileStartingThreads()
         {
             using var stop = new ManualResetEventSlim();
@@ -201,7 +202,7 @@ namespace CollectibleThreadStaticShutdownRace
         }
 
         [ActiveIssue("https://github.com/dotnet/runtime/issues/40394", TestRuntimes.Mono)]
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported), nameof(PlatformDetection.IsCollectibleAssembliesSupported))]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsCollectibleAssembliesSupported))]
         public static void TestEntryPoint()
         {
             s_getAnIntField = typeof(CollectibleThreadStaticShutdownRace).GetField("s_getAnInt");

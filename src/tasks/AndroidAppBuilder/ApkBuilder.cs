@@ -6,7 +6,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection.Metadata;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Android.Build;
 using Microsoft.Build.Framework;
@@ -21,7 +23,7 @@ public enum RuntimeFlavorEnum
 
 public partial class ApkBuilder
 {
-    private const string DefaultMinApiLevel = "24";
+    private const string DefaultMinApiLevel = "21";
     private const string DefaultTargetApiLevel = "31";
 
     public string? ProjectName { get; set; }
@@ -35,7 +37,6 @@ public partial class ApkBuilder
     public string OutputDir { get; set; } = ""!;
     public bool StripDebugSymbols { get; set; }
     public string? NativeMainSource { get; set; }
-    public string? RuntimeConfigFile { get; set; }
     public string? KeyStorePath { get; set; }
     public bool ForceInterpreter { get; set; }
     public bool ForceAOT { get; set; }
@@ -48,11 +49,8 @@ public partial class ApkBuilder
     public bool IsLibraryMode { get; set; }
     public ITaskItem[] Assemblies { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] ExtraLinkerArguments { get; set; } = Array.Empty<ITaskItem>();
-    public ITaskItem[] ExtraNativeSources { get; set; } = Array.Empty<ITaskItem>();
     public string[] NativeDependencies { get; set; } = Array.Empty<string>();
     public string RuntimeFlavor { get; set; } = nameof(RuntimeFlavorEnum.Mono);
-    public string? NetworkSecurityConfig { get; set; }
-    public string? NetworkSecurityConfigResourcesDir { get; set; }
 
     private RuntimeFlavorEnum parsedRuntimeFlavor;
     private bool IsMono => parsedRuntimeFlavor == RuntimeFlavorEnum.Mono;
@@ -359,17 +357,10 @@ public partial class ApkBuilder
                 "monodroid-coreclr.c" : (IsLibraryMode) ? "monodroid-librarymode.c" : "monodroid.c";
             string runtimeInclude = string.Join(" ", runtimeHeaders.Select(h => $"\"{NormalizePathToUnix(h)}\""));
 
-            var extraSources = new StringBuilder();
-            foreach (ITaskItem item in ExtraNativeSources)
-            {
-                extraSources.AppendLine($"    \"{NormalizePathToUnix(item.GetMetadata("FullPath"))}\"");
-            }
-
             string cmakeLists = Utils.GetEmbeddedResource("CMakeLists-android.txt")
                 .Replace("%RuntimeInclude%", runtimeInclude)
                 .Replace("%NativeLibrariesToLink%", NormalizePathToUnix(nativeLibraries))
                 .Replace("%MONODROID_SOURCE%", monodroidSource)
-                .Replace("%ExtraSources%", extraSources.ToString().TrimEnd())
                 .Replace("%AotSources%", NormalizePathToUnix(aotSources))
                 .Replace("%AotModulesSource%", string.IsNullOrEmpty(aotSources) ? "" : "modules.c")
                 .Replace("%APP_LINKER_ARGS%", extraLinkerArgs.ToString());
@@ -425,7 +416,7 @@ public partial class ApkBuilder
         string javaActivityPath = Path.Combine(javaSrcFolder, "MainActivity.java");
         string monoRunnerPath = Path.Combine(javaSrcFolder, "MonoRunner.java");
 
-        Regex checkNumerics = DotNumberRegex;
+        Regex checkNumerics = DotNumberRegex();
         if (!string.IsNullOrEmpty(ProjectName) && checkNumerics.IsMatch(ProjectName))
             ProjectName = checkNumerics.Replace(ProjectName, @"_$1");
 
@@ -469,52 +460,11 @@ public partial class ApkBuilder
 
         File.WriteAllText(monoRunnerPath, monoRunner);
 
-        // Handle network security config
-        string networkSecurityConfigAttr = "";
-        string resourceDirArg = "";
-        if (!string.IsNullOrEmpty(NetworkSecurityConfigResourcesDir) && string.IsNullOrEmpty(NetworkSecurityConfig))
-        {
-            throw new ArgumentException(
-                $"'{nameof(NetworkSecurityConfigResourcesDir)}' cannot be set without '{nameof(NetworkSecurityConfig)}'. Set '{nameof(NetworkSecurityConfig)}' first.");
-        }
-        if (!string.IsNullOrEmpty(NetworkSecurityConfig))
-        {
-            if (!File.Exists(NetworkSecurityConfig))
-            {
-                throw new ArgumentException($"NetworkSecurityConfig file not found: '{NetworkSecurityConfig}'");
-            }
-
-            string resXmlDir = Path.Combine(OutputDir, "res", "xml");
-            Directory.CreateDirectory(resXmlDir);
-            File.Copy(NetworkSecurityConfig, Path.Combine(resXmlDir, "network_security_config.xml"), overwrite: true);
-            networkSecurityConfigAttr = "\n               a:networkSecurityConfig=\"@xml/network_security_config\"";
-            resourceDirArg = "-S res ";
-
-            // Copy additional resource files (e.g., res/raw/ for certificate files)
-            if (!string.IsNullOrEmpty(NetworkSecurityConfigResourcesDir))
-            {
-                if (!Directory.Exists(NetworkSecurityConfigResourcesDir))
-                {
-                    throw new ArgumentException($"NetworkSecurityConfigResourcesDir directory not found: '{NetworkSecurityConfigResourcesDir}'");
-                }
-
-                string destResDir = Path.Combine(OutputDir, "res");
-                foreach (string srcFile in Directory.GetFiles(NetworkSecurityConfigResourcesDir, "*", SearchOption.AllDirectories))
-                {
-                    string relativePath = Path.GetRelativePath(NetworkSecurityConfigResourcesDir, srcFile);
-                    string destFile = Path.Combine(destResDir, relativePath);
-                    Directory.CreateDirectory(Path.GetDirectoryName(destFile)!);
-                    File.Copy(srcFile, destFile, overwrite: true);
-                }
-            }
-        }
-
         File.WriteAllText(Path.Combine(OutputDir, "AndroidManifest.xml"),
             Utils.GetEmbeddedResource("AndroidManifest.xml")
                 .Replace("%PackageName%", packageId)
                 .Replace("%MinSdkLevel%", MinApiLevel)
-                .Replace("%TargetSdkVersion%", TargetApiLevel)
-                .Replace("%NetworkSecurityConfig%", networkSecurityConfigAttr));
+                .Replace("%TargetSdkVersion%", TargetApiLevel));
 
         string javaCompilerArgs = $"-d obj -classpath src -bootclasspath {androidJar} -source 1.8 -target 1.8 ";
         Utils.RunProcess(logger, javac, javaCompilerArgs + javaActivityPath, workingDir: OutputDir);
@@ -538,7 +488,7 @@ public partial class ApkBuilder
 
         string debugModeArg = StripDebugSymbols ? string.Empty : "--debug-mode";
         string apkFile = Path.Combine(OutputDir, "bin", $"{ProjectName}.unaligned.apk");
-        Utils.RunProcess(logger, androidSdkHelper.AaptPath, $"package -f -m -F {apkFile} -A assets {resourceDirArg}-M AndroidManifest.xml -I {androidJar} {debugModeArg}", workingDir: OutputDir);
+        Utils.RunProcess(logger, androidSdkHelper.AaptPath, $"package -f -m -F {apkFile} -A assets -M AndroidManifest.xml -I {androidJar} {debugModeArg}", workingDir: OutputDir);
 
         var dynamicLibs = new List<string>();
         if (!IsNativeAOT)
@@ -716,7 +666,7 @@ public partial class ApkBuilder
     }
 
     [GeneratedRegex(@"\.(\d)")]
-    private static partial Regex DotNumberRegex { get; }
+    private static partial Regex DotNumberRegex();
 
     private string RenderMonodroidCoreClrTemplate(string monodroidContent)
     {
@@ -737,17 +687,13 @@ public partial class ApkBuilder
         appContextValues.AppendLine();
 
         // Parse runtime config properties and add them to the AppContext keys and values.
-        Dictionary<string, string> configProperties = RuntimeConfigProperties.Read(
-            RuntimeConfigFile,
-            "RUNTIME_IDENTIFIER",
-            "APP_CONTEXT_BASE_DIRECTORY",
-            "HOST_RUNTIME_CONTRACT");
+        Dictionary<string, string> configProperties = ParseRuntimeConfigProperties();
         int hardwiredAppContextProperties = 3; // For the hardwired AppContext keys and values above.
         int i = 0;
-        foreach ((string key, string value) in configProperties.OrderBy(property => property.Key, StringComparer.Ordinal))
+        foreach ((string key, string value) in configProperties)
         {
-            appContextKeys.AppendLine($"    appctx_keys[{i + hardwiredAppContextProperties}] = {RuntimeConfigProperties.ToCStringLiteral(key)};");
-            appContextValues.AppendLine($"    appctx_values[{i + hardwiredAppContextProperties}] = {RuntimeConfigProperties.ToCStringLiteral(value)};");
+            appContextKeys.AppendLine($"    appctx_keys[{i + hardwiredAppContextProperties}] = \"{key}\";");
+            appContextValues.AppendLine($"    appctx_values[{i + hardwiredAppContextProperties}] = \"{value}\";");
             i++;
         }
 
@@ -756,5 +702,44 @@ public partial class ApkBuilder
             .Replace("%AppContextKeys%", appContextKeys.ToString().TrimEnd())
             .Replace("%AppContextValues%", appContextValues.ToString().TrimEnd());
         return updatedContent;
+    }
+
+    private Dictionary<string, string> ParseRuntimeConfigProperties()
+    {
+        // This method reads the binary runtimeconfig.bin file created by RuntimeConfigParserTask.ConvertDictionaryToBlob.
+        // The binary format is: compressed integer count, followed by count pairs of length-prefixed UTF8 strings (key, value).
+        // See src/tasks/MonoTargetsTasks/RuntimeConfigParser/RuntimeConfigParser.cs for the corresponding write logic.
+
+        var configProperties = new Dictionary<string, string>();
+        string runtimeConfigPath = Path.Combine(AppDir ?? throw new InvalidOperationException("AppDir is not set"), "runtimeconfig.bin");
+
+        try
+        {
+            byte[] fileBytes = File.ReadAllBytes(runtimeConfigPath);
+            unsafe
+            {
+                fixed (byte* ptr = fileBytes)
+                {
+                    var blobReader = new BlobReader(ptr, fileBytes.Length);
+
+                    // Read the compressed integer count
+                    int count = blobReader.ReadCompressedInteger();
+
+                    // Read each key-value pair
+                    for (int i = 0; i < count; i++)
+                    {
+                        string key = blobReader.ReadSerializedString() ?? string.Empty;
+                        string value = blobReader.ReadSerializedString() ?? string.Empty;
+                        configProperties[key] = value;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogMessage(MessageImportance.High, $"Error while parsing runtime config at {runtimeConfigPath}: {ex.Message}");
+        }
+
+        return configProperties;
     }
 }

@@ -16,7 +16,7 @@ export function diagnosticServerEventLoop () {
     if (loaderHelpers.is_runtime_running()) {
         try {
             runtimeHelpers.mono_background_exec();// give GC chance to run
-            runtimeHelpers.SystemJS_ExecuteDiagnosticServerCallback();
+            runtimeHelpers.mono_wasm_ds_exec();
             scheduleDiagnosticServerEventLoop(100);
         } catch (ex) {
             loaderHelpers.mono_exit(1, ex);
@@ -90,7 +90,7 @@ export interface IDiagnosticClient {
 export type fnClientProvider = (scenarioName:string) => IDiagnosticClient;
 
 export function downloadBlob (messages:Uint8Array[]) {
-    const blob = new Blob(messages as BlobPart[], { type: "application/octet-stream" });
+    const blob = new Blob(messages, { type: "application/octet-stream" });
     const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.download = "trace." + (new Date()).valueOf() + ".nettrace";

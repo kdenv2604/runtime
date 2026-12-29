@@ -60,11 +60,11 @@ namespace System.Reflection.Metadata
 #else
             PublicKeyOrToken = parts._publicKeyOrToken is null ? default : parts._publicKeyOrToken.Length == 0
                 ? ImmutableArray<byte>.Empty
-#if NET
+    #if NET
                 : Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(parts._publicKeyOrToken);
-#else
+    #else
                 : ImmutableArray.Create(parts._publicKeyOrToken);
-#endif
+    #endif
 #endif
         }
 
@@ -196,14 +196,14 @@ namespace System.Reflection.Metadata
         }
 
         /// <summary>
-        /// Parses a span of characters into an assembly name.
+        /// Parses a span of characters into a assembly name.
         /// </summary>
         /// <param name="assemblyName">A span containing the characters representing the assembly name to parse.</param>
-        /// <returns>The parsed assembly name.</returns>
+        /// <returns>Parsed type name.</returns>
         /// <exception cref="ArgumentException">Provided assembly name was invalid.</exception>
         public static AssemblyNameInfo Parse(ReadOnlySpan<char> assemblyName)
             => TryParse(assemblyName, out AssemblyNameInfo? result)
-                ? result
+                ? result!
                 : throw new ArgumentException(SR.InvalidAssemblyName, nameof(assemblyName));
 
         /// <summary>

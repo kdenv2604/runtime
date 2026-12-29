@@ -39,7 +39,8 @@ namespace System.Collections.Immutable
         /// An empty (initialized) instance of <see cref="ImmutableArray{T}"/>.
         /// </summary>
 #pragma warning disable CA1825
-        // Avoid the extra generic instantiation for Array.Empty<T>()
+        // Array.Empty<T>() doesn't exist in all configurations
+        // Switching to Array.Empty also has a non-negligible impact on the working set memory
         public static readonly ImmutableArray<T> Empty = new ImmutableArray<T>(new T[0]);
 #pragma warning restore CA1825
 
@@ -226,7 +227,7 @@ namespace System.Collections.Immutable
         {
             ImmutableArray<T> self = this;
             self.ThrowNullRefIfNotInitialized();
-            Array.Copy(self.array, destination, self.Length);
+            Array.Copy(self.array!, destination, self.Length);
         }
 
         /// <summary>
@@ -238,7 +239,7 @@ namespace System.Collections.Immutable
         {
             ImmutableArray<T> self = this;
             self.ThrowNullRefIfNotInitialized();
-            Array.Copy(self.array, 0, destination, destinationIndex, self.Length);
+            Array.Copy(self.array!, 0, destination, destinationIndex, self.Length);
         }
 
         /// <summary>
@@ -252,7 +253,7 @@ namespace System.Collections.Immutable
         {
             ImmutableArray<T> self = this;
             self.ThrowNullRefIfNotInitialized();
-            Array.Copy(self.array, sourceIndex, destination, destinationIndex, length);
+            Array.Copy(self.array!, sourceIndex, destination, destinationIndex, length);
         }
 
         /// <summary>
@@ -281,7 +282,7 @@ namespace System.Collections.Immutable
         {
             ImmutableArray<T> self = this;
             self.ThrowNullRefIfNotInitialized();
-            return new Enumerator(self.array);
+            return new Enumerator(self.array!);
         }
 
         /// <summary>
@@ -387,7 +388,7 @@ namespace System.Collections.Immutable
         {
             ImmutableArray<T> self = this;
             self.ThrowInvalidOperationIfNotInitialized();
-            return EnumeratorObject.Create(self.array);
+            return EnumeratorObject.Create(self.array!);
         }
 
         /// <summary>
@@ -399,13 +400,12 @@ namespace System.Collections.Immutable
         {
             ImmutableArray<T> self = this;
             self.ThrowInvalidOperationIfNotInitialized();
-            return EnumeratorObject.Create(self.array);
+            return EnumeratorObject.Create(self.array!);
         }
 
         /// <summary>
         /// Throws a null reference exception if the array field is null.
         /// </summary>
-        [MemberNotNull(nameof(array))]
         internal void ThrowNullRefIfNotInitialized()
         {
             // Force NullReferenceException if array is null by touching its Length.
@@ -427,10 +427,9 @@ namespace System.Collections.Immutable
         ///
         /// This is intended for explicitly implemented interface method and property implementations.
         /// </summary>
-        [MemberNotNull(nameof(array))]
         private void ThrowInvalidOperationIfNotInitialized()
         {
-            if (this.array == null)
+            if (this.IsDefault)
             {
                 throw new InvalidOperationException(SR.InvalidOperationOnDefaultArray);
             }

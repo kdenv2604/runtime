@@ -31,18 +31,20 @@
 // warning C4061: enumerator '{blah}' in switch of enum '{blarg}' is not explicitly handled by a case label
 #pragma warning(disable:4061)
 
-#if !defined(FEATURE_PORTABLE_HELPERS) // @TODO: these are (currently) only implemented in assembly helpers
-EXTERN_C CODE_LOCATION ReturnFromUniversalTransitionTailCall;
-#if defined(TARGET_WINDOWS) && (defined(TARGET_AMD64) || defined(TARGET_ARM64))
-EXTERN_C CODE_LOCATION ReturnFromUniversalTransitionGuardedTailCall;
+#if !defined(USE_PORTABLE_HELPERS) // @TODO: these are (currently) only implemented in assembly helpers
+
+#if defined(FEATURE_DYNAMIC_CODE)
+EXTERN_C CODE_LOCATION ReturnFromUniversalTransition;
+EXTERN_C CODE_LOCATION ReturnFromUniversalTransition_DebugStepTailCall;
 #endif
 
-EXTERN_C CODE_LOCATION CallEHFunclet2;
-EXTERN_C CODE_LOCATION CallEHFilterFunclet2;
-EXTERN_C CODE_LOCATION RhpThrowImpl2;
+EXTERN_C CODE_LOCATION RhpCallCatchFunclet2;
+EXTERN_C CODE_LOCATION RhpCallFinallyFunclet2;
+EXTERN_C CODE_LOCATION RhpCallFilterFunclet2;
+EXTERN_C CODE_LOCATION RhpThrowEx2;
 EXTERN_C CODE_LOCATION RhpThrowHwEx2;
 EXTERN_C CODE_LOCATION RhpRethrow2;
-#endif // !defined(FEATURE_PORTABLE_HELPERS)
+#endif // !defined(USE_PORTABLE_HELPERS)
 
 // Addresses of functions in the DAC won't match their runtime counterparts so we
 // assign them to globals. However it is more performant in the runtime to compare
@@ -63,18 +65,6 @@ EXTERN_C CODE_LOCATION RhpRethrow2;
 #define FAILFAST_OR_DAC_FAIL_UNCONDITIONALLY(msg) { ASSERT_UNCONDITIONALLY(msg); RhFailFast(); }
 #endif
 
-#if defined(TARGET_ARM64)
-extern "C" void* PacStripPtr(void* ptr);
-#endif // TARGET_ARM64
-
-static TADDR ReturnAddressToCanonicalPC(TADDR returnAddress)
-{
-#if defined(TARGET_ARM64)
-    returnAddress = (TADDR)PacStripPtr((void*)returnAddress);
-#endif // TARGET_ARM64
-    return PCODEToPINSTR(dac_cast<PCODE>(returnAddress));
-}
-
 StackFrameIterator::StackFrameIterator(Thread * pThreadToWalk, PInvokeTransitionFrame* pInitialTransitionFrame)
 {
     STRESS_LOG0(LF_STACKWALK, LL_INFO10000, "----Init---- [ GC ]\n");
@@ -90,11 +80,9 @@ StackFrameIterator::StackFrameIterator(Thread * pThreadToWalk, PInvokeTransition
     }
     else
     {
-        uint32_t flags = GcStackWalkFlags;
-#ifndef FEATURE_PORTABLE_HELPERS
-        if ((pInitialTransitionFrame->m_Flags & PTFF_THREAD_HIJACK) != 0)
-            flags |= ActiveStackFrame;
-#endif // !FEATURE_PORTABLE_HELPERS
+        uint32_t flags = (pInitialTransitionFrame->m_Flags & PTFF_THREAD_HIJACK) == 0 ?
+            GcStackWalkFlags :
+            GcStackWalkFlags | ActiveStackFrame;
 
         InternalInit(pThreadToWalk, pInitialTransitionFrame, flags);
     }
@@ -130,7 +118,6 @@ void StackFrameIterator::EnterInitialInvalidState(Thread * pThreadToWalk)
 #ifdef TARGET_X86
     m_pHijackedReturnValue = NULL;
     m_HijackedReturnValueKind = GCRK_Unknown;
-    m_pHijackedAsyncContinuation = NULL;
 #endif
     m_pConservativeStackRangeLowerBound = NULL;
     m_pConservativeStackRangeUpperBound = NULL;
@@ -175,13 +162,12 @@ void StackFrameIterator::InternalInit(Thread * pThreadToWalk, PInvokeTransitionF
     // properly walk it in parallel.
     ResetNextExInfoForSP((uintptr_t)dac_cast<TADDR>(pFrame));
 
+#if !defined(USE_PORTABLE_HELPERS) // @TODO: no portable version of regdisplay
     memset(&m_RegDisplay, 0, sizeof(m_RegDisplay));
-#ifndef FEATURE_PORTABLE_HELPERS
-    m_RegDisplay.SetIP(ReturnAddressToCanonicalPC(dac_cast<TADDR>(pFrame->m_RIP)));
+    m_RegDisplay.SetIP((PCODE)PCODEToPINSTR((PCODE)pFrame->m_RIP));
     SetControlPC(dac_cast<PTR_VOID>(m_RegDisplay.GetIP()));
 
     PTR_uintptr_t pPreservedRegsCursor = (PTR_uintptr_t)PTR_HOST_MEMBER_TADDR(PInvokeTransitionFrame, pFrame, m_PreservedRegs);
-#endif // !FEATURE_PORTABLE_HELPERS
 
 #ifdef TARGET_ARM
     m_RegDisplay.pLR = (PTR_uintptr_t)PTR_HOST_MEMBER_TADDR(PInvokeTransitionFrame, pFrame, m_RIP);
@@ -323,12 +309,6 @@ void StackFrameIterator::InternalInit(Thread * pThreadToWalk, PInvokeTransitionF
 
     if (pFrame->m_Flags & PTFF_SAVE_RA) { m_RegDisplay.pRA = pPreservedRegsCursor++; }
 
-#elif defined(FEATURE_PORTABLE_HELPERS)
-    m_RegDisplay.SP = pFrame->m_ShadowSP;
-    m_RegDisplay.FP = ICodeManager::GetFramePointerFromSP(m_RegDisplay.SP);
-    m_RegDisplay.SetIP(ICodeManager::GetIPFromSP(m_RegDisplay.SP));
-    SetControlPC(dac_cast<PTR_VOID>(m_RegDisplay.GetIP()));
-
 #else // TARGET_ARM
     if (pFrame->m_Flags & PTFF_SAVE_RBX)  { m_RegDisplay.pRbx = pPreservedRegsCursor++; }
     if (pFrame->m_Flags & PTFF_SAVE_RSI)  { m_RegDisplay.pRsi = pPreservedRegsCursor++; }
@@ -357,17 +337,11 @@ void StackFrameIterator::InternalInit(Thread * pThreadToWalk, PInvokeTransitionF
 #endif // TARGET_AMD64
 
 #ifdef TARGET_X86
-    bool isAsync;
-    GCRefKind retValueKind = TransitionFrameFlagsToReturnKind(pFrame->m_Flags, &isAsync);
+    GCRefKind retValueKind = TransitionFrameFlagsToReturnKind(pFrame->m_Flags);
     if (retValueKind != GCRK_Scalar)
     {
         m_pHijackedReturnValue = (PTR_OBJECTREF)m_RegDisplay.pRax;
         m_HijackedReturnValueKind = retValueKind;
-    }
-
-    if (isAsync)
-    {
-        m_pHijackedAsyncContinuation = (PTR_OBJECTREF)m_RegDisplay.pRcx;
     }
 #endif
 
@@ -375,6 +349,7 @@ void StackFrameIterator::InternalInit(Thread * pThreadToWalk, PInvokeTransitionF
 
     // adjust for thunks, if needed
     EnsureInitializedToManagedFrame();
+#endif // !defined(USE_PORTABLE_HELPERS)
 
     STRESS_LOG1(LF_STACKWALK, LL_INFO10000, "   %p\n", m_ControlPC);
 }
@@ -432,15 +407,14 @@ void StackFrameIterator::InternalInit(Thread * pThreadToWalk, PTR_PAL_LIMITED_CO
 
     // This codepath is used by the hijack stackwalk and we can get arbitrary ControlPCs from there.  If this
     // context has a non-managed control PC, then we're done.
-    TADDR controlPC = ReturnAddressToCanonicalPC(pCtx->GetIp());
-    if (!m_pInstance->IsManaged(dac_cast<PTR_VOID>(controlPC)))
+    if (!m_pInstance->IsManaged(dac_cast<PTR_VOID>(pCtx->GetIp())))
         return;
 
     //
     // control state
     //
     m_RegDisplay.SP   = pCtx->GetSp();
-    m_RegDisplay.IP   = controlPC;
+    m_RegDisplay.IP   = PCODEToPINSTR(pCtx->GetIp());
     SetControlPC(dac_cast<PTR_VOID>(m_RegDisplay.GetIP()));
 
 #ifdef TARGET_ARM
@@ -625,8 +599,6 @@ void StackFrameIterator::InternalInit(Thread * pThreadToWalk, PTR_PAL_LIMITED_CO
     m_RegDisplay.pR10 = NULL;
     m_RegDisplay.pR11 = NULL;
 #endif // TARGET_AMD64
-#elif defined(FEATURE_PORTABLE_HELPERS)
-    m_RegDisplay.FP = ICodeManager::GetFramePointerFromSP(m_RegDisplay.SP);
 #else
     PORTABILITY_ASSERT("StackFrameIterator::InternalInit");
 #endif // TARGET_ARM
@@ -642,9 +614,6 @@ void StackFrameIterator::InternalInit(Thread * pThreadToWalk, PTR_PAL_LIMITED_CO
 // thunks report a conservative range).
 void StackFrameIterator::InternalInit(Thread * pThreadToWalk, NATIVE_CONTEXT* pCtx, uint32_t dwFlags)
 {
-#ifdef HOST_WASM
-    PORTABILITY_ASSERT("StackFrameIterator::InternalInit with native context");
-#else
     ASSERT((dwFlags & MethodStateCalculated) == 0);
 
     EnterInitialInvalidState(pThreadToWalk);
@@ -866,12 +835,10 @@ void StackFrameIterator::InternalInit(Thread * pThreadToWalk, NATIVE_CONTEXT* pC
 
     // adjust for thunks, if needed
     EnsureInitializedToManagedFrame();
-#endif // HOST_WASM
 }
 
 void StackFrameIterator::EnsureInitializedToManagedFrame()
 {
-#ifndef FEATURE_PORTABLE_HELPERS
     // This function guarantees that the final initialized context will refer to a managed
     // frame.  In the rare case where the PC does not refer to managed code (and refers to an
     // assembly thunk instead), unwind through the thunk sequence to find the nearest managed
@@ -894,7 +861,6 @@ void StackFrameIterator::EnsureInitializedToManagedFrame()
     {
         FAILFAST_OR_DAC_FAIL_UNCONDITIONALLY("Unadjusted initial PC points to an unexpected assembly thunk kind.");
     }
-#endif // !FEATURE_PORTABLE_HELPERS
 }
 
 PTR_VOID StackFrameIterator::HandleExCollide(PTR_ExInfo pExInfo)
@@ -968,9 +934,7 @@ PTR_VOID StackFrameIterator::HandleExCollide(PTR_ExInfo pExInfo)
 void StackFrameIterator::UpdateFromExceptionDispatch(PTR_StackFrameIterator pSourceIterator)
 {
     ASSERT(m_pendingFuncletFramePointer == NULL);
-#ifndef FEATURE_PORTABLE_HELPERS
     PreservedRegPtrs thisFuncletPtrs = this->m_funcletPtrs;
-#endif // !FEATURE_PORTABLE_HELPERS
 
     // Blast over 'this' with everything from the 'source'.
     *this = *pSourceIterator;
@@ -981,7 +945,6 @@ void StackFrameIterator::UpdateFromExceptionDispatch(PTR_StackFrameIterator pSou
     // therefore has no meaning in the context of the current stack walk.
     m_pendingFuncletFramePointer = NULL;
 
-#ifndef FEATURE_PORTABLE_HELPERS
     // Then, put back the pointers to the funclet's preserved registers (since those are the correct values
     // until the funclet completes, at which point the values will be copied back to the ExInfo's REGDISPLAY).
 
@@ -1058,7 +1021,6 @@ void StackFrameIterator::UpdateFromExceptionDispatch(PTR_StackFrameIterator pSou
 #else
     PORTABILITY_ASSERT("StackFrameIterator::UpdateFromExceptionDispatch");
 #endif
-#endif // !FEATURE_PORTABLE_HELPERS
 }
 
 #ifdef TARGET_AMD64
@@ -1072,15 +1034,15 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
 {
     ASSERT((m_dwFlags & MethodStateCalculated) == 0);
 
+#if defined(USE_PORTABLE_HELPERS) // @TODO: Currently no funclet invoke defined in a portable way
+    return;
+#else // defined(USE_PORTABLE_HELPERS)
     ASSERT((CategorizeUnadjustedReturnAddress(m_ControlPC) == InFuncletInvokeThunk) ||
            (CategorizeUnadjustedReturnAddress(m_ControlPC) == InFilterFuncletInvokeThunk));
 
-#ifdef FEATURE_PORTABLE_HELPERS
-    ICodeManager::UnwindEHHelperFrame(&m_RegDisplay);
-#else // FEATURE_PORTABLE_HELPERS
     PTR_uintptr_t SP;
 
-    bool isFilterInvoke = EQUALS_RETURN_ADDRESS(m_ControlPC, CallEHFilterFunclet2);
+    bool isFilterInvoke = EQUALS_RETURN_ADDRESS(m_ControlPC, RhpCallFilterFunclet2);
 
 #if defined(UNIX_AMD64_ABI)
     SP = (PTR_uintptr_t)(m_RegDisplay.SP);
@@ -1099,7 +1061,14 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
         m_funcletPtrs.pR14 = m_RegDisplay.pR14;
         m_funcletPtrs.pR15 = m_RegDisplay.pR15;
 
-        SP += 2 + 1; // 2 locals and stack alignment
+        if (EQUALS_RETURN_ADDRESS(m_ControlPC, RhpCallCatchFunclet2))
+        {
+            SP += 6 + 1; // 6 locals and stack alignment
+        }
+        else
+        {
+            SP += 3; // 3 locals
+        }
     }
 
     m_RegDisplay.pRbp = SP++;
@@ -1136,7 +1105,14 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
         m_funcletPtrs.pR14 = m_RegDisplay.pR14;
         m_funcletPtrs.pR15 = m_RegDisplay.pR15;
 
-        SP += 2 + 1; // 2 locals and stack alignment
+        if (EQUALS_RETURN_ADDRESS(m_ControlPC, RhpCallCatchFunclet2))
+        {
+            SP += 3; // 3 locals
+        }
+        else
+        {
+            SP++; // 1 local
+        }
     }
 
     m_RegDisplay.pRbp = SP++;
@@ -1156,7 +1132,7 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
 #endif
 
 #elif defined(TARGET_X86)
-    SP = (PTR_uintptr_t)(m_RegDisplay.SP);
+    SP = (PTR_uintptr_t)(m_RegDisplay.SP + 0x4);   // skip the saved assembly-routine-EBP
 
     if (!isFilterInvoke)
     {
@@ -1167,16 +1143,32 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
         m_funcletPtrs.pRbx = m_RegDisplay.pRbx;
     }
 
+    if (EQUALS_RETURN_ADDRESS(m_ControlPC, RhpCallCatchFunclet2))
+    {
+        SP += 2; // 2 locals
+    }
+    else
+    {
+        SP++; // 1 local
+    }
     m_RegDisplay.pRdi = SP++;
     m_RegDisplay.pRsi = SP++;
     m_RegDisplay.pRbx = SP++;
     m_RegDisplay.pRbp = SP++;
-
-    m_RegDisplay.SetIP(PCODEToPINSTR(*SP++));
-
-    SP += 2; // the stack arguments popped by the helper
 #elif defined(TARGET_ARM)
-    SP = (PTR_uintptr_t)(m_RegDisplay.SP);
+
+    PTR_uint64_t d = (PTR_uint64_t)(m_RegDisplay.SP);
+
+    for (int i = 0; i < 8; i++)
+    {
+        m_RegDisplay.D[i] = *d++;
+    }
+
+    SP = (PTR_uintptr_t)d;
+
+    // RhpCallCatchFunclet puts a couple of extra things on the stack that aren't put there by the other two
+    // thunks, but we don't need to know what they are here, so we just skip them.
+    SP += EQUALS_RETURN_ADDRESS(m_ControlPC, RhpCallCatchFunclet2) ? 3 : 1;
 
     if (!isFilterInvoke)
     {
@@ -1191,17 +1183,6 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
         m_funcletPtrs.pR11 = m_RegDisplay.pR11;
     }
 
-    SP += 2 + 1; // 2 locals and stack alignment
-
-    PTR_uint64_t d = (PTR_uint64_t)SP;
-
-    for (int i = 0; i < 8; i++)
-    {
-        m_RegDisplay.D[i] = *d++;
-    }
-
-    SP = (PTR_uintptr_t)d;
-
     m_RegDisplay.pR4 = SP++;
     m_RegDisplay.pR5 = SP++;
     m_RegDisplay.pR6 = SP++;
@@ -1212,10 +1193,21 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
     m_RegDisplay.pR11 = SP++;
 
 #elif defined(TARGET_ARM64)
-    SP = (PTR_uintptr_t)(m_RegDisplay.SP);
+    PTR_uint64_t d = (PTR_uint64_t)(m_RegDisplay.SP);
+
+    for (int i = 0; i < 8; i++)
+    {
+        m_RegDisplay.D[i] = *d++;
+    }
+
+    SP = (PTR_uintptr_t)d;
 
     if (!isFilterInvoke)
     {
+        // RhpCallCatchFunclet puts a couple of extra things on the stack that aren't put there by the other two
+        // thunks, but we don't need to know what they are here, so we just skip them.
+        SP += EQUALS_RETURN_ADDRESS(m_ControlPC, RhpCallCatchFunclet2) ? 6 : 4;
+
         // Save the preserved regs portion of the REGDISPLAY across the unwind through the C# EH dispatch code.
         m_funcletPtrs.pX19  = m_RegDisplay.pX19;
         m_funcletPtrs.pX20  = m_RegDisplay.pX20;
@@ -1232,7 +1224,7 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
 
     m_RegDisplay.pFP  = SP++;
 
-    m_RegDisplay.SetIP(ReturnAddressToCanonicalPC(*SP++));
+    m_RegDisplay.SetIP(*SP++);
 
     m_RegDisplay.pX19 = SP++;
     m_RegDisplay.pX20 = SP++;
@@ -1245,22 +1237,21 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
     m_RegDisplay.pX27 = SP++;
     m_RegDisplay.pX28 = SP++;
 
-    PTR_uint64_t d = (PTR_uint64_t)SP;
+#elif defined(TARGET_LOONGARCH64)
+    PTR_uint64_t f = (PTR_uint64_t)(m_RegDisplay.SP);
 
     for (int i = 0; i < 8; i++)
     {
-        m_RegDisplay.D[i] = *d++;
+        m_RegDisplay.F[i] = *f++;
     }
 
-    SP = (PTR_uintptr_t)d;
-
-    SP += 2; // 2 locals
-
-#elif defined(TARGET_LOONGARCH64)
-    SP = (PTR_uintptr_t)(m_RegDisplay.SP);
+    SP = (PTR_uintptr_t)f;
 
     if (!isFilterInvoke)
     {
+        // RhpCallCatchFunclet puts a couple of extra things on the stack that aren't put there by the other two
+        // thunks, but we don't need to know what they are here, so we just skip them.
+        SP += EQUALS_RETURN_ADDRESS(m_ControlPC, RhpCallCatchFunclet2) ? 6 : 4;
         // Save the preserved regs portion of the REGDISPLAY across the unwind through the C# EH dispatch code.
         m_funcletPtrs.pR23  = m_RegDisplay.pR23;
         m_funcletPtrs.pR24  = m_RegDisplay.pR24;
@@ -1287,23 +1278,24 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
     m_RegDisplay.pR29 = SP++;
     m_RegDisplay.pR30 = SP++;
     m_RegDisplay.pR31 = SP++;
+    SP++; // for alignment padding
 
-    PTR_uint64_t f = (PTR_uint64_t)SP;
+#elif defined(TARGET_RISCV64)
+    PTR_uint64_t f = (PTR_uint64_t)(m_RegDisplay.SP);
 
-    for (int i = 0; i < 8; i++)
+    int32_t preservedFpIndices[] = {8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
+    for (int i = 0; i < ARRAY_SIZE(preservedFpIndices); i++)
     {
-        m_RegDisplay.F[i] = *f++;
+        m_RegDisplay.F[preservedFpIndices[i]] = *f++;
     }
 
     SP = (PTR_uintptr_t)f;
 
-    SP += 2 + 1; // 2 locals and stack alignment
-
-#elif defined(TARGET_RISCV64)
-    SP = (PTR_uintptr_t)(m_RegDisplay.SP);
-
     if (!isFilterInvoke)
     {
+        // RhpCallCatchFunclet puts a couple of extra things on the stack that aren't put there by the other two
+        // thunks, but we don't need to know what they are here, so we just skip them.
+        SP += EQUALS_RETURN_ADDRESS(m_ControlPC, RhpCallCatchFunclet2) ? 6 : 4;
         // Save the preserved regs portion of the REGDISPLAY across the unwind through the C# EH dispatch code.
         m_funcletPtrs.pS1  = m_RegDisplay.pS1;
         m_funcletPtrs.pS2  = m_RegDisplay.pS2;
@@ -1335,34 +1327,22 @@ void StackFrameIterator::UnwindFuncletInvokeThunk()
     m_RegDisplay.pS10  = SP++;
     m_RegDisplay.pS11  = SP++;
 
-    PTR_uint64_t f = (PTR_uint64_t)SP;
-
-    int32_t preservedFpIndices[] = {8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
-    for (int i = 0; i < ARRAY_SIZE(preservedFpIndices); i++)
-    {
-        m_RegDisplay.F[preservedFpIndices[i]] = *f++;
-    }
-
-    SP = (PTR_uintptr_t)f;
-
-    SP += 2 + 1; // 2 locals and stack alignment
-
 #else
     SP = (PTR_uintptr_t)(m_RegDisplay.SP);
     ASSERT_UNCONDITIONALLY("NYI for this arch");
 #endif
 
-#if defined(TARGET_AMD64) || defined(TARGET_ARM)
+#if !defined(TARGET_ARM64) && !defined(TARGET_LOONGARCH64) && !defined(TARGET_RISCV64)
     m_RegDisplay.SetIP(PCODEToPINSTR(*SP++));
 #endif
 
     m_RegDisplay.SetSP((uintptr_t)dac_cast<TADDR>(SP));
-#endif // FEATURE_PORTABLE_HELPERS
     SetControlPC(dac_cast<PTR_VOID>(m_RegDisplay.GetIP()));
 
     // We expect to be called by the runtime's C# EH implementation, and since this function's notion of how
     // to unwind through the stub is brittle relative to the stub itself, we want to check as soon as we can.
     ASSERT(m_pInstance->IsManaged(m_ControlPC) && "unwind from funclet invoke stub failed");
+#endif // defined(USE_PORTABLE_HELPERS)
 }
 
 // For a given target architecture, the layout of this structure must precisely match the
@@ -1398,16 +1378,6 @@ public:
         UNREFERENCED_PARAMETER(pRegisterSet);
     }
 
-    void UnwindVolatileArgRegisters(REGDISPLAY * pRegisterSet)
-    {
-        pRegisterSet->pRdi = GET_POINTER_TO_FIELD(m_intArgRegs[0]);
-        pRegisterSet->pRsi = GET_POINTER_TO_FIELD(m_intArgRegs[1]);
-        pRegisterSet->pRcx = GET_POINTER_TO_FIELD(m_intArgRegs[2]);
-        pRegisterSet->pRdx = GET_POINTER_TO_FIELD(m_intArgRegs[3]);
-        pRegisterSet->pR8  = GET_POINTER_TO_FIELD(m_intArgRegs[4]);
-        pRegisterSet->pR9  = GET_POINTER_TO_FIELD(m_intArgRegs[5]);
-    }
-
 #elif defined(TARGET_AMD64)
 
     // Conservative GC reporting must be applied to everything between the base of the
@@ -1432,14 +1402,6 @@ public:
         UNREFERENCED_PARAMETER(pRegisterSet);
     }
 
-    void UnwindVolatileArgRegisters(REGDISPLAY * pRegisterSet)
-    {
-        pRegisterSet->pRcx = GET_POINTER_TO_FIELD(m_intArgRegs[0]);
-        pRegisterSet->pRdx = GET_POINTER_TO_FIELD(m_intArgRegs[1]);
-        pRegisterSet->pR8  = GET_POINTER_TO_FIELD(m_intArgRegs[2]);
-        pRegisterSet->pR9  = GET_POINTER_TO_FIELD(m_intArgRegs[3]);
-    }
-
 #elif defined(TARGET_ARM)
 
     // Conservative GC reporting must be applied to everything between the base of the
@@ -1462,14 +1424,6 @@ public:
         pRegisterSet->pR11 = GET_POINTER_TO_FIELD(m_pushedR11);
     }
 
-    void UnwindVolatileArgRegisters(REGDISPLAY * pRegisterSet)
-    {
-        pRegisterSet->pR0 = GET_POINTER_TO_FIELD(m_intArgRegs[0]);
-        pRegisterSet->pR1 = GET_POINTER_TO_FIELD(m_intArgRegs[1]);
-        pRegisterSet->pR2 = GET_POINTER_TO_FIELD(m_intArgRegs[2]);
-        pRegisterSet->pR3 = GET_POINTER_TO_FIELD(m_intArgRegs[3]);
-    }
-
 #elif defined(TARGET_X86)
 
     // Conservative GC reporting must be applied to everything between the base of the
@@ -1489,12 +1443,6 @@ public:
     void UnwindNonVolatileRegisters(REGDISPLAY * pRegisterSet)
     {
         pRegisterSet->pRbp = GET_POINTER_TO_FIELD(m_pushedEBP);
-    }
-
-    void UnwindVolatileArgRegisters(REGDISPLAY * pRegisterSet)
-    {
-        pRegisterSet->pRdx = GET_POINTER_TO_FIELD(m_intArgRegs[0]);
-        pRegisterSet->pRcx = GET_POINTER_TO_FIELD(m_intArgRegs[1]);
     }
 
 #elif defined(TARGET_ARM64)
@@ -1520,19 +1468,6 @@ public:
         pRegisterSet->pFP = GET_POINTER_TO_FIELD(m_pushedFP);
     }
 
-    void UnwindVolatileArgRegisters(REGDISPLAY * pRegisterSet)
-    {
-        pRegisterSet->pX0 = GET_POINTER_TO_FIELD(m_intArgRegs[0]);
-        pRegisterSet->pX1 = GET_POINTER_TO_FIELD(m_intArgRegs[1]);
-        pRegisterSet->pX2 = GET_POINTER_TO_FIELD(m_intArgRegs[2]);
-        pRegisterSet->pX3 = GET_POINTER_TO_FIELD(m_intArgRegs[3]);
-        pRegisterSet->pX4 = GET_POINTER_TO_FIELD(m_intArgRegs[4]);
-        pRegisterSet->pX5 = GET_POINTER_TO_FIELD(m_intArgRegs[5]);
-        pRegisterSet->pX6 = GET_POINTER_TO_FIELD(m_intArgRegs[6]);
-        pRegisterSet->pX7 = GET_POINTER_TO_FIELD(m_intArgRegs[7]);
-        pRegisterSet->pX8 = GET_POINTER_TO_FIELD(m_intArgRegs[8]);
-    }
-
 #elif defined(TARGET_LOONGARCH64)
 
     // Conservative GC reporting must be applied to everything between the base of the
@@ -1553,18 +1488,6 @@ public:
     void UnwindNonVolatileRegisters(REGDISPLAY * pRegisterSet)
     {
         pRegisterSet->pFP = GET_POINTER_TO_FIELD(m_pushedFP);
-    }
-
-    void UnwindVolatileArgRegisters(REGDISPLAY * pRegisterSet)
-    {
-        pRegisterSet->pR4  = GET_POINTER_TO_FIELD(m_intArgRegs[0]);
-        pRegisterSet->pR5  = GET_POINTER_TO_FIELD(m_intArgRegs[1]);
-        pRegisterSet->pR6  = GET_POINTER_TO_FIELD(m_intArgRegs[2]);
-        pRegisterSet->pR7  = GET_POINTER_TO_FIELD(m_intArgRegs[3]);
-        pRegisterSet->pR8  = GET_POINTER_TO_FIELD(m_intArgRegs[4]);
-        pRegisterSet->pR9  = GET_POINTER_TO_FIELD(m_intArgRegs[5]);
-        pRegisterSet->pR10 = GET_POINTER_TO_FIELD(m_intArgRegs[6]);
-        pRegisterSet->pR11 = GET_POINTER_TO_FIELD(m_intArgRegs[7]);
     }
 
 #elif defined(TARGET_RISCV64)
@@ -1589,18 +1512,6 @@ public:
         pRegisterSet->pFP = GET_POINTER_TO_FIELD(m_pushedFP);
     }
 
-    void UnwindVolatileArgRegisters(REGDISPLAY * pRegisterSet)
-    {
-        pRegisterSet->pA0 = GET_POINTER_TO_FIELD(m_intArgRegs[0]);
-        pRegisterSet->pA1 = GET_POINTER_TO_FIELD(m_intArgRegs[1]);
-        pRegisterSet->pA2 = GET_POINTER_TO_FIELD(m_intArgRegs[2]);
-        pRegisterSet->pA3 = GET_POINTER_TO_FIELD(m_intArgRegs[3]);
-        pRegisterSet->pA4 = GET_POINTER_TO_FIELD(m_intArgRegs[4]);
-        pRegisterSet->pA5 = GET_POINTER_TO_FIELD(m_intArgRegs[5]);
-        pRegisterSet->pA6 = GET_POINTER_TO_FIELD(m_intArgRegs[6]);
-        pRegisterSet->pA7 = GET_POINTER_TO_FIELD(m_intArgRegs[7]);
-    }
-
 #elif defined(TARGET_WASM)
 private:
     // WASMTODO: #error NYI for this arch
@@ -1611,12 +1522,6 @@ public:
     PTR_uintptr_t get_LowerBoundForConservativeReporting() { PORTABILITY_ASSERT("@TODO: FIXME:WASM"); return NULL; }
 
     void UnwindNonVolatileRegisters(REGDISPLAY * pRegisterSet)
-    {
-        UNREFERENCED_PARAMETER(pRegisterSet);
-        PORTABILITY_ASSERT("@TODO: FIXME:WASM");
-    }
-
-    void UnwindVolatileArgRegisters(REGDISPLAY * pRegisterSet)
     {
         UNREFERENCED_PARAMETER(pRegisterSet);
         PORTABILITY_ASSERT("@TODO: FIXME:WASM");
@@ -1644,9 +1549,9 @@ void StackFrameIterator::UnwindUniversalTransitionThunk()
 {
     ASSERT((m_dwFlags & MethodStateCalculated) == 0);
 
-#if defined(FEATURE_PORTABLE_HELPERS) // @TODO: Corresponding helper code is only defined in assembly code
+#if defined(USE_PORTABLE_HELPERS) // @TODO: Corresponding helper code is only defined in assembly code
     return;
-#else // defined(FEATURE_PORTABLE_HELPERS)
+#else // defined(USE_PORTABLE_HELPERS)
     ASSERT(CategorizeUnadjustedReturnAddress(m_ControlPC) == InUniversalTransitionThunk);
 
     // The current PC is within RhpUniversalTransition, so establish a view of the surrounding stack frame.
@@ -1654,10 +1559,9 @@ void StackFrameIterator::UnwindUniversalTransitionThunk()
     UniversalTransitionStackFrame * stackFrame = (PTR_UniversalTransitionStackFrame)m_RegDisplay.SP;
 
     stackFrame->UnwindNonVolatileRegisters(&m_RegDisplay);
-    stackFrame->UnwindVolatileArgRegisters(&m_RegDisplay);
 
     PTR_uintptr_t addressOfPushedCallerIP = stackFrame->get_AddressOfPushedCallerIP();
-    m_RegDisplay.SetIP(ReturnAddressToCanonicalPC(*addressOfPushedCallerIP));
+    m_RegDisplay.SetIP(PCODEToPINSTR(*addressOfPushedCallerIP));
     m_RegDisplay.SetSP((uintptr_t)dac_cast<TADDR>(stackFrame->get_CallerSP()));
     SetControlPC(dac_cast<PTR_VOID>(m_RegDisplay.GetIP()));
 #if defined(TARGET_AMD64) && defined(TARGET_WINDOWS)
@@ -1674,7 +1578,7 @@ void StackFrameIterator::UnwindUniversalTransitionThunk()
     ASSERT(pLowerBound != NULL);
     ASSERT(m_pConservativeStackRangeLowerBound == NULL);
     m_pConservativeStackRangeLowerBound = pLowerBound;
-#endif // defined(FEATURE_PORTABLE_HELPERS)
+#endif // defined(USE_PORTABLE_HELPERS)
 }
 
 #ifdef TARGET_AMD64
@@ -1687,17 +1591,19 @@ void StackFrameIterator::UnwindUniversalTransitionThunk()
 #define STACK_ALIGN_SIZE 4
 #elif defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
 #define STACK_ALIGN_SIZE 16
+#elif defined(TARGET_WASM)
+#define STACK_ALIGN_SIZE 4
 #endif
 
 void StackFrameIterator::UnwindThrowSiteThunk()
 {
     ASSERT((m_dwFlags & MethodStateCalculated) == 0);
 
+#if defined(USE_PORTABLE_HELPERS) // @TODO: no portable version of throw helpers
+    return;
+#else // defined(USE_PORTABLE_HELPERS)
     ASSERT(CategorizeUnadjustedReturnAddress(m_ControlPC) == InThrowSiteThunk);
 
-#ifdef FEATURE_PORTABLE_HELPERS
-    ICodeManager::UnwindEHHelperFrame(&m_RegDisplay);
-#else // FEATURE_PORTABLE_HELPERS
     const uintptr_t STACKSIZEOF_ExInfo = ((sizeof(ExInfo) + (STACK_ALIGN_SIZE-1)) & ~(STACK_ALIGN_SIZE-1));
 #if defined(TARGET_AMD64) && !defined(UNIX_AMD64_ABI)
     const uintptr_t SIZEOF_OutgoingScratch = 0x20;
@@ -1707,6 +1613,7 @@ void StackFrameIterator::UnwindThrowSiteThunk()
 
     PTR_PAL_LIMITED_CONTEXT pContext = (PTR_PAL_LIMITED_CONTEXT)
                                         (m_RegDisplay.SP + SIZEOF_OutgoingScratch + STACKSIZEOF_ExInfo);
+
 #if defined(UNIX_AMD64_ABI)
     m_RegDisplay.pRbp = (PTR_uintptr_t)PTR_TO_MEMBER_TADDR(PAL_LIMITED_CONTEXT, pContext, Rbp);
     m_RegDisplay.pRbx = (PTR_uintptr_t)PTR_TO_MEMBER_TADDR(PAL_LIMITED_CONTEXT, pContext, Rbx);
@@ -1785,14 +1692,14 @@ void StackFrameIterator::UnwindThrowSiteThunk()
     ASSERT_UNCONDITIONALLY("NYI for this arch");
 #endif
 
-    m_RegDisplay.SetIP(ReturnAddressToCanonicalPC(pContext->IP));
+    m_RegDisplay.SetIP(PCODEToPINSTR(pContext->IP));
     m_RegDisplay.SetSP(pContext->GetSp());
-#endif // FEATURE_PORTABLE_HELPERS
     SetControlPC(dac_cast<PTR_VOID>(m_RegDisplay.GetIP()));
 
     // We expect the throw site to be in managed code, and since this function's notion of how to unwind
     // through the stub is brittle relative to the stub itself, we want to check as soon as we can.
     ASSERT(m_pInstance->IsManaged(m_ControlPC) && "unwind from throw site stub failed");
+#endif // defined(USE_PORTABLE_HELPERS)
 }
 
 bool StackFrameIterator::IsValid()
@@ -1818,7 +1725,6 @@ UnwindOutOfCurrentManagedFrame:
 #ifdef TARGET_X86
     m_pHijackedReturnValue = NULL;
     m_HijackedReturnValueKind = GCRK_Unknown;
-    m_pHijackedAsyncContinuation = NULL;
 #endif
 
 #ifdef _DEBUG
@@ -1834,20 +1740,11 @@ UnwindOutOfCurrentManagedFrame:
     uintptr_t DEBUG_preUnwindSP = m_RegDisplay.GetSP();
 #endif
 
-#ifdef FEATURE_PORTABLE_HELPERS
-    // Portable stack walks cannot unwind native frames. Skipping walks reconnect through the
-    // saved transition frame; EH reports UnwoundReversePInvoke and ends the
-    // iterator without presenting the retained registers as a native frame.
-    ASSERT((m_dwFlags & SkipNativeFrames) != 0 ||
-        (m_dwFlags & EHStackWalkFlags) == EHStackWalkFlags);
-    uint32_t unwindFlags = USFF_StopUnwindOnTransitionFrame;
-#else
     uint32_t unwindFlags = USFF_None;
     if ((m_dwFlags & SkipNativeFrames) != 0)
     {
         unwindFlags |= USFF_StopUnwindOnTransitionFrame;
     }
-#endif // FEATURE_PORTABLE_HELPERS
 
     if ((m_dwFlags & GcStackWalkFlags) == GcStackWalkFlags)
     {
@@ -1884,20 +1781,12 @@ UnwindOutOfCurrentManagedFrame:
             ASSERT(m_pInstance->IsManaged(m_ControlPC));
         }
     }
-#ifdef FEATURE_PORTABLE_HELPERS
-    else if (m_pPreviousTransitionFrame != NULL)
-    {
-        ASSERT(!doingFuncletUnwind);
-        SetControlPC(0);
-    }
-#endif // FEATURE_PORTABLE_HELPERS
     else
     {
         // if the thread is safe to walk, it better not have a hijack in place.
         ASSERT(!m_pThread->IsHijacked());
 
-        m_RegDisplay.SetIP(ReturnAddressToCanonicalPC(m_RegDisplay.GetIP()));
-        SetControlPC(dac_cast<PTR_VOID>(m_RegDisplay.GetIP()));
+        SetControlPC(dac_cast<PTR_VOID>(PCODEToPINSTR(m_RegDisplay.GetIP())));
 
         PTR_VOID collapsingTargetFrame = NULL;
 
@@ -1961,7 +1850,8 @@ UnwindOutOfCurrentManagedFrame:
             // well-known assembly thunks.  Unwind through the thunk to find the next managed frame
             // that should be yielded from the stack frame iterator.
             // NOTE: It is generally possible for a sequence of multiple thunks to appear "on top of
-            // each other" on the stack, but EH thunks can never appear in such sequences.
+            // each other" on the stack (e.g., the CallDescrThunk can be used to invoke the
+            // UniversalTransitionThunk), but EH thunks can never appear in such sequences.
 
             if (IsNonEHThunk(category))
             {
@@ -2114,10 +2004,6 @@ void StackFrameIterator::UnwindNonEHThunkSequence()
     // The iterator has reached the next managed frame.  Publish the computed lower bound value.
     ASSERT(m_pConservativeStackRangeLowerBound == NULL);
     m_pConservativeStackRangeLowerBound = pLowestLowerBound;
-
-    // The active frame was the thunk we just unwound through, not the managed caller. Do not
-    // report scratch registers from the caller's post-call GC state until the thunk has completed.
-    m_dwFlags &= ~ActiveStackFrame;
 }
 
 // This function is called immediately before a given frame is yielded from the iterator
@@ -2265,15 +2151,6 @@ bool StackFrameIterator::GetHijackedReturnValueLocation(PTR_OBJECTREF * pLocatio
     *pKind = m_HijackedReturnValueKind;
     return true;
 }
-
-bool StackFrameIterator::GetHijackedAsyncContinuation(PTR_OBJECTREF * pLocation)
-{
-    if (m_pHijackedAsyncContinuation == NULL)
-        return false;
-
-    *pLocation = m_pHijackedAsyncContinuation;
-    return true;
-}
 #endif
 
 void StackFrameIterator::SetControlPC(PTR_VOID controlPC)
@@ -2339,10 +2216,7 @@ void StackFrameIterator::GetStackRangeToReportConservatively(PTR_OBJECTREF * ppL
 
 PTR_VOID StackFrameIterator::AdjustReturnAddressBackward(PTR_VOID controlPC)
 {
-#ifdef FEATURE_PORTABLE_HELPERS
-    // Virtual IPs identify the call-site region, not a native return address.
-    return controlPC;
-#elif defined(TARGET_ARM)
+#ifdef TARGET_ARM
     return (PTR_VOID)(((PTR_uint8_t)controlPC) - 2);
 #elif defined(TARGET_ARM64)
     return (PTR_VOID)(((PTR_uint8_t)controlPC) - 4);
@@ -2358,44 +2232,39 @@ PTR_VOID StackFrameIterator::AdjustReturnAddressBackward(PTR_VOID controlPC)
 // static
 StackFrameIterator::ReturnAddressCategory StackFrameIterator::CategorizeUnadjustedReturnAddress(PTR_VOID returnAddress)
 {
-#if defined(FEATURE_PORTABLE_HELPERS)
-    uintptr_t address = reinterpret_cast<uintptr_t>(returnAddress);
-    if (address == ThrowSiteThunkIP)
-        return InThrowSiteThunk;
-    if (address == FuncletInvokeThunkIP)
-        return InFuncletInvokeThunk;
-    if (address == FilterFuncletInvokeThunkIP)
-        return InFilterFuncletInvokeThunk;
-    return InManagedCode;
-#else // defined(FEATURE_PORTABLE_HELPERS)
+#if defined(USE_PORTABLE_HELPERS) // @TODO: no portable thunks are defined
 
-    if (EQUALS_RETURN_ADDRESS(returnAddress, ReturnFromUniversalTransitionTailCall)
-#if defined(TARGET_WINDOWS) && (defined(TARGET_AMD64) || defined(TARGET_ARM64))
-        || EQUALS_RETURN_ADDRESS(returnAddress, ReturnFromUniversalTransitionGuardedTailCall)
-#endif
-        )
+    return InManagedCode;
+
+#else // defined(USE_PORTABLE_HELPERS)
+
+#if defined(FEATURE_DYNAMIC_CODE)
+    if (EQUALS_RETURN_ADDRESS(returnAddress, ReturnFromUniversalTransition) ||
+             EQUALS_RETURN_ADDRESS(returnAddress, ReturnFromUniversalTransition_DebugStepTailCall))
     {
         return InUniversalTransitionThunk;
     }
+#endif
 
-    if (EQUALS_RETURN_ADDRESS(returnAddress, RhpThrowImpl2) ||
+    if (EQUALS_RETURN_ADDRESS(returnAddress, RhpThrowEx2) ||
         EQUALS_RETURN_ADDRESS(returnAddress, RhpThrowHwEx2) ||
         EQUALS_RETURN_ADDRESS(returnAddress, RhpRethrow2))
     {
         return InThrowSiteThunk;
     }
 
-    if (EQUALS_RETURN_ADDRESS(returnAddress, CallEHFunclet2))
+    if (EQUALS_RETURN_ADDRESS(returnAddress, RhpCallCatchFunclet2) ||
+        EQUALS_RETURN_ADDRESS(returnAddress, RhpCallFinallyFunclet2))
     {
         return InFuncletInvokeThunk;
     }
 
-    if (EQUALS_RETURN_ADDRESS(returnAddress, CallEHFilterFunclet2))
+    if (EQUALS_RETURN_ADDRESS(returnAddress, RhpCallFilterFunclet2))
     {
         return InFilterFuncletInvokeThunk;
     }
     return InManagedCode;
-#endif // defined(FEATURE_PORTABLE_HELPERS)
+#endif // defined(USE_PORTABLE_HELPERS)
 }
 
 #ifndef DACCESS_COMPILE
@@ -2438,11 +2307,6 @@ bool StackFrameIterator::Next(uint32_t* puExCollideClauseIdx, bool* pfUnwoundRev
     ExInfo * pCurExInfo = m_pNextExInfo;
     Next();
     bool isValid = IsValid();
-#ifdef FEATURE_PORTABLE_HELPERS
-    ASSERT_MSG(!isValid ||
-        (m_dwFlags & (SkipNativeFrames | UnwoundReversePInvoke)) != UnwoundReversePInvoke,
-        "Portable reverse P/Invoke boundary must terminate a non-skipping walk");
-#endif // FEATURE_PORTABLE_HELPERS
     if (isValid)
         CalculateCurrentMethodState();
 

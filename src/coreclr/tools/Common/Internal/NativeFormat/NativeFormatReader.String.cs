@@ -41,7 +41,7 @@ namespace Internal.NativeFormat
             return value;
         }
 
-        public unsafe ReadOnlySpan<byte> ReadLengthPrefixedBytes(uint offset)
+        public unsafe ReadOnlySpan<byte> ReadStringAsBytes(uint offset)
         {
             uint numBytes;
             offset = DecodeUnsigned(offset, out numBytes);
@@ -96,7 +96,7 @@ namespace Internal.NativeFormat
             return endOffset;
         }
 
-        public unsafe bool StringEquals(uint offset, ReadOnlySpan<char> value)
+        public unsafe bool StringEquals(uint offset, string value)
         {
             uint originalOffset = offset;
 
@@ -114,7 +114,7 @@ namespace Internal.NativeFormat
             {
                 int ch = *(_base + offset + i);
                 if (ch > 0x7F)
-                    return value.SequenceEqual(ReadString(originalOffset));
+                    return ReadString(originalOffset) == value;
 
                 // We are assuming here that valid UTF8 encoded byte > 0x7F cannot map to a character with code point <= 0x7F
                 if (ch != value[i])

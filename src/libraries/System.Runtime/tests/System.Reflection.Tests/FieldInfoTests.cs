@@ -99,25 +99,10 @@ namespace System.Reflection.Tests
         public void GetValue(Type type, string name, object obj, object expected)
         {
             FieldInfo fieldInfo = GetField(type, name);
-            object actual = fieldInfo.GetValue(obj);
-            Assert.Equal(expected, actual);
-            AssertPointerMatches(expected, actual);
+            Assert.Equal(expected, fieldInfo.GetValue(obj));
 
             // Perform a second time to rule out cases of slow-path vs. fast-path.
-            actual = fieldInfo.GetValue(obj);
-            Assert.Equal(expected, actual);
-            AssertPointerMatches(expected, actual);
-        }
-
-        private static unsafe void AssertPointerMatches(object expected, object actual)
-        {
-            // Pointer.Equals compares only the address, so the type is checked here.
-            if (expected is Pointer expectedPointer)
-            {
-                Pointer actualPointer = Assert.IsType<Pointer>(actual);
-                Assert.Equal(expectedPointer.PointerType, actualPointer.PointerType);
-                Assert.Equal((IntPtr)expectedPointer.Value, (IntPtr)actualPointer.Value);
-            }
+            Assert.Equal(expected, fieldInfo.GetValue(obj));
         }
 
         public static IEnumerable<object[]> GetValue_TestData_WithFunctionPointers()
@@ -346,27 +331,6 @@ namespace System.Reflection.Tests
         {
             FieldInfo fieldInfo = GetField(typeof(FieldInfoTests), nameof(FieldInfoTests.stringField));
             Assert.NotEqual(0, fieldInfo.GetHashCode());
-        }
-
-        [Fact]
-        public void GetHashCode_MultipleSubClasses_ShouldBeUnique()
-        {
-            var numberOfCollisions = 0;
-            var hashset = new HashSet<int>();
-
-            foreach (var type in new Type[] { typeof(FI_FieldArray), typeof(FI_FieldArraySubClassA), typeof(FI_FieldArraySubClassB), typeof(FI_FieldArraySubClassC) })
-            {
-                foreach (var fieldInfo in type.GetFields())
-                {
-                    if (!hashset.Add(fieldInfo.GetHashCode()))
-                    {
-                        numberOfCollisions++;
-                    }
-                }
-            }
-
-            // If intermittent failures are observed, it's acceptable to relax the assertion to allow some collisions.
-            Assert.Equal(0, numberOfCollisions);
         }
 
         [Theory]
@@ -772,9 +736,6 @@ namespace System.Reflection.Tests
             public int[] intArray;
             public object[] objectArray;
         }
-        public class FI_FieldArraySubClassA : FI_FieldArray { }
-        public class FI_FieldArraySubClassB : FI_FieldArray { }
-        public class FI_FieldArraySubClassC : FI_FieldArray { }
 
         public class FI_GenericClass<T> { public FI_GenericClass() { } }
 

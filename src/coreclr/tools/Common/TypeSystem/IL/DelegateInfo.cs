@@ -79,7 +79,7 @@ namespace Internal.IL
         {
             get
             {
-                _invokeMethod ??= _delegateType.GetKnownMethod("Invoke"u8, null);
+                _invokeMethod ??= _delegateType.GetKnownMethod("Invoke", null);
                 return _invokeMethod;
             }
         }

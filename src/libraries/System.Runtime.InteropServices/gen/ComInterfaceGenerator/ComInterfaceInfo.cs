@@ -13,8 +13,6 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using InterfaceInfo = (Microsoft.Interop.ComInterfaceInfo InterfaceInfo, Microsoft.CodeAnalysis.INamedTypeSymbol Symbol);
 using DiagnosticOrInterfaceInfo = Microsoft.Interop.DiagnosticOr<(Microsoft.Interop.ComInterfaceInfo InterfaceInfo, Microsoft.CodeAnalysis.INamedTypeSymbol Symbol)>;
 
-using SourceGenerators;
-
 namespace Microsoft.Interop
 {
     /// <summary>
@@ -27,17 +25,11 @@ namespace Microsoft.Interop
         public string? BaseInterfaceKey { get; init; }
         public InterfaceDeclarationSyntax Declaration { get; init; }
         public ContainingSyntaxContext TypeDefinitionContext { get; init; }
-        public DeclarationHeader ContainingSyntax { get; init; }
+        public ContainingSyntax ContainingSyntax { get; init; }
         public Guid InterfaceId { get; init; }
         public ComInterfaceOptions Options { get; init; }
         public Location DiagnosticLocation { get; init; }
         public bool IsExternallyDefined { get; init; }
-
-        /// <summary>
-        /// Whether the compilation uses the updated memory safety rules ("unsafe evolution"), which decides
-        /// whether generated types need an <c>unsafe</c> modifier for their pointer members to be legal.
-        /// </summary>
-        public bool UseUpdatedMemorySafetyRules { get; init; }
 
         private ComInterfaceInfo(
             ManagedTypeInfo type,
@@ -45,7 +37,7 @@ namespace Microsoft.Interop
             string? baseInterfaceKey,
             InterfaceDeclarationSyntax declaration,
             ContainingSyntaxContext typeDefinitionContext,
-            DeclarationHeader containingSyntax,
+            ContainingSyntax containingSyntax,
             Guid interfaceId,
             ComInterfaceOptions options,
             Location diagnosticLocation)
@@ -112,14 +104,11 @@ namespace Microsoft.Interop
                     symbol.ToDisplayString(),
                     baseSymbol?.ToDisplayString(),
                     syntax,
-                    syntax.GetContainingSyntaxContext(),
-                    ContainingTypeUtilities.GetDeclarationHeader(syntax),
+                    new ContainingSyntaxContext(syntax),
+                    new ContainingSyntax(syntax.Modifiers, syntax.Kind(), syntax.Identifier, syntax.TypeParameterList),
                     guid ?? Guid.Empty,
                     interfaceAttributeData.Options,
-                    syntax.Identifier.GetLocation())
-                {
-                    UseUpdatedMemorySafetyRules = env.EnvironmentFlags.HasFlag(EnvironmentFlags.UpdatedMemorySafetyRules)
-                },
+                    syntax.Identifier.GetLocation()),
                 symbol);
 
             // Now that we've validated all of our requirements, we will check for some non-blocking scenarios
@@ -410,22 +399,16 @@ namespace Microsoft.Interop
 
         public override int GetHashCode()
         {
-            int hash = HashCode.Combine(Type, ThisInterfaceKey, BaseInterfaceKey, TypeDefinitionContext, InterfaceId, Options, UseUpdatedMemorySafetyRules, IsExternallyDefined);
-            return HashCode.Combine(hash, IsExternallyDefined ? 0 : ContainingSyntax.GetHashCode());
+            // ContainingSyntax does not implement GetHashCode
+            return HashCode.Combine(Type, ThisInterfaceKey, BaseInterfaceKey, TypeDefinitionContext, InterfaceId);
         }
 
         public bool Equals(ComInterfaceInfo other)
         {
-            return other is not null
-                && Type == other.Type
-                && ThisInterfaceKey == other.ThisInterfaceKey
-                && BaseInterfaceKey == other.BaseInterfaceKey
+            // ContainingSyntax and ContainingSyntaxContext are not used in the hash code
+            return Type == other.Type
                 && TypeDefinitionContext == other.TypeDefinitionContext
-                && InterfaceId == other.InterfaceId
-                && Options == other.Options
-                && UseUpdatedMemorySafetyRules == other.UseUpdatedMemorySafetyRules
-                && IsExternallyDefined == other.IsExternallyDefined
-                && (IsExternallyDefined || ContainingSyntax.Equals(other.ContainingSyntax));
+                && InterfaceId == other.InterfaceId;
         }
     }
 }

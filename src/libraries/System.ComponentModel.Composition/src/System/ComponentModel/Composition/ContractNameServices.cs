@@ -25,8 +25,16 @@ namespace System.ComponentModel.Composition
         private const char GenericFormatOpeningBracket = '{';
         private const char GenericFormatClosingBracket = '}';
 
-        [field: ThreadStatic]
-        private static Dictionary<Type, string> TypeIdentityCache => field ??= new();
+        [ThreadStatic]
+        private static Dictionary<Type, string>? typeIdentityCache;
+
+        private static Dictionary<Type, string> TypeIdentityCache
+        {
+            get
+            {
+                return typeIdentityCache ??= new Dictionary<Type, string>();
+            }
+        }
 
         internal static string GetTypeIdentity(Type type)
         {

@@ -1,10 +1,14 @@
 ﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Microsoft.Interop
 {
@@ -35,15 +39,7 @@ namespace Microsoft.Interop
                 .Collect()
                 .Select((topLevelAttrs, ct) => !topLevelAttrs.IsEmpty ? EnvironmentFlags.DisableRuntimeMarshalling : EnvironmentFlags.None);
 
-            var updatedMemorySafetyRules = context.CompilationProvider
-                .Select((compilation, ct) => compilation.UsesUpdatedMemorySafetyRules()
-                    ? EnvironmentFlags.UpdatedMemorySafetyRules
-                    : EnvironmentFlags.None);
-
-            return isModuleSkipLocalsInit
-                .Combine(disabledRuntimeMarshalling)
-                .Combine(updatedMemorySafetyRules)
-                .Select((data, ct) => data.Left.Left | data.Left.Right | data.Right);
+            return isModuleSkipLocalsInit.Combine(disabledRuntimeMarshalling).Select((data, ct) => data.Left | data.Right);
         }
 
         public static IncrementalValueProvider<StubEnvironment> CreateStubEnvironmentProvider(this IncrementalGeneratorInitializationContext context)
@@ -54,9 +50,29 @@ namespace Microsoft.Interop
                     new StubEnvironment(data.Left, data.Right));
         }
 
-        public static void RegisterConcatenatedOutputs(this IncrementalGeneratorInitializationContext context, IncrementalValuesProvider<string> sources, string fileName)
+        public static void RegisterDiagnostics(this IncrementalGeneratorInitializationContext context, IncrementalValuesProvider<DiagnosticInfo> diagnostics)
         {
-            IncrementalValueProvider<ImmutableArray<string>> generatedMethods = sources.Where(static source => source.Length != 0).Collect();
+            context.RegisterSourceOutput(diagnostics.Where(diag => diag is not null), (context, diagnostic) =>
+            {
+                context.ReportDiagnostic(diagnostic.ToDiagnostic());
+            });
+        }
+
+        public static void RegisterDiagnostics(this IncrementalGeneratorInitializationContext context, IncrementalValuesProvider<Diagnostic> diagnostics)
+        {
+            context.RegisterSourceOutput(diagnostics.Where(diag => diag is not null), (context, diagnostic) =>
+            {
+                context.ReportDiagnostic(diagnostic);
+            });
+        }
+
+        public static void RegisterConcatenatedSyntaxOutputs<TNode>(this IncrementalGeneratorInitializationContext context, IncrementalValuesProvider<TNode> nodes, string fileName)
+            where TNode : SyntaxNode
+        {
+            IncrementalValueProvider<ImmutableArray<string>> generatedMethods = nodes
+                .Select(
+                    static (node, ct) => node.NormalizeWhitespace().ToFullString())
+                .Collect();
 
             context.RegisterSourceOutput(generatedMethods,
                 (context, generatedSources) =>
@@ -73,6 +89,7 @@ namespace Microsoft.Interop
                     foreach (string generated in generatedSources)
                     {
                         source.Append(generated);
+                        source.Append("\r\n");
                     }
 
                     // Once https://github.com/dotnet/roslyn/issues/61326 is resolved, we can avoid the ToString() here.

@@ -27,8 +27,8 @@ XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
 //
 //    ins  reg1, reg2, imm
 //
-// The immediate value may not fit as a directly encodable immediate.
-// In that case, additional instruction(s) are generated to set up
+// However the imm might not fit as a directly encodable immediate,
+// when it doesn't fit we generate extra instruction(s) that sets up
 // the 'regTmp' with the proper immediate value.
 //
 //     mov  regTmp, imm
@@ -60,7 +60,7 @@ bool CodeGen::genInstrWithConstant(instruction ins,
 
     // reg1 is usually a dest register
     // reg2 is always source register
-    assert(tmpReg != reg2); // tmpReg cannot match any source register
+    assert(tmpReg != reg2); // tmpReg can not match any source register
 
 #ifdef DEBUG
     switch (ins)
@@ -99,21 +99,21 @@ bool CodeGen::genInstrWithConstant(instruction ins,
     }
     else
     {
-        // caller can specify REG_NA for tmpReg, when it "knows" that the immediate will always fit
+        // caller can specify REG_NA  for tmpReg, when it "knows" that the immediate will always fit
         assert(tmpReg != REG_NA);
 
         // generate two or more instructions
 
         // first we load the immediate into tmpReg
         assert(!EA_IS_RELOC(size));
-        GetEmitter()->emitLoadImmediate<true>(size, tmpReg, imm);
+        GetEmitter()->emitLoadImmediate(size, tmpReg, imm);
         regSet.verifyRegUsed(tmpReg);
 
         // when we are in an unwind code region
         // we record the extra instructions using unwindPadding()
         if (inUnwindRegion)
         {
-            m_compiler->unwindPadding();
+            compiler->unwindPadding();
         }
 
         if (ins == INS_addi)
@@ -133,7 +133,8 @@ bool CodeGen::genInstrWithConstant(instruction ins,
 // genStackPointerAdjustment: add a specified constant value to the stack pointer in either the prolog
 // or the epilog. The unwind codes for the generated instructions are produced. An available temporary
 // register is required to be specified, in case the constant is too large to encode in an "add"
-// instruction, such that we need to load the constant into a register first, before using it.
+// instruction, such that we need to load the constant
+// into a register first, before using it.
 //
 // Arguments:
 //    spDelta                 - the value to add to SP (can be negative)
@@ -166,7 +167,7 @@ void CodeGen::genStackPointerAdjustment(ssize_t spDelta, regNumber tmpReg, bool*
         unsigned unwindSpDelta = (unsigned)spDeltaAbs;
         assert((ssize_t)unwindSpDelta == spDeltaAbs); // make sure that it fits in a unsigned
 
-        m_compiler->unwindAllocStack(unwindSpDelta);
+        compiler->unwindAllocStack(unwindSpDelta);
     }
 }
 
@@ -183,7 +184,7 @@ void CodeGen::genStackPointerAdjustment(ssize_t spDelta, regNumber tmpReg, bool*
 // we need to use (SD) are encodable with the stack-pointer immediate offsets we need to use.
 //
 // The caller can tell us to fold in a stack pointer adjustment, which we will do with the first instruction.
-// Note that the stack pointer adjustment must be a multiple of 16 to preserve the invariant that the
+// Note that the stack pointer adjustment must be by a multiple of 16 to preserve the invariant that the
 // stack pointer is always 16 byte aligned. If we are saving an odd number of callee-saved
 // registers, though, we will have an empty alignment slot somewhere. It turns out we will put
 // it below (at a lower address) the callee-saved registers, as that is currently how we
@@ -216,7 +217,7 @@ void CodeGen::genSaveCalleeSavedRegistersHelp(regMaskTP regsToSaveMask, int lowe
         if (maskSaveRegs & 1)
         {
             emit->emitIns_R_R_I(INS_sd, EA_8BYTE, (regNumber)regNum, REG_SP, lowestCalleeSavedOffset);
-            m_compiler->unwindSaveReg((regNumber)regNum, lowestCalleeSavedOffset);
+            compiler->unwindSaveReg((regNumber)regNum, lowestCalleeSavedOffset);
             lowestCalleeSavedOffset += REGSIZE_BYTES;
         }
         maskSaveRegs >>= 1;
@@ -231,7 +232,7 @@ void CodeGen::genSaveCalleeSavedRegistersHelp(regMaskTP regsToSaveMask, int lowe
         if (maskSaveRegs & 1)
         {
             emit->emitIns_R_R_I(INS_fsd, EA_8BYTE, (regNumber)regNum, REG_SP, lowestCalleeSavedOffset);
-            m_compiler->unwindSaveReg((regNumber)regNum, lowestCalleeSavedOffset);
+            compiler->unwindSaveReg((regNumber)regNum, lowestCalleeSavedOffset);
             lowestCalleeSavedOffset += REGSIZE_BYTES;
         }
         maskSaveRegs >>= 1;
@@ -245,9 +246,7 @@ void CodeGen::genSaveCalleeSavedRegistersHelp(regMaskTP regsToSaveMask, int lowe
 //
 // Arguments:
 //    regsToRestoreMask       - The mask of callee-saved registers to restore. If empty, this function does nothing.
-//    baseReg                 - Base register to use when loading values
 //    lowestCalleeSavedOffset - The offset from SP that is the beginning of the callee-saved register area.
-//    reportUnwindData        - If true, report the change in unwind data. Otherwise, do not report it.
 //
 // Here's an example restore sequence:
 //      ld    s11, #xxx(sp)
@@ -265,10 +264,7 @@ void CodeGen::genSaveCalleeSavedRegistersHelp(regMaskTP regsToSaveMask, int lowe
 // Return Value:
 //    None.
 
-void CodeGen::genRestoreCalleeSavedRegistersHelp(regMaskTP regsToRestoreMask,
-                                                 regNumber baseReg,
-                                                 int       lowestCalleeSavedOffset,
-                                                 bool      reportUnwindData)
+void CodeGen::genRestoreCalleeSavedRegistersHelp(regMaskTP regsToRestoreMask, int lowestCalleeSavedOffset)
 {
     // The FP and RA are not in RBM_CALLEE_SAVED.
     assert(!(regsToRestoreMask & (~RBM_CALLEE_SAVED)));
@@ -289,12 +285,8 @@ void CodeGen::genRestoreCalleeSavedRegistersHelp(regMaskTP regsToRestoreMask,
         if (maskSaveRegs < 0)
         {
             highestCalleeSavedOffset -= REGSIZE_BYTES;
-            emit->emitIns_R_R_I(INS_fld, EA_8BYTE, (regNumber)regNum, baseReg, highestCalleeSavedOffset);
-
-            if (reportUnwindData)
-            {
-                m_compiler->unwindSaveReg((regNumber)regNum, highestCalleeSavedOffset);
-            }
+            emit->emitIns_R_R_I(INS_fld, EA_8BYTE, (regNumber)regNum, REG_SP, highestCalleeSavedOffset);
+            compiler->unwindSaveReg((regNumber)regNum, highestCalleeSavedOffset);
         }
         maskSaveRegs <<= 1;
         regNum -= 1;
@@ -308,43 +300,14 @@ void CodeGen::genRestoreCalleeSavedRegistersHelp(regMaskTP regsToRestoreMask,
         if (maskSaveRegs < 0)
         {
             highestCalleeSavedOffset -= REGSIZE_BYTES;
-            emit->emitIns_R_R_I(INS_ld, EA_8BYTE, (regNumber)regNum, baseReg, highestCalleeSavedOffset);
-
-            if (reportUnwindData)
-            {
-                m_compiler->unwindSaveReg((regNumber)regNum, highestCalleeSavedOffset);
-            }
+            emit->emitIns_R_R_I(INS_ld, EA_8BYTE, (regNumber)regNum, REG_SP, highestCalleeSavedOffset);
+            compiler->unwindSaveReg((regNumber)regNum, highestCalleeSavedOffset);
         }
         maskSaveRegs <<= 1;
         regNum -= 1;
     } while (maskSaveRegs != 0);
 
     assert(highestCalleeSavedOffset >= 16); // the callee-saved regs always above ra/fp.
-}
-
-//-----------------------------------------------------------------------------
-// genOSRHandleTier0CalleeSavedRegistersAndFrame:
-//   Handle the tier0 callee saves by restoring them from the original tier0 frame.
-//   Also report phantom unwind data for the allocated stack by the tier0 frame.
-//
-void CodeGen::genOSRHandleTier0CalleeSavedRegistersAndFrame()
-{
-    assert(GetEmitter()->emitGeneratingPrologOrFuncletProlog());
-    assert(m_compiler->opts.IsOSR());
-    assert(m_compiler->funCurrentFunc()->funKind == FuncKind::FUNC_ROOT);
-
-    PatchpointInfo* const patchpointInfo = m_compiler->info.compPatchpointInfo;
-    regMaskTP const       tier0CalleeSaves(patchpointInfo->CalleeSaveRegisters());
-
-    JITDUMP("--OSR--- tier0 has already saved ");
-    JITDUMPEXEC(dspRegMask(tier0CalleeSaves));
-    JITDUMP("\nEmitting restores\n");
-
-    genRestoreCalleeSavedRegistersHelp(tier0CalleeSaves & ~(RBM_FP | RBM_RA), REG_FP, 16, /* reportUnwindData */ false);
-    GetEmitter()->emitIns_R_R_I(INS_ld, EA_PTRSIZE, REG_RA, REG_FP, 8);
-    GetEmitter()->emitIns_R_R_I(INS_ld, EA_PTRSIZE, REG_FP, REG_FP, 0);
-
-    m_compiler->unwindAllocStack(patchpointInfo->TotalFrameSize());
 }
 
 // clang-format off
@@ -364,40 +327,57 @@ void CodeGen::genOSRHandleTier0CalleeSavedRegistersAndFrame()
  *     filter:         a0 = non-zero if the handler should handle the exception, zero otherwise (see GT_RETFILT)
  *     finally/fault:  none
  *
- *  The runtime calls funclets with FP set to the FP of the parent function, and the funclet does not change it.
- *  Funclets access the locals of the parent function relative to FP. Funclets do not save the callee-saved
- *  registers: the runtime preserves them around funclets that it calls, and the main function saves the ones used
- *  by the funclets in its own prolog. Call-to-finally sites do not keep any values in registers across the call.
- *  All temps are allocated in the parent frame, so the funclet frame only needs to hold RA and the outgoing
- *  argument space.
+ *  The RISC-V64 funclet prolog is the following (Note: #framesz is total funclet frame size,
+ *  including everything; #outsz is outgoing argument space. #framesz must be a multiple of 16):
  *
- *  The funclet prolog sequence is (Note: #outsz is the outgoing argument space, aligned to 16):
+ *  Frame type liking:
+ *     addi sp, sp, -#framesz    ; establish the frame
+ *     sd s1, #outsz(sp)         ; save callee-saved registers, as necessary
+ *     sd s2, #(outsz+8)(sp)
+ *     sd ra, #(outsz+?+8)(sp)   ; save RA (8 bytes)
+ *     sd fp, #(outsz+?)(sp)     ; save FP (8 bytes)
  *
- *     addi sp, sp, -16          ; allocate the RA save slot
- *     sd ra, 8(sp)              ; save RA
- *     addi sp, sp, -#outsz      ; create space for outgoing argument space, if any
- *
- *  The funclet frame is thus:
+ *  The funclet frame layout:
  *
  *      |                       |
  *      |-----------------------|
  *      |  incoming arguments   |
  *      +=======================+ <---- Caller's SP
- *      |   Saved RA, padding   | // 16 bytes
+ *      |  Varargs regs space   | // Only for varargs main functions; not used for RV64.
  *      |-----------------------|
- *      |   Outgoing arg space  | // multiple of 16 bytes (optional; if #outsz > 0)
+ *      |    MonitorAcquired    | // 8 bytes; for synchronized methods
+ *      |-----------------------|
+ *      ~  alignment padding    ~ // To make the whole frame 16 byte aligned
+ *      |-----------------------|
+ *      |Callee saved registers | // multiple of 8 bytes, not including FP/RA
+ *      |-----------------------|
+ *      |      Saved FP, RA     | // 16 bytes
+ *      |-----------------------|
+ *      |   Outgoing arg space  | // multiple of 8 bytes; if required (i.e., #outsz != 0)
  *      |-----------------------| <---- Ambient SP
  *      |       |               |
  *      ~       | Stack grows   ~
  *      |       | downward      |
  *              V
  *
- *  The epilog sequence is then:
  *
+ * The outgoing argument size, however, can be very large, if we call a function that takes a large number of
+ * arguments (note that we currently use the same outgoing argument space size in the funclet as for the main
+ * function, even if the funclet doesn't have any calls, or has a much smaller, or larger, maximum number of
+ * outgoing arguments for any call).
+ *
+ * Funclets do not have varargs arguments.
+ *
+ * Note that localloc cannot be used in a funclet.
+ *
+ *  An example epilog sequence:
  *     addi sp, sp, #outsz       ; if any outgoing argument space
- *     ld ra, 8(sp)
- *     addi sp, sp, 16
- *     jalr zero, ra
+ *     ld s1, #(xxx-8)(sp)       ; restore callee-saved registers
+ *     ld s2, #xxx(sp)
+ *     ld ra, #(xxx+?+8)(sp)     ; restore RA
+ *     ld fp, #(xxx+?)(sp)       ; restore FP
+ *     addi sp, sp, #framesz
+ *     jarl zero, ra
  */
 // clang-format on
 
@@ -410,35 +390,81 @@ void CodeGen::genFuncletProlog(BasicBlock* block)
     }
 #endif
 
+    // TODO-RISCV64: Implement varargs (NYI_RISCV64)
+
     assert(block != NULL);
-    assert(m_compiler->bbIsFuncletBeg(block));
+    assert(compiler->bbIsFuncletBeg(block));
+
+    ScopedSetVariable<bool> _setGeneratingProlog(&compiler->compGeneratingProlog, true);
 
     gcInfo.gcResetForBB();
 
-    m_compiler->unwindBegProlog();
+    compiler->unwindBegProlog();
 
-    genStackPointerAdjustment(-STACK_ALIGN, REG_SCRATCH, nullptr, /* reportUnwindData */ true);
+    bool isFilter  = (block->bbCatchTyp == BBCT_FILTER);
+    int  frameSize = genFuncletInfo.fiSpDelta;
+    assert(frameSize < 0);
 
-    GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_RA, REG_SPBASE, REGSIZE_BYTES);
-    m_compiler->unwindSaveReg(REG_RA, REGSIZE_BYTES);
-
-    if (genFuncletInfo.fiSpDelta > 0)
+    regMaskTP maskArgRegsLiveIn;
+    if (isFilter)
     {
-        genStackPointerAdjustment(-(int)genFuncletInfo.fiSpDelta, REG_SCRATCH, nullptr,
-                                  /* reportUnwindData */ true);
+        maskArgRegsLiveIn = RBM_A0 | RBM_A1;
+    }
+    else if ((block->bbCatchTyp == BBCT_FINALLY) || (block->bbCatchTyp == BBCT_FAULT))
+    {
+        maskArgRegsLiveIn = RBM_NONE;
+    }
+    else
+    {
+        maskArgRegsLiveIn = RBM_A0;
+    }
+
+    regMaskTP maskSaveRegs = genFuncletInfo.fiSaveRegs & RBM_CALLEE_SAVED;
+    int       FP_offset    = genFuncletInfo.fiSP_to_CalleeSaved_delta;
+
+    if ((FP_offset + (genCountBits(maskSaveRegs) << 3)) <= (2040 - 16)) // no FP/RA.
+    {
+        genStackPointerAdjustment(frameSize, REG_SCRATCH, nullptr, /* reportUnwindData */ true);
+
+        GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_FP, REG_SPBASE, FP_offset);
+        compiler->unwindSaveReg(REG_FP, FP_offset);
+
+        GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_RA, REG_SPBASE, FP_offset + 8);
+        compiler->unwindSaveReg(REG_RA, FP_offset + 8);
+
+        genSaveCalleeSavedRegistersHelp(maskSaveRegs, FP_offset + 16);
+    }
+    else
+    {
+        assert(frameSize < -2040);
+
+        genStackPointerAdjustment(frameSize + (FP_offset & -16), REG_SCRATCH, nullptr, true);
+
+        frameSize = -(FP_offset & -16);
+        FP_offset &= 0xf;
+
+        GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_FP, REG_SPBASE, FP_offset);
+        compiler->unwindSaveReg(REG_FP, FP_offset);
+
+        GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_RA, REG_SPBASE, FP_offset + 8);
+        compiler->unwindSaveReg(REG_RA, FP_offset + 8);
+
+        genSaveCalleeSavedRegistersHelp(maskSaveRegs, FP_offset + 16);
+
+        genStackPointerAdjustment(frameSize, REG_SCRATCH, nullptr, true);
     }
 
     // This is the end of the OS-reported prolog for purposes of unwinding
-    m_compiler->unwindEndProlog();
+    compiler->unwindEndProlog();
 }
 
 /*****************************************************************************
  *
  *  Generates code for an EH funclet epilog.
  *
- *  See the description of the funclet frame at genFuncletProlog().
+ *  See the description of frame shapes at genFuncletProlog().
  */
-void CodeGen::genFuncletEpilog(BasicBlock* /* block */)
+void CodeGen::genFuncletEpilog()
 {
 #ifdef DEBUG
     if (verbose)
@@ -447,54 +473,97 @@ void CodeGen::genFuncletEpilog(BasicBlock* /* block */)
     }
 #endif
 
-    m_compiler->unwindBegEpilog();
+    ScopedSetVariable<bool> _setGeneratingEpilog(&compiler->compGeneratingEpilog, true);
 
-    if (genFuncletInfo.fiSpDelta > 0)
+    compiler->unwindBegEpilog();
+
+    int frameSize = genFuncletInfo.fiSpDelta;
+    assert(frameSize < 0);
+
+    regMaskTP maskSaveRegs = genFuncletInfo.fiSaveRegs & RBM_CALLEE_SAVED;
+    int       FP_offset    = genFuncletInfo.fiSP_to_CalleeSaved_delta;
+
+    if ((FP_offset + (genCountBits(maskSaveRegs) << 3)) > (2040 - 16)) // no FP/RA.
     {
-        genStackPointerAdjustment((int)genFuncletInfo.fiSpDelta, REG_SCRATCH, nullptr,
-                                  /* reportUnwindData */ true);
+        assert(frameSize < -2040);
+
+        genStackPointerAdjustment(FP_offset & -16, REG_SCRATCH, nullptr, /* reportUnwindData */ true);
+
+        frameSize += FP_offset & -16;
+        FP_offset = FP_offset & 0xf;
     }
 
-    GetEmitter()->emitIns_R_R_I(INS_ld, EA_PTRSIZE, REG_RA, REG_SPBASE, REGSIZE_BYTES);
-    m_compiler->unwindSaveReg(REG_RA, REGSIZE_BYTES);
+    genRestoreCalleeSavedRegistersHelp(maskSaveRegs, FP_offset + 16);
 
-    genStackPointerAdjustment(STACK_ALIGN, REG_SCRATCH, nullptr, /* reportUnwindData */ true);
+    GetEmitter()->emitIns_R_R_I(INS_ld, EA_PTRSIZE, REG_RA, REG_SPBASE, FP_offset + 8);
+    compiler->unwindSaveReg(REG_RA, FP_offset + 8);
+
+    GetEmitter()->emitIns_R_R_I(INS_ld, EA_PTRSIZE, REG_FP, REG_SPBASE, FP_offset);
+    compiler->unwindSaveReg(REG_FP, FP_offset);
+
+    genStackPointerAdjustment(-frameSize, REG_SCRATCH, nullptr, /* reportUnwindData */ true);
 
     GetEmitter()->emitIns_R_R_I(INS_jalr, emitActualTypeSize(TYP_I_IMPL), REG_R0, REG_RA, 0);
-    m_compiler->unwindReturn(REG_RA);
+    compiler->unwindReturn(REG_RA);
 
-    m_compiler->unwindEndEpilog();
+    compiler->unwindEndEpilog();
 }
 
 /*****************************************************************************
  *
  *  Capture the information used to generate the funclet prologs and epilogs.
  *  Note that all funclet prologs are identical, and all funclet epilogs are
- *  identical. Thus, we compute the data used for these just once.
+ *  identical (per type: filters are identical, and non-filters are identical).
+ *  Thus, we compute the data used for these just once.
  *
  *  See genFuncletProlog() for more information about the prolog/epilog sequences.
  */
 void CodeGen::genCaptureFuncletPrologEpilogInfo()
 {
-    if (!m_compiler->ehAnyFunclets())
+    if (!compiler->ehAnyFunclets())
     {
         return;
     }
 
     assert(isFramePointerUsed());
     // The frame size and offsets must be finalized
-    assert(m_compiler->lvaDoneFrameLayout == Compiler::FINAL_FRAME_LAYOUT);
+    assert(compiler->lvaDoneFrameLayout == Compiler::FINAL_FRAME_LAYOUT);
 
-    assert(m_compiler->lvaOutgoingArgSpaceSize % REGSIZE_BYTES == 0);
-    genFuncletInfo.fiSpDelta = roundUp(m_compiler->lvaOutgoingArgSpaceSize, STACK_ALIGN);
+    regMaskTP rsMaskSaveRegs = regSet.rsMaskCalleeSaved;
+    assert((rsMaskSaveRegs & RBM_RA) != 0);
+    assert((rsMaskSaveRegs & RBM_FP) != 0);
+
+    /* Now save it for future use */
+    int funcletFrameSize = compiler->lvaOutgoingArgSpaceSize;
+
+    genFuncletInfo.fiSP_to_CalleeSaved_delta = funcletFrameSize;
+
+    funcletFrameSize += genCountBits(rsMaskSaveRegs) * REGSIZE_BYTES;
+
+    int delta_PSP = -TARGET_POINTER_SIZE;
+    if ((compiler->lvaMonAcquired != BAD_VAR_NUM) && !compiler->opts.IsOSR())
+    {
+        delta_PSP -= TARGET_POINTER_SIZE;
+    }
+
+    funcletFrameSize = funcletFrameSize - delta_PSP;
+    funcletFrameSize = roundUp((unsigned)funcletFrameSize, STACK_ALIGN);
+
+    genFuncletInfo.fiSpDelta  = -funcletFrameSize;
+    genFuncletInfo.fiSaveRegs = rsMaskSaveRegs;
 
 #ifdef DEBUG
     if (verbose)
     {
         printf("\n");
         printf("Funclet prolog / epilog info\n");
-        printf("              Outgoing arg space: %u\n", genFuncletInfo.fiSpDelta);
+        printf("                        Save regs: ");
+        dspRegMask(genFuncletInfo.fiSaveRegs);
+        printf("\n");
+        printf("  SP to CalleeSaved location delta: %d\n", genFuncletInfo.fiSP_to_CalleeSaved_delta);
+        printf("                       SP delta: %d\n", genFuncletInfo.fiSpDelta);
     }
+    assert(genFuncletInfo.fiSP_to_CalleeSaved_delta >= 0);
 #endif // DEBUG
 }
 
@@ -507,20 +576,22 @@ void CodeGen::genFnEpilog(BasicBlock* block)
     }
 #endif // DEBUG
 
-    VarSetOps::Assign(m_compiler, gcInfo.gcVarPtrSetCur, GetEmitter()->emitInitGCrefVars);
+    ScopedSetVariable<bool> _setGeneratingEpilog(&compiler->compGeneratingEpilog, true);
+
+    VarSetOps::Assign(compiler, gcInfo.gcVarPtrSetCur, GetEmitter()->emitInitGCrefVars);
     gcInfo.gcRegGCrefSetCur = GetEmitter()->emitInitGCrefRegs;
     gcInfo.gcRegByrefSetCur = GetEmitter()->emitInitByrefRegs;
 
 #ifdef DEBUG
-    if (m_compiler->opts.dspCode)
+    if (compiler->opts.dspCode)
     {
         printf("\n__epilog:\n");
     }
 
     if (verbose)
     {
-        printf("gcVarPtrSetCur=%s ", VarSetOps::ToString(m_compiler, gcInfo.gcVarPtrSetCur));
-        dumpConvertedVarSet(m_compiler, gcInfo.gcVarPtrSetCur);
+        printf("gcVarPtrSetCur=%s ", VarSetOps::ToString(compiler, gcInfo.gcVarPtrSetCur));
+        dumpConvertedVarSet(compiler, gcInfo.gcVarPtrSetCur);
         printf(", gcRegGCrefSetCur=");
         printRegMaskInt(gcInfo.gcRegGCrefSetCur);
         GetEmitter()->emitDispRegSet(gcInfo.gcRegGCrefSetCur);
@@ -544,10 +615,10 @@ void CodeGen::genFnEpilog(BasicBlock* block)
     if (jmpEpilog && lastNode->OperIs(GT_JMP))
     {
         methHnd = (CORINFO_METHOD_HANDLE)lastNode->AsVal()->gtVal1;
-        m_compiler->info.compCompHnd->getFunctionEntryPoint(methHnd, &addrInfo);
+        compiler->info.compCompHnd->getFunctionEntryPoint(methHnd, &addrInfo);
     }
 
-    m_compiler->unwindBegEpilog();
+    compiler->unwindBegEpilog();
 
     if (jmpEpilog)
     {
@@ -584,18 +655,18 @@ void CodeGen::genFnEpilog(BasicBlock* block)
             switch (addrInfo.accessType)
             {
                 case IAT_VALUE:
-                    params.ireg     = REG_INDIRECT_CALL_TARGET_REG;
-                    params.callType = EC_FUNC_TOKEN;
-                    params.addr     = addrInfo.addr;
-                    break;
-
+                // TODO-RISCV64-CQ: using B/BL for optimization.
                 case IAT_PVALUE:
                     // Load the address into a register, load indirect and call  through a register
                     // We have to use REG_INDIRECT_CALL_TARGET_REG since we assume the argument registers are in use
                     params.callType = EC_INDIR_R;
                     params.ireg     = REG_INDIRECT_CALL_TARGET_REG;
-                    GetEmitter()->emitIns_R_R_Addr(INS_ld, EA_PTRSIZE, params.ireg, params.ireg, addrInfo.addr);
-                    regSet.verifyRegUsed(params.ireg);
+                    instGen_Set_Reg_To_Imm(EA_HANDLE_CNS_RELOC, params.ireg, (ssize_t)addrInfo.addr);
+                    if (addrInfo.accessType == IAT_PVALUE)
+                    {
+                        GetEmitter()->emitIns_R_R_I(INS_ld, EA_PTRSIZE, params.ireg, params.ireg, 0);
+                        regSet.verifyRegUsed(params.ireg);
+                    }
                     break;
 
                 case IAT_RELPVALUE:
@@ -639,10 +710,10 @@ void CodeGen::genFnEpilog(BasicBlock* block)
         genPopCalleeSavedRegisters(false);
 
         GetEmitter()->emitIns_R_R_I(INS_jalr, EA_PTRSIZE, REG_R0, REG_RA, 0);
-        m_compiler->unwindReturn(REG_RA);
+        compiler->unwindReturn(REG_RA);
     }
 
-    m_compiler->unwindEndEpilog();
+    compiler->unwindEndEpilog();
 }
 
 void CodeGen::genZeroInitFrameUsingBlockInit(int untrLclHi, int untrLclLo, regNumber initReg, bool* pInitRegZeroed)
@@ -652,15 +723,16 @@ void CodeGen::genZeroInitFrameUsingBlockInit(int untrLclHi, int untrLclLo, regNu
 
     regMaskTP availMask = regSet.rsGetModifiedRegsMask() | RBM_INT_CALLEE_TRASH; // Set of available registers
     // see: src/jit/registerriscv64.h
-    availMask &= ~calleeRegArgMaskLiveIn; // Remove all of the incoming argument registers as they are currently live
-    availMask &= ~genRegMask(initReg);    // Remove the pre-calculated initReg as we will zero it and maybe use it for
-                                          // a large constant.
+    availMask &= ~intRegState.rsCalleeRegArgMaskLiveIn; // Remove all of the incoming argument registers as they are
+                                                        // currently live
+    availMask &= ~genRegMask(initReg); // Remove the pre-calculated initReg as we will zero it and maybe use it for
+                                       // a large constant.
 
     rAddr           = initReg;
     *pInitRegZeroed = false;
 
     // rAddr is not a live incoming argument reg
-    assert((genRegMask(rAddr) & calleeRegArgMaskLiveIn) == 0);
+    assert((genRegMask(rAddr) & intRegState.rsCalleeRegArgMaskLiveIn) == 0);
     assert(untrLclLo % 4 == 0);
 
     if (emitter::isValidSimm12(untrLclLo))
@@ -698,7 +770,7 @@ void CodeGen::genZeroInitFrameUsingBlockInit(int untrLclHi, int untrLclLo, regNu
         availMask &= ~regMask;
 
         // rEndAddr is not a live incoming argument reg
-        assert((genRegMask(rEndAddr) & calleeRegArgMaskLiveIn) == 0);
+        assert((genRegMask(rEndAddr) & intRegState.rsCalleeRegArgMaskLiveIn) == 0);
 
         ssize_t uLoopBytes = (uRegSlots & ~0x3) * REGSIZE_BYTES;
 
@@ -714,15 +786,13 @@ void CodeGen::genZeroInitFrameUsingBlockInit(int untrLclHi, int untrLclLo, regNu
                 GetEmitter()->emitIns_R_R_R(INS_add, EA_PTRSIZE, rEndAddr, rEndAddr, rAddr);
             }
 
-            BasicBlock* loopHead = genCreateTempLabel();
-            genDefineInlineTempLabel(loopHead);
             GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_R0, rAddr, padding);
             GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_R0, rAddr, padding + REGSIZE_BYTES);
             GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_R0, rAddr, padding + 2 * REGSIZE_BYTES);
             GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_R0, rAddr, padding + 3 * REGSIZE_BYTES);
 
             GetEmitter()->emitIns_R_R_I(INS_addi, EA_PTRSIZE, rAddr, rAddr, 4 * REGSIZE_BYTES);
-            GetEmitter()->emitIns_J_cond_la(INS_bltu, loopHead, rAddr, rEndAddr);
+            GetEmitter()->emitIns_R_R_I(INS_bltu, EA_PTRSIZE, rAddr, rEndAddr, -5 << 2);
 
             uLclBytes -= uLoopBytes;
             uAddrCurr = 0;
@@ -759,13 +829,7 @@ void CodeGen::inst_JMP(emitJumpKind jmp, BasicBlock* tgtBlock)
     GetEmitter()->emitIns_J(emitter::emitJumpKindToIns(jmp), tgtBlock);
 }
 
-//------------------------------------------------------------------------
-// genCallFinally: Generate a call to a finally.
-//
-// Arguments:
-//   block - callfinally block
-//
-void CodeGen::genCallFinally(BasicBlock* block)
+BasicBlock* CodeGen::genCallFinally(BasicBlock* block)
 {
     assert(block->KindIs(BBJ_CALLFINALLY));
 
@@ -790,7 +854,7 @@ void CodeGen::genCallFinally(BasicBlock* block)
             instGen(INS_ebreak); // This should never get executed
         }
 
-        return;
+        return block;
     }
     else
     {
@@ -802,7 +866,7 @@ void CodeGen::genCallFinally(BasicBlock* block)
 
         // Now go to where the finally funclet needs to return to.
         BasicBlock* const finallyContinuation = nextBlock->GetFinallyContinuation();
-        if (nextBlock->NextIs(finallyContinuation) && !m_compiler->fgInDifferentRegions(nextBlock, finallyContinuation))
+        if (nextBlock->NextIs(finallyContinuation) && !compiler->fgInDifferentRegions(nextBlock, finallyContinuation))
         {
             // Fall-through.
             // TODO-RISCV64-CQ: Can we get rid of this instruction, and just have the call return directly
@@ -816,6 +880,8 @@ void CodeGen::genCallFinally(BasicBlock* block)
         }
 
         GetEmitter()->emitEnableGC();
+
+        return nextBlock;
     }
 }
 
@@ -832,44 +898,24 @@ void CodeGen::instGen_Set_Reg_To_Imm(emitAttr       size,
 {
     emitter* emit = GetEmitter();
 
-    assert(genIsValidIntReg(reg));
+    if (!compiler->opts.compReloc)
+    {
+        size = EA_SIZE(size); // Strip any Reloc flags from size if we aren't doing relocs.
+    }
+
     if (EA_IS_RELOC(size))
     {
-        emit->emitIns_R_AI(INS_addi, size, reg, reg, imm);
+        assert(genIsValidIntReg(reg));
+        GetEmitter()->emitIns_R_AI(INS_jal, size, reg, imm);
     }
     else
     {
-        emit->emitLoadImmediate<true>(size, reg, imm);
+        emit->emitLoadImmediate(size, reg, imm);
     }
 
     regSet.verifyRegUsed(reg);
 }
 
-//------------------------------------------------------------------------
-// genSetRegToConst: Generate code to load a constant value into a register.
-//
-// Arguments:
-//    targetReg  - The destination register to receive the constant value.
-//    targetType - The type of the value being loaded.
-//    tree       - The GenTree node representing the constant.
-//
-// Assumptions:
-//    - 'tree' is a constant node of type GT_CNS_INT or GT_CNS_DBL.
-//    - For floating-point constants, a temporary integer register is
-//      available when required.
-//
-// Notes:
-//    Integer constants are materialized using appropriate immediate load
-//    sequences, with the detailed instruction selection delegated to
-//    instGen_Set_Reg_To_Imm.
-//
-//    Floating-point constants whose bit patterns can be materialized using
-//    a single integer immediate instruction are first constructed in a
-//    temporary integer register using `addi` or `lui`, and then transferred
-//    to the FP register via `fmv_w_x` or `fmv_d_x`. For all other floating-point
-//    constants, the value is emitted into the data section and loaded
-//    from memory.
-//
 void CodeGen::genSetRegToConst(regNumber targetReg, var_types targetType, GenTree* tree)
 {
     switch (tree->gtOper)
@@ -884,7 +930,7 @@ void CodeGen::genSetRegToConst(regNumber targetReg, var_types targetType, GenTre
             emitAttr attr = emitActualTypeSize(targetType);
             // TODO-RISCV64-CQ: Currently we cannot do this for all handles because of
             // https://github.com/dotnet/runtime/issues/60712
-            if (con->ImmedValNeedsReloc(m_compiler))
+            if (con->ImmedValNeedsReloc(compiler))
             {
                 attr = EA_SET_FLG(attr, EA_CNS_RELOC_FLG);
             }
@@ -895,7 +941,7 @@ void CodeGen::genSetRegToConst(regNumber targetReg, var_types targetType, GenTre
             }
 
             instGen_Set_Reg_To_Imm(attr, targetReg, cnsVal,
-                                   INS_FLAGS_DONT_CARE DEBUGARG(con->GetTargetHandle()) DEBUGARG(con->gtFlags));
+                                   INS_FLAGS_DONT_CARE DEBUGARG(con->gtTargetHandle) DEBUGARG(con->gtFlags));
             regSet.verifyRegUsed(targetReg);
         }
         break;
@@ -959,17 +1005,16 @@ void CodeGen::genCodeForIncSaturate(GenTree* tree)
     // The src must be a register.
     regNumber operandReg = genConsumeReg(operand);
     emitAttr  attr       = emitActualTypeSize(tree);
-    assert(EA_SIZE(attr) == EA_PTRSIZE);
-    noway_assert(targetReg != operandReg); // lifetime of the operand register should have been extended
 
-    GetEmitter()->emitIns_R_R_I(INS_sltiu, attr, targetReg, operandReg, SIZE_T_MAX); // temp = (operand < max) ? 1 : 0;
-    GetEmitter()->emitIns_R_R_R(INS_add, attr, targetReg, operandReg, targetReg);    // target = operand + temp;
+    GetEmitter()->emitIns_R_R_I(INS_addi, attr, targetReg, operandReg, 1);
+    // bne targetReg, zero, 2 * 4
+    GetEmitter()->emitIns_R_R_I(INS_bne, attr, targetReg, REG_R0, 8);
+    GetEmitter()->emitIns_R_R(INS_not, attr, targetReg, targetReg);
 
     genProduceReg(tree);
 }
 
-// Generate code to get the upper N bits of a 2N-bit product
-// Multiplying two N-bit operands yields a 2N-bit result; this method keeps the high half
+// Generate code to get the high N bits of a N*N=2N bit multiplication result
 void CodeGen::genCodeForMulHi(GenTreeOp* treeNode)
 {
     assert(!treeNode->gtOverflowEx());
@@ -980,7 +1025,7 @@ void CodeGen::genCodeForMulHi(GenTreeOp* treeNode)
     var_types targetType = treeNode->TypeGet();
     emitter*  emit       = GetEmitter();
     emitAttr  attr       = emitActualTypeSize(treeNode);
-    unsigned  isUnsigned = treeNode->IsUnsigned();
+    unsigned  isUnsigned = (treeNode->gtFlags & GTF_UNSIGNED);
 
     GenTree* op1 = treeNode->gtGetOp1();
     GenTree* op2 = treeNode->gtGetOp2();
@@ -1022,15 +1067,14 @@ void CodeGen::genCodeForMulHi(GenTreeOp* treeNode)
 }
 
 // Generate code for ADD, SUB, MUL, AND, AND_NOT, OR, OR_NOT, XOR, and XOR_NOT
-// genConsumeOperands() is expected to have been called before this method is invoked.
+// This method is expected to have called genConsumeOperands() before calling it.
 void CodeGen::genCodeForBinary(GenTreeOp* treeNode)
 {
     const genTreeOps oper      = treeNode->OperGet();
     regNumber        targetReg = treeNode->GetRegNum();
     emitter*         emit      = GetEmitter();
 
-    assert(treeNode->OperIs(GT_ADD, GT_SUB, GT_MUL, GT_AND, GT_AND_NOT, GT_OR, GT_OR_NOT, GT_XOR, GT_XOR_NOT,
-                            GT_BIT_SET, GT_BIT_CLEAR, GT_BIT_INVERT));
+    assert(treeNode->OperIs(GT_ADD, GT_SUB, GT_MUL, GT_AND, GT_AND_NOT, GT_OR, GT_OR_NOT, GT_XOR, GT_XOR_NOT));
 
     GenTree*    op1 = treeNode->gtGetOp1();
     GenTree*    op2 = treeNode->gtGetOp2();
@@ -1054,8 +1098,8 @@ void CodeGen::genCodeForBinary(GenTreeOp* treeNode)
 void CodeGen::genCodeForLclVar(GenTreeLclVar* tree)
 {
     unsigned varNum = tree->GetLclNum();
-    assert(varNum < m_compiler->lvaCount);
-    LclVarDsc* varDsc         = &(m_compiler->lvaTable[varNum]);
+    assert(varNum < compiler->lvaCount);
+    LclVarDsc* varDsc         = &(compiler->lvaTable[varNum]);
     bool       isRegCandidate = varDsc->lvIsRegCandidate();
 
     // lcl_vars are not defs
@@ -1107,8 +1151,8 @@ void CodeGen::genCodeForStoreLclFld(GenTreeLclFld* tree)
     noway_assert(targetReg == REG_NA);
 
     unsigned varNum = tree->GetLclNum();
-    assert(varNum < m_compiler->lvaCount);
-    LclVarDsc* varDsc = &(m_compiler->lvaTable[varNum]);
+    assert(varNum < compiler->lvaCount);
+    LclVarDsc* varDsc = &(compiler->lvaTable[varNum]);
 
     // Ensure that lclVar nodes are typed correctly.
     assert(!varDsc->lvNormalizeOnStore() || targetType == genActualType(varDsc->TypeGet()));
@@ -1165,7 +1209,7 @@ void CodeGen::genCodeForStoreLclVar(GenTreeLclVar* lclNode)
         return;
     }
 
-    LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNode);
+    LclVarDsc* varDsc = compiler->lvaGetDesc(lclNode);
     if (lclNode->IsMultiReg())
     {
         // This is the case of storing to a multi-reg local, currently supported
@@ -1205,22 +1249,9 @@ void CodeGen::genCodeForStoreLclVar(GenTreeLclVar* lclNode)
             }
             else if (data->IsIntegralConst())
             {
-                ssize_t cnsVal = data->AsIntConCommon()->IconValue();
-                // If spilled, use RA as the temp: the reserved register may be needed below
-                // to form the address of a stack local whose offset does not fit in simm12.
-                dataReg = (targetReg == REG_NA) ? REG_RA : targetReg;
-
-                if (data->IsIconHandle() && data->AsIntCon()->FitsInAddrBase(m_compiler) &&
-                    data->AsIntCon()->AddrNeedsReloc(m_compiler))
-                {
-                    // Support emitting PC-relative addresses for handles hoisted by constant CSE
-                    emitAttr attr = EA_SET_FLG(emitActualTypeSize(targetType), EA_DSP_RELOC_FLG);
-                    emit->emitIns_R_AI(INS_addi, attr, dataReg, dataReg, cnsVal);
-                }
-                else
-                {
-                    emit->emitLoadImmediate<true>(EA_PTRSIZE, dataReg, cnsVal);
-                }
+                ssize_t imm = data->AsIntConCommon()->IconValue();
+                emit->emitLoadImmediate(EA_PTRSIZE, rsGetRsvdReg(), imm);
+                dataReg = rsGetRsvdReg();
             }
             else
             {
@@ -1286,13 +1317,13 @@ void CodeGen::genSimpleReturn(GenTree* treeNode)
         if (op1->OperIs(GT_LCL_VAR))
         {
             GenTreeLclVarCommon* lcl            = op1->AsLclVarCommon();
-            bool                 isRegCandidate = m_compiler->lvaTable[lcl->GetLclNum()].lvIsRegCandidate();
+            bool                 isRegCandidate = compiler->lvaTable[lcl->GetLclNum()].lvIsRegCandidate();
             if (isRegCandidate && ((op1->gtFlags & GTF_SPILLED) == 0))
             {
                 // We may need to generate a zero-extending mov instruction to load the value from this GT_LCL_VAR
 
                 unsigned   lclNum  = lcl->GetLclNum();
-                LclVarDsc* varDsc  = &(m_compiler->lvaTable[lclNum]);
+                LclVarDsc* varDsc  = &(compiler->lvaTable[lclNum]);
                 var_types  op1Type = genActualType(op1->TypeGet());
                 var_types  lclType = genActualType(varDsc->TypeGet());
 
@@ -1324,7 +1355,7 @@ void CodeGen::genSimpleReturn(GenTree* treeNode)
 void CodeGen::genLclHeap(GenTree* tree)
 {
     assert(tree->OperIs(GT_LCLHEAP));
-    assert(m_compiler->compLocallocUsed);
+    assert(compiler->compLocallocUsed);
 
     emitter* emit = GetEmitter();
     GenTree* size = tree->AsOp()->gtOp1;
@@ -1333,7 +1364,6 @@ void CodeGen::genLclHeap(GenTree* tree)
     regNumber            targetReg                = tree->GetRegNum();
     regNumber            regCnt                   = REG_NA;
     regNumber            tempReg                  = REG_NA;
-    regNumber            spSourceReg              = REG_SPBASE;
     var_types            type                     = genActualType(size->gtType);
     emitAttr             easz                     = emitTypeSize(type);
     BasicBlock*          endLabel                 = nullptr; // can optimize for riscv64.
@@ -1346,7 +1376,7 @@ void CodeGen::genLclHeap(GenTree* tree)
     noway_assert(isFramePointerUsed()); // localloc requires Frame Pointer to be established since SP changes
     noway_assert(genStackLevel == 0);   // Can't have anything on the stack
 
-    const target_size_t pageSize = m_compiler->eeGetPageSize();
+    const target_size_t pageSize = compiler->eeGetPageSize();
 
     // According to RISC-V Privileged ISA page size is 4KiB
     noway_assert(pageSize == 0x1000);
@@ -1359,7 +1389,7 @@ void CodeGen::genLclHeap(GenTree* tree)
         assert(size->isContained());
 
         // If amount is zero then return null in targetReg
-        amount = size->AsIntCon()->IconValue();
+        amount = size->AsIntCon()->gtIconVal;
         if (amount == 0)
         {
             instGen_Set_Reg_To_Zero(EA_PTRSIZE, targetReg);
@@ -1379,7 +1409,7 @@ void CodeGen::genLclHeap(GenTree* tree)
         // Compute the size of the block to allocate and perform alignment.
         // If compInitMem=true, we can reuse targetReg as regcnt,
         // since we don't need any internal registers.
-        if (m_compiler->info.compInitMem)
+        if (compiler->info.compInitMem)
         {
             regCnt = targetReg;
         }
@@ -1410,11 +1440,10 @@ void CodeGen::genLclHeap(GenTree* tree)
     //      space.
     //  ii) Method has no out-going arg area.
     //      Nothing to pop off from the stack.
-    if (m_compiler->lvaOutgoingArgSpaceSize > 0)
+    if (compiler->lvaOutgoingArgSpaceSize > 0)
     {
-        unsigned outgoingArgSpaceAligned = roundUp(m_compiler->lvaOutgoingArgSpaceSize, STACK_ALIGN);
-        // assert((m_compiler->lvaOutgoingArgSpaceSize % STACK_ALIGN) == 0); // This must be true for the stack to
-        // remain
+        unsigned outgoingArgSpaceAligned = roundUp(compiler->lvaOutgoingArgSpaceSize, STACK_ALIGN);
+        // assert((compiler->lvaOutgoingArgSpaceSize % STACK_ALIGN) == 0); // This must be true for the stack to remain
         //                                                                // aligned
         tempReg = internalRegisters.Extract(tree);
         genInstrWithConstant(INS_addi, EA_PTRSIZE, REG_SPBASE, REG_SPBASE, outgoingArgSpaceAligned, tempReg);
@@ -1428,10 +1457,10 @@ void CodeGen::genLclHeap(GenTree* tree)
         ssize_t imm = -16;
 
         // For small allocations we will generate up to four stp instructions, to zero 16 to 64 bytes.
-        static_assert(STACK_ALIGN == (REGSIZE_BYTES * 2));
+        static_assert_no_msg(STACK_ALIGN == (REGSIZE_BYTES * 2));
         assert(amount % (REGSIZE_BYTES * 2) == 0); // stp stores two registers at a time
         size_t stpCount = amount / (REGSIZE_BYTES * 2);
-        if (m_compiler->info.compInitMem)
+        if (compiler->info.compInitMem)
         {
             if (stpCount <= 4)
             {
@@ -1472,7 +1501,7 @@ void CodeGen::genLclHeap(GenTree* tree)
             {
                 if (tempReg == REG_NA)
                     tempReg = internalRegisters.Extract(tree);
-                emit->emitLoadImmediate<true>(EA_PTRSIZE, tempReg, amount);
+                emit->emitLoadImmediate(EA_PTRSIZE, tempReg, amount);
                 emit->emitIns_R_R_R(INS_sub, EA_PTRSIZE, REG_SPBASE, REG_SPBASE, tempReg);
             }
 
@@ -1483,7 +1512,7 @@ void CodeGen::genLclHeap(GenTree* tree)
         // If compInitMem=true, we can reuse targetReg as regcnt.
         // Since size is a constant, regCnt is not yet initialized.
         assert(regCnt == REG_NA);
-        if (m_compiler->info.compInitMem)
+        if (compiler->info.compInitMem)
         {
             regCnt = targetReg;
         }
@@ -1494,7 +1523,7 @@ void CodeGen::genLclHeap(GenTree* tree)
         instGen_Set_Reg_To_Imm(((unsigned int)amount == amount) ? EA_4BYTE : EA_8BYTE, regCnt, amount);
     }
 
-    if (m_compiler->info.compInitMem)
+    if (compiler->info.compInitMem)
     {
         // At this point 'regCnt' is set to the total number of bytes to locAlloc.
         // Since we have to zero out the allocated memory AND ensure that the stack pointer is always valid
@@ -1504,8 +1533,6 @@ void CodeGen::genLclHeap(GenTree* tree)
         // and localloc size is a multiple of STACK_ALIGN.
 
         // Loop:
-        BasicBlock* loop = genCreateTempLabel();
-        genDefineTempLabel(loop);
         emit->emitIns_R_R_I(INS_addi, EA_PTRSIZE, REG_SPBASE, REG_SPBASE, -16);
 
         emit->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_R0, REG_SPBASE, 8);
@@ -1519,7 +1546,7 @@ void CodeGen::genLclHeap(GenTree* tree)
         emit->emitIns_R_R_I(INS_addi, emitActualTypeSize(type), regCnt, regCnt, -16);
 
         // goto Loop
-        emit->emitIns_J_cond_la(INS_bne, loop, regCnt, REG_R0);
+        emit->emitIns_R_R_I(INS_bne, EA_PTRSIZE, regCnt, REG_R0, -4 << 2);
 
         lastTouchDelta = 0;
     }
@@ -1533,31 +1560,42 @@ void CodeGen::genLclHeap(GenTree* tree)
         // case SP is on the last byte of the guard page.  Thus you must
         // touch SP-0 first not SP-0x1000.
         //
+        //
         // Note that we go through a few hoops so that SP never points to
         // illegal pages at any time during the tickling process.
+        //
+        //       sltu     RA, SP, regCnt
+        //       sub      regCnt, SP, regCnt      // regCnt now holds ultimate SP
+        //       beq      RA, REG_R0, Skip
+        //       addi     regCnt, REG_R0, 0
+        //
+        //  Skip:
+        //       lui      regPageSize, eeGetPageSize()>>12
+        //       addi     regTmp, SP, 0
+        //  Loop:
+        //       lw       r0, 0(regTmp)           // tickle the page - read from the page
+        //       sub      regTmp, regTmp, regPageSize
+        //       bgeu     regTmp, regCnt, Loop
+        //
+        //  Done:
+        //       addi     SP, regCnt, 0
+        //
 
         if (tempReg == REG_NA)
             tempReg = internalRegisters.Extract(tree);
 
         assert(regCnt != tempReg);
-        if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb))
-        {
-            emit->emitIns_R_R_R(INS_maxu, EA_PTRSIZE, tempReg, REG_SPBASE, regCnt);
-            emit->emitIns_R_R_R(INS_sub, EA_PTRSIZE, regCnt, tempReg, regCnt); // regCnt now holds ultimate SP
-        }
-        else
-        {
-            emit->emitIns_R_R_R(INS_sltu, EA_PTRSIZE, tempReg, REG_SPBASE, regCnt); // temp = overflow ? 1 : 0;
+        emit->emitIns_R_R_R(INS_sltu, EA_PTRSIZE, tempReg, REG_SPBASE, regCnt);
 
-            // sub  regCnt, SP, regCnt      // regCnt now holds ultimate SP
-            emit->emitIns_R_R_R(INS_sub, EA_PTRSIZE, regCnt, REG_SPBASE, regCnt);
+        // sub  regCnt, SP, regCnt      // regCnt now holds ultimate SP
+        emit->emitIns_R_R_R(INS_sub, EA_PTRSIZE, regCnt, REG_SPBASE, regCnt);
 
-            // If overflow, set regCnt to lowest possible value
-            emit->emitIns_R_R_I(INS_addi, EA_PTRSIZE, tempReg, tempReg, -1);   // temp = overflow ? 0 : full_mask;
-            emit->emitIns_R_R_R(INS_and, EA_PTRSIZE, regCnt, regCnt, tempReg); // cnt  = overflow ? 0 : cnt;
-        }
+        // Overflow, set regCnt to lowest possible value
+        emit->emitIns_R_R_I(INS_beq, EA_PTRSIZE, tempReg, REG_R0, 2 << 2);
+        emit->emitIns_R_R(INS_mov, EA_PTRSIZE, regCnt, REG_R0);
 
         regNumber rPageSize = internalRegisters.GetSingle(tree);
+
         noway_assert(rPageSize != tempReg);
 
         emit->emitIns_R_I(INS_lui, EA_PTRSIZE, rPageSize, pageSize >> 12);
@@ -1565,18 +1603,15 @@ void CodeGen::genLclHeap(GenTree* tree)
         emit->emitIns_R_R(INS_mov, EA_PTRSIZE, tempReg, REG_SPBASE);
 
         // tickle the page - this triggers a page fault when on the guard page
-        BasicBlock* loop = genCreateTempLabel();
-        genDefineTempLabel(loop);
         emit->emitIns_R_R_I(INS_lw, EA_4BYTE, REG_R0, tempReg, 0);
         emit->emitIns_R_R_R(INS_sub, EA_4BYTE, tempReg, tempReg, rPageSize);
 
-        emit->emitIns_J_cond_la(INS_bgeu, loop, tempReg, regCnt);
+        emit->emitIns_R_R_I(INS_bgeu, EA_PTRSIZE, tempReg, regCnt, -2 << 2);
 
         // lastTouchDelta is dynamic, and can be up to a page. So if we have outgoing arg space,
         // we're going to assume the worst and probe.
         // Move the final value to SP
         emit->emitIns_R_R(INS_mov, EA_PTRSIZE, REG_SPBASE, regCnt);
-        spSourceReg = regCnt; // regCnt may be same as targetReg which gives advantage in returning the address below
     }
 
 ALLOC_DONE:
@@ -1604,7 +1639,7 @@ ALLOC_DONE:
     else // stackAdjustment == 0
     {
         // Move the final value of SP to targetReg
-        emit->emitIns_Mov(EA_PTRSIZE, targetReg, spSourceReg, true);
+        emit->emitIns_R_R(INS_mov, EA_PTRSIZE, targetReg, REG_SPBASE);
     }
 
 BAILOUT:
@@ -1620,7 +1655,7 @@ BAILOUT:
 // Arguments:
 //    tree - the node
 //
-void CodeGen::genCodeForNegNot(GenTreeOp* tree)
+void CodeGen::genCodeForNegNot(GenTree* tree)
 {
     assert(tree->OperIs(GT_NEG, GT_NOT));
 
@@ -1676,7 +1711,7 @@ void CodeGen::genCodeForBswap(GenTree* tree)
     regNumber dest = tree->GetRegNum();
     regNumber src  = genConsumeReg(tree->gtGetOp1());
 
-    assert(m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb));
+    assert(compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb));
     emitter& emit = *GetEmitter();
     emit.emitIns_R_R(INS_rev8, size, dest, src);
     if (size < EA_PTRSIZE)
@@ -1692,13 +1727,11 @@ void CodeGen::genCodeForBswap(GenTree* tree)
 }
 
 //------------------------------------------------------------------------
-// genCodeForDivMod: Produce code for a GT_DIV/GT_UDIV/GT_MOD/GT_UMOD node.
+// genCodeForDivMod: Produce code for a GT_DIV/GT_UDIV node.
+// (1) float/double MOD is morphed into a helper call by front-end.
 //
 // Arguments:
 //    tree - the node
-//
-// Notes:
-//    float/double MOD is morphed into a helper call by front-end.
 //
 void CodeGen::genCodeForDivMod(GenTreeOp* tree)
 {
@@ -1731,7 +1764,7 @@ void CodeGen::genCodeForDivMod(GenTreeOp* tree)
         assert(!dividendOp->isContained() && !dividendOp->isContainedIntOrIImmed());
         assert(!divisorOp->isContained() || divisorOp->isContainedIntOrIImmed());
 
-        ExceptionSetFlags exceptions = tree->OperExceptions(m_compiler);
+        ExceptionSetFlags exceptions = tree->OperExceptions(compiler);
         if ((exceptions & ExceptionSetFlags::DivideByZeroException) != ExceptionSetFlags::None)
         {
             if (divisorOp->IsIntegralConst(0) || divisorOp->GetRegNum() == REG_ZERO)
@@ -1758,13 +1791,13 @@ void CodeGen::genCodeForDivMod(GenTreeOp* tree)
         // Check divisorOp first as we can always allow it to be a contained immediate
         if (divisorOp->isContainedIntOrIImmed())
         {
-            ssize_t intConst = (int)(divisorOp->AsIntCon()->IconValue());
+            ssize_t intConst = (int)(divisorOp->AsIntCon()->gtIconVal);
             if (!emitter::isGeneralRegister(divisorReg))
             {
                 tempReg    = internalRegisters.GetSingle(tree);
                 divisorReg = tempReg;
             }
-            emit->emitLoadImmediate<true>(EA_PTRSIZE, divisorReg, intConst);
+            emit->emitLoadImmediate(EA_PTRSIZE, divisorReg, intConst);
         }
         else
         {
@@ -1949,6 +1982,204 @@ void CodeGen::genCodeForInitBlkUnroll(GenTreeBlk* node)
     }
 }
 
+// Generate code for CpObj nodes which copy structs that have interleaved
+// GC pointers.
+// For this case we'll generate a sequence of loads/stores in the case of struct
+// slots that don't contain GC pointers.  The generated code will look like:
+// ld tempReg, 8(a5)
+// sd tempReg, 8(a6)
+//
+// In the case of a GC-Pointer we'll call the ByRef write barrier helper
+// who happens to use the same registers as the previous call to maintain
+// the same register requirements and register killsets:
+// call CORINFO_HELP_ASSIGN_BYREF
+//
+// So finally an example would look like this:
+// ld tempReg, 8(a5)
+// sd tempReg 8(a6)
+// call CORINFO_HELP_ASSIGN_BYREF
+// ld tempReg, 8(a5)
+// sd tempReg, 8(a6)
+// call CORINFO_HELP_ASSIGN_BYREF
+// ld tempReg, 8(a5)
+// sd tempReg, 8(a6)
+void CodeGen::genCodeForCpObj(GenTreeBlk* cpObjNode)
+{
+    GenTree*  dstAddr       = cpObjNode->Addr();
+    GenTree*  source        = cpObjNode->Data();
+    var_types srcAddrType   = TYP_BYREF;
+    bool      sourceIsLocal = false;
+
+    assert(source->isContained());
+    if (source->OperIs(GT_IND))
+    {
+        GenTree* srcAddr = source->gtGetOp1();
+        assert(!srcAddr->isContained());
+        srcAddrType = srcAddr->TypeGet();
+    }
+    else
+    {
+        noway_assert(source->IsLocal());
+        sourceIsLocal = true;
+    }
+
+    bool dstOnStack = cpObjNode->IsAddressNotOnHeap(compiler);
+
+#ifdef DEBUG
+    assert(!dstAddr->isContained());
+
+    // This GenTree node has data about GC pointers, this means we're dealing
+    // with CpObj.
+    assert(cpObjNode->GetLayout()->HasGCPtr());
+#endif // DEBUG
+
+    // Consume the operands and get them into the right registers.
+    // They may now contain gc pointers (depending on their type; gcMarkRegPtrVal will "do the right thing").
+    genConsumeBlockOp(cpObjNode, REG_WRITE_BARRIER_DST_BYREF, REG_WRITE_BARRIER_SRC_BYREF, REG_NA);
+    gcInfo.gcMarkRegPtrVal(REG_WRITE_BARRIER_SRC_BYREF, srcAddrType);
+    gcInfo.gcMarkRegPtrVal(REG_WRITE_BARRIER_DST_BYREF, dstAddr->TypeGet());
+
+    ClassLayout* layout = cpObjNode->GetLayout();
+    unsigned     slots  = layout->GetSlotCount();
+
+    // Temp register(s) used to perform the sequence of loads and stores.
+    regNumber tmpReg  = internalRegisters.Extract(cpObjNode);
+    regNumber tmpReg2 = REG_NA;
+
+    assert(genIsValidIntReg(tmpReg));
+    assert(tmpReg != REG_WRITE_BARRIER_SRC_BYREF);
+    assert(tmpReg != REG_WRITE_BARRIER_DST_BYREF);
+
+    if (slots > 1)
+    {
+        tmpReg2 = internalRegisters.GetSingle(cpObjNode);
+        assert(tmpReg2 != tmpReg);
+        assert(genIsValidIntReg(tmpReg2));
+        assert(tmpReg2 != REG_WRITE_BARRIER_DST_BYREF);
+        assert(tmpReg2 != REG_WRITE_BARRIER_SRC_BYREF);
+    }
+
+    if (cpObjNode->IsVolatile())
+    {
+        // issue a full memory barrier before a volatile CpObj operation
+        instGen_MemoryBarrier();
+    }
+
+    emitter* emit = GetEmitter();
+
+    emitAttr attrSrcAddr = emitActualTypeSize(srcAddrType);
+    emitAttr attrDstAddr = emitActualTypeSize(dstAddr->TypeGet());
+
+    // If we can prove it's on the stack we don't need to use the write barrier.
+    if (dstOnStack)
+    {
+        unsigned i = 0;
+        // Check if two or more remaining slots and use two ld/sd sequence
+        while (i < slots - 1)
+        {
+            emitAttr attr0 = emitTypeSize(layout->GetGCPtrType(i + 0));
+            emitAttr attr1 = emitTypeSize(layout->GetGCPtrType(i + 1));
+            if ((i + 2) == slots)
+            {
+                attrSrcAddr = EA_8BYTE;
+                attrDstAddr = EA_8BYTE;
+            }
+
+            emit->emitIns_R_R_I(INS_ld, attr0, tmpReg, REG_WRITE_BARRIER_SRC_BYREF, 0);
+            emit->emitIns_R_R_I(INS_ld, attr1, tmpReg2, REG_WRITE_BARRIER_SRC_BYREF, TARGET_POINTER_SIZE);
+            emit->emitIns_R_R_I(INS_addi, attrSrcAddr, REG_WRITE_BARRIER_SRC_BYREF, REG_WRITE_BARRIER_SRC_BYREF,
+                                2 * TARGET_POINTER_SIZE);
+            emit->emitIns_R_R_I(INS_sd, attr0, tmpReg, REG_WRITE_BARRIER_DST_BYREF, 0);
+            emit->emitIns_R_R_I(INS_sd, attr1, tmpReg2, REG_WRITE_BARRIER_DST_BYREF, TARGET_POINTER_SIZE);
+            emit->emitIns_R_R_I(INS_addi, attrDstAddr, REG_WRITE_BARRIER_DST_BYREF, REG_WRITE_BARRIER_DST_BYREF,
+                                2 * TARGET_POINTER_SIZE);
+            i += 2;
+        }
+
+        // Use a ld/sd sequence for the last remainder
+        if (i < slots)
+        {
+            emitAttr attr0 = emitTypeSize(layout->GetGCPtrType(i + 0));
+            if (i + 1 >= slots)
+            {
+                attrSrcAddr = EA_8BYTE;
+                attrDstAddr = EA_8BYTE;
+            }
+
+            emit->emitIns_R_R_I(INS_ld, attr0, tmpReg, REG_WRITE_BARRIER_SRC_BYREF, 0);
+            emit->emitIns_R_R_I(INS_addi, attrSrcAddr, REG_WRITE_BARRIER_SRC_BYREF, REG_WRITE_BARRIER_SRC_BYREF,
+                                TARGET_POINTER_SIZE);
+            emit->emitIns_R_R_I(INS_sd, attr0, tmpReg, REG_WRITE_BARRIER_DST_BYREF, 0);
+            emit->emitIns_R_R_I(INS_addi, attrDstAddr, REG_WRITE_BARRIER_DST_BYREF, REG_WRITE_BARRIER_DST_BYREF,
+                                TARGET_POINTER_SIZE);
+        }
+    }
+    else
+    {
+        unsigned gcPtrCount = cpObjNode->GetLayout()->GetGCPtrCount();
+
+        unsigned i = 0;
+        while (i < slots)
+        {
+            if (!layout->IsGCPtr(i))
+            {
+                // Check if the next slot's type is also TYP_GC_NONE and use two ld/sd
+                if ((i + 1 < slots) && !layout->IsGCPtr(i + 1))
+                {
+                    if ((i + 2) == slots)
+                    {
+                        attrSrcAddr = EA_8BYTE;
+                        attrDstAddr = EA_8BYTE;
+                    }
+                    emit->emitIns_R_R_I(INS_ld, EA_8BYTE, tmpReg, REG_WRITE_BARRIER_SRC_BYREF, 0);
+                    emit->emitIns_R_R_I(INS_ld, EA_8BYTE, tmpReg2, REG_WRITE_BARRIER_SRC_BYREF, TARGET_POINTER_SIZE);
+                    emit->emitIns_R_R_I(INS_addi, attrSrcAddr, REG_WRITE_BARRIER_SRC_BYREF, REG_WRITE_BARRIER_SRC_BYREF,
+                                        2 * TARGET_POINTER_SIZE);
+                    emit->emitIns_R_R_I(INS_sd, EA_8BYTE, tmpReg, REG_WRITE_BARRIER_DST_BYREF, 0);
+                    emit->emitIns_R_R_I(INS_sd, EA_8BYTE, tmpReg2, REG_WRITE_BARRIER_DST_BYREF, TARGET_POINTER_SIZE);
+                    emit->emitIns_R_R_I(INS_addi, attrDstAddr, REG_WRITE_BARRIER_DST_BYREF, REG_WRITE_BARRIER_DST_BYREF,
+                                        2 * TARGET_POINTER_SIZE);
+                    ++i; // extra increment of i, since we are copying two items
+                }
+                else
+                {
+                    if (i + 1 >= slots)
+                    {
+                        attrSrcAddr = EA_8BYTE;
+                        attrDstAddr = EA_8BYTE;
+                    }
+                    emit->emitIns_R_R_I(INS_ld, EA_8BYTE, tmpReg, REG_WRITE_BARRIER_SRC_BYREF, 0);
+                    emit->emitIns_R_R_I(INS_addi, attrSrcAddr, REG_WRITE_BARRIER_SRC_BYREF, REG_WRITE_BARRIER_SRC_BYREF,
+                                        TARGET_POINTER_SIZE);
+                    emit->emitIns_R_R_I(INS_sd, EA_8BYTE, tmpReg, REG_WRITE_BARRIER_DST_BYREF, 0);
+                    emit->emitIns_R_R_I(INS_addi, attrDstAddr, REG_WRITE_BARRIER_DST_BYREF, REG_WRITE_BARRIER_DST_BYREF,
+                                        TARGET_POINTER_SIZE);
+                }
+            }
+            else
+            {
+                // In the case of a GC-Pointer we'll call the ByRef write barrier helper
+                genEmitHelperCall(CORINFO_HELP_ASSIGN_BYREF, 0, EA_PTRSIZE);
+                gcPtrCount--;
+            }
+            ++i;
+        }
+        assert(gcPtrCount == 0);
+    }
+
+    if (cpObjNode->IsVolatile())
+    {
+        // issue a INS_BARRIER_RMB after a volatile CpObj operation
+        // TODO-RISCV64: there is only BARRIER_FULL for RISCV64.
+        instGen_MemoryBarrier(BARRIER_FULL);
+    }
+
+    // Clear the gcInfo for REG_WRITE_BARRIER_SRC_BYREF and REG_WRITE_BARRIER_DST_BYREF.
+    // While we normally update GC info prior to the last instruction that uses them,
+    // these actually live into the helper call.
+    gcInfo.gcMarkRegSetNpt(RBM_WRITE_BARRIER_SRC_BYREF | RBM_WRITE_BARRIER_DST_BYREF);
+}
+
 // generate code do a switch statement based on a table of ip-relative offsets
 void CodeGen::genTableBasedSwitch(GenTree* treeNode)
 {
@@ -1960,7 +2191,7 @@ void CodeGen::genTableBasedSwitch(GenTree* treeNode)
 
     // load the ip-relative offset (which is relative to start of fgFirstBB)
     assert(treeNode->gtGetOp2()->TypeIs(TYP_I_IMPL));
-    if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zba))
+    if (compiler->compOpportunisticallyDependsOn(InstructionSet_Zba))
     {
         emitAttr    idxSize = emitTypeSize(treeNode->gtGetOp1());
         instruction sh2add  = (idxSize == EA_4BYTE) ? INS_sh2add_uw : INS_sh2add;
@@ -1975,7 +2206,7 @@ void CodeGen::genTableBasedSwitch(GenTree* treeNode)
     GetEmitter()->emitIns_R_R_I(INS_lw, EA_4BYTE, baseReg, baseReg, 0);
 
     // add it to the absolute address of fgFirstBB
-    GetEmitter()->emitIns_R_L(INS_lea, EA_PTRSIZE, m_compiler->fgFirstBB, tmpReg);
+    GetEmitter()->emitIns_R_L(INS_lea, EA_PTRSIZE, compiler->fgFirstBB, tmpReg);
     GetEmitter()->emitIns_R_R_R(INS_add, EA_PTRSIZE, baseReg, baseReg, tmpReg);
 
     // jr baseReg
@@ -1989,58 +2220,9 @@ void CodeGen::genJumpTable(GenTree* treeNode)
     // Access to inline data is 'abstracted' by a special type of static member
     // (produced by eeFindJitDataOffs) which the emitter recognizes as being a reference
     // to constant data, not a real static field.
-    GetEmitter()->emitIns_R_C(INS_addi, EA_PTRSIZE, treeNode->GetRegNum(), REG_NA,
-                              m_compiler->eeFindJitDataOffs(jmpTabBase));
+    GetEmitter()->emitIns_R_C(INS_addi, emitActualTypeSize(TYP_I_IMPL), treeNode->GetRegNum(), REG_NA,
+                              compiler->eeFindJitDataOffs(jmpTabBase));
     genProduceReg(treeNode);
-}
-
-//------------------------------------------------------------------------
-// genAsyncResumeInfo: emits address of async resume info for a specific state
-//
-// Parameters:
-//   treeNode - the GT_ASYNC_RESUME_INFO node
-//
-void CodeGen::genAsyncResumeInfo(GenTreeVal* treeNode)
-{
-    emitAttr attr = EA_PTRSIZE;
-    if (m_compiler->eeDataWithCodePointersNeedsRelocs())
-    {
-        attr = EA_SET_FLG(EA_PTRSIZE, EA_CNS_RELOC_FLG);
-    }
-
-    GetEmitter()->emitIns_R_C(INS_addi, attr, treeNode->GetRegNum(), REG_NA,
-                              genEmitAsyncResumeInfo((unsigned)treeNode->gtVal1));
-    genProduceReg(treeNode);
-}
-
-//------------------------------------------------------------------------
-// genFtnEntry: emits address of the current function being compiled
-//
-// Parameters:
-//   treeNode - the GT_FTN_ENTRY node
-//
-void CodeGen::genFtnEntry(GenTree* treeNode)
-{
-    GetEmitter()->emitIns_R_L(INS_lea, EA_PTRSIZE, GetEmitter()->emitGetFirstPrologIG(), treeNode->GetRegNum());
-    genProduceReg(treeNode);
-}
-
-//------------------------------------------------------------------------
-// genNonLocalJmp: Emit jump to the specified address.
-//
-// Parameters:
-//   tree - the GT_NONLOCAL_JMP node
-//
-void CodeGen::genNonLocalJmp(GenTreeUnOp* tree)
-{
-    // Non-local jumps cannot handle the case where this function has been
-    // hijacked, since the VM may not restore the original LR at the right
-    // location in the new frame.
-    SetHasTailCalls(true);
-
-    genConsumeOperands(tree->AsOp());
-    // jalr with rd=x0 is an indirect jump (no link)
-    GetEmitter()->emitIns_R_R_I(INS_jalr, EA_PTRSIZE, REG_R0, tree->gtGetOp1()->GetRegNum(), 0);
 }
 
 //------------------------------------------------------------------------
@@ -2110,18 +2292,18 @@ void CodeGen::genCodeForCmpXchg(GenTreeCmpXchg* treeNode)
     GenTree* valOp       = treeNode->Data();
     GenTree* comparandOp = treeNode->Comparand();
 
-    regNumber target            = treeNode->GetRegNum();
-    regNumber loc               = locOp->GetRegNum();
-    regNumber val               = !valOp->isContained() ? valOp->GetRegNum() : REG_ZERO;
-    regNumber comparand         = REG_ZERO;
-    regNumber comparandToExtend = REG_NA;
+    regNumber target    = treeNode->GetRegNum();
+    regNumber loc       = locOp->GetRegNum();
+    regNumber val       = !valOp->isContained() ? valOp->GetRegNum() : REG_ZERO;
+    regNumber comparand = REG_ZERO;
     if (!comparandOp->isContained())
     {
         comparand = comparandOp->GetRegNum();
         if (comparandOp->TypeIs(TYP_INT, TYP_UINT))
         {
-            comparandToExtend = comparand;
-            comparand         = internalRegisters.Extract(treeNode);
+            regNumber signExtendedComparand = internalRegisters.Extract(treeNode);
+            GetEmitter()->emitIns_R_R(INS_sext_w, EA_4BYTE, signExtendedComparand, comparand);
+            comparand = signExtendedComparand;
         }
     }
     regNumber storeErr = internalRegisters.GetSingle(treeNode);
@@ -2145,12 +2327,6 @@ void CodeGen::genCodeForCmpXchg(GenTreeCmpXchg* treeNode)
     genConsumeRegs(valOp);
     genConsumeRegs(comparandOp);
 
-    // The comparand may have been reloaded from its spill location by genConsumeRegs above
-    if (comparandToExtend != REG_NA)
-    {
-        GetEmitter()->emitIns_R_R(INS_sext_w, EA_4BYTE, comparand, comparandToExtend);
-    }
-
     // NOTE: `genConsumeAddress` marks consumed register as not a GC pointer, assuming the input
     // registers die at the first generated instruction. However, here the input registers are reused,
     // so mark the location register as a GC pointer until code generation for this node is finished.
@@ -2167,7 +2343,7 @@ void CodeGen::genCodeForCmpXchg(GenTreeCmpXchg* treeNode)
     e->emitIns_R_R_R(is4 ? INS_lr_w : INS_lr_d, size, target, loc, REG_R0); // load original value
     e->emitIns_J_cond_la(INS_bne, fail, target, comparand);                 // fail if doesn’t match
     e->emitIns_R_R_R(is4 ? INS_sc_w : INS_sc_d, size, storeErr, loc, val);  // try to update
-    e->emitIns_J_cond_la(INS_bnez, retry, storeErr);                        // retry if update failed
+    e->emitIns_J(INS_bnez, retry, storeErr);                                // retry if update failed
     genDefineTempLabel(fail);
 
     gcInfo.gcMarkRegSetNpt(locOp->gtGetRegMask());
@@ -2368,7 +2544,7 @@ instruction CodeGen::genGetInsForOper(GenTree* treeNode)
                 break;
 
             case GT_AND_NOT:
-                assert(m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb));
+                assert(compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb));
                 assert(!isImmed(treeNode));
                 ins = INS_andn;
                 break;
@@ -2386,7 +2562,7 @@ instruction CodeGen::genGetInsForOper(GenTree* treeNode)
                 break;
 
             case GT_OR_NOT:
-                assert(m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb));
+                assert(compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb));
                 assert(!isImmed(treeNode));
                 ins = INS_orn;
                 break;
@@ -2513,24 +2689,9 @@ instruction CodeGen::genGetInsForOper(GenTree* treeNode)
                 break;
 
             case GT_XOR_NOT:
-                assert(m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb));
+                assert(compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb));
                 assert(!isImmed(treeNode));
                 ins = INS_xnor;
-                break;
-
-            case GT_BIT_SET:
-                assert(m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zbs));
-                ins = isImmed(treeNode) ? INS_bseti : INS_bset;
-                break;
-
-            case GT_BIT_CLEAR:
-                assert(m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zbs));
-                ins = isImmed(treeNode) ? INS_bclri : INS_bclr;
-                break;
-
-            case GT_BIT_INVERT:
-                assert(m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zbs));
-                ins = isImmed(treeNode) ? INS_binvi : INS_binv;
                 break;
 
             default:
@@ -2562,30 +2723,39 @@ void CodeGen::genCodeForReturnTrap(GenTreeOp* tree)
 
     EmitCallParams params;
 
-    CORINFO_CONST_LOOKUP helperFunction = m_compiler->compGetHelperFtn(CORINFO_HELP_STOP_FOR_GC);
+    CORINFO_CONST_LOOKUP helperFunction = compiler->compGetHelperFtn(CORINFO_HELP_STOP_FOR_GC);
     if (helperFunction.accessType == IAT_VALUE)
     {
         // If the helper is a value, we need to use the address of the helper.
         params.addr     = helperFunction.addr;
         params.callType = EC_FUNC_TOKEN;
-        params.ireg     = params.isJump ? rsGetRsvdReg() : REG_RA;
     }
     else
     {
         params.addr     = nullptr;
         params.callType = EC_INDIR_R;
         params.ireg     = REG_DEFAULT_HELPER_CALL_TARGET;
-        GetEmitter()->emitIns_R_R_Addr(INS_ld, EA_PTRSIZE, params.ireg, params.ireg, helperFunction.addr);
+
+        if (compiler->opts.compReloc)
+        {
+            GetEmitter()->emitIns_R_AI(INS_jal, EA_PTR_DSP_RELOC, params.ireg, (ssize_t)helperFunction.addr);
+        }
+        else
+        {
+            // TODO-RISCV64: maybe optimize further.
+            GetEmitter()->emitLoadImmediate(EA_PTRSIZE, params.ireg, (ssize_t)helperFunction.addr);
+            GetEmitter()->emitIns_R_R_I(INS_ld, EA_PTRSIZE, params.ireg, params.ireg, 0);
+        }
         regSet.verifyRegUsed(params.ireg);
     }
 
     // TODO-RISCV64: can optimize further !!!
     // TODO-RISCV64: Why does this not use genEmitHelperCall?
-    params.methHnd = m_compiler->eeFindHelper(CORINFO_HELP_STOP_FOR_GC);
+    params.methHnd = compiler->eeFindHelper(CORINFO_HELP_STOP_FOR_GC);
 
     genEmitCallWithCurrentGC(params);
 
-    regMaskTP killMask = m_compiler->compHelperCallKillSet(CORINFO_HELP_STOP_FOR_GC);
+    regMaskTP killMask = compiler->compHelperCallKillSet(CORINFO_HELP_STOP_FOR_GC);
     regSet.verifyRegistersUsed(killMask);
 
     genDefineTempLabel(skipLabel);
@@ -2630,7 +2800,7 @@ void CodeGen::genCodeForStoreInd(GenTreeStoreInd* tree)
         // 'data' goes into REG_T4 (REG_WRITE_BARRIER_SRC)
         genCopyRegIfNeeded(data, REG_WRITE_BARRIER_SRC);
 
-        genGCWriteBarrier(writeBarrierForm);
+        genGCWriteBarrier(tree, writeBarrierForm);
     }
     else // A normal store, not a WriteBarrier store
     {
@@ -2715,7 +2885,7 @@ void CodeGen::genIntToFloatCast(GenTree* treeNode)
     emitAttr srcSize = EA_ATTR(genTypeSize(srcType));
     noway_assert((srcSize == EA_4BYTE) || (srcSize == EA_8BYTE));
 
-    bool        isUnsigned = treeNode->IsUnsigned();
+    bool        isUnsigned = treeNode->gtFlags & GTF_UNSIGNED;
     instruction ins        = INS_invalid;
 
     if (isUnsigned)
@@ -2947,32 +3117,35 @@ void CodeGen::genCkfinite(GenTree* treeNode)
 //
 void CodeGen::genCodeForCompare(GenTreeOp* tree)
 {
-    assert(tree->OperIsCmpCompare());
     GenTree*  op1     = tree->gtOp1;
     GenTree*  op2     = tree->gtOp2;
     var_types op1Type = genActualType(op1->TypeGet());
+    var_types op2Type = genActualType(op2->TypeGet());
 
     assert(!op1->isUsedFromMemory());
     assert(!op2->isUsedFromMemory());
 
-    emitAttr cmpSize = EA_SIZE(genTypeSize(op1Type));
+    emitAttr cmpSize = EA_ATTR(genTypeSize(op1Type));
     assert(cmpSize == EA_4BYTE || cmpSize == EA_8BYTE);
+
+    assert(genTypeSize(op1Type) == genTypeSize(op2Type));
 
     emitter*  emit      = GetEmitter();
     regNumber targetReg = tree->GetRegNum();
 
     assert(targetReg != REG_NA);
     assert(!tree->TypeIs(TYP_VOID));
+    assert(!op1->isContainedIntOrIImmed());
+    assert(tree->OperIs(GT_LT, GT_LE, GT_EQ, GT_NE, GT_GT, GT_GE));
 
-    bool isReversed = false;
     if (varTypeIsFloating(op1Type))
     {
-        assert(!op1->isContainedIntOrIImmed() && !op2->isContainedIntOrIImmed());
-        assert(op1->TypeIs(op2->TypeGet()));
+        assert(!op2->isContainedIntOrIImmed());
+        assert(op1Type == op2Type);
         genTreeOps oper = tree->OperGet();
 
-        isReversed = (tree->gtFlags & GTF_RELOP_NAN_UN) != 0;
-        if (isReversed)
+        bool isUnordered = (tree->gtFlags & GTF_RELOP_NAN_UN) != 0;
+        if (isUnordered)
         {
             oper = GenTree::ReverseRelop(oper);
         }
@@ -2981,7 +3154,6 @@ void CodeGen::genCodeForCompare(GenTreeOp* tree)
             oper = GenTree::SwapRelop(oper);
             std::swap(op1, op2);
         }
-
         instruction instr = INS_none;
         switch (oper)
         {
@@ -2998,108 +3170,140 @@ void CodeGen::genCodeForCompare(GenTreeOp* tree)
                 unreached();
         }
         emit->emitIns_R_R_R(instr, cmpSize, targetReg, op1->GetRegNum(), op2->GetRegNum());
+        if (isUnordered)
+            emit->emitIns_R_R_I(INS_xori, EA_8BYTE, targetReg, targetReg, 1);
     }
     else
     {
-        bool isUnsigned = tree->IsUnsigned();
+        bool      isUnsigned = (tree->gtFlags & GTF_UNSIGNED) != 0;
+        regNumber regOp1     = op1->GetRegNum();
 
-        genTreeOps oper = tree->OperGet();
-        if (oper == GT_EQ || oper == GT_NE)
-        {
-            assert(op2->isContainedIntOrIImmed() && op2->IsIntegralConst(0));
-            oper       = (oper == GT_EQ) ? GT_LE : GT_GT;
-            isUnsigned = true;
-        }
-
-        if (oper == GT_LE && op2->isContainedIntOrIImmed())
-        {
-            oper = GT_LT;
-            assert(op2->AsIntCon()->IconValue() == 0);
-            op2->AsIntCon()->SetIconValue(1);
-        }
-
-        isReversed = (oper == GT_LE || oper == GT_GE);
-        if (isReversed)
-        {
-            oper = GenTree::ReverseRelop(oper);
-        }
-        if (oper == GT_GT)
-        {
-            INDEBUG(oper = GenTree::SwapRelop(oper));
-            std::swap(op1, op2);
-        }
-        assert(oper == GT_LT); // RISC-V only has set-less-than instructions
-
-        assert(!op1->isContainedIntOrIImmed() || op1->IsIntegralConst(0));
-        regNumber reg1 = op1->isContainedIntOrIImmed() ? REG_ZERO : op1->GetRegNum();
         if (op2->isContainedIntOrIImmed())
         {
-            instruction slti = isUnsigned ? INS_sltiu : INS_slti;
-            emit->emitIns_R_R_I(slti, EA_PTRSIZE, targetReg, reg1, op2->AsIntCon()->IconValue());
+            ssize_t imm = op2->AsIntCon()->gtIconVal;
+
+            bool useAddSub = !(!tree->OperIs(GT_EQ, GT_NE) || (imm == -2048));
+            bool useShiftRight =
+                !isUnsigned && ((tree->OperIs(GT_LT) && (imm == 0)) || (tree->OperIs(GT_LE) && (imm == -1)));
+            bool useLoadImm = isUnsigned && ((tree->OperIs(GT_LT, GT_GE) && (imm == 0)) ||
+                                             (tree->OperIs(GT_LE, GT_GT) && (imm == -1)));
+
+            if (cmpSize == EA_4BYTE)
+            {
+                if (!useAddSub && !useShiftRight && !useLoadImm)
+                {
+                    regNumber tmpRegOp1 = internalRegisters.GetSingle(tree);
+                    assert(regOp1 != tmpRegOp1);
+                    imm = static_cast<int32_t>(imm);
+                    emit->emitIns_R_R(INS_sext_w, EA_8BYTE, tmpRegOp1, regOp1);
+                    regOp1 = tmpRegOp1;
+                }
+            }
+
+            if (tree->OperIs(GT_EQ, GT_NE))
+            {
+                if ((imm != 0) || (cmpSize == EA_4BYTE))
+                {
+                    instruction diff = INS_xori;
+                    if (imm != -2048)
+                    {
+                        assert(useAddSub);
+                        diff = (cmpSize == EA_4BYTE) ? INS_addiw : INS_addi;
+                        imm  = -imm;
+                    }
+                    emit->emitIns_R_R_I(diff, cmpSize, targetReg, regOp1, imm);
+                    regOp1 = targetReg;
+                }
+                assert(emitter::isValidSimm12(imm));
+
+                if (tree->OperIs(GT_EQ))
+                {
+                    emit->emitIns_R_R_I(INS_sltiu, EA_PTRSIZE, targetReg, regOp1, 1);
+                }
+                else
+                {
+                    assert(tree->OperIs(GT_NE));
+                    emit->emitIns_R_R_R(INS_sltu, EA_PTRSIZE, targetReg, REG_ZERO, regOp1);
+                }
+            }
+            else
+            {
+                assert(tree->OperIs(GT_LT, GT_LE, GT_GT, GT_GE));
+                if (useLoadImm)
+                {
+                    // unsigned (a <= ~0), (a >= 0) / (a > ~0), (a < 0) is always true / false
+                    imm = tree->OperIs(GT_GE, GT_LE) ? 1 : 0;
+                    emit->emitIns_R_R_I(INS_addi, EA_PTRSIZE, targetReg, REG_ZERO, imm);
+                }
+                else if (useShiftRight)
+                {
+                    // signed (a < 0) or (a <= -1) is just the sign bit
+                    instruction srli = (cmpSize == EA_4BYTE) ? INS_srliw : INS_srli;
+                    emit->emitIns_R_R_I(srli, cmpSize, targetReg, regOp1, cmpSize * 8 - 1);
+                }
+                else if ((tree->OperIs(GT_GT) && (imm == 0)) || (tree->OperIs(GT_GE) && (imm == 1)))
+                {
+                    instruction slt = isUnsigned ? INS_sltu : INS_slt;
+                    emit->emitIns_R_R_R(slt, EA_PTRSIZE, targetReg, REG_ZERO, regOp1);
+                }
+                else
+                {
+                    instruction slti = isUnsigned ? INS_sltiu : INS_slti;
+                    if (tree->OperIs(GT_LE, GT_GT))
+                        imm += 1;
+                    assert(emitter::isValidSimm12(imm));
+                    assert(!isUnsigned || (imm != 0)); // should be handled in useLoadImm
+
+                    emit->emitIns_R_R_I(slti, EA_PTRSIZE, targetReg, regOp1, imm);
+
+                    if (tree->OperIs(GT_GT, GT_GE))
+                        emit->emitIns_R_R_I(INS_xori, EA_PTRSIZE, targetReg, targetReg, 1);
+                }
+            }
         }
         else
         {
-            instruction slt = isUnsigned ? INS_sltu : INS_slt;
-            emit->emitIns_R_R_R(slt, EA_PTRSIZE, targetReg, reg1, op2->GetRegNum());
+            regNumber regOp2 = op2->GetRegNum();
+
+            if (tree->OperIs(GT_EQ, GT_NE))
+            {
+                instruction sub = (cmpSize == EA_4BYTE) ? INS_subw : INS_sub;
+                emit->emitIns_R_R_R(sub, EA_PTRSIZE, targetReg, regOp1, regOp2);
+                if (tree->OperIs(GT_EQ))
+                {
+                    emit->emitIns_R_R_I(INS_sltiu, EA_PTRSIZE, targetReg, targetReg, 1);
+                }
+                else
+                {
+                    assert(tree->OperIs(GT_NE));
+                    emit->emitIns_R_R_R(INS_sltu, EA_PTRSIZE, targetReg, REG_ZERO, targetReg);
+                }
+            }
+            else
+            {
+                assert(tree->OperIs(GT_LT, GT_LE, GT_GT, GT_GE));
+                if (cmpSize == EA_4BYTE)
+                {
+                    regNumber tmpRegOp1 = REG_RA;
+                    regNumber tmpRegOp2 = internalRegisters.GetSingle(tree);
+                    assert(regOp1 != tmpRegOp2);
+                    assert(regOp2 != tmpRegOp2);
+                    emit->emitIns_R_R(INS_sext_w, EA_8BYTE, tmpRegOp1, regOp1);
+                    emit->emitIns_R_R(INS_sext_w, EA_8BYTE, tmpRegOp2, regOp2);
+                    regOp1 = tmpRegOp1;
+                    regOp2 = tmpRegOp2;
+                }
+
+                instruction slt = isUnsigned ? INS_sltu : INS_slt;
+                if (tree->OperIs(GT_LE, GT_GT))
+                    std::swap(regOp1, regOp2);
+
+                emit->emitIns_R_R_R(slt, EA_8BYTE, targetReg, regOp1, regOp2);
+
+                if (tree->OperIs(GT_LE, GT_GE))
+                    emit->emitIns_R_R_I(INS_xori, EA_PTRSIZE, targetReg, targetReg, 1);
+            }
         }
-    }
-
-    if (isReversed)
-        emit->emitIns_R_R_I(INS_xori, EA_8BYTE, targetReg, targetReg, 1);
-
-    genProduceReg(tree);
-}
-
-//------------------------------------------------------------------------
-// genCodeForSelect: Produce branch-free code for a GT_SELECT node using Zicond.
-//
-//   SELECT(cond, trueVal, falseVal) =>
-//     czero.nez tmp,   falseVal, cond   ; tmp     = (cond != 0) ? 0 : falseVal
-//     czero.eqz dst,   trueVal,  cond   ; dst     = (cond == 0) ? 0 : trueVal
-//     or        dst,   dst,      tmp
-//
-// Degenerate cases (one operand is the zero register) collapse to a single czero.
-//
-// Arguments:
-//    tree - the GT_SELECT node
-//
-void CodeGen::genCodeForSelect(GenTreeOp* tree)
-{
-    assert(tree->OperIs(GT_SELECT));
-    assert(m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zicond));
-    assert(varTypeIsIntegralOrI(tree));
-
-    GenTreeConditional* sel      = tree->AsConditional();
-    GenTree*            cond     = sel->gtCond;
-    GenTree*            trueVal  = sel->gtOp1;
-    GenTree*            falseVal = sel->gtOp2;
-
-    genConsumeRegs(cond);
-    genConsumeRegs(trueVal);
-    genConsumeRegs(falseVal);
-
-    regNumber targetReg = tree->GetRegNum();
-    regNumber condReg   = cond->GetRegNum();
-    regNumber trueReg   = trueVal->isContained() ? REG_ZERO : trueVal->GetRegNum();
-    regNumber falseReg  = falseVal->isContained() ? REG_ZERO : falseVal->GetRegNum();
-
-    emitter* emit = GetEmitter();
-    emitAttr attr = emitActualTypeSize(tree);
-
-    if (falseReg == REG_ZERO)
-    {
-        emit->emitIns_R_R_R(INS_czero_eqz, attr, targetReg, trueReg, condReg);
-    }
-    else if (trueReg == REG_ZERO)
-    {
-        emit->emitIns_R_R_R(INS_czero_nez, attr, targetReg, falseReg, condReg);
-    }
-    else
-    {
-        regNumber tmpReg = internalRegisters.GetSingle(tree);
-        emit->emitIns_R_R_R(INS_czero_nez, attr, tmpReg, falseReg, condReg);
-        emit->emitIns_R_R_R(INS_czero_eqz, attr, targetReg, trueReg, condReg);
-        emit->emitIns_R_R_R(INS_add, attr, targetReg, targetReg, tmpReg);
     }
 
     genProduceReg(tree);
@@ -3119,9 +3323,10 @@ void CodeGen::genCodeForSelect(GenTreeOp* tree)
 //
 void CodeGen::genCodeForJumpCompare(GenTreeOpCC* tree)
 {
-    assert(m_compiler->compCurBB->KindIs(BBJ_COND));
+    assert(compiler->compCurBB->KindIs(BBJ_COND));
 
     assert(tree->OperIs(GT_JCMP));
+    assert(!varTypeIsFloating(tree));
     assert(tree->TypeIs(TYP_VOID));
     assert(tree->GetRegNum() == REG_NA);
 
@@ -3129,51 +3334,170 @@ void CodeGen::genCodeForJumpCompare(GenTreeOpCC* tree)
     GenTree* op2 = tree->gtGetOp2();
     assert(!op1->isUsedFromMemory());
     assert(!op2->isUsedFromMemory());
-    assert(!op1->isContainedIntOrIImmed() || op1->IsIntegralConst(0));
-    assert(!op2->isContainedIntOrIImmed() || op2->IsIntegralConst(0));
+    assert(!op1->isContainedIntOrIImmed());
+
+    var_types op1Type = genActualType(op1->TypeGet());
+    var_types op2Type = genActualType(op2->TypeGet());
+    assert(genTypeSize(op1Type) == genTypeSize(op2Type));
+
+    genConsumeOperands(tree);
+
+    emitter*    emit = GetEmitter();
+    instruction ins  = INS_invalid;
+    int         regs = 0;
 
     GenCondition cond = tree->gtCondition;
-    genConsumeOperands(tree);
-    regNumber reg1 = op1->isContainedIntOrIImmed() ? REG_ZERO : op1->GetRegNum();
-    regNumber reg2 = op2->isContainedIntOrIImmed() ? REG_ZERO : op2->GetRegNum();
-    if (cond.Is(GenCondition::SGT, GenCondition::UGT, GenCondition::SLE, GenCondition::ULE))
-    {
-        cond = GenCondition::Swap(cond);
-        std::swap(reg1, reg2);
-    }
 
-    instruction ins = INS_invalid;
-    switch (cond.GetCode())
-    {
-        case GenCondition::EQ:
-            ins = INS_beq;
-            break;
-        case GenCondition::NE:
-            ins = INS_bne;
-            break;
-        case GenCondition::SGE:
-            ins = INS_bge;
-            break;
-        case GenCondition::UGE:
-            ins = INS_bgeu;
-            break;
-        case GenCondition::SLT:
-            ins = INS_blt;
-            break;
-        case GenCondition::ULT:
-            ins = INS_bltu;
-            break;
-        default:
-            NO_WAY("unexpected branch condition");
-            break;
-    }
+    emitAttr  cmpSize = EA_ATTR(genTypeSize(op1Type));
+    regNumber regOp1  = op1->GetRegNum();
 
-    assert(emitter::isGeneralRegisterOrR0(reg1) && emitter::isGeneralRegisterOrR0(reg2));
-    GetEmitter()->emitIns_J_cond_la(ins, m_compiler->compCurBB->GetTrueTarget(), reg1, reg2);
+    if (op2->isContainedIntOrIImmed())
+    {
+        ssize_t imm = op2->AsIntCon()->gtIconVal;
+        if (imm)
+        {
+            assert(regOp1 != REG_R0);
+            switch (cmpSize)
+            {
+                case EA_4BYTE:
+                {
+                    regNumber tmpRegOp1 = rsGetRsvdReg();
+                    assert(regOp1 != tmpRegOp1);
+                    imm = static_cast<int32_t>(imm);
+                    emit->emitIns_R_R(INS_sext_w, EA_8BYTE, tmpRegOp1, regOp1);
+                    regOp1 = tmpRegOp1;
+                    break;
+                }
+                case EA_8BYTE:
+                    break;
+                default:
+                    unreached();
+            }
+
+            GenTreeIntCon* con = op2->AsIntCon();
+
+            emitAttr attr = emitActualTypeSize(op2Type);
+            // TODO-CQ: Currently we cannot do this for all handles because of
+            // https://github.com/dotnet/runtime/issues/60712
+            if (con->ImmedValNeedsReloc(compiler))
+            {
+                attr = EA_SET_FLG(attr, EA_CNS_RELOC_FLG);
+            }
+
+            if (op2Type == TYP_BYREF)
+            {
+                attr = EA_SET_FLG(attr, EA_BYREF_FLG);
+            }
+
+            instGen_Set_Reg_To_Imm(attr, REG_RA, imm,
+                                   INS_FLAGS_DONT_CARE DEBUGARG(con->gtTargetHandle) DEBUGARG(con->gtFlags));
+            regSet.verifyRegUsed(REG_RA);
+            regs = (int)REG_RA << 5;
+        }
+        else
+        {
+            if (cmpSize == EA_4BYTE)
+            {
+                regNumber tmpRegOp1 = rsGetRsvdReg();
+                assert(regOp1 != tmpRegOp1);
+                emit->emitIns_R_R(INS_sext_w, EA_8BYTE, tmpRegOp1, regOp1);
+                regOp1 = tmpRegOp1;
+            }
+        }
+
+        switch (cond.GetCode())
+        {
+            case GenCondition::EQ:
+                regs |= ((int)regOp1);
+                ins = INS_beq;
+                break;
+            case GenCondition::NE:
+                regs |= ((int)regOp1);
+                ins = INS_bne;
+                break;
+            case GenCondition::UGE:
+            case GenCondition::SGE:
+                regs |= ((int)regOp1);
+                ins = cond.IsUnsigned() ? INS_bgeu : INS_bge;
+                break;
+            case GenCondition::UGT:
+            case GenCondition::SGT:
+                regs = imm ? ((((int)regOp1) << 5) | (int)REG_RA) : (((int)regOp1) << 5);
+                ins  = cond.IsUnsigned() ? INS_bltu : INS_blt;
+                break;
+            case GenCondition::ULT:
+            case GenCondition::SLT:
+                regs |= ((int)regOp1);
+                ins = cond.IsUnsigned() ? INS_bltu : INS_blt;
+                break;
+            case GenCondition::ULE:
+            case GenCondition::SLE:
+                regs = imm ? ((((int)regOp1) << 5) | (int)REG_RA) : (((int)regOp1) << 5);
+                ins  = cond.IsUnsigned() ? INS_bgeu : INS_bge;
+                break;
+            default:
+                NO_WAY("unexpected condition type");
+                break;
+        }
+    }
+    else
+    {
+        regNumber regOp2 = op2->GetRegNum();
+        if (cmpSize == EA_4BYTE)
+        {
+            regNumber tmpRegOp1 = REG_RA;
+            regNumber tmpRegOp2 = rsGetRsvdReg();
+            assert(regOp1 != tmpRegOp2);
+            assert(regOp2 != tmpRegOp2);
+            emit->emitIns_R_R(INS_sext_w, EA_8BYTE, tmpRegOp1, regOp1);
+            emit->emitIns_R_R(INS_sext_w, EA_8BYTE, tmpRegOp2, regOp2);
+            regOp1 = tmpRegOp1;
+            regOp2 = tmpRegOp2;
+        }
+
+        switch (cond.GetCode())
+        {
+            case GenCondition::EQ:
+                regs = (((int)regOp1) << 5) | (int)regOp2;
+                ins  = INS_beq;
+                break;
+            case GenCondition::NE:
+                regs = (((int)regOp1) << 5) | (int)regOp2;
+                ins  = INS_bne;
+                break;
+            case GenCondition::UGE:
+            case GenCondition::SGE:
+                regs = ((int)regOp1 | ((int)regOp2 << 5));
+                ins  = cond.IsUnsigned() ? INS_bgeu : INS_bge;
+                break;
+            case GenCondition::UGT:
+            case GenCondition::SGT:
+                regs = (((int)regOp1) << 5) | (int)regOp2;
+                ins  = cond.IsUnsigned() ? INS_bltu : INS_blt;
+                break;
+            case GenCondition::ULT:
+            case GenCondition::SLT:
+                regs = ((int)regOp1 | ((int)regOp2 << 5));
+                ins  = cond.IsUnsigned() ? INS_bltu : INS_blt;
+                break;
+            case GenCondition::ULE:
+            case GenCondition::SLE:
+                regs = (((int)regOp1) << 5) | (int)regOp2;
+                ins  = cond.IsUnsigned() ? INS_bgeu : INS_bge;
+                break;
+            default:
+                NO_WAY("unexpected condition type-regs");
+                break;
+        }
+    }
+    assert(ins != INS_invalid);
+    assert(regs != 0);
+
+    emit->emitIns_J(ins, compiler->compCurBB->GetTrueTarget(), regs); // 5-bits;
 
     // If we cannot fall into the false target, emit a jump to it
-    BasicBlock* falseTarget = m_compiler->compCurBB->GetFalseTarget();
-    if (!m_compiler->compCurBB->CanRemoveJumpToTarget(falseTarget, m_compiler))
+    BasicBlock* falseTarget = compiler->compCurBB->GetFalseTarget();
+    if (!compiler->compCurBB->CanRemoveJumpToTarget(falseTarget, compiler))
     {
         inst_JMP(EJ_jmp, falseTarget);
     }
@@ -3186,10 +3510,10 @@ void CodeGen::genCodeForJumpCompare(GenTreeOpCC* tree)
 int CodeGenInterface::genSPtoFPdelta() const
 {
     assert(isFramePointerUsed());
-    assert(m_compiler->compCalleeRegsPushed >= 2); // always FP/RA.
+    assert(compiler->compCalleeRegsPushed >= 2); // always FP/RA.
 
-    int delta = m_compiler->compLclFrameSize;
-    if ((m_compiler->lvaMonAcquired != BAD_VAR_NUM) && !m_compiler->opts.IsOSR())
+    int delta = compiler->compLclFrameSize;
+    if ((compiler->lvaMonAcquired != BAD_VAR_NUM) && !compiler->opts.IsOSR())
     {
         delta -= TARGET_POINTER_SIZE;
     }
@@ -3213,7 +3537,9 @@ int CodeGenInterface::genTotalFrameSize() const
     // since we don't use "push" instructions to save them, we don't have to do the
     // save of these varargs register arguments as the first thing in the prolog.
 
-    int totalFrameSize = m_compiler->compCalleeRegsPushed * REGSIZE_BYTES + m_compiler->compLclFrameSize;
+    assert(!IsUninitialized(compiler->compCalleeRegsPushed));
+
+    int totalFrameSize = compiler->compCalleeRegsPushed * REGSIZE_BYTES + compiler->compLclFrameSize;
 
     assert(totalFrameSize > 0);
     return totalFrameSize;
@@ -3250,6 +3576,23 @@ int CodeGenInterface::genCallerSPtoInitialSPdelta() const
     return callerSPtoSPdelta;
 }
 
+// Produce generic and unoptimized code for loading constant to register and dereferencing it
+// at the end
+static void emitLoadConstAtAddr(emitter* emit, regNumber dstRegister, ssize_t imm)
+{
+    ssize_t high = imm >> 32;
+    emit->emitIns_R_I(INS_lui, EA_PTRSIZE, dstRegister, (high + 0x800) >> 12);
+    emit->emitIns_R_R_I(INS_addi, EA_PTRSIZE, dstRegister, dstRegister, (high & 0xfff));
+
+    ssize_t low = imm & 0xffffffff;
+    emit->emitIns_R_R_I(INS_slli, EA_PTRSIZE, dstRegister, dstRegister, 11);
+    emit->emitIns_R_R_I(INS_addi, EA_PTRSIZE, dstRegister, dstRegister, ((low >> 21) & 0x7ff));
+
+    emit->emitIns_R_R_I(INS_slli, EA_PTRSIZE, dstRegister, dstRegister, 11);
+    emit->emitIns_R_R_I(INS_addi, EA_PTRSIZE, dstRegister, dstRegister, ((low >> 10) & 0x7ff));
+    emit->emitIns_R_R_I(INS_ld, EA_PTRSIZE, dstRegister, dstRegister, (low & 0x3ff));
+}
+
 /*****************************************************************************
  *  Emit a call to a helper function.
  */
@@ -3258,21 +3601,14 @@ void CodeGen::genEmitHelperCall(unsigned helper, int argSize, emitAttr retSize, 
 {
     EmitCallParams params;
 
-    CORINFO_CONST_LOOKUP helperFunction = m_compiler->compGetHelperFtn((CorInfoHelpFunc)helper);
-    regMaskTP            killSet        = m_compiler->compHelperCallKillSet((CorInfoHelpFunc)helper);
+    CORINFO_CONST_LOOKUP helperFunction = compiler->compGetHelperFtn((CorInfoHelpFunc)helper);
+    regMaskTP            killSet        = compiler->compHelperCallKillSet((CorInfoHelpFunc)helper);
 
-    if (callTargetReg == REG_NA)
-    {
-        // If a callTargetReg has not been explicitly provided, we will use REG_DEFAULT_HELPER_CALL_TARGET, but
-        // this is only a valid assumption if the helper call is known to kill REG_DEFAULT_HELPER_CALL_TARGET.
-        callTargetReg = REG_DEFAULT_HELPER_CALL_TARGET;
-    }
-    params.ireg = callTargetReg;
+    params.callType = EC_FUNC_TOKEN;
 
     if (helperFunction.accessType == IAT_VALUE)
     {
-        params.callType = EC_FUNC_TOKEN;
-        params.addr     = helperFunction.addr;
+        params.addr = (void*)helperFunction.addr;
     }
     else
     {
@@ -3281,22 +3617,38 @@ void CodeGen::genEmitHelperCall(unsigned helper, int argSize, emitAttr retSize, 
         void* pAddr = helperFunction.addr;
 
         // This is call to a runtime helper.
-        // li reg, pAddr     #NOTE: this maybe multi-instructions.
+        // lui reg, pAddr     #NOTE: this maybe multi-instructions.
         // ld reg, reg
         // jalr reg
+
+        if (callTargetReg == REG_NA)
+        {
+            // If a callTargetReg has not been explicitly provided, we will use REG_DEFAULT_HELPER_CALL_TARGET, but
+            // this is only a valid assumption if the helper call is known to kill REG_DEFAULT_HELPER_CALL_TARGET.
+            callTargetReg = REG_DEFAULT_HELPER_CALL_TARGET;
+        }
 
         regMaskTP callTargetMask = genRegMask(callTargetReg);
 
         // assert that all registers in callTargetMask are in the callKillSet
         noway_assert((callTargetMask & killSet) == callTargetMask);
 
-        GetEmitter()->emitIns_R_R_Addr(INS_ld, EA_PTRSIZE, callTargetReg, callTargetReg, pAddr);
+        if (compiler->opts.compReloc)
+        {
+            // TODO-RISCV64: here the jal is special flag rather than a real instruction.
+            GetEmitter()->emitIns_R_AI(INS_jal, EA_PTR_DSP_RELOC, callTargetReg, (ssize_t)pAddr);
+        }
+        else
+        {
+            emitLoadConstAtAddr(GetEmitter(), callTargetReg, (ssize_t)pAddr);
+        }
         regSet.verifyRegUsed(callTargetReg);
 
         params.callType = EC_INDIR_R;
+        params.ireg     = callTargetReg;
     }
 
-    params.methHnd = m_compiler->eeFindHelper(helper);
+    params.methHnd = compiler->eeFindHelper(helper);
     params.argSize = argSize;
     params.retSize = retSize;
 
@@ -3597,7 +3949,7 @@ void CodeGen::genStackPointerConstantAdjustment(ssize_t spDelta, regNumber regTm
 
     // We assert that the SP change is less than one page. If it's greater, you should have called a
     // function that does a probe, which will in turn call this function.
-    assert((target_size_t)(-spDelta) <= m_compiler->eeGetPageSize());
+    assert((target_size_t)(-spDelta) <= compiler->eeGetPageSize());
 
     if (emitter::isValidSimm12(spDelta))
     {
@@ -3605,7 +3957,7 @@ void CodeGen::genStackPointerConstantAdjustment(ssize_t spDelta, regNumber regTm
     }
     else
     {
-        GetEmitter()->emitLoadImmediate<true>(EA_PTRSIZE, regTmp, spDelta);
+        GetEmitter()->emitLoadImmediate(EA_PTRSIZE, regTmp, spDelta);
         GetEmitter()->emitIns_R_R_R(INS_add, EA_PTRSIZE, REG_SPBASE, REG_SPBASE, regTmp);
     }
 }
@@ -3645,7 +3997,7 @@ target_ssize_t CodeGen::genStackPointerConstantAdjustmentLoopWithProbe(ssize_t s
 {
     assert(spDelta < 0);
 
-    const target_size_t pageSize = m_compiler->eeGetPageSize();
+    const target_size_t pageSize = compiler->eeGetPageSize();
 
     ssize_t spRemainingDelta = spDelta;
     do
@@ -3691,10 +4043,10 @@ void CodeGen::genCodeForTreeNode(GenTree* treeNode)
     // This is important because LSRA ensures that any necessary copies will be
     // handled correctly.
     lastConsumedNode = nullptr;
-    if (m_compiler->verbose)
+    if (compiler->verbose)
     {
         unsigned seqNum = treeNode->gtSeqNum; // Useful for setting a conditional break in Visual Studio
-        m_compiler->gtDispLIRNode(treeNode, "Generating: ");
+        compiler->gtDispLIRNode(treeNode, "Generating: ");
     }
 #endif // DEBUG
 
@@ -3730,7 +4082,7 @@ void CodeGen::genCodeForTreeNode(GenTree* treeNode)
 
         case GT_PROF_HOOK:
             // We should be seeing this only if profiler hook is needed
-            noway_assert(m_compiler->compIsProfilerHookNeeded());
+            noway_assert(compiler->compIsProfilerHookNeeded());
 
 #ifdef PROFILING_SUPPORTED
             // Right now this node is used only for tail calls. In future if
@@ -3758,7 +4110,7 @@ void CodeGen::genCodeForTreeNode(GenTree* treeNode)
 
         case GT_NOT:
         case GT_NEG:
-            genCodeForNegNot(treeNode->AsOp());
+            genCodeForNegNot(treeNode);
             break;
 
         case GT_BSWAP:
@@ -3779,9 +4131,6 @@ void CodeGen::genCodeForTreeNode(GenTree* treeNode)
         case GT_AND_NOT:
         case GT_OR_NOT:
         case GT_XOR_NOT:
-        case GT_BIT_SET:
-        case GT_BIT_CLEAR:
-        case GT_BIT_INVERT:
             assert(varTypeIsIntegralOrI(treeNode));
 
             FALLTHROUGH;
@@ -3893,10 +4242,6 @@ void CodeGen::genCodeForTreeNode(GenTree* treeNode)
             genCodeForCompare(treeNode->AsOp());
             break;
 
-        case GT_SELECT:
-            genCodeForSelect(treeNode->AsConditional());
-            break;
-
         case GT_JCMP:
             genCodeForJumpCompare(treeNode->AsOpCC());
             break;
@@ -3990,36 +4335,29 @@ void CodeGen::genCodeForTreeNode(GenTree* treeNode)
             break;
 
         case GT_CATCH_ARG:
-            genCodeForCatchArg(treeNode);
+
+            noway_assert(handlerGetsXcptnObj(compiler->compCurBB->bbCatchTyp));
+
+            /* Catch arguments get passed in a register. genCodeForBBlist()
+               would have marked it as holding a GC object, but not used. */
+
+            noway_assert(gcInfo.gcRegGCrefSetCur & RBM_EXCEPTION_OBJECT);
+            genConsumeReg(treeNode);
+            break;
+
+        case GT_PINVOKE_PROLOG:
+            noway_assert(((gcInfo.gcRegGCrefSetCur | gcInfo.gcRegByrefSetCur) &
+                          ~fullIntArgRegMask(compiler->info.compCallConv)) == 0);
+
+// the runtime side requires the codegen here to be consistent
+#ifdef PSEUDORANDOM_NOP_INSERTION
+            emit->emitDisableRandomNops();
+#endif // PSEUDORANDOM_NOP_INSERTION
             break;
 
         case GT_LABEL:
             genPendingCallLabel = genCreateTempLabel();
             emit->emitIns_R_L(INS_ld, EA_PTRSIZE, genPendingCallLabel, targetReg);
-            break;
-
-        case GT_RETURN_SUSPEND:
-            genReturnSuspend(treeNode->AsUnOp());
-            break;
-
-        case GT_ASYNC_CONTINUATION:
-            genCodeForAsyncContinuation(treeNode);
-            break;
-
-        case GT_ASYNC_RESUME_INFO:
-            genAsyncResumeInfo(treeNode->AsVal());
-            break;
-
-        case GT_RECORD_ASYNC_RESUME:
-            genRecordAsyncResume(treeNode->AsVal());
-            break;
-
-        case GT_FTN_ENTRY:
-            genFtnEntry(treeNode);
-            break;
-
-        case GT_NONLOCAL_JMP:
-            genNonLocalJmp(treeNode->AsUnOp());
             break;
 
         case GT_STORE_BLK:
@@ -4035,12 +4373,7 @@ void CodeGen::genCodeForTreeNode(GenTree* treeNode)
             break;
 
         case GT_IL_OFFSET:
-            // Do nothing; this node is a marker for debug info.
-            break;
-
-        case GT_PATCHPOINT:
-        case GT_PATCHPOINT_FORCED:
-            genPatchpoint(treeNode->AsOp());
+            // Do nothing; these nodes are simply markers for debug info.
             break;
 
         case GT_SH1ADD:
@@ -4088,14 +4421,14 @@ void CodeGen::genCodeForTreeNode(GenTree* treeNode)
 //
 void CodeGen::genSetGSSecurityCookie(regNumber initReg, bool* pInitRegZeroed)
 {
-    assert(GetEmitter()->emitGeneratingPrologOrFuncletProlog());
+    assert(compiler->compGeneratingProlog);
 
-    if (!m_compiler->getNeedsGSSecurityCookie())
+    if (!compiler->getNeedsGSSecurityCookie())
     {
         return;
     }
 
-    if (m_compiler->opts.IsOSR() && m_compiler->info.compPatchpointInfo->HasSecurityCookie())
+    if (compiler->opts.IsOSR() && compiler->info.compPatchpointInfo->HasSecurityCookie())
     {
         // Security cookie is on original frame and was initialized there.
         return;
@@ -4103,19 +4436,26 @@ void CodeGen::genSetGSSecurityCookie(regNumber initReg, bool* pInitRegZeroed)
 
     emitter* emit = GetEmitter();
 
-    if (m_compiler->gsGlobalSecurityCookieAddr == nullptr)
+    if (compiler->gsGlobalSecurityCookieAddr == nullptr)
     {
-        noway_assert(m_compiler->gsGlobalSecurityCookieVal != 0);
-        instGen_Set_Reg_To_Imm(EA_PTRSIZE, initReg, m_compiler->gsGlobalSecurityCookieVal);
+        noway_assert(compiler->gsGlobalSecurityCookieVal != 0);
+        instGen_Set_Reg_To_Imm(EA_PTRSIZE, initReg, compiler->gsGlobalSecurityCookieVal);
 
-        emit->emitIns_S_R(INS_sd, EA_PTRSIZE, initReg, m_compiler->lvaGSSecurityCookie, 0);
+        emit->emitIns_S_R(INS_sd, EA_PTRSIZE, initReg, compiler->lvaGSSecurityCookie, 0);
     }
     else
     {
-        emit->emitIns_R_AI(INS_ld, EA_PTR_DSP_RELOC, initReg, initReg, (ssize_t)m_compiler->gsGlobalSecurityCookieAddr);
-
+        if (compiler->opts.compReloc)
+        {
+            emit->emitIns_R_AI(INS_jal, EA_PTR_DSP_RELOC, initReg, (ssize_t)compiler->gsGlobalSecurityCookieAddr);
+        }
+        else
+        {
+            emit->emitLoadImmediate(EA_PTRSIZE, initReg, ((size_t)compiler->gsGlobalSecurityCookieAddr));
+            emit->emitIns_R_R_I(INS_ld, EA_PTRSIZE, initReg, initReg, 0);
+        }
         regSet.verifyRegUsed(initReg);
-        emit->emitIns_S_R(INS_sd, EA_PTRSIZE, initReg, m_compiler->lvaGSSecurityCookie, 0);
+        emit->emitIns_S_R(INS_sd, EA_PTRSIZE, initReg, compiler->lvaGSSecurityCookie, 0);
     }
 
     *pInitRegZeroed = false;
@@ -4125,12 +4465,9 @@ void CodeGen::genSetGSSecurityCookie(regNumber initReg, bool* pInitRegZeroed)
 // genEmitGSCookieCheck: Generate code to check that the GS cookie
 // wasn't thrashed by a buffer overrun.
 //
-// Parameters:
-//   tailCall - Whether or not this is being emitted for a tail call
-//
-void CodeGen::genEmitGSCookieCheck(bool tailCall)
+void CodeGen::genEmitGSCookieCheck(bool pushReg)
 {
-    noway_assert(m_compiler->gsGlobalSecurityCookieAddr || m_compiler->gsGlobalSecurityCookieVal);
+    noway_assert(compiler->gsGlobalSecurityCookieAddr || compiler->gsGlobalSecurityCookieVal);
 
     // We need two temporary registers, to load the GS cookie values and compare them. We can't use
     // any argument registers if 'pushReg' is true (meaning we have a JMP call). They should be
@@ -4138,25 +4475,49 @@ void CodeGen::genEmitGSCookieCheck(bool tailCall)
     // We don't have any IR node representing this check, so LSRA can't communicate registers
     // for us to use.
 
-    regMaskTP tmpRegs    = genGetGSCookieTempRegs(tailCall);
-    regNumber regGSConst = genFirstRegNumFromMaskAndToggle(tmpRegs);
-    regNumber regGSValue = genFirstRegNumFromMaskAndToggle(tmpRegs);
+    regNumber regGSConst = REG_GSCOOKIE_TMP_0;
+    regNumber regGSValue = REG_GSCOOKIE_TMP_1;
 
-    if (m_compiler->gsGlobalSecurityCookieAddr == nullptr)
+    if (compiler->gsGlobalSecurityCookieAddr == nullptr)
     {
         // load the GS cookie constant into a reg
         //
-        instGen_Set_Reg_To_Imm(EA_PTRSIZE, regGSConst, m_compiler->gsGlobalSecurityCookieVal);
+        instGen_Set_Reg_To_Imm(EA_PTRSIZE, regGSConst, compiler->gsGlobalSecurityCookieVal);
     }
     else
     {
         // AOT case - GS cookie constant needs to be accessed through an indirection.
-        GetEmitter()->emitIns_R_AI(INS_ld, EA_PTR_DSP_RELOC, regGSConst, regGSConst,
-                                   (ssize_t)m_compiler->gsGlobalSecurityCookieAddr);
+        // instGen_Set_Reg_To_Imm(EA_HANDLE_CNS_RELOC, regGSConst, (ssize_t)compiler->gsGlobalSecurityCookieAddr);
+        // GetEmitter()->emitIns_R_R_I(INS_ld_d, EA_PTRSIZE, regGSConst, regGSConst, 0);
+        if (compiler->opts.compReloc)
+        {
+            GetEmitter()->emitIns_R_AI(INS_jal, EA_PTR_DSP_RELOC, regGSConst,
+                                       (ssize_t)compiler->gsGlobalSecurityCookieAddr);
+        }
+        else
+        {
+            // TODO-RISCV64: maybe optimize furtherk!
+            UINT32 high = ((ssize_t)compiler->gsGlobalSecurityCookieAddr) >> 32;
+            if (((high + 0x800) >> 12) != 0)
+            {
+                GetEmitter()->emitIns_R_I(INS_lui, EA_PTRSIZE, regGSConst, ((int32_t)(high + 0x800)) >> 12);
+            }
+            if ((high & 0xFFF) != 0)
+            {
+                GetEmitter()->emitIns_R_R_I(INS_addi, EA_PTRSIZE, regGSConst, REG_R0, (high & 0xfff));
+            }
+            UINT32 low = ((ssize_t)compiler->gsGlobalSecurityCookieAddr) & 0xffffffff;
+            GetEmitter()->emitIns_R_R_I(INS_slli, EA_PTRSIZE, regGSConst, regGSConst, 11);
+            GetEmitter()->emitIns_R_R_I(INS_addi, EA_PTRSIZE, regGSConst, regGSConst, (low >> 21) & 0x7FF);
+            GetEmitter()->emitIns_R_R_I(INS_slli, EA_PTRSIZE, regGSConst, regGSConst, 11);
+            GetEmitter()->emitIns_R_R_I(INS_addi, EA_PTRSIZE, regGSConst, regGSConst, (low >> 10) & 0x7FF);
+            GetEmitter()->emitIns_R_R_I(INS_slli, EA_PTRSIZE, regGSConst, regGSConst, 10);
+            GetEmitter()->emitIns_R_R_I(INS_ld, EA_PTRSIZE, regGSConst, regGSConst, low & 0x3FF);
+        }
         regSet.verifyRegUsed(regGSConst);
     }
     // Load this method's GS value from the stack frame
-    GetEmitter()->emitIns_R_S(INS_ld, EA_PTRSIZE, regGSValue, m_compiler->lvaGSSecurityCookie, 0);
+    GetEmitter()->emitIns_R_S(INS_ld, EA_PTRSIZE, regGSValue, compiler->lvaGSSecurityCookie, 0);
 
     // Compare with the GC cookie constant
     BasicBlock* gsCheckBlk = genCreateTempLabel();
@@ -4181,71 +4542,6 @@ void CodeGen::genIntrinsic(GenTreeIntrinsic* treeNode)
     GenTree* op1 = treeNode->gtGetOp1();
     GenTree* op2 = treeNode->gtGetOp2IfPresent();
 
-    // Handle integer-domain saturation intrinsics separately; they use branches
-    // and a temporary register rather than the single-instruction pattern below.
-    switch (treeNode->gtIntrinsicName)
-    {
-        case NI_PRIMITIVE_SaturateToInt8:
-        case NI_PRIMITIVE_SaturateToInt16:
-        case NI_PRIMITIVE_SaturateToUInt8:
-        case NI_PRIMITIVE_SaturateToUInt16:
-        {
-            ssize_t minVal, maxVal;
-            switch (treeNode->gtIntrinsicName)
-            {
-                case NI_PRIMITIVE_SaturateToInt8:
-                    minVal = INT8_MIN;
-                    maxVal = INT8_MAX;
-                    break;
-                case NI_PRIMITIVE_SaturateToInt16:
-                    minVal = INT16_MIN;
-                    maxVal = INT16_MAX;
-                    break;
-                case NI_PRIMITIVE_SaturateToUInt8:
-                    minVal = 0;
-                    maxVal = UINT8_MAX;
-                    break;
-                case NI_PRIMITIVE_SaturateToUInt16:
-                    minVal = 0;
-                    maxVal = UINT16_MAX;
-                    break;
-                default:
-                    unreached();
-            }
-
-            genConsumeOperands(treeNode->AsOp());
-            regNumber dst    = treeNode->GetRegNum();
-            regNumber src    = op1->GetRegNum();
-            regNumber tmpReg = internalRegisters.GetSingle(treeNode);
-            emitter*  emit   = GetEmitter();
-
-            // Copy src to dst, normalizing to a sign-extended 32-bit value so the
-            // subsequent full-register bge compares against the (signed) clamp bounds
-            // are well-defined. `sext.w rd, rs` sign-extends bits[31:0] into rd[63:0].
-            emit->emitIns_R_R(INS_sext_w, EA_4BYTE, dst, src);
-
-            // Clamp lower bound: if dst < minVal, dst = minVal.
-            BasicBlock* skipLo = genCreateTempLabel();
-            instGen_Set_Reg_To_Imm(EA_PTRSIZE, tmpReg, minVal);
-            emit->emitIns_J_cond_la(INS_bge, skipLo, dst, tmpReg); // skip if dst >= minVal
-            emit->emitIns_R_R(INS_mov, EA_PTRSIZE, dst, tmpReg);   // dst = minVal
-            genDefineTempLabel(skipLo);
-
-            // Clamp upper bound: if dst > maxVal, dst = maxVal.
-            BasicBlock* skipHi = genCreateTempLabel();
-            instGen_Set_Reg_To_Imm(EA_PTRSIZE, tmpReg, maxVal);
-            emit->emitIns_J_cond_la(INS_bge, skipHi, tmpReg, dst); // skip if maxVal >= dst
-            emit->emitIns_R_R(INS_mov, EA_PTRSIZE, dst, tmpReg);   // dst = maxVal
-            genDefineTempLabel(skipHi);
-
-            genProduceReg(treeNode);
-            return;
-        }
-
-        default:
-            break;
-    }
-
     emitAttr size = emitActualTypeSize(op1);
     bool     is4  = (size == EA_4BYTE);
 
@@ -4259,10 +4555,10 @@ void CodeGen::genIntrinsic(GenTreeIntrinsic* treeNode)
         case NI_System_Math_Sqrt:
             instr = is4 ? INS_fsqrt_s : INS_fsqrt_d;
             break;
-        case NI_System_Math_MinNative:
+        case NI_System_Math_MinNumber:
             instr = is4 ? INS_fmin_s : INS_fmin_d;
             break;
-        case NI_System_Math_MaxNative:
+        case NI_System_Math_MaxNumber:
             instr = is4 ? INS_fmax_s : INS_fmax_d;
             break;
         case NI_System_Math_Min:
@@ -4335,7 +4631,7 @@ void CodeGen::genPutArgStk(GenTreePutArgStk* treeNode)
     if (treeNode->putInIncomingArgArea())
     {
         varNumOut    = getFirstArgWithStackSlot();
-        argOffsetMax = m_compiler->lvaParameterStackSize;
+        argOffsetMax = compiler->lvaParameterStackSize;
 #if FEATURE_FASTTAILCALL
         // This must be a fast tail call.
         assert(treeNode->gtCall->IsFastTailCall());
@@ -4343,14 +4639,14 @@ void CodeGen::genPutArgStk(GenTreePutArgStk* treeNode)
         // Since it is a fast tail call, the existence of first incoming arg is guaranteed
         // because fast tail call requires that in-coming arg area of caller is >= out-going
         // arg area required for tail call.
-        LclVarDsc* varDsc = m_compiler->lvaGetDesc(varNumOut);
+        LclVarDsc* varDsc = compiler->lvaGetDesc(varNumOut);
         assert(varDsc != nullptr);
 #endif // FEATURE_FASTTAILCALL
     }
     else
     {
-        varNumOut    = m_compiler->lvaOutgoingArgSpaceVar;
-        argOffsetMax = m_compiler->lvaOutgoingArgSpaceSize;
+        varNumOut    = compiler->lvaOutgoingArgSpaceVar;
+        argOffsetMax = compiler->lvaOutgoingArgSpaceSize;
     }
 
     GenTree* source = treeNode->gtGetOp1();
@@ -4416,8 +4712,8 @@ void CodeGen::genPutArgStk(GenTreePutArgStk* treeNode)
             if (source->OperIsLocalRead())
             {
                 srcLclNode        = source->AsLclVarCommon();
-                layout            = srcLclNode->GetLayout(m_compiler);
-                LclVarDsc* varDsc = m_compiler->lvaGetDesc(srcLclNode);
+                layout            = srcLclNode->GetLayout(compiler);
+                LclVarDsc* varDsc = compiler->lvaGetDesc(srcLclNode);
 
                 // This struct must live on the stack frame.
                 assert(varDsc->lvOnFrame && !varDsc->lvRegister);
@@ -4655,7 +4951,7 @@ void CodeGen::genCodeForShift(GenTree* tree)
 
     if (tree->OperIs(GT_ROR, GT_ROL))
     {
-        if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb))
+        if (compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb))
         {
             bool is4 = (size == EA_4BYTE);
             bool isR = tree->OperIs(GT_ROR);
@@ -4674,7 +4970,7 @@ void CodeGen::genCodeForShift(GenTree* tree)
             }
             else
             {
-                unsigned shiftByImm = (unsigned)shiftBy->AsIntCon()->IconValue();
+                unsigned shiftByImm = (unsigned)shiftBy->AsIntCon()->gtIconVal;
                 assert(shiftByImm < immWidth);
                 if (!isR)
                 {
@@ -4706,7 +5002,7 @@ void CodeGen::genCodeForShift(GenTree* tree)
             }
             else
             {
-                unsigned shiftByImm = (unsigned)shiftBy->AsIntCon()->IconValue();
+                unsigned shiftByImm = (unsigned)shiftBy->AsIntCon()->gtIconVal;
                 if (shiftByImm >= 32 && shiftByImm < 64)
                 {
                     immWidth = 64;
@@ -4736,9 +5032,8 @@ void CodeGen::genCodeForShift(GenTree* tree)
         }
         else
         {
-            assert(isImmed(tree));
             instruction ins        = genGetInsForOper(tree);
-            unsigned    shiftByImm = (unsigned)shiftBy->AsIntCon()->IconValue();
+            unsigned    shiftByImm = (unsigned)shiftBy->AsIntCon()->gtIconVal;
 
             // should check shiftByImm for riscv64-ins.
             shiftByImm &= (immWidth - 1);
@@ -4808,7 +5103,7 @@ void CodeGen::genCodeForLclFld(GenTreeLclFld* tree)
     emitAttr size   = emitTypeSize(targetType);
     unsigned offs   = tree->GetLclOffs();
     unsigned varNum = tree->GetLclNum();
-    assert(varNum < m_compiler->lvaCount);
+    assert(varNum < compiler->lvaCount);
 
     emit->emitIns_R_S(ins_Load(targetType), size, targetReg, varNum, offs);
 
@@ -4898,17 +5193,17 @@ void CodeGen::genCodeForIndexAddr(GenTreeIndexAddr* node)
     emitAttr attr = emitActualTypeSize(node);
     // Can we use a shift instruction for multiply ?
     //
-    if (isPow2(node->GetElemSize()))
+    if (isPow2(node->gtElemSize))
     {
         DWORD scale;
-        BitScanForward(&scale, node->GetElemSize());
+        BitScanForward(&scale, node->gtElemSize);
 
         // dest = base + (index << scale)
-        if (node->GetElemSize() <= 64)
+        if (node->gtElemSize <= 64)
         {
             instruction shxaddIns = getShxaddVariant(scale, (genTypeSize(index) == 4));
 
-            if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zba) && (shxaddIns != INS_none))
+            if (compiler->compOpportunisticallyDependsOn(InstructionSet_Zba) && (shxaddIns != INS_none))
             {
                 GetEmitter()->emitIns_R_R_R(shxaddIns, attr, node->GetRegNum(), index->GetRegNum(), base->GetRegNum());
             }
@@ -4919,7 +5214,7 @@ void CodeGen::genCodeForIndexAddr(GenTreeIndexAddr* node)
         }
         else
         {
-            GetEmitter()->emitLoadImmediate<true>(EA_PTRSIZE, tempReg, scale);
+            GetEmitter()->emitLoadImmediate(EA_PTRSIZE, tempReg, scale);
 
             instruction ins;
             instruction ins2;
@@ -4940,7 +5235,7 @@ void CodeGen::genCodeForIndexAddr(GenTreeIndexAddr* node)
     else // we have to load the element size and use a MADD (multiply-add) instruction
     {
         // tempReg = element size
-        instGen_Set_Reg_To_Imm(EA_4BYTE, tempReg, (ssize_t)node->GetElemSize());
+        instGen_Set_Reg_To_Imm(EA_4BYTE, tempReg, (ssize_t)node->gtElemSize);
 
         // dest = index * tempReg + base
         instruction ins;
@@ -4988,6 +5283,7 @@ void CodeGen::genCodeForIndir(GenTreeIndir* tree)
 
     var_types   type      = tree->TypeGet();
     instruction ins       = ins_Load(type);
+    instruction ins2      = INS_none;
     regNumber   targetReg = tree->GetRegNum();
     regNumber   tmpReg    = targetReg;
     emitAttr    attr      = emitActualTypeSize(type);
@@ -5235,7 +5531,7 @@ void CodeGen::genCodeForInitBlkLoop(GenTreeBlk* initBlkNode)
         // tempReg = tempReg - 8
         GetEmitter()->emitIns_R_R_I(INS_addi, EA_PTRSIZE, tempReg, tempReg, -8);
         // if (tempReg != dstReg) goto loop;
-        GetEmitter()->emitIns_J_cond_la(INS_bne, loop, tempReg, dstReg);
+        GetEmitter()->emitIns_J(INS_bne, loop, (int)tempReg | ((int)dstReg << 5));
         GetEmitter()->emitEnableGC();
 
         gcInfo.gcMarkRegSetNpt(genRegMask(dstReg));
@@ -5266,6 +5562,7 @@ void CodeGen::genCall(GenTreeCall* call)
 
         if (target != nullptr)
         {
+            // Indirect fast tail calls materialize call target either in gtControlExpr or in gtCallAddr.
             genConsumeReg(target);
         }
 #ifdef FEATURE_READYTORUN
@@ -5279,8 +5576,8 @@ void CodeGen::genCall(GenTreeCall* call)
             // Register where we save call address in should not be overridden by epilog.
             assert((genRegMask(tmpReg) & (RBM_INT_CALLEE_TRASH & ~RBM_RA)) == genRegMask(tmpReg));
 
-            regNumber callAddrReg = call->IsVirtualStubRelativeIndir() ? m_compiler->virtualStubParamInfo->GetReg()
-                                                                       : REG_R2R_INDIRECT_PARAM;
+            regNumber callAddrReg =
+                call->IsVirtualStubRelativeIndir() ? compiler->virtualStubParamInfo->GetReg() : REG_R2R_INDIRECT_PARAM;
             GetEmitter()->emitIns_R_R_I(ins_Load(TYP_I_IMPL), emitActualTypeSize(TYP_I_IMPL), tmpReg, callAddrReg, 0);
             // We will use this again when emitting the jump in genCallInstruction in the epilog
             internalRegisters.Add(call, genRegMask(tmpReg));
@@ -5294,7 +5591,7 @@ void CodeGen::genCall(GenTreeCall* call)
     // the GC pointer state before the callsite.
     // We can't utilize the typical lazy killing of GC pointers
     // at (or inside) the callsite.
-    if (m_compiler->killGCRefs(call))
+    if (compiler->killGCRefs(call))
     {
         genDefineTempLabel(genCreateTempLabel());
     }
@@ -5310,8 +5607,8 @@ void CodeGen::genCall(GenTreeCall* call)
     regMaskTP killMask = RBM_CALLEE_TRASH;
     if (call->IsHelperCall())
     {
-        CorInfoHelpFunc helpFunc = call->GetHelperNum();
-        killMask                 = m_compiler->compHelperCallKillSet(helpFunc);
+        CorInfoHelpFunc helpFunc = compiler->eeGetHelperNum(call->gtCallMethHnd);
+        killMask                 = compiler->compHelperCallKillSet(helpFunc);
     }
 
     assert((gcInfo.gcRegGCrefSetCur & killMask) == 0);
@@ -5362,7 +5659,7 @@ void CodeGen::genCall(GenTreeCall* call)
 
     // If there is nothing next, that means the result is thrown away, so this value is not live.
     // However, for minopts or debuggable code, we keep it live to support managed return value debugging.
-    if ((call->gtNext == nullptr) && !m_compiler->opts.MinOpts() && !m_compiler->opts.compDbgCode)
+    if ((call->gtNext == nullptr) && !compiler->opts.MinOpts() && !compiler->opts.compDbgCode)
     {
         gcInfo.gcMarkRegSetNpt(RBM_INTRET);
     }
@@ -5416,9 +5713,19 @@ void CodeGen::genCallInstruction(GenTreeCall* call)
         }
     }
 
-    params.isJump          = call->IsFastTailCall();
-    params.hasAsyncRet     = call->IsAsync();
-    params.returnValueCall = call;
+    params.isJump      = call->IsFastTailCall();
+    params.hasAsyncRet = call->IsAsync();
+
+    // We need to propagate the debug information to the call instruction, so we can emit
+    // an IL to native mapping record for the call, to support managed return value debugging.
+    // We don't want tail call helper calls that were converted from normal calls to get a record,
+    // so we skip this hash table lookup logic in that case.
+    if (compiler->opts.compDbgInfo && compiler->genCallSite2DebugInfoMap != nullptr && !call->IsTailCall())
+    {
+        DebugInfo di;
+        (void)compiler->genCallSite2DebugInfoMap->Lookup(call, &di);
+        params.debugInfo = di;
+    }
 
 #ifdef DEBUG
     // Pass the call signature information down into the emitter so the emitter can associate
@@ -5427,7 +5734,34 @@ void CodeGen::genCallInstruction(GenTreeCall* call)
     {
         params.sigInfo = call->callSig;
     }
-    genCheckTailCallEpilogRegisters(call);
+
+    if (call->IsFastTailCall())
+    {
+        regMaskTP trashedByEpilog = RBM_CALLEE_SAVED;
+
+        // The epilog may use and trash REG_GSCOOKIE_TMP_0/1. Make sure we have no
+        // non-standard args that may be trash if this is a tailcall.
+        if (compiler->getNeedsGSSecurityCookie())
+        {
+            trashedByEpilog |= genRegMask(REG_GSCOOKIE_TMP_0);
+            trashedByEpilog |= genRegMask(REG_GSCOOKIE_TMP_1);
+        }
+
+        for (CallArg& arg : call->gtArgs.Args())
+        {
+            for (unsigned i = 0; i < arg.AbiInfo.NumSegments; i++)
+            {
+                const ABIPassingSegment& seg = arg.AbiInfo.Segment(i);
+                if (seg.IsPassedInRegister() && ((trashedByEpilog & seg.GetRegisterMask()) != 0))
+                {
+                    JITDUMP("Tail call node:\n");
+                    DISPTREE(call);
+                    JITDUMP("Register used: %s\n", getRegName(seg.GetRegister()));
+                    assert(!"Argument to tailcall may be trashed by epilog");
+                }
+            }
+        }
+    }
 #endif // DEBUG
     GenTree* target = getCallTarget(call, &params.methHnd);
 
@@ -5444,22 +5778,32 @@ void CodeGen::genCallInstruction(GenTreeCall* call)
             genConsumeReg(target);
         }
 
+        regNumber targetReg;
+        ssize_t   jalrOffset = 0;
+
         if (target->isContainedIntOrIImmed())
         {
-            params.callType = EC_FUNC_TOKEN;
-            params.ireg     = internalRegisters.GetSingle(call);
-            params.addr     = (void*)target->AsIntCon()->IconValue();
+            // Load upper (64-12) bits to a temporary register. Lower 12 bits will be put inside JALR's instruction as
+            // offset.
+            targetReg   = internalRegisters.GetSingle(call);
+            ssize_t imm = target->AsIntCon()->IconValue();
+            jalrOffset  = (imm << (64 - 12)) >> (64 - 12);
+            imm -= jalrOffset;
+            GetEmitter()->emitLoadImmediate(EA_PTRSIZE, targetReg, imm);
         }
         else
         {
-            params.callType = EC_INDIR_R;
-            params.ireg     = target->GetRegNum();
+            targetReg = target->GetRegNum();
         }
 
         // We have already generated code for gtControlExpr evaluating it into a register.
         // We just need to emit "call reg" in this case.
         //
-        assert(genIsValidIntReg(params.ireg));
+        assert(genIsValidIntReg(targetReg));
+
+        params.callType = EC_INDIR_R;
+        params.ireg     = targetReg;
+        params.addr     = (jalrOffset == 0) ? nullptr : (void*)jalrOffset; // We use addr to pass offset value
 
         genEmitCallWithCurrentGC(params);
     }
@@ -5473,7 +5817,7 @@ void CodeGen::genCallInstruction(GenTreeCall* call)
         // CORINFO_HELP_DISPATCH_INDIRECT_CALL in which case we still have the
         // indirection cell but we should not try to optimize.
         regNumber callThroughIndirReg = REG_NA;
-        if (!call->IsHelperCall(CORINFO_HELP_DISPATCH_INDIRECT_CALL))
+        if (!call->IsHelperCall(compiler, CORINFO_HELP_DISPATCH_INDIRECT_CALL))
         {
             callThroughIndirReg = getCallIndirectionCellReg(call);
         }
@@ -5507,11 +5851,33 @@ void CodeGen::genCallInstruction(GenTreeCall* call)
         {
             // Generate a direct call to a non-virtual user defined or helper method
             assert(call->IsHelperCall() || (call->gtCallType == CT_USER_FUNC));
-            assert(call->gtDirectCallAddress != nullptr);
+
+#ifdef FEATURE_READYTORUN
+            if (call->gtEntryPoint.addr != NULL)
+            {
+                assert(call->gtEntryPoint.accessType == IAT_VALUE);
+                params.addr = call->gtEntryPoint.addr;
+            }
+            else
+#endif // FEATURE_READYTORUN
+                if (call->IsHelperCall())
+                {
+                    CorInfoHelpFunc helperNum = compiler->eeGetHelperNum(params.methHnd);
+                    noway_assert(helperNum != CORINFO_HELP_UNDEF);
+
+                    CORINFO_CONST_LOOKUP helperLookup = compiler->compGetHelperFtn(helperNum);
+                    params.addr                       = helperLookup.addr;
+                    assert(helperLookup.accessType == IAT_VALUE);
+                }
+                else
+                {
+                    // Direct call to a non-virtual user function.
+                    params.addr = call->gtDirectCallAddress;
+                }
+
+            assert(params.addr != nullptr);
 
             params.callType = EC_FUNC_TOKEN;
-            params.addr     = call->gtDirectCallAddress;
-            params.ireg     = params.isJump ? rsGetRsvdReg() : REG_RA;
             genEmitCallWithCurrentGC(params);
         }
     }
@@ -5601,11 +5967,7 @@ void CodeGen::genIntCastOverflowCheck(GenTreeCast* cast, const GenIntCastDesc& d
                 const bool     isDstSigned = !varTypeIsUnsigned(cast->gtCastType);
                 const unsigned excludeMsb  = isDstSigned ? 1 : 0;
                 const unsigned typeSize    = 8 * castSize - excludeMsb;
-                // The upper 32 bits of an (u)int source are not guaranteed to be sign-extended,
-                // so only shift within the lower 32 bits
-                const bool isSrcInt = desc.CheckSrcSize() == 4;
-                GetEmitter()->emitIns_R_R_I(isSrcInt ? INS_srliw : INS_srli, isSrcInt ? EA_4BYTE : EA_8BYTE, tempReg,
-                                            reg, typeSize);
+                GetEmitter()->emitIns_R_R_I(INS_srli, EA_8BYTE, tempReg, reg, typeSize);
                 genJumpToThrowHlpBlk_la(SCK_OVERFLOW, INS_bne, tempReg, nullptr, REG_R0);
             }
             else // Signed to signed cast
@@ -5614,17 +5976,7 @@ void CodeGen::genIntCastOverflowCheck(GenTreeCast* cast, const GenIntCastDesc& d
                 const auto extensionSize = (8 - castSize) * 8;
                 GetEmitter()->emitIns_R_R_I(INS_slli, EA_8BYTE, tempReg, reg, extensionSize);
                 GetEmitter()->emitIns_R_R_I(INS_srai, EA_8BYTE, tempReg, tempReg, extensionSize);
-                if (desc.CheckSrcSize() == 4) // int
-                {
-                    // The upper 32 bits of an int source are not guaranteed to be sign-extended,
-                    // so compare only the lower 32 bits
-                    GetEmitter()->emitIns_R_R_R(INS_subw, EA_4BYTE, tempReg, tempReg, reg);
-                    genJumpToThrowHlpBlk_la(SCK_OVERFLOW, INS_bne, tempReg, nullptr, REG_R0);
-                }
-                else
-                {
-                    genJumpToThrowHlpBlk_la(SCK_OVERFLOW, INS_bne, tempReg, nullptr, reg);
-                }
+                genJumpToThrowHlpBlk_la(SCK_OVERFLOW, INS_bne, tempReg, nullptr, reg);
             }
         }
         break;
@@ -5666,7 +6018,7 @@ void CodeGen::genIntToIntCast(GenTreeCast* cast)
             case GenIntCastDesc::SIGN_EXTEND_SMALL_INT:
             {
                 bool isSignExtend = (desc.ExtendKind() == GenIntCastDesc::SIGN_EXTEND_SMALL_INT);
-                if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb))
+                if (compiler->compOpportunisticallyDependsOn(InstructionSet_Zbb))
                 {
                     instruction extend = INS_none;
                     bool        isHalf = (desc.ExtendSrcSize() == 2);
@@ -5692,7 +6044,7 @@ void CodeGen::genIntToIntCast(GenTreeCast* cast)
             }
 
             case GenIntCastDesc::ZERO_EXTEND_INT:
-                if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_Zba))
+                if (compiler->compOpportunisticallyDependsOn(InstructionSet_Zba))
                 {
                     emit->emitIns_R_R_R(INS_add_uw, EA_PTRSIZE, dstReg, srcReg, REG_R0);
                 }
@@ -5784,9 +6136,9 @@ void CodeGen::genCreateAndStoreGCInfo(unsigned            codeSize,
                                       unsigned            prologSize,
                                       unsigned epilogSize DEBUGARG(void* codePtr))
 {
-    IAllocator*    allowZeroAlloc = new (m_compiler, CMK_GC) CompIAllocator(m_compiler->getAllocatorGC());
-    GcInfoEncoder* gcInfoEncoder  = new (m_compiler, CMK_GC)
-        GcInfoEncoder(m_compiler->info.compCompHnd, m_compiler->info.compMethodInfo, allowZeroAlloc, NOMEM);
+    IAllocator*    allowZeroAlloc = new (compiler, CMK_GC) CompIAllocator(compiler->getAllocatorGC());
+    GcInfoEncoder* gcInfoEncoder  = new (compiler, CMK_GC)
+        GcInfoEncoder(compiler->info.compCompHnd, compiler->info.compMethodInfo, allowZeroAlloc, NOMEM);
     assert(gcInfoEncoder != nullptr);
 
     // Follow the code pattern of the x86 gc info encoder (genCreateAndStoreGCInfoJIT32).
@@ -5805,20 +6157,17 @@ void CodeGen::genCreateAndStoreGCInfo(unsigned            codeSize,
     gcInfo.gcMakeRegPtrTable(gcInfoEncoder, codeSize, prologSize, GCInfo::MAKE_REG_PTR_MODE_DO_WORK, &callCnt);
 
 #ifdef FEATURE_REMAP_FUNCTION
-    if (m_compiler->opts.compDbgEnC)
+    if (compiler->opts.compDbgEnC)
     {
-        // TODO: lvaMonAcquired, lvaAsyncExecutionContextVar and lvaAsyncSynchronizationContextVar locals are special
-        // that is necessary to allocate in the top of the stack frame and included as part of the EnC frame header
-        // for EnC to work.
         NYI_RISCV64("compDbgEnc in genCreateAndStoreGCInfo-----unimplemented/unused on RISCV64 yet----");
     }
 #endif // FEATURE_REMAP_FUNCTION
 
-    if (m_compiler->opts.IsReversePInvoke())
+    if (compiler->opts.IsReversePInvoke())
     {
-        unsigned reversePInvokeFrameVarNumber = m_compiler->lvaReversePInvokeFrameVar;
+        unsigned reversePInvokeFrameVarNumber = compiler->lvaReversePInvokeFrameVar;
         assert(reversePInvokeFrameVarNumber != BAD_VAR_NUM);
-        const LclVarDsc* reversePInvokeFrameVar = m_compiler->lvaGetDesc(reversePInvokeFrameVarNumber);
+        const LclVarDsc* reversePInvokeFrameVar = compiler->lvaGetDesc(reversePInvokeFrameVarNumber);
         gcInfoEncoder->SetReversePInvokeFrameSlot(reversePInvokeFrameVar->GetStackOffset());
     }
 
@@ -5826,8 +6175,8 @@ void CodeGen::genCreateAndStoreGCInfo(unsigned            codeSize,
 
     // GC Encoder automatically puts the GC info in the right spot using ICorJitInfo::allocGCInfo(size_t)
     // let's save the values anyway for debugging purposes
-    m_compiler->compInfoBlkAddr = gcInfoEncoder->Emit();
-    m_compiler->compInfoBlkSize = gcInfoEncoder->GetEncodedGCInfoSize();
+    compiler->compInfoBlkAddr = gcInfoEncoder->Emit();
+    compiler->compInfoBlkSize = gcInfoEncoder->GetEncodedGCInfoSize();
 }
 
 //------------------------------------------------------------------------
@@ -5848,6 +6197,11 @@ void CodeGen::genCodeForStoreBlk(GenTreeBlk* blkOp)
 
     switch (blkOp->gtBlkOpKind)
     {
+        case GenTreeBlk::BlkOpKindCpObjUnroll:
+            assert(!blkOp->gtBlkOpGcUnsafe);
+            genCodeForCpObj(blkOp->AsBlk());
+            break;
+
         case GenTreeBlk::BlkOpKindLoop:
             assert(!isCopyBlk);
             genCodeForInitBlkLoop(blkOp);
@@ -5887,32 +6241,100 @@ void CodeGen::genLeaInstruction(GenTreeAddrMode* lea)
     emitAttr size   = emitTypeSize(lea);
     int      offset = lea->Offset();
 
-    assert(lea->HasBase());
-    assert(!lea->HasIndex());
-    assert(lea->gtScale <= 1);
-    // Only [Base + Offset] supported, index and scale should be explicit nodes that calculate base
-
-    regNumber memBaseReg = lea->Base()->GetRegNum();
-    regNumber targetReg  = lea->GetRegNum();
-
-    if (emitter::isValidSimm12(offset))
+    // So for the case of a LEA node of the form [Base + Index*Scale + Offset] we will generate:
+    // tmpReg = indexReg << scale;
+    // destReg = baseReg + tmpReg;
+    // destReg = destReg + offset;
+    //
+    // TODO-RISCV64-CQ: The purpose of the GT_LEA node is to directly reflect a single target architecture
+    //             addressing mode instruction.  Currently we're 'cheating' by producing one or more
+    //             instructions to generate the addressing mode so we need to modify lowering to
+    //             produce LEAs that are a 1:1 relationship to the RISCV64 architecture.
+    if (lea->HasBase() && lea->HasIndex())
     {
-        if (offset != 0 || targetReg != memBaseReg)
+        GenTree* memBase = lea->Base();
+        GenTree* index   = lea->Index();
+
+        DWORD scale;
+
+        assert(isPow2(lea->gtScale));
+        BitScanForward(&scale, lea->gtScale);
+        assert(scale <= 4);
+        regNumber scaleTempReg = scale ? internalRegisters.Extract(lea) : REG_NA;
+
+        if (offset == 0)
         {
-            // Then compute target reg from [memBase + offset]
-            emit->emitIns_R_R_I(INS_addi, size, targetReg, memBaseReg, offset);
+            // Then compute target reg from [base + index*scale]
+            genScaledAdd(size, lea->GetRegNum(), memBase->GetRegNum(), index->GetRegNum(), scale, scaleTempReg);
+        }
+        else
+        {
+            // When generating fully interruptible code we have to use the "large offset" sequence
+            // when calculating a EA_BYREF as we can't report a byref that points outside of the object
+            bool useLargeOffsetSeq = compiler->GetInterruptible() && (size == EA_BYREF);
+
+            if (!useLargeOffsetSeq && emitter::isValidSimm12(offset))
+            {
+                genScaledAdd(size, lea->GetRegNum(), memBase->GetRegNum(), index->GetRegNum(), scale, scaleTempReg);
+                instruction ins = size == EA_4BYTE ? INS_addiw : INS_addi;
+                emit->emitIns_R_R_I(ins, size, lea->GetRegNum(), lea->GetRegNum(), offset);
+            }
+            else
+            {
+                regNumber tmpReg = internalRegisters.GetSingle(lea);
+
+                noway_assert(tmpReg != index->GetRegNum());
+                noway_assert(tmpReg != memBase->GetRegNum());
+
+                // compute the large offset.
+                instGen_Set_Reg_To_Imm(EA_PTRSIZE, tmpReg, offset);
+
+                genScaledAdd(EA_PTRSIZE, tmpReg, tmpReg, index->GetRegNum(), scale, scaleTempReg);
+
+                instruction ins = size == EA_4BYTE ? INS_addw : INS_add;
+                emit->emitIns_R_R_R(ins, size, lea->GetRegNum(), tmpReg, memBase->GetRegNum());
+            }
         }
     }
-    else
+    else if (lea->HasBase())
     {
-        // We require a tmpReg to hold the offset
-        regNumber tmpReg = internalRegisters.GetSingle(lea);
+        GenTree* memBase = lea->Base();
 
-        // First load tmpReg with the large offset constant
-        emit->emitLoadImmediate<true>(EA_PTRSIZE, tmpReg, offset);
+        if (emitter::isValidSimm12(offset))
+        {
+            if (offset != 0)
+            {
+                // Then compute target reg from [memBase + offset]
+                emit->emitIns_R_R_I(INS_addi, size, lea->GetRegNum(), memBase->GetRegNum(), offset);
+            }
+            else // offset is zero
+            {
+                if (lea->GetRegNum() != memBase->GetRegNum())
+                {
+                    emit->emitIns_R_R(INS_mov, size, lea->GetRegNum(), memBase->GetRegNum());
+                }
+            }
+        }
+        else
+        {
+            // We require a tmpReg to hold the offset
+            regNumber tmpReg = internalRegisters.GetSingle(lea);
 
-        // Then compute target reg from [memBase + tmpReg]
-        emit->emitIns_R_R_R(INS_add, size, targetReg, memBaseReg, tmpReg);
+            // First load tmpReg with the large offset constant
+            emit->emitLoadImmediate(EA_PTRSIZE, tmpReg, offset);
+
+            // Then compute target reg from [memBase + tmpReg]
+            emit->emitIns_R_R_R(INS_add, size, lea->GetRegNum(), memBase->GetRegNum(), tmpReg);
+        }
+    }
+    else if (lea->HasIndex())
+    {
+        // If we encounter a GT_LEA node without a base it means it came out
+        // when attempting to optimize an arbitrary arithmetic expression during lower.
+        // This is currently disabled in RISCV64 since we need to adjust lower to account
+        // for the simpler instructions RISCV64 supports.
+        // TODO-RISCV64-CQ:  Fix this and let LEA optimize arithmetic trees too.
+        assert(!"We shouldn't see a baseless address computation during CodeGen for RISCV64");
     }
 
     genProduceReg(lea);
@@ -5988,7 +6410,7 @@ void CodeGen::genCodeForSlliUw(GenTreeOp* tree)
 
     assert(shiftBy->IsCnsIntOrI());
 
-    unsigned shamt = (unsigned)shiftBy->AsIntCon()->IconValue();
+    unsigned shamt = (unsigned)shiftBy->AsIntCon()->gtIconVal;
 
     GetEmitter()->emitIns_R_R_I(INS_slli_uw, attr, tree->GetRegNum(), tree->gtOp1->GetRegNum(), shamt);
 
@@ -6001,17 +6423,17 @@ void CodeGen::genCodeForSlliUw(GenTreeOp* tree)
 // Arguments:
 //    delta - the offset to add to the current stack pointer to establish the frame pointer
 //    reportUnwindData - true if establishing the frame pointer should be reported in the OS unwind data.
-//
+
 void CodeGen::genEstablishFramePointer(int delta, bool reportUnwindData)
 {
-    assert(GetEmitter()->emitGeneratingPrologOrFuncletProlog());
+    assert(compiler->compGeneratingProlog);
 
     assert(emitter::isValidSimm12(delta));
     GetEmitter()->emitIns_R_R_I(INS_addi, EA_PTRSIZE, REG_FPBASE, REG_SPBASE, delta);
 
     if (reportUnwindData)
     {
-        m_compiler->unwindSetFrameReg(REG_FPBASE, delta);
+        compiler->unwindSetFrameReg(REG_FPBASE, delta);
     };
 }
 
@@ -6020,7 +6442,7 @@ void CodeGen::genJumpToThrowHlpBlk_la(
 {
     assert(INS_beq <= ins && ins <= INS_bgeu);
 
-    bool useThrowHlpBlk = m_compiler->fgUseThrowHelperBlocks();
+    bool useThrowHlpBlk = compiler->fgUseThrowHelperBlocks();
 
     emitter* emit = GetEmitter();
     if (useThrowHlpBlk)
@@ -6036,7 +6458,7 @@ void CodeGen::genJumpToThrowHlpBlk_la(
             excpRaisingBlock = failBlk;
 
 #ifdef DEBUG
-            Compiler::AddCodeDsc* add = m_compiler->fgGetExcptnTarget(codeKind, m_compiler->compCurBB);
+            Compiler::AddCodeDsc* add = compiler->fgFindExcptnTarget(codeKind, compiler->compCurBB);
             assert(add->acdUsed);
             assert(excpRaisingBlock == add->acdDstBlk);
 #if !FEATURE_FIXED_OUT_ARGS
@@ -6047,7 +6469,7 @@ void CodeGen::genJumpToThrowHlpBlk_la(
         else
         {
             // Find the helper-block which raises the exception.
-            Compiler::AddCodeDsc* add = m_compiler->fgGetExcptnTarget(codeKind, m_compiler->compCurBB);
+            Compiler::AddCodeDsc* add = compiler->fgFindExcptnTarget(codeKind, compiler->compCurBB);
             assert((add != nullptr) && ("ERROR: failed to find exception throw block"));
             assert(add->acdUsed);
             excpRaisingBlock = add->acdDstBlk;
@@ -6056,8 +6478,10 @@ void CodeGen::genJumpToThrowHlpBlk_la(
 #endif // !FEATURE_FIXED_OUT_ARGS
         }
 
+        noway_assert(excpRaisingBlock != nullptr);
+
         // Jump to the exception-throwing block on error.
-        emit->emitIns_J_cond_la(ins, excpRaisingBlock, reg1, reg2);
+        emit->emitIns_J(ins, excpRaisingBlock, (int)reg1 | ((int)reg2 << 5)); // 5-bits;
     }
     else
     {
@@ -6089,35 +6513,51 @@ void CodeGen::genJumpToThrowHlpBlk_la(
             ins = ins == INS_beq ? INS_bne : INS_beq;
         }
 
-        BasicBlock* skipLabel = genCreateTempLabel();
-        emit->emitIns_J_cond_la(ins, skipLabel, reg1, reg2);
-
         CORINFO_CONST_LOOKUP helperFunction =
-            m_compiler->compGetHelperFtn((CorInfoHelpFunc)(m_compiler->acdHelper(codeKind)));
+            compiler->compGetHelperFtn((CorInfoHelpFunc)(compiler->acdHelper(codeKind)));
         if (helperFunction.accessType == IAT_VALUE)
         {
             // INS_OPTS_C
             // If the helper is a value, we need to use the address of the helper.
             params.addr     = helperFunction.addr;
             params.callType = EC_FUNC_TOKEN;
-            params.ireg     = params.isJump ? rsGetRsvdReg() : REG_RA;
+
+            ssize_t imm = 3 * sizeof(emitter::code_t);
+            emit->emitIns_R_R_I(ins, EA_PTRSIZE, reg1, reg2, imm);
         }
         else
         {
             params.addr = nullptr;
             assert(helperFunction.accessType == IAT_PVALUE);
+            void* pAddr = helperFunction.addr;
+
             params.callType = EC_INDIR_R;
             params.ireg     = REG_DEFAULT_HELPER_CALL_TARGET;
-            emit->emitIns_R_AI(INS_ld, EA_PTR_DSP_RELOC, params.ireg, params.ireg, (ssize_t)helperFunction.addr);
+            if (compiler->opts.compReloc)
+            {
+                ssize_t imm = (3 + 1) << 2;
+                emit->emitIns_R_R_I(ins, EA_PTRSIZE, reg1, reg2, imm);
+                emit->emitIns_R_AI(INS_jal, EA_PTR_DSP_RELOC, params.ireg, (ssize_t)pAddr);
+            }
+            else
+            {
+                ssize_t imm = 9 << 2;
+                emit->emitIns_R_R_I(ins, EA_PTRSIZE, reg1, reg2, imm);
+                // TODO-RISCV64-CQ: In the future we may consider using emitter::emitLoadImmediate instead,
+                // which is less straightforward but offers slightly better codegen.
+                emitLoadConstAtAddr(GetEmitter(), params.ireg, (ssize_t)pAddr);
+            }
             regSet.verifyRegUsed(params.ireg);
         }
 
-        params.methHnd = m_compiler->eeFindHelper(m_compiler->acdHelper(codeKind));
+        BasicBlock* skipLabel = genCreateTempLabel();
+
+        params.methHnd = compiler->eeFindHelper(compiler->acdHelper(codeKind));
 
         // TODO-RISCV64: Why is this not using genEmitHelperCall?
         genEmitCallWithCurrentGC(params);
 
-        regMaskTP killMask = m_compiler->compHelperCallKillSet((CorInfoHelpFunc)(m_compiler->acdHelper(codeKind)));
+        regMaskTP killMask = compiler->compHelperCallKillSet((CorInfoHelpFunc)(compiler->acdHelper(codeKind)));
         regSet.verifyRegistersUsed(killMask);
 
         // NOTE: here is just defining an `empty` label which will create a new IGroup for updating the gcInfo.
@@ -6128,7 +6568,7 @@ void CodeGen::genJumpToThrowHlpBlk_la(
 // instGen_MemoryBarrier: Emit a MemoryBarrier instruction
 //
 // Arguments:
-//     barrierKind - kind of barrier to emit
+//     barrierKind - kind of barrier to emit (Only supports the Full now!! This depends on the CPU).
 //
 // Notes:
 //     All MemoryBarriers instructions can be removed by DOTNET_JitNoMemoryBarriers=1
@@ -6142,21 +6582,8 @@ void CodeGen::instGen_MemoryBarrier(BarrierKind barrierKind)
     }
 #endif // DEBUG
 
-    insBarrier barrier;
-    switch (barrierKind)
-    {
-        case BARRIER_LOAD_ONLY:
-            barrier = INS_BARRIER_LOAD_ONLY;
-            break;
-        case BARRIER_STORE_ONLY:
-            barrier = INS_BARRIER_STORE_ONLY;
-            break;
-        default:
-            barrier = INS_BARRIER_FULL;
-            break;
-    }
-
-    GetEmitter()->emitIns_I(INS_fence, EA_4BYTE, barrier);
+    // TODO-RISCV64: Use the exact barrier type depending on the CPU.
+    GetEmitter()->emitIns_I(INS_fence, EA_4BYTE, INS_BARRIER_FULL);
 }
 
 /*-----------------------------------------------------------------------------
@@ -6232,7 +6659,7 @@ void CodeGen::instGen_MemoryBarrier(BarrierKind barrierKind)
  */
 void CodeGen::genPushCalleeSavedRegisters(regNumber initReg, bool* pInitRegZeroed)
 {
-    assert(GetEmitter()->emitGeneratingPrologOrFuncletProlog());
+    assert(compiler->compGeneratingProlog);
 
     regMaskTP rsPushRegs = regSet.rsGetModifiedCalleeSavedRegsMask();
 
@@ -6269,16 +6696,16 @@ void CodeGen::genPushCalleeSavedRegisters(regNumber initReg, bool* pInitRegZeroe
     regSet.rsMaskCalleeSaved = rsPushRegs | RBM_FPBASE | RBM_RA;
 
 #ifdef DEBUG
-    JITDUMP("Frame info. #outsz=%d; #framesz=%d; LclFrameSize=%d;\n", unsigned(m_compiler->lvaOutgoingArgSpaceSize),
-            genTotalFrameSize(), m_compiler->compLclFrameSize);
+    JITDUMP("Frame info. #outsz=%d; #framesz=%d; LclFrameSize=%d;\n", unsigned(compiler->lvaOutgoingArgSpaceSize),
+            genTotalFrameSize(), compiler->compLclFrameSize);
 
-    if (m_compiler->compCalleeRegsPushed != genCountBits(regSet.rsMaskCalleeSaved))
+    if (compiler->compCalleeRegsPushed != genCountBits(regSet.rsMaskCalleeSaved))
     {
         printf("Error: unexpected number of callee-saved registers to push. Expected: %d. Got: %d ",
-               m_compiler->compCalleeRegsPushed, genCountBits(rsPushRegs | RBM_FPBASE | RBM_RA));
+               compiler->compCalleeRegsPushed, genCountBits(rsPushRegs | RBM_FPBASE | RBM_RA));
         dspRegMask(rsPushRegs | RBM_FPBASE | RBM_RA);
         printf("\n");
-        assert(m_compiler->compCalleeRegsPushed == genCountBits(rsPushRegs | RBM_FPBASE | RBM_RA));
+        assert(compiler->compCalleeRegsPushed == genCountBits(rsPushRegs | RBM_FPBASE | RBM_RA));
     }
 
     if (verbose)
@@ -6296,16 +6723,16 @@ void CodeGen::genPushCalleeSavedRegisters(regNumber initReg, bool* pInitRegZeroe
 
     int totalFrameSize = genTotalFrameSize();
     int leftFrameSize  = 0;
-    int localFrameSize = m_compiler->compLclFrameSize;
-    if ((m_compiler->lvaMonAcquired != BAD_VAR_NUM) && !m_compiler->opts.IsOSR())
+    int localFrameSize = compiler->compLclFrameSize;
+    if ((compiler->lvaMonAcquired != BAD_VAR_NUM) && !compiler->opts.IsOSR())
     {
         localFrameSize -= TARGET_POINTER_SIZE;
     }
 
 #ifdef DEBUG
-    if (m_compiler->opts.disAsm)
+    if (compiler->opts.disAsm)
     {
-        printf("Frame info. #outsz=%d; #framesz=%d; lcl=%d\n", unsigned(m_compiler->lvaOutgoingArgSpaceSize),
+        printf("Frame info. #outsz=%d; #framesz=%d; lcl=%d\n", unsigned(compiler->lvaOutgoingArgSpaceSize),
                genTotalFrameSize(), localFrameSize);
     }
 #endif
@@ -6314,11 +6741,11 @@ void CodeGen::genPushCalleeSavedRegisters(regNumber initReg, bool* pInitRegZeroe
     if (totalFrameSize <= 2040)
     {
         GetEmitter()->emitIns_R_R_I(INS_addi, EA_PTRSIZE, REG_SPBASE, REG_SPBASE, -totalFrameSize);
-        m_compiler->unwindAllocStack(totalFrameSize);
+        compiler->unwindAllocStack(totalFrameSize);
     }
     else
     {
-        if ((localFrameSize + (m_compiler->compCalleeRegsPushed << 3)) > 2040)
+        if ((localFrameSize + (compiler->compCalleeRegsPushed << 3)) > 2040)
         {
             leftFrameSize  = localFrameSize & -16;
             totalFrameSize = totalFrameSize - (localFrameSize & -16);
@@ -6332,10 +6759,10 @@ void CodeGen::genPushCalleeSavedRegisters(regNumber initReg, bool* pInitRegZeroe
         genStackPointerAdjustment(-totalFrameSize, REG_SCRATCH, nullptr, /* reportUnwindData */ true);
     }
     GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_FP, REG_SPBASE, FP_offset);
-    m_compiler->unwindSaveReg(REG_FP, FP_offset);
+    compiler->unwindSaveReg(REG_FP, FP_offset);
 
     GetEmitter()->emitIns_R_R_I(INS_sd, EA_PTRSIZE, REG_RA, REG_SPBASE, FP_offset + 8);
-    m_compiler->unwindSaveReg(REG_RA, FP_offset + 8);
+    compiler->unwindSaveReg(REG_RA, FP_offset + 8);
 
     genSaveCalleeSavedRegistersHelp(rsPushRegs, FP_offset + 16);
 
@@ -6345,7 +6772,7 @@ void CodeGen::genPushCalleeSavedRegisters(regNumber initReg, bool* pInitRegZeroe
     // For varargs, home the incoming arg registers last. Note that there is nothing to unwind here,
     // so we just report "NOP" unwind codes. If there's no more frame setup after this, we don't
     // need to add codes at all.
-    if (m_compiler->info.compIsVarArgs)
+    if (compiler->info.compIsVarArgs)
     {
         JITDUMP("    compIsVarArgs=true\n");
         NYI_RISCV64("genPushCalleeSavedRegisters unsupports compIsVarArgs");
@@ -6359,40 +6786,40 @@ void CodeGen::genPushCalleeSavedRegisters(regNumber initReg, bool* pInitRegZeroe
 
 void CodeGen::genPopCalleeSavedRegisters(bool jmpEpilog)
 {
-    assert(GetEmitter()->emitGeneratingEpilogOrFuncletEpilog());
+    assert(compiler->compGeneratingEpilog);
 
     regMaskTP regsToRestoreMask = regSet.rsGetModifiedCalleeSavedRegsMask();
 
     assert(isFramePointerUsed());
 
     int totalFrameSize = genTotalFrameSize();
-    int localFrameSize = m_compiler->compLclFrameSize;
-    if ((m_compiler->lvaMonAcquired != BAD_VAR_NUM) && !m_compiler->opts.IsOSR())
+    int localFrameSize = compiler->compLclFrameSize;
+    if ((compiler->lvaMonAcquired != BAD_VAR_NUM) && !compiler->opts.IsOSR())
     {
         localFrameSize -= TARGET_POINTER_SIZE;
     }
 
     JITDUMP("Frame type. #outsz=%d; #framesz=%d; #calleeSaveRegsPushed:%d; "
             "localloc? %s\n",
-            unsigned(m_compiler->lvaOutgoingArgSpaceSize), totalFrameSize, m_compiler->compCalleeRegsPushed,
-            dspBool(m_compiler->compLocallocUsed));
+            unsigned(compiler->lvaOutgoingArgSpaceSize), totalFrameSize, compiler->compCalleeRegsPushed,
+            dspBool(compiler->compLocallocUsed));
 
     emitter* emit            = GetEmitter();
     int      FP_offset       = localFrameSize;
     int      remainingSPSize = totalFrameSize;
     if (totalFrameSize <= 2040)
     {
-        if (m_compiler->compLocallocUsed)
+        if (compiler->compLocallocUsed)
         {
             int SPtoFPdelta = genSPtoFPdelta();
             // Restore sp from fp
             emit->emitIns_R_R_I(INS_addi, EA_PTRSIZE, REG_SPBASE, REG_FPBASE, -SPtoFPdelta);
-            m_compiler->unwindSetFrameReg(REG_FPBASE, SPtoFPdelta);
+            compiler->unwindSetFrameReg(REG_FPBASE, SPtoFPdelta);
         }
     }
     else
     {
-        if (m_compiler->compLocallocUsed)
+        if (compiler->compLocallocUsed)
         {
             int SPtoFPdelta = genSPtoFPdelta();
             // Restore sp from fp
@@ -6403,11 +6830,11 @@ void CodeGen::genPopCalleeSavedRegisters(bool jmpEpilog)
             else
             {
                 regNumber tempReg = rsGetRsvdReg();
-                emit->emitLoadImmediate<true>(EA_PTRSIZE, tempReg, SPtoFPdelta);
+                emit->emitLoadImmediate(EA_PTRSIZE, tempReg, SPtoFPdelta);
                 emit->emitIns_R_R_R(INS_sub, EA_PTRSIZE, REG_SPBASE, REG_FPBASE, tempReg);
             }
         }
-        if ((localFrameSize + (m_compiler->compCalleeRegsPushed << 3)) > 2040)
+        if ((localFrameSize + (compiler->compCalleeRegsPushed << 3)) > 2040)
         {
             remainingSPSize = localFrameSize & -16;
             genStackPointerAdjustment(remainingSPSize, REG_RA, nullptr, /* reportUnwindData */ true);
@@ -6418,13 +6845,13 @@ void CodeGen::genPopCalleeSavedRegisters(bool jmpEpilog)
     }
 
     JITDUMP("    calleeSaveSPOffset=%d\n", FP_offset + 16);
-    genRestoreCalleeSavedRegistersHelp(regsToRestoreMask, REG_SPBASE, FP_offset + 16, /* reportUnwindData */ true);
+    genRestoreCalleeSavedRegistersHelp(regsToRestoreMask, FP_offset + 16);
 
     emit->emitIns_R_R_I(INS_ld, EA_PTRSIZE, REG_RA, REG_SPBASE, FP_offset + 8);
-    m_compiler->unwindSaveReg(REG_RA, FP_offset + 8);
+    compiler->unwindSaveReg(REG_RA, FP_offset + 8);
 
     emit->emitIns_R_R_I(INS_ld, EA_PTRSIZE, REG_FP, REG_SPBASE, FP_offset);
-    m_compiler->unwindSaveReg(REG_FP, FP_offset);
+    compiler->unwindSaveReg(REG_FP, FP_offset);
 
     if (emitter::isValidUimm11(remainingSPSize))
     {
@@ -6433,15 +6860,15 @@ void CodeGen::genPopCalleeSavedRegisters(bool jmpEpilog)
     else
     {
         regNumber tempReg = rsGetRsvdReg();
-        emit->emitLoadImmediate<true>(EA_PTRSIZE, tempReg, remainingSPSize);
+        emit->emitLoadImmediate(EA_PTRSIZE, tempReg, remainingSPSize);
         emit->emitIns_R_R_R(INS_add, EA_PTRSIZE, REG_SPBASE, REG_SPBASE, tempReg);
     }
-    m_compiler->unwindAllocStack(remainingSPSize);
+    compiler->unwindAllocStack(remainingSPSize);
 
     // For OSR, we must also adjust the SP to remove the Tier0 frame.
-    if (m_compiler->opts.IsOSR())
+    if (compiler->opts.IsOSR())
     {
-        const int tier0FrameSize = m_compiler->info.compPatchpointInfo->TotalFrameSize();
+        const int tier0FrameSize = compiler->info.compPatchpointInfo->TotalFrameSize();
         JITDUMP("Extra SP adjust for OSR to pop off Tier0 frame: %d bytes\n", tier0FrameSize);
 
         if (emitter::isValidUimm11(tier0FrameSize))
@@ -6451,10 +6878,10 @@ void CodeGen::genPopCalleeSavedRegisters(bool jmpEpilog)
         else
         {
             regNumber tempReg = rsGetRsvdReg();
-            emit->emitLoadImmediate<true>(EA_PTRSIZE, tempReg, tier0FrameSize);
+            emit->emitLoadImmediate(EA_PTRSIZE, tempReg, tier0FrameSize);
             emit->emitIns_R_R_R(INS_add, EA_PTRSIZE, REG_SPBASE, REG_SPBASE, tempReg);
         }
-        m_compiler->unwindAllocStack(tier0FrameSize);
+        compiler->unwindAllocStack(tier0FrameSize);
     }
 }
 
@@ -6469,18 +6896,26 @@ void CodeGen::genPopCalleeSavedRegisters(bool jmpEpilog)
 //
 void CodeGen::genProfilingEnterCallback(regNumber initReg, bool* pInitRegZeroed)
 {
-    assert(GetEmitter()->emitGeneratingPrologOrFuncletProlog());
+    assert(compiler->compGeneratingProlog);
 
-    if (!m_compiler->compIsProfilerHookNeeded())
+    if (!compiler->compIsProfilerHookNeeded())
     {
         return;
     }
 
-    instruction ins = m_compiler->compProfilerMethHndIndirected ? INS_ld : INS_addi;
-    GetEmitter()->emitIns_R_R_Addr(ins, EA_PTRSIZE, REG_PROFILER_ENTER_ARG_FUNC_ID, REG_PROFILER_ENTER_ARG_FUNC_ID,
-                                   m_compiler->compProfilerMethHnd);
+    ssize_t methHnd = (ssize_t)compiler->compProfilerMethHnd;
+    if (compiler->compProfilerMethHndIndirected)
+    {
+        instGen_Set_Reg_To_Imm(EA_PTR_DSP_RELOC, REG_PROFILER_ENTER_ARG_FUNC_ID, methHnd);
+        GetEmitter()->emitIns_R_R_I(INS_ld, EA_PTRSIZE, REG_PROFILER_ENTER_ARG_FUNC_ID, REG_PROFILER_ENTER_ARG_FUNC_ID,
+                                    0);
+    }
+    else
+    {
+        instGen_Set_Reg_To_Imm(EA_PTRSIZE, REG_PROFILER_ENTER_ARG_FUNC_ID, methHnd);
+    }
 
-    ssize_t callerSPOffset = -m_compiler->lvaToCallerSPRelativeOffset(0, isFramePointerUsed());
+    ssize_t callerSPOffset = -compiler->lvaToCallerSPRelativeOffset(0, isFramePointerUsed());
     genInstrWithConstant(INS_addi, EA_PTRSIZE, REG_PROFILER_ENTER_ARG_CALLER_SP, genFramePointerReg(), callerSPOffset,
                          REG_PROFILER_ENTER_ARG_CALLER_SP);
 
@@ -6507,20 +6942,28 @@ void CodeGen::genProfilingLeaveCallback(unsigned helper /*= CORINFO_HELP_PROF_FC
 {
     assert((helper == CORINFO_HELP_PROF_FCN_LEAVE) || (helper == CORINFO_HELP_PROF_FCN_TAILCALL));
 
-    if (!m_compiler->compIsProfilerHookNeeded())
+    if (!compiler->compIsProfilerHookNeeded())
     {
         return;
     }
 
-    m_compiler->info.compProfilerCallback = true;
+    compiler->info.compProfilerCallback = true;
 
-    instruction ins = m_compiler->compProfilerMethHndIndirected ? INS_ld : INS_addi;
-    GetEmitter()->emitIns_R_R_Addr(ins, EA_PTRSIZE, REG_PROFILER_LEAVE_ARG_FUNC_ID, REG_PROFILER_LEAVE_ARG_FUNC_ID,
-                                   m_compiler->compProfilerMethHnd);
+    ssize_t methHnd = (ssize_t)compiler->compProfilerMethHnd;
+    if (compiler->compProfilerMethHndIndirected)
+    {
+        instGen_Set_Reg_To_Imm(EA_PTR_DSP_RELOC, REG_PROFILER_LEAVE_ARG_FUNC_ID, methHnd);
+        GetEmitter()->emitIns_R_R_I(INS_ld, EA_PTRSIZE, REG_PROFILER_LEAVE_ARG_FUNC_ID, REG_PROFILER_LEAVE_ARG_FUNC_ID,
+                                    0);
+    }
+    else
+    {
+        instGen_Set_Reg_To_Imm(EA_PTRSIZE, REG_PROFILER_LEAVE_ARG_FUNC_ID, methHnd);
+    }
 
     gcInfo.gcMarkRegSetNpt(RBM_PROFILER_LEAVE_ARG_FUNC_ID);
 
-    ssize_t callerSPOffset = -m_compiler->lvaToCallerSPRelativeOffset(0, isFramePointerUsed());
+    ssize_t callerSPOffset = -compiler->lvaToCallerSPRelativeOffset(0, isFramePointerUsed());
     genInstrWithConstant(INS_addi, EA_PTRSIZE, REG_PROFILER_LEAVE_ARG_CALLER_SP, genFramePointerReg(), callerSPOffset,
                          REG_PROFILER_LEAVE_ARG_CALLER_SP);
 

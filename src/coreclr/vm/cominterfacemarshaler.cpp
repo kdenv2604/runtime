@@ -124,11 +124,13 @@ void COMInterfaceMarshaler::CreateObjectRef(BOOL fDuplicate, OBJECTREF *pComObj,
         _ASSERTE(!"Creating a COM wrapper for WinRT delegates (which do not inherit from __ComObject) is not supported.");
     }
 
-    // Get the sync block index before switching to preemptive mode.
+    // make sure we "pin" the syncblock before switching to preemptive mode
     SyncBlock *pSB = (*pComObj)->GetSyncBlock();
+    pSB->SetPrecious();
     DWORD dwSyncBlockIndex = pSB->GetSyncBlockIndex();
 
-    NewRCWHolder pNewRCW(RCW::CreateRCW(m_pUnknown, dwSyncBlockIndex, m_flags, m_typeHandle.GetMethodTable()));
+    NewRCWHolder pNewRCW;
+    pNewRCW = RCW::CreateRCW(m_pUnknown, dwSyncBlockIndex, m_flags, m_typeHandle.GetMethodTable());
 
     if (fDuplicate)
     {
@@ -163,9 +165,12 @@ void COMInterfaceMarshaler::CreateObjectRef(BOOL fDuplicate, OBJECTREF *pComObj,
             MethodDesc *pCtorMD = m_typeHandle.GetMethodTable()->GetDefaultConstructor();
             if (pCtorMD)
             {
-                UnmanagedCallersOnlyCaller defaultCtorInvoker{METHOD__RUNTIME_HELPERS__CALL_DEFAULT_CONSTRUCTOR};
+                PREPARE_NONVIRTUAL_CALLSITE_USING_METHODDESC(pCtorMD);
+                DECLARE_ARGHOLDER_ARRAY(CtorArgs, 1);
+                CtorArgs[ARGNUM_0]  = OBJECTREF_TO_ARGHOLDER(*pComObj);
 
-                defaultCtorInvoker.InvokeThrowing(pComObj, pCtorMD->GetSingleCallableAddrOfCode());
+                // Call the ctor...
+                CALL_MANAGED_METHOD_NORET(CtorArgs);
             }
         }
     }
@@ -203,7 +208,7 @@ void COMInterfaceMarshaler::CreateObjectRef(BOOL fDuplicate, OBJECTREF *pComObj,
                 fInserted = m_pWrapperCache->FindOrInsertWrapper_NoLock(m_pIdentity, &pRCW, !fExisting);
                 _ASSERTE(fInserted);
 
-                pNewRCW.Detach();
+                pNewRCW.SuppressRelease();
             }
             else
             {
@@ -214,7 +219,7 @@ void COMInterfaceMarshaler::CreateObjectRef(BOOL fDuplicate, OBJECTREF *pComObj,
         else
         {
             // If we did insert this wrapper in the table, make sure we don't delete it.
-            pNewRCW.Detach();
+            pNewRCW.SuppressRelease();
         }
     }
 

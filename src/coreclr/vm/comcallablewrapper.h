@@ -62,28 +62,30 @@ public:
 
     CCacheLineAllocator* GetCacheLineAllocator()
     {
-        CONTRACTL
+        CONTRACT (CCacheLineAllocator*)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_ANY;
+            POSTCONDITION(CheckPointer(RETVAL));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return m_pCacheLineAllocator;
+        RETURN m_pCacheLineAllocator;
     }
 
     LoaderAllocator* GetLoaderAllocator()
     {
-        CONTRACTL
+        CONTRACT (LoaderAllocator*)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_ANY;
+            POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return m_pLoaderAllocator;
+        RETURN m_pLoaderAllocator;
     }
 
 private:
@@ -180,7 +182,7 @@ public:
         BOOL Next()
         {
             LIMITED_METHOD_CONTRACT;
-            return ++m_Index < GetCount();
+            return (++m_Index < GetCount());
         }
 
         MethodTable *GetInterface() const
@@ -224,7 +226,8 @@ public:
     ComMethodTable* GetBasicComMT();
     ULONG           GetNumInterfaces();
     SLOT*           GetVTableSlot(ULONG index);
-    void            CheckParentComVisibility();
+    void            CheckParentComVisibility(BOOL fForIDispatch);
+    BOOL            CheckParentComVisibilityNoThrow(BOOL fForIDispatch);
 
     // Calls GetDefaultInterfaceForClassInternal and caches the result.
     DefaultInterfaceType GetDefaultInterface(MethodTable **ppDefaultItf);
@@ -232,28 +235,36 @@ public:
     // Sets up the class method table for the IClassX and also lays it out.
     static ComMethodTable *SetupComMethodTableForClass(MethodTable *pMT, BOOL bLayOutComMT);
 
+    MethodDesc * GetICustomQueryInterfaceGetInterfaceMD();
+
     BOOL HasInvisibleParent()
     {
         LIMITED_METHOD_CONTRACT;
-        return m_flags & enum_InvisibleParent;
+        return (m_flags & enum_InvisibleParent);
     }
 
     BOOL SupportsICustomQueryInterface()
     {
         LIMITED_METHOD_CONTRACT;
-        return m_flags & enum_ImplementsICustomQueryInterface;
+        return (m_flags & enum_ImplementsICustomQueryInterface);
     }
 
     BOOL RepresentsVariantInterface()
     {
         LIMITED_METHOD_CONTRACT;
-        return m_flags & enum_RepresentsVariantInterface;
+        return (m_flags & enum_RepresentsVariantInterface);
     }
 
     BOOL ImplementsIMarshal()
     {
         LIMITED_METHOD_CONTRACT;
-        return m_flags & enum_ImplementsIMarshal;
+        return (m_flags & enum_ImplementsIMarshal);
+    }
+
+    BOOL SupportsIClassX()
+    {
+        LIMITED_METHOD_CONTRACT;
+        return (m_flags & enum_SupportsIClassX);
     }
 
     TypeHandle GetClassType()
@@ -306,7 +317,7 @@ private:
         enum_InvisibleParent                  = 0x20,
         enum_ImplementsICustomQueryInterface  = 0x40,
         // enum_Unused                        = 0x80,
-        // enum_Unused                        = 0x100,
+        enum_SupportsIClassX                  = 0x100,
 
         enum_RepresentsVariantInterface       = 0x400, // this is a template for an interface with variance
 
@@ -317,11 +328,23 @@ private:
         enum_IsSafeTypeForMarshalling         = 0x2000, // The class can be safely marshalled out of process via DCOM
     };
     DWORD                                   m_flags;
+    MethodDesc*                             m_pICustomQueryInterfaceGetInterfaceMD;
     ULONG                                   m_cbInterfaces;
     SLOT*                                   m_rgpIPtr[1];
 };
 
-using ComCallWrapperTemplateHolder = ReleaseHolder<ComCallWrapperTemplate>;
+inline void ComCallWrapperTemplateRelease(ComCallWrapperTemplate *value)
+{
+    WRAPPER_NO_CONTRACT;
+
+    if (value)
+    {
+        value->Release();
+    }
+}
+
+typedef Wrapper<ComCallWrapperTemplate *, DoNothing<ComCallWrapperTemplate *>, ComCallWrapperTemplateRelease, 0> ComCallWrapperTemplateHolder;
+
 
 //--------------------------------------------------------------------------------
 // Header on top of Vtables that we create for COM callable interfaces
@@ -350,7 +373,7 @@ enum Masks
     enum_InterfaceTypeMask              = 0x00000003,
     enum_ClassInterfaceTypeMask         = 0x00000003,
     enum_ClassVtableMask                = 0x00000004,
-    enum_LayoutComplete                 = 0x00000010, // [cDAC] [BuiltInCOM]: Contract depends on this value
+    enum_LayoutComplete                 = 0x00000010,
     enum_ComVisible                     = 0x00000040,
     // enum_unused                      = 0x00000080,
     // enum_unused                      = 0x00000100,
@@ -387,7 +410,8 @@ struct ComMethodTable
     {
         LIMITED_METHOD_CONTRACT;
 
-        return InterlockedIncrement(&m_cbRefCount);
+        ExecutableWriterHolder<ComMethodTable> comMTWriterHolder(this, sizeof(ComMethodTable));
+        return InterlockedIncrement(&comMTWriterHolder.GetRW()->m_cbRefCount);
     }
 
     LONG Release()
@@ -401,8 +425,10 @@ struct ComMethodTable
         }
         CONTRACTL_END;
 
+        ExecutableWriterHolder<ComMethodTable> comMTWriterHolder(this, sizeof(ComMethodTable));
+        // use a different var here becuase cleanup will delete the object
         // so can no longer make member refs
-        LONG cbRef = InterlockedDecrement(&m_cbRefCount);
+        LONG cbRef = InterlockedDecrement(&comMTWriterHolder.GetRW()->m_cbRefCount);
         if (cbRef == 0)
             Cleanup();
 
@@ -431,7 +457,7 @@ struct ComMethodTable
     BOOL IsIClassX()
     {
         LIMITED_METHOD_CONTRACT;
-        return IsIClassXOrBasicItf() && !IsBasic();
+        return (IsIClassXOrBasicItf() && !IsBasic());
     }
 
     BOOL IsIClassXOrBasicItf()
@@ -449,7 +475,7 @@ struct ComMethodTable
     BOOL IsLayoutComplete()
     {
         LIMITED_METHOD_CONTRACT;
-        return (VolatileLoad(&m_Flags) & enum_LayoutComplete) != 0;
+        return (m_Flags & enum_LayoutComplete) != 0;
     }
 
     BOOL IsComVisible()
@@ -517,7 +543,7 @@ struct ComMethodTable
 
     MethodDesc* GetMethodDescForSlot(unsigned i)
     {
-        CONTRACTL
+        CONTRACT (MethodDesc*)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
@@ -525,8 +551,9 @@ struct ComMethodTable
             PRECONDITION(IsLayoutComplete());
             PRECONDITION(i < m_cbSlots);
             PRECONDITION(!IsSlotAField(i));
+            POSTCONDITION(CheckPointer(RETVAL));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
         i += GetNumExtraSlots(GetInterfaceType());
 
@@ -535,12 +562,12 @@ struct ComMethodTable
         pCMD = ComCallMethodDescFromSlot(i);
         _ASSERTE(pCMD->IsMethodCall());
 
-        return pCMD->GetMethodDesc();
+        RETURN pCMD->GetMethodDesc();
     }
 
     ComCallMethodDesc* GetFieldCallMethodDescForSlot(unsigned i)
     {
-        CONTRACTL
+        CONTRACT (ComCallMethodDesc*)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
@@ -548,36 +575,70 @@ struct ComMethodTable
             PRECONDITION(IsLayoutComplete());
             PRECONDITION(i < m_cbSlots);
             PRECONDITION(IsSlotAField(i));
+            POSTCONDITION(CheckPointer(RETVAL));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
         i += GetNumExtraSlots(GetInterfaceType());
         ComCallMethodDesc* pCMD = ComCallMethodDescFromSlot(i);
 
         _ASSERTE(pCMD->IsFieldCall());
-        return (ComCallMethodDesc *)pCMD;
+        RETURN (ComCallMethodDesc *)pCMD;
     }
 
-    ComMethodTable *GetParentClassComMT();
-
-    static inline PTR_ComMethodTable ComMethodTableFromIP(PTR_IUnknown pUnk)
+    BOOL OwnedbyThisMT(unsigned slotIndex)
     {
         CONTRACTL
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_ANY;
-            SUPPORTS_DAC;
-            PRECONDITION(CheckPointer(pUnk));
         }
         CONTRACTL_END;
+
+        if (!IsIClassXOrBasicItf())
+            return TRUE;
+
+        if (m_pMDescr != NULL)
+        {
+            // These are the methods from the default interfaces such as IUnknown.
+            unsigned cbExtraSlots = GetNumExtraSlots(GetInterfaceType());
+
+            // Refer to ComMethodTable::LayOutClassMethodTable().
+            ULONG cbSize     = *(ULONG *)m_pMDescr;
+            ULONG cbNewSlots = cbSize / (COMMETHOD_PREPAD + sizeof(ComCallMethodDesc));
+            _ASSERTE( (cbSize % (COMMETHOD_PREPAD + sizeof(ComCallMethodDesc))) == 0);
+
+            // m_cbSlots is the total number of methods in addition to the ones from the
+            // default interfaces.  cbNewSlots is the total number of methods introduced
+            // by this class (== m_cbSlots - <slots from parent MT>).
+            return (slotIndex >= (cbExtraSlots + m_cbSlots - cbNewSlots));
+        }
+
+        return FALSE;
+    }
+
+    ComMethodTable *GetParentClassComMT();
+
+    static inline PTR_ComMethodTable ComMethodTableFromIP(PTR_IUnknown pUnk)
+    {
+        CONTRACT (PTR_ComMethodTable)
+        {
+            WRAPPER(THROWS);
+            WRAPPER(GC_TRIGGERS);
+            MODE_ANY;
+            SUPPORTS_DAC;
+            PRECONDITION(CheckPointer(pUnk));
+            POSTCONDITION(CheckPointer(RETVAL));
+        }
+        CONTRACT_END;
 
         PTR_ComMethodTable pMT = dac_cast<PTR_ComMethodTable>(*PTR_TADDR(pUnk) - sizeof(ComMethodTable));
 
         // validate the object
         _ASSERTE((SLOT)(size_t)0xDEADC0FF == pMT->m_ptReserved );
 
-        return pMT;
+        RETURN pMT;
     }
 
     ULONG GetNumSlots()
@@ -607,64 +668,41 @@ struct ComMethodTable
         CONTRACTL_END;
 
         // Generate the IClassX IID if it hasn't been generated yet.
-        if (!(VolatileLoad(&m_Flags) & enum_GuidGenerated))
+        if (!(m_Flags & enum_GuidGenerated))
         {
-            GenerateIID();
+            ExecutableWriterHolder<ComMethodTable> comMTWriterHolder(this, sizeof(ComMethodTable));
+            GenerateClassItfGuid(TypeHandle(m_pMT), &comMTWriterHolder.GetRW()->m_IID);
+            comMTWriterHolder.GetRW()->m_Flags |= enum_GuidGenerated;
         }
 
         return m_IID;
     }
 #endif // DACCESS_COMPILE
 
-    void CheckParentComVisibility()
+    void CheckParentComVisibility(BOOL fForIDispatch)
     {
         WRAPPER_NO_CONTRACT;
 
-        ((ComCallWrapperTemplate*)m_pMT->GetComCallWrapperTemplate())->CheckParentComVisibility();
+        ((ComCallWrapperTemplate*)m_pMT->GetComCallWrapperTemplate())->CheckParentComVisibility(fForIDispatch);
+    }
+
+    BOOL CheckParentComVisibilityNoThrow(BOOL fForIDispatch)
+    {
+        WRAPPER_NO_CONTRACT;
+
+        return ((ComCallWrapperTemplate*)m_pMT->GetComCallWrapperTemplate())->CheckParentComVisibilityNoThrow(fForIDispatch);
     }
 
 private:
-#ifndef DACCESS_COMPILE
-    void GenerateIID();
-
-    void SetFlags(size_t flags)
-    {
-        LIMITED_METHOD_CONTRACT;
-
-        static_assert(offsetof(ComMethodTable, m_Flags) % alignof(size_t) == 0);
-
-        // Preserve other flags while publishing the payload initialized before this update.
-#ifdef HOST_64BIT
-        InterlockedOr64(reinterpret_cast<LONG64*>(&m_Flags), static_cast<LONG64>(flags));
-#else
-        InterlockedOr(reinterpret_cast<LONG*>(&m_Flags), static_cast<LONG>(flags));
-#endif // HOST_64BIT
-    }
-#endif // DACCESS_COMPILE
-
     SLOT             m_ptReserved; //= (SLOT) 0xDEADC0FF;  reserved
     PTR_MethodTable  m_pMT; // pointer to the VMs method table
     ULONG            m_cbSlots; // number of slots in the interface (excluding IUnk/IDisp)
     LONG             m_cbRefCount; // ref-count the vtable as it is being shared
     size_t           m_Flags; // make sure this is initialized to zero
+    LPVOID           m_pMDescr; // pointer to methoddescr.s owned by this MT
     ITypeInfo*       m_pITypeInfo; // cached pointer to ITypeInfo
     DispatchInfo*    m_pDispatchInfo; // The dispatch info used to expose IDispatch to COM.
     IID              m_IID; // The IID of the interface.
-
-    // This data structure has the following trailing members in its allocated block:
-    // SLOT              m_slots[]; // vtable entries (m_cbSlots of them, plus the 3 or 7 from IUnk/IDisp)
-    // For interface COM method tables, an inline ComCallMethodDesc m_comCallMethodDesc[] array (m_cbSlots entries)
-    // may follow the slots. For class-interface layouts, the ComCallMethodDesc[] block is allocated separately and
-    // referenced by the entry thunks. Basic COM method tables may have no ComCallMethodDesc descriptors at all.
-
-    friend struct ::cdac_data<ComMethodTable>;
-};
-
-template<>
-struct cdac_data<ComMethodTable>
-{
-    static constexpr size_t Flags = offsetof(ComMethodTable, m_Flags);
-    static constexpr size_t MethodTable = offsetof(ComMethodTable, m_pMT);
 };
 
 #pragma pack(pop)
@@ -694,6 +732,7 @@ inline GetComIPFromCCW::flags operator|=(GetComIPFromCCW::flags & lhs, GetComIPF
 
 class ComCallWrapper
 {
+    friend class MarshalNative;
     friend class ClrDataAccess;
 
 private:
@@ -705,7 +744,7 @@ private:
 #else
         enum_ThisMask = ~0x1f, // mask on IUnknown ** to get at the OBJECT-REF handle
 #endif
-        Slot_Basic = 0, // [cDAC] [BuiltInCOM]: Contract depends on this value
+        Slot_Basic = 0,
         Slot_IClassX = 1,
         Slot_FirstInterface = 2,
     };
@@ -744,17 +783,18 @@ protected:
 
     static PTR_ComCallWrapper GetNext(PTR_ComCallWrapper pWrap)
     {
-        CONTRACTL
+        CONTRACT (PTR_ComCallWrapper)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_ANY;
             SUPPORTS_DAC;
             PRECONDITION(CheckPointer(pWrap));
+            POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return LinkedWrapperTerminator == pWrap->m_pNext ? NULL : pWrap->m_pNext;
+        RETURN (LinkedWrapperTerminator == pWrap->m_pNext ? NULL : pWrap->m_pNext);
     }
 
     // Helper to create a wrapper
@@ -797,22 +837,23 @@ public:
     // accessor to wrapper object in the sync block
     inline static PTR_ComCallWrapper GetWrapperForObject(OBJECTREF pObj, ComCallWrapperTemplate *pTemplate = NULL)
     {
-        CONTRACTL
+        CONTRACT (PTR_ComCallWrapper)
         {
             NOTHROW;
             GC_NOTRIGGER;
             MODE_COOPERATIVE;
             SUPPORTS_DAC;
+            POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
         PTR_SyncBlock pSync = pObj->PassiveGetSyncBlock();
         if (!pSync)
-            return NULL;
+            RETURN NULL;
 
         PTR_InteropSyncBlockInfo pInteropInfo = pSync->GetInteropInfoNoCreate();
         if (!pInteropInfo)
-            return NULL;
+            RETURN NULL;
 
         PTR_ComCallWrapper pCCW = pInteropInfo->GetCCW();
 
@@ -826,7 +867,7 @@ public:
             }
         }
 
-        return pCCW;
+        RETURN pCCW;
     }
 
     // get inner unknown
@@ -870,14 +911,14 @@ public:
     // GetObjectRef which will cause a little bit of nasty infinite recursion.
     inline OBJECTREF GetObjectRef()
     {
-        CONTRACTL
+        CONTRACT (OBJECTREF)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_COOPERATIVE;
             PRECONDITION(CheckPointer(m_ppThis));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
         if (m_ppThis == NULL)
         {
@@ -885,7 +926,7 @@ public:
             AccessNeuteredCCW_FailFast();
         }
 
-        return ObjectFromHandle(m_ppThis);
+        RETURN ObjectFromHandle(m_ppThis);
     }
 
     //
@@ -937,17 +978,18 @@ public:
     //Get Simple wrapper, for std interfaces such as IProvideClassInfo
     PTR_SimpleComCallWrapper GetSimpleWrapper()
     {
-        CONTRACTL
+        CONTRACT (PTR_SimpleComCallWrapper)
         {
             NOTHROW;
             GC_NOTRIGGER;
             MODE_ANY;
             INSTANCE_CHECK;
+            POSTCONDITION(CheckPointer(RETVAL));
             SUPPORTS_DAC;
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return m_pSimpleWrapper;
+        RETURN m_pSimpleWrapper;
     }
 
 
@@ -957,20 +999,21 @@ public:
 #if !defined(DACCESS_COMPILE)
     inline static ComCallWrapper* GetStartWrapperFromIP(IUnknown* pUnk)
     {
-        CONTRACTL
+        CONTRACT (ComCallWrapper*)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_ANY;
             PRECONDITION(CheckPointer(pUnk));
+            POSTCONDITION(CheckPointer(RETVAL));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
         ComCallWrapper* pWrap = GetWrapperFromIP(pUnk);
         if (pWrap->IsLinked())
             pWrap = GetStartWrapper(pWrap);
 
-        return pWrap;
+        RETURN pWrap;
     }
 #endif // DACCESS_COMPILE
 
@@ -989,40 +1032,31 @@ private:
 
     // Pointer to the next wrapper.
     PTR_ComCallWrapper      m_pNext;
-    friend struct ::cdac_data<ComCallWrapper>;
 };
 
-template<>
-struct cdac_data<ComCallWrapper>
+FORCEINLINE void CCWRelease(ComCallWrapper* p)
 {
-    static constexpr size_t Handle = offsetof(ComCallWrapper, m_ppThis);
-    static constexpr size_t SimpleWrapper = offsetof(ComCallWrapper, m_pSimpleWrapper);
-    static constexpr size_t IPtr = offsetof(ComCallWrapper, m_rgpIPtr);
-    static constexpr size_t Next = offsetof(ComCallWrapper, m_pNext);
-    static constexpr uint32_t NumInterfaces = ComCallWrapper::NumVtablePtrs;
-    static constexpr uintptr_t ThisMask = (uintptr_t)ComCallWrapper::enum_ThisMask;
-};
+    WRAPPER_NO_CONTRACT;
 
-struct CCWHolderTraits final
+    p->Release();
+}
+
+class CCWHolder : public Wrapper<ComCallWrapper*, CCWHolderDoNothing, CCWRelease, 0>
 {
-    using Type = ComCallWrapper*;
-    static constexpr Type Default() { return NULL; }
-    static void Free(Type value)
+public:
+    CCWHolder(ComCallWrapper* p = NULL)
+        : Wrapper<ComCallWrapper*, CCWHolderDoNothing, CCWRelease, 0>(p)
     {
-        CONTRACTL
-        {
-            NOTHROW;
-            GC_TRIGGERS;
-            MODE_ANY;
-        } CONTRACTL_END;
+        WRAPPER_NO_CONTRACT;
+    }
 
-        if (value != NULL)
-            value->Release();
+    FORCEINLINE void operator=(ComCallWrapper* p)
+    {
+        WRAPPER_NO_CONTRACT;
+
+        Wrapper<ComCallWrapper*, CCWHolderDoNothing, CCWRelease, 0>::operator=(p);
     }
 };
-
-using CCWHolder = LifetimeHolder<CCWHolderTraits>;
-
 //
 // Uncommonly used data on Simple CCW
 // Created on-demand
@@ -1065,9 +1099,9 @@ private:
 
     enum SimpleComCallWrapperFlags
     {
-        enum_IsAggregated                      = 0x1,  // [cDAC] [BuiltInCOM]: Contract depends on this value
-        enum_IsExtendsCom                      = 0x2,  // [cDAC] [BuiltInCOM]: Contract depends on this value
-        enum_IsHandleWeak                      = 0x4,  // [cDAC] [BuiltInCOM]: Contract depends on this value
+        enum_IsAggregated                      = 0x1,
+        enum_IsExtendsCom                      = 0x2,
+        enum_IsHandleWeak                      = 0x4,
         enum_IsComActivated                    = 0x8,
         // unused                              = 0x10,
         // unused                              = 0x80,
@@ -1079,7 +1113,6 @@ private:
 public :
     enum : LONGLONG
     {
-        // [cDAC] [BuiltInCOM] : Contract depends on the values of CLEANUP_SENTINEL and COM_REFCOUNT_MASK
         CLEANUP_SENTINEL        = 0x0000000080000000,       // Sentinel -> 1 bit
         COM_REFCOUNT_MASK       = 0x000000007FFFFFFF,       // COM -> 31 bits
         EXT_COM_REFCOUNT_MASK   = 0x00000000FFFFFFFF,       // For back-compat, preserve the higher-bit so that outside can observe it
@@ -1122,15 +1155,15 @@ public:
 
     SyncBlock* GetSyncBlock()
     {
-        CONTRACTL
+        CONTRACT (SyncBlock*)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_ANY;
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return m_pSyncBlock;
+        RETURN m_pSyncBlock;
     }
 
     // Init pointer to the vtable of the interface
@@ -1169,28 +1202,29 @@ public:
 
     OBJECTREF GetObjectRef()
     {
-        CONTRACTL
+        CONTRACT (OBJECTREF)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_COOPERATIVE;
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return GetMainWrapper()->GetObjectRef();
+        RETURN (GetMainWrapper()->GetObjectRef());
     }
 
     ComCallWrapperCache* GetWrapperCache()
     {
-        CONTRACTL
+        CONTRACT (ComCallWrapperCache*)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_ANY;
+            POSTCONDITION(CheckPointer(RETVAL));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return m_pWrapperCache;
+        RETURN m_pWrapperCache;
     }
 
     // Connection point helper methods.
@@ -1274,35 +1308,37 @@ public:
     //--------------------------------------------------------------------------
     static PTR_SimpleComCallWrapper GetWrapperFromIP(PTR_IUnknown pUnk)
     {
-        CONTRACTL
+        CONTRACT (SimpleComCallWrapper*)
         {
             NOTHROW;
             GC_NOTRIGGER;
             MODE_ANY;
             PRECONDITION(CheckPointer(pUnk));
+            POSTCONDITION(CheckPointer(RETVAL));
             SUPPORTS_DAC;
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
         int i = GetStdInterfaceKind(pUnk);
         PTR_SimpleComCallWrapper pSimpleWrapper = dac_cast<PTR_SimpleComCallWrapper>(dac_cast<TADDR>(pUnk) - sizeof(LPBYTE) * i - offsetof(SimpleComCallWrapper,m_rgpVtable));
-        return pSimpleWrapper;
+        RETURN pSimpleWrapper;
     }
 
     // get the main wrapper
     PTR_ComCallWrapper GetMainWrapper()
     {
-        CONTRACTL
+        CONTRACT (PTR_ComCallWrapper)
         {
             NOTHROW;
             GC_NOTRIGGER;
             MODE_ANY;
             SUPPORTS_DAC;
             INSTANCE_CHECK;
+            POSTCONDITION(CheckPointer(RETVAL));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return m_pWrap;
+        RETURN m_pWrap;
     }
 
     inline ULONG GetRefCount()
@@ -1457,31 +1493,32 @@ public:
 
     MethodTable* GetMethodTable()
     {
-        CONTRACTL
+        CONTRACT (MethodTable*)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_ANY;
+            POSTCONDITION(CheckPointer(RETVAL));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
-        return m_pMT;
+        RETURN m_pMT;
     }
 
     DispatchExInfo* GetDispatchExInfo()
     {
-        CONTRACTL
+        CONTRACT (DispatchExInfo*)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_ANY;
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
         if (m_pAuxData.Load() == NULL)
-            return NULL;
+            RETURN NULL;
         else
-            return m_pAuxData->m_pDispatchExInfo;
+            RETURN m_pAuxData->m_pDispatchExInfo;
     }
 
     BOOL SupportsICustomQueryInterface()
@@ -1512,9 +1549,9 @@ public:
         if (m_pAuxData.Load())
             return m_pAuxData;
 
-        NewHolder<SimpleCCWAuxData> pAuxData(new SimpleCCWAuxData());
+        NewHolder<SimpleCCWAuxData> pAuxData = new SimpleCCWAuxData();
         if (InterlockedCompareExchangeT(&m_pAuxData, (SimpleCCWAuxData *)pAuxData, NULL) == NULL)
-            pAuxData.Detach();
+            pAuxData.SuppressRelease();
 
         return m_pAuxData;
     }
@@ -1561,18 +1598,7 @@ private:
     // This maintains the 32-bit COM refcount in 64-bits
     // to enable also tracking the Cleanup sentinel. See code:CLEANUP_SENTINEL
     LONGLONG                        m_llRefCount;
-    friend struct ::cdac_data<SimpleComCallWrapper>;
-};
-
-template<>
-struct cdac_data<SimpleComCallWrapper>
-{
-    static constexpr size_t OuterIUnknown = offsetof(SimpleComCallWrapper, m_pOuter);
-    static constexpr size_t RefCount = offsetof(SimpleComCallWrapper, m_llRefCount);
-    static constexpr size_t Flags = offsetof(SimpleComCallWrapper, m_flags);
-    static constexpr size_t MainWrapper = offsetof(SimpleComCallWrapper, m_pWrap);
-    static constexpr size_t VTablePtr = offsetof(SimpleComCallWrapper, m_rgpVtable);
-};
+ };
 
 //--------------------------------------------------------------------------------
 // ComCallWrapper* ComCallWrapper::InlineGetWrapper(OBJECTREF* ppObj)
@@ -1583,14 +1609,15 @@ struct cdac_data<SimpleComCallWrapper>
 //--------------------------------------------------------------------------------
 inline ComCallWrapper* __stdcall ComCallWrapper::InlineGetWrapper(OBJECTREF* ppObj)
 {
-    CONTRACTL
+    CONTRACT (ComCallWrapper*)
     {
         THROWS;
         GC_TRIGGERS;
         MODE_COOPERATIVE;
         PRECONDITION(CheckPointer(ppObj));
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // get the wrapper for this CLR object
     ComCallWrapper* pWrap = GetWrapperForObject(*ppObj);
@@ -1602,7 +1629,7 @@ inline ComCallWrapper* __stdcall ComCallWrapper::InlineGetWrapper(OBJECTREF* ppO
 
     pWrap->AddRef();
 
-    return pWrap;
+    RETURN pWrap;
 }
 
 inline ULONG ComCallWrapper::GetRefCount()
@@ -1699,15 +1726,16 @@ inline void ComCallWrapper::ClearSimpleWrapper(ComCallWrapper* pWrap)
 
 inline PTR_ComCallWrapper ComCallWrapper::GetWrapperFromIP(PTR_IUnknown pUnk)
 {
-    CONTRACTL
+    CONTRACT (PTR_ComCallWrapper)
     {
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
         PRECONDITION(CheckPointer(pUnk));
+        POSTCONDITION(CheckPointer(RETVAL));
         SUPPORTS_DAC;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // This code path may be exercised from out-of-process.  Unfortunately, we need to manipulate the
     // target address here, and so we need to do some non-trivial casting.  First, cast the PTR type
@@ -1715,7 +1743,7 @@ inline PTR_ComCallWrapper ComCallWrapper::GetWrapperFromIP(PTR_IUnknown pUnk)
     // result as a target address to instantiate a ComCallWrapper.  The line below is equivalent to:
     // ComCallWrapper* pWrap = (ComCallWrapper*)((size_t)pUnk & enum_ThisMask);
     PTR_ComCallWrapper pWrap = dac_cast<PTR_ComCallWrapper>(dac_cast<TADDR>(pUnk) & enum_ThisMask);
-    return pWrap;
+    RETURN pWrap;
 }
 
 //--------------------------------------------------------------------------
@@ -1725,7 +1753,7 @@ inline PTR_ComCallWrapper ComCallWrapper::GetWrapperFromIP(PTR_IUnknown pUnk)
 //--------------------------------------------------------------------------
 inline PTR_ComCallWrapper ComCallWrapper::GetStartWrapper(PTR_ComCallWrapper pWrap)
 {
-    CONTRACTL
+    CONTRACT (PTR_ComCallWrapper)
     {
         NOTHROW;
         GC_TRIGGERS;
@@ -1733,11 +1761,12 @@ inline PTR_ComCallWrapper ComCallWrapper::GetStartWrapper(PTR_ComCallWrapper pWr
         SUPPORTS_DAC;
         PRECONDITION(CheckPointer(pWrap));
         PRECONDITION(pWrap->IsLinked());
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     PTR_SimpleComCallWrapper pSimpleWrap = pWrap->GetSimpleWrapper();
-    return pSimpleWrap->GetMainWrapper();
+    RETURN (pSimpleWrap->GetMainWrapper());
 }
 
 //--------------------------------------------------------------------------

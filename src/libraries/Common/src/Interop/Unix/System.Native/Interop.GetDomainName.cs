@@ -4,7 +4,6 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.Marshalling;
 using System.Text;
 
 internal static partial class Interop
@@ -32,7 +31,7 @@ internal static partial class Interop
                 throw new InvalidOperationException($"{nameof(GetDomainName)}: {err}");
             }
 
-            string domainName = Utf8StringMarshaller.ConvertToManaged(name)!;
+            string domainName = Marshal.PtrToStringUTF8((IntPtr)name)!;
             if (domainName == "(none)")
             {
                 return string.Empty;

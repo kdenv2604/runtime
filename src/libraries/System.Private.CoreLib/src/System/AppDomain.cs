@@ -52,8 +52,8 @@ namespace System
 
         public event UnhandledExceptionEventHandler? UnhandledException
         {
-            add => AppContext.UnhandledException += value;
-            remove => AppContext.UnhandledException -= value;
+            add { AppContext.UnhandledException += value; }
+            remove { AppContext.UnhandledException -= value; }
         }
 
         public string? DynamicDirectory => null;
@@ -80,8 +80,8 @@ namespace System
 
         public event EventHandler<FirstChanceExceptionEventArgs>? FirstChanceException
         {
-            add => AppContext.FirstChanceException += value;
-            remove => AppContext.FirstChanceException -= value;
+            add { AppContext.FirstChanceException += value; }
+            remove { AppContext.FirstChanceException -= value; }
         }
 
         public event EventHandler? ProcessExit;
@@ -189,7 +189,7 @@ namespace System
 
         public Assembly Load(string assemblyString) => Assembly.Load(assemblyString);
 
-        public Assembly[] ReflectionOnlyGetAssemblies() => [];
+        public Assembly[] ReflectionOnlyGetAssemblies() => Array.Empty<Assembly>();
 
         public static bool MonitoringIsEnabled
         {

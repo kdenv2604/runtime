@@ -32,10 +32,10 @@ class TypeDesc
 {
 public:
 #ifndef DACCESS_COMPILE
-    TypeDesc(CorElementType type, bool isCollectible) {
+    TypeDesc(CorElementType type) {
         LIMITED_METHOD_CONTRACT;
 
-        _typeAndFlags = type | (isCollectible ? enum_flag_IsCollectible : 0);
+        _typeAndFlags = type;
     }
 #endif
 
@@ -112,23 +112,18 @@ public:
     // Is actually ParamTypeDesc (BYREF, PTR)
     BOOL HasTypeParam();
 
-    bool IsCollectible() const
-    {
-        LIMITED_METHOD_CONTRACT;
-        return (_typeAndFlags & TypeDesc::enum_flag_IsCollectible) != 0;
-    }
 
-    bool HasTypeEquivalence() const
+    BOOL HasTypeEquivalence() const
     {
         LIMITED_METHOD_CONTRACT;
         return (_typeAndFlags & TypeDesc::enum_flag_HasTypeEquivalence) != 0;
     }
 
-    bool IsFullyLoaded() const
+    BOOL IsFullyLoaded() const
     {
         LIMITED_METHOD_CONTRACT;
 
-        return (VolatileLoad(&_typeAndFlags) & TypeDesc::enum_flag_IsNotFullyLoaded) == 0;
+        return (_typeAndFlags & TypeDesc::enum_flag_IsNotFullyLoaded) == 0;
     }
 
     VOID SetIsFullyLoaded()
@@ -191,7 +186,7 @@ public:
     // See methodtable.h for details of the flags with the same name there
     enum
     {
-        enum_flag_IsCollectible          = 0x00000100,
+        // unused                        = 0x00000100,
         // unused                        = 0x00000200,
         // unused                        = 0x00000400,
         // unused                        = 0x00000800,
@@ -227,12 +222,13 @@ typedef DPTR(class ParamTypeDesc) PTR_ParamTypeDesc;
 
 class ParamTypeDesc : public TypeDesc {
     friend class TypeDesc;
+    friend class JIT_TrialAlloc;
     friend class CheckAsmOffsets;
 
 public:
 #ifndef DACCESS_COMPILE
     ParamTypeDesc(CorElementType type, TypeHandle arg)
-        : TypeDesc(type, arg.IsCollectible()), m_Arg(arg) {
+        : TypeDesc(type), m_Arg(arg) {
 
         LIMITED_METHOD_CONTRACT;
 
@@ -305,7 +301,7 @@ public:
 #ifndef DACCESS_COMPILE
 
     TypeVarTypeDesc(PTR_Module pModule, mdToken typeOrMethodDef, unsigned int index, mdGenericParam token) :
-        TypeDesc(TypeFromToken(typeOrMethodDef) == mdtTypeDef ? ELEMENT_TYPE_VAR : ELEMENT_TYPE_MVAR, pModule->IsCollectible())
+        TypeDesc(TypeFromToken(typeOrMethodDef) == mdtTypeDef ? ELEMENT_TYPE_VAR : ELEMENT_TYPE_MVAR)
     {
         CONTRACTL
         {
@@ -417,7 +413,6 @@ struct cdac_data<TypeVarTypeDesc>
 {
     static constexpr size_t Module = offsetof(TypeVarTypeDesc, m_pModule);
     static constexpr size_t Token = offsetof(TypeVarTypeDesc, m_token);
-    static constexpr size_t Index = offsetof(TypeVarTypeDesc, m_index);
 };
 
 /*************************************************************************/
@@ -431,7 +426,7 @@ class FnPtrTypeDesc : public TypeDesc
 public:
 #ifndef DACCESS_COMPILE
     FnPtrTypeDesc(BYTE callConv, DWORD numArgs, TypeHandle * retAndArgTypes, PTR_Module pLoaderModule)
-        : TypeDesc(ELEMENT_TYPE_FNPTR, pLoaderModule->IsCollectible()), m_pLoaderModule(pLoaderModule), m_NumArgs(numArgs), m_CallConv(callConv)
+        : TypeDesc(ELEMENT_TYPE_FNPTR), m_pLoaderModule(pLoaderModule), m_NumArgs(numArgs), m_CallConv(callConv)
     {
         LIMITED_METHOD_CONTRACT;
         for (DWORD i = 0; i <= numArgs; i++)
@@ -472,8 +467,7 @@ public:
         LIMITED_METHOD_CONTRACT;
         SUPPORTS_DAC;
 
-        return dac_cast<PTR_TypeHandle>(
-            PTR_HOST_MEMBER_TADDR(FnPtrTypeDesc, this, m_RetAndArgTypes));
+        return PTR_TypeHandle(m_RetAndArgTypes);
     }
 
     BOOL IsSharedByGenericInstantiations();

@@ -464,8 +464,9 @@ namespace System.Security.Cryptography.Cose.Tests
             }
         }
 
-        [field: ThreadStatic]
-        private static TestKeyRing ThreadKeys => field ??= new();
+        [ThreadStatic]
+        private static TestKeyRing? t_threadKeys;
+        private static TestKeyRing ThreadKeys => (t_threadKeys ??= new TestKeyRing());
 
         internal static ECDsa ES256 => ThreadKeys.ES256;
         internal static ECDsa ES384 => ThreadKeys.ES384;

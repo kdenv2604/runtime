@@ -1,10 +1,11 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
 
 namespace System
 {
@@ -12,6 +13,13 @@ namespace System
     public abstract partial class MulticastDelegate : Delegate
     {
         private Delegate[]? delegates;
+
+        [Obsolete(Obsoletions.LegacyFormatterImplMessage, DiagnosticId = Obsoletions.LegacyFormatterImplDiagId, UrlFormat = Obsoletions.SharedUrlFormat)]
+        [EditorBrowsable(EditorBrowsableState.Never)]
+        public override void GetObjectData(SerializationInfo info, StreamingContext context)
+        {
+            throw new SerializationException(SR.Serialization_DelegatesNotSupported);
+        }
 
         protected sealed override object? DynamicInvokeImpl(object?[]? args)
         {
@@ -86,7 +94,7 @@ namespace System
         //   Return, in order of invocation, the invocation list
         //   of a MulticastDelegate
         // </summary>
-        internal Delegate[] GetInvocationListImpl()
+        public sealed override Delegate[] GetInvocationList()
         {
             if (delegates != null)
                 return (Delegate[])delegates.Clone();
@@ -118,13 +126,13 @@ namespace System
         //   thing should have better been a simple System.Delegate class.
         //   Compiler generated delegates are always MulticastDelegates.
         // </summary>
-        internal Delegate CombineImplImpl(Delegate? follow)
+        protected sealed override Delegate CombineImpl(Delegate? follow)
         {
             if (follow == null)
                 return this;
 
             // Verify that the types are the same...
-            if (!RuntimeHelpers.AreTypesEquivalent(this, follow))
+            if (!InternalEqualTypes(this, follow))
                 throw new ArgumentException(SR.Arg_DlgtTypeMis);
 
             MulticastDelegate other = (MulticastDelegate)follow;
@@ -189,7 +197,7 @@ namespace System
             return -1;
         }
 
-        internal Delegate? RemoveImplImpl(Delegate? value)
+        protected sealed override Delegate? RemoveImpl(Delegate value)
         {
             if (value == null)
                 return this;
@@ -214,7 +222,7 @@ namespace System
             else if (other.delegates == null)
             {
                 int idx = Array.LastIndexOf(delegates, other);
-                if (idx < 0)
+                if (idx == -1)
                     return this;
 
                 if (delegates.Length <= 1)
@@ -260,7 +268,7 @@ namespace System
             }
         }
 
-        internal sealed override object? GetTarget()
+        internal override object? GetTarget()
         {
             return delegates?.Length > 0 ? delegates[delegates.Length - 1].GetTarget() : base.GetTarget();
         }

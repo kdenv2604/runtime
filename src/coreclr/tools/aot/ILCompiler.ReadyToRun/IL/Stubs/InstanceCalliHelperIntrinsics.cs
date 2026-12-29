@@ -14,7 +14,7 @@ namespace Internal.IL
         {
             MethodIL methodIL = EcmaMethodIL.Create((EcmaMethod)method);
 
-            if (method.Name == "Call"u8)
+            if (method.Name.StartsWith("Invoke", StringComparison.Ordinal))
             {
                 methodIL = new ExplicitThisCall(methodIL);
             }

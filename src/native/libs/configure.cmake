@@ -15,16 +15,9 @@ if (CLR_CMAKE_TARGET_APPLE)
     # This ensures an even playing field.
     include_directories(SYSTEM /usr/local/include)
     add_compile_options(-Wno-poison-system-directories)
-elseif (CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND CLR_CMAKE_TARGET_BROWSER)
-    # When cross-compiling for browser-wasm on macOS, suppress warnings about
-    # /usr/local/include which may be added by the toolchain (e.g., brew's clang)
-    add_compile_options(-Wno-poison-system-directories)
 elseif (CLR_CMAKE_TARGET_FREEBSD)
     include_directories(SYSTEM ${CROSS_ROOTFS}/usr/local/include)
     set(CMAKE_REQUIRED_INCLUDES ${CROSS_ROOTFS}/usr/local/include)
-elseif (CLR_CMAKE_TARGET_OPENBSD)
-    include_directories(SYSTEM ${CROSS_ROOTFS}/usr/local/include ${CROSS_ROOTFS}/usr/local/heimdal/include ${CROSS_ROOTFS}/usr/local/include/inotify)
-    set(CMAKE_REQUIRED_INCLUDES ${CROSS_ROOTFS}/usr/local/include ${CROSS_ROOTFS}/usr/local/heimdal/include ${CROSS_ROOTFS}/usr/local/include/inotify)
 elseif (CLR_CMAKE_TARGET_SUNOS)
     # requires /opt/tools when building in Global Zone (GZ)
     include_directories(SYSTEM /opt/local/include /opt/tools/include)
@@ -108,7 +101,6 @@ check_c_source_compiles(
 
 check_c_source_compiles(
     "
-    #include <sys/types.h>
     #include <sys/mount.h>
     int main(void)
     {
@@ -154,11 +146,6 @@ check_symbol_exists(
     HAVE_FORK)
 
 check_symbol_exists(
-    posix_spawn_file_actions_addchdir_np
-    spawn.h
-    HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDCHDIR_NP)
-
-check_symbol_exists(
     lseek64
     unistd.h
     HAVE_LSEEK64)
@@ -189,11 +176,6 @@ check_symbol_exists(
     HAVE_VFORK)
 
 check_symbol_exists(
-    PR_SET_PDEATHSIG
-    "sys/prctl.h"
-    HAVE_PR_SET_PDEATHSIG)
-
-check_symbol_exists(
     pipe
     unistd.h
     HAVE_PIPE)
@@ -206,20 +188,9 @@ check_symbol_exists(
     HAVE_PIPE2)
 cmake_pop_check_state()
 
-# close_range is available as a function on FreeBSD 12.2+ and Linux (glibc >= 2.34).
-# On Linux with older glibc it is still accessible via the __NR_close_range syscall number.
-check_function_exists(
-    close_range
-    HAVE_CLOSE_RANGE)
-
-# fdwalk is available on Illumos/Solaris and is used as a fallback when close_range is not available.
-check_function_exists(
-    fdwalk
-    HAVE_FDWALK)
-
 check_symbol_exists(
     getmntinfo
-    "sys/types.h;sys/mount.h"
+    sys/mount.h
     HAVE_MNTINFO)
 
 check_symbol_exists(
@@ -228,9 +199,9 @@ check_symbol_exists(
     HAVE_STRCPY_S)
 
 check_symbol_exists(
-    strlcpy
+    strlcat
     string.h
-    HAVE_STRLCPY)
+    HAVE_STRLCAT)
 
 check_symbol_exists(
     posix_fadvise
@@ -252,14 +223,10 @@ check_symbol_exists(
     sys/uio.h
     HAVE_PWRITEV)
 
-cmake_push_check_state()
-# Bionic also declares an overloaded ioctl, whose address can't be taken.
-list(APPEND CMAKE_REQUIRED_DEFINITIONS -DBIONIC_IOCTL_NO_SIGNEDNESS_OVERLOAD)
 check_symbol_exists(
     ioctl
     sys/ioctl.h
     HAVE_IOCTL)
-cmake_pop_check_state()
 
 check_symbol_exists(
     sched_getaffinity
@@ -275,11 +242,6 @@ check_symbol_exists(
     sched_getcpu
     "sched.h"
     HAVE_SCHED_GETCPU)
-
-check_symbol_exists(
-    pthread_cpu_number_np
-    "pthread.h"
-    HAVE_PTHREAD_CPU_NUMBER_NP)
 
 check_symbol_exists(
     pthread_setcancelstate
@@ -355,7 +317,7 @@ check_struct_has_member(
 check_struct_has_member(
     "struct statfs"
     f_fstypename
-    "sys/types.h;sys/mount.h"
+    "sys/mount.h"
     HAVE_STATFS_FSTYPENAME)
 
 check_struct_has_member(
@@ -370,6 +332,8 @@ check_struct_has_member(
     "sys/statvfs.h"
     HAVE_STATVFS_BASETYPE)
 
+set(CMAKE_EXTRA_INCLUDE_FILES dirent.h)
+
 # statfs: Find whether this struct exists
 if (HAVE_STATFS_FSTYPENAME OR HAVE_STATVFS_FSTYPENAME)
     set (STATFS_INCLUDES sys/mount.h)
@@ -377,15 +341,28 @@ else ()
     set (STATFS_INCLUDES sys/statfs.h)
 endif ()
 
+set(CMAKE_EXTRA_INCLUDE_FILES ${STATFS_INCLUDES})
+
 check_symbol_exists(
     "statfs"
-    "sys/types.h;${STATFS_INCLUDES}"
+    ${STATFS_INCLUDES}
     HAVE_STATFS)
 
 check_symbol_exists(
     "getrlimit"
     "sys/resource.h"
     HAVE_GETRLIMIT)
+
+check_symbol_exists(
+    "setrlimit"
+    "sys/resource.h"
+    HAVE_SETRLIMIT)
+
+check_type_size(
+    "struct statfs"
+    STATFS_SIZE
+    BUILTIN_TYPES_ONLY)
+set(CMAKE_EXTRA_INCLUDE_FILES) # reset CMAKE_EXTRA_INCLUDE_FILES
 # /statfs
 
 check_c_source_compiles(
@@ -563,21 +540,36 @@ check_symbol_exists(
     stdlib.h
     HAVE_POSIX_MEMALIGN)
 
-if(CLR_CMAKE_TARGET_APPLE_MOBILE)
+if(CLR_CMAKE_TARGET_IOS)
     # Manually set results from check_c_source_runs() since it's not possible to actually run it during CMake configure checking
     unset(HAVE_SHM_OPEN_THAT_WORKS_WELL_ENOUGH_WITH_MMAP)
     unset(HAVE_ALIGNED_ALLOC)   # only exists on iOS 13+
+    set(HAVE_CLOCK_MONOTONIC 1)
+    set(HAVE_CLOCK_REALTIME 1)
+    unset(HAVE_FORK) # exists but blocked by kernel
+elseif(CLR_CMAKE_TARGET_MACCATALYST)
+    # Manually set results from check_c_source_runs() since it's not possible to actually run it during CMake configure checking
+    unset(HAVE_SHM_OPEN_THAT_WORKS_WELL_ENOUGH_WITH_MMAP)
+    unset(HAVE_ALIGNED_ALLOC)   # only exists on iOS 13+
+    set(HAVE_CLOCK_MONOTONIC 1)
+    set(HAVE_CLOCK_REALTIME 1)
+    unset(HAVE_FORK) # exists but blocked by kernel
+elseif(CLR_CMAKE_TARGET_TVOS)
+    # Manually set results from check_c_source_runs() since it's not possible to actually run it during CMake configure checking
+    unset(HAVE_SHM_OPEN_THAT_WORKS_WELL_ENOUGH_WITH_MMAP)
+    unset(HAVE_ALIGNED_ALLOC)   # only exists on iOS 13+
+    set(HAVE_CLOCK_MONOTONIC 1)
     set(HAVE_CLOCK_REALTIME 1)
     unset(HAVE_FORK) # exists but blocked by kernel
 elseif(CLR_CMAKE_TARGET_ANDROID)
     # Manually set results from check_c_source_runs() since it's not possible to actually run it during CMake configure checking
     unset(HAVE_SHM_OPEN_THAT_WORKS_WELL_ENOUGH_WITH_MMAP)
     unset(HAVE_ALIGNED_ALLOC) # only exists on newer Android
+    set(HAVE_CLOCK_MONOTONIC 1)
     set(HAVE_CLOCK_REALTIME 1)
 elseif(CLR_CMAKE_TARGET_WASI)
     set(HAVE_FORK 0)
     unset(HAVE_GETNAMEINFO) # WASIp2 libc has empty function with TODO and abort()
-    unset(HAVE_GETHOSTNAME) # WASI sysroot declares gethostname in unistd.h but libc.a has no definition
 elseif(CLR_CMAKE_TARGET_BROWSER)
     set(HAVE_FORK 0)
 else()
@@ -611,6 +603,21 @@ else()
         "
         HAVE_SHM_OPEN_THAT_WORKS_WELL_ENOUGH_WITH_MMAP)
 
+    check_c_source_runs(
+        "
+        #include <stdlib.h>
+        #include <time.h>
+        #include <sys/time.h>
+        int main(void)
+        {
+            int ret;
+            struct timespec ts;
+            ret = clock_gettime(CLOCK_MONOTONIC, &ts);
+            exit(ret);
+            return 0;
+        }
+        "
+        HAVE_CLOCK_MONOTONIC)
 
     check_c_source_runs(
         "
@@ -645,7 +652,6 @@ endif()
 
 if (NOT CLR_CMAKE_TARGET_WASI)
     check_library_exists(${PTHREAD_LIBRARY} pthread_condattr_setclock "" HAVE_PTHREAD_CONDATTR_SETCLOCK)
-    check_library_exists(${PTHREAD_LIBRARY} pthread_mutex_clocklock "" HAVE_PTHREAD_MUTEX_CLOCKLOCK)
 endif()
 
 check_symbol_exists(
@@ -733,29 +739,8 @@ check_prototype_definition(
     statfs
     "int statfs(const char *path, struct statfs *buf)"
     0
-    "sys/types.h;${STATFS_INCLUDES}"
+    ${STATFS_INCLUDES}
     HAVE_NON_LEGACY_STATFS)
-
-check_prototype_definition(
-    getfsstat
-    "int getfsstat(struct statfs *buf, size_t bufsize, int flags)"
-    0
-    "sys/types.h;sys/mount.h"
-    HAVE_GETFSSTAT_SIZE_T)
-
-check_prototype_definition(
-    getfsstat
-    "int getfsstat(struct statfs *buf, int bufsize, int flags)"
-    0
-    "sys/types.h;sys/mount.h"
-    HAVE_GETFSSTAT_INT)
-
-check_prototype_definition(
-    getfsstat
-    "int getfsstat(struct statfs *buf, long bufsize, int flags)"
-    0
-    "sys/types.h;sys/mount.h"
-    HAVE_GETFSSTAT_LONG)
 
 check_prototype_definition(
     ioctl
@@ -891,10 +876,6 @@ check_include_files(
     HAVE_DLFCN_H)
 
 check_include_files(
-    "sys/statfs.h"
-    HAVE_SYS_STATFS_H)
-
-check_include_files(
     "sys/statvfs.h"
     HAVE_SYS_STATVFS_H)
 
@@ -906,7 +887,7 @@ check_include_files(
     "pthread.h"
     HAVE_PTHREAD_H)
 
-if(CLR_CMAKE_TARGET_APPLE_MOBILE)
+if(CLR_CMAKE_TARGET_MACCATALYST OR CLR_CMAKE_TARGET_IOS OR CLR_CMAKE_TARGET_TVOS)
     set(HAVE_IOS_NET_ROUTE_H 1)
     set(HAVE_IOS_NET_IFMEDIA_H 1)
     set(HAVE_IOS_NETINET_TCPFSM_H 1)
@@ -968,10 +949,6 @@ check_include_files(
     HAVE_SYS_MNTENT_H)
 
 check_include_files(
-    "mntent.h"
-    HAVE_MNTENT_H)
-
-check_include_files(
     "stdint.h;net/if_media.h"
     HAVE_NET_IFMEDIA_H)
 
@@ -987,59 +964,41 @@ check_include_files(
     IOKit/serial/ioss.h
     HAVE_IOSS_H)
 
-check_include_files(
-    OS.h
-    HAVE_OS_H)
-
 check_symbol_exists(
     getpeereid
-    "unistd.h;sys/types.h;sys/socket.h"
+    unistd.h
     HAVE_GETPEEREID)
 
-set (PREVIOUS_CMAKE_REQUIRED_LIBRARIES ${CMAKE_REQUIRED_LIBRARIES})
-if (CLR_CMAKE_TARGET_SUNOS)
-    # On SunOS, getdomainname is in libnsl but not declared in any header
-    set(CMAKE_REQUIRED_LIBRARIES socket nsl)
-    check_function_exists(
-        getdomainname
-        HAVE_GETDOMAINNAME)
-else()
-    check_symbol_exists(
-        getdomainname
-        unistd.h
-        HAVE_GETDOMAINNAME)
-endif()
+check_symbol_exists(
+    getdomainname
+    unistd.h
+    HAVE_GETDOMAINNAME)
 
-# Some platforms (e.g. macOS, SunOS) define getdomainname with an 'int' length parameter
-# Check whether using 'size_t' for the length parameter would cause a warning
-if (CLR_CMAKE_TARGET_SUNOS)
-    # SunOS uses int, not size_t
-    set (HAVE_GETDOMAINNAME_SIZET 0)
-else()
-    set (PREVIOUS_CMAKE_REQUIRED_FLAGS ${CMAKE_REQUIRED_FLAGS})
-    set (CMAKE_REQUIRED_FLAGS "-Werror -Weverything")
-    check_c_source_compiles(
-        "
-        #include <unistd.h>
-        int main(void)
-        {
-            size_t namelen = 20;
-            char name[20];
-            int dummy = getdomainname(name, namelen);
-            (void)dummy;
-            return 0;
-        }
-        "
-        HAVE_GETDOMAINNAME_SIZET)
-    set (CMAKE_REQUIRED_FLAGS ${PREVIOUS_CMAKE_REQUIRED_FLAGS})
-endif()
-set (CMAKE_REQUIRED_LIBRARIES ${PREVIOUS_CMAKE_REQUIRED_LIBRARIES})
+# getdomainname on OSX takes an 'int' instead of a 'size_t'
+# check if compiling with 'size_t' would cause a warning
+set (PREVIOUS_CMAKE_REQUIRED_FLAGS ${CMAKE_REQUIRED_FLAGS})
+set (CMAKE_REQUIRED_FLAGS "-Werror -Weverything")
+check_c_source_compiles(
+    "
+    #include <unistd.h>
+    int main(void)
+    {
+        size_t namelen = 20;
+        char name[20];
+        int dummy = getdomainname(name, namelen);
+        (void)dummy;
+        return 0;
+    }
+    "
+    HAVE_GETDOMAINNAME_SIZET)
+set (CMAKE_REQUIRED_FLAGS ${PREVIOUS_CMAKE_REQUIRED_FLAGS})
 
 set (PREVIOUS_CMAKE_REQUIRED_LIBRARIES ${CMAKE_REQUIRED_LIBRARIES})
 if (HAVE_SYS_INOTIFY_H AND CLR_CMAKE_TARGET_FREEBSD)
-    set (CMAKE_REQUIRED_LIBRARIES "-linotify -L${CROSS_ROOTFS}/usr/local/lib")
-elseif (HAVE_SYS_INOTIFY_H AND CLR_CMAKE_TARGET_OPENBSD)
-    set (CMAKE_REQUIRED_LIBRARIES "-linotify -lpthread -L${CROSS_ROOTFS}/usr/local/lib/inotify")
+    check_function_exists(inotify_rm_watch HAVE_INOTIFY_IN_LIBC)
+    if (NOT HAVE_INOTIFY_IN_LIBC)
+        set (CMAKE_REQUIRED_LIBRARIES "-linotify -L${CROSS_ROOTFS}/usr/local/lib")
+    endif()
 endif()
 
 check_symbol_exists(
@@ -1066,9 +1025,6 @@ elseif (CLR_CMAKE_TARGET_LINUX AND NOT CLR_CMAKE_TARGET_BROWSER AND NOT CLR_CMAK
 endif()
 
 option(HeimdalGssApi "use heimdal implementation of GssApi" OFF)
-if (CLR_CMAKE_TARGET_OPENBSD)
-    set(HeimdalGssApi ON)
-endif()
 
 if (HeimdalGssApi)
    check_include_files(

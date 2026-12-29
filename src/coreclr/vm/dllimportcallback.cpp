@@ -4,7 +4,8 @@
 // File: DllImportCallback.cpp
 //
 
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
+//
+
 
 #include "common.h"
 
@@ -19,7 +20,9 @@
 #include "stubgen.h"
 #include "appdomain.inl"
 
+#ifdef FEATURE_PERFMAP
 #include "perfmap.h"
+#endif
 
 class UMEntryThunkFreeList
 {
@@ -94,6 +97,13 @@ private:
 
 static UMEntryThunkFreeList s_thunkFreeList(DEFAULT_THUNK_FREE_LIST_THRESHOLD);
 
+PCODE UMThunkMarshInfo::GetExecStubEntryPoint()
+{
+    LIMITED_METHOD_CONTRACT;
+
+    return m_pILStub;
+}
+
 UMEntryThunkCache::UMEntryThunkCache(AppDomain *pDomain) :
     m_crst(CrstUMEntryThunkCache),
     m_pDomain(pDomain)
@@ -109,19 +119,22 @@ UMEntryThunkCache::~UMEntryThunkCache()
     for (SHash<ThunkSHashTraits>::Iterator i = m_hash.Begin(); i != m_hash.End(); i++)
     {
         // UMEntryThunks in this cache own UMThunkMarshInfo in 1-1 fashion
-        MarshInfoHolderTraits::Free((*i)->GetUMThunkMarshInfo());
+        DestroyMarshInfo((*i)->GetUMThunkMarshInfo());
         UMEntryThunkData::FreeUMEntryThunk(*i);
     }
 }
 
 UMEntryThunkData *UMEntryThunkCache::GetUMEntryThunk(MethodDesc *pMD)
 {
-    CONTRACTL
+    CONTRACT (UMEntryThunkData *)
     {
-        STANDARD_VM_CHECK;
+        THROWS;
+        GC_TRIGGERS;
+        MODE_ANY;
         PRECONDITION(CheckPointer(pMD));
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     CrstHolder ch(&m_crst);
 
@@ -130,23 +143,39 @@ UMEntryThunkData *UMEntryThunkCache::GetUMEntryThunk(MethodDesc *pMD)
     {
         // cache miss -> create a new thunk
         pThunk = UMEntryThunkData::CreateUMEntryThunk();
-        UMEntryThunkDataHolder umHolder(pThunk);
+        Holder<UMEntryThunkData *, DoNothing, UMEntryThunkData::FreeUMEntryThunk> umHolder;
+        umHolder.Assign(pThunk);
 
-        UMThunkMarshInfo *pMarshInfo = (UMThunkMarshInfo *)(void *)(m_pDomain->GetLowFrequencyHeap()->AllocMem(S_SIZE_T(sizeof(DelegateUMThunkMarshInfo))));
-        LifetimeHolder<MarshInfoHolderTraits> miHolder(pMarshInfo);
+        UMThunkMarshInfo *pMarshInfo = (UMThunkMarshInfo *)(void *)(m_pDomain->GetLowFrequencyHeap()->AllocMem(S_SIZE_T(sizeof(UMThunkMarshInfo))));
+        Holder<UMThunkMarshInfo *, DoNothing, UMEntryThunkCache::DestroyMarshInfo> miHolder;
+        miHolder.Assign(pMarshInfo);
 
-        new (pMarshInfo) DelegateUMThunkMarshInfo(pMD);
+        pMarshInfo->LoadTimeInit(pMD);
 
         pThunk->LoadTimeInit((PCODE)NULL, NULL, pMarshInfo, pMD);
 
         // add it to the cache
         m_hash.Add(pThunk);
 
-        miHolder.Detach();
-        umHolder.Detach();
+        miHolder.SuppressRelease();
+        umHolder.SuppressRelease();
     }
 
-    return pThunk;
+    RETURN pThunk;
+}
+
+// FailFast if a method marked UnmanagedCallersOnlyAttribute is
+// invoked directly from managed code. UMThunkStub.asm check the
+// mode and call this function to failfast.
+extern "C" VOID STDCALL ReversePInvokeBadTransition()
+{
+    STATIC_CONTRACT_THROWS;
+    STATIC_CONTRACT_GC_TRIGGERS;
+    // Fail
+    EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(
+                                             COR_E_EXECUTIONENGINE,
+                                             W("Invalid Program: attempted to call a UnmanagedCallersOnly method from managed code.")
+                                            );
 }
 
 //-------------------------------------------------------------------------
@@ -181,28 +210,7 @@ VOID CallbackOnCollectedDelegate(UMEntryThunkData* pEntryThunkData)
     EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_FAILFAST, message.GetUnicode());
 }
 
-#if defined(FEATURE_INTERPRETER)
-PLATFORM_THREAD_LOCAL UMEntryThunkData * t_MostRecentUMEntryThunkData;
-
-UMEntryThunkData* GetMostRecentUMEntryThunkDataNonDestructive()
-{
-    LIMITED_METHOD_CONTRACT;
-
-    UMEntryThunkData* result = t_MostRecentUMEntryThunkData;
-    return result;
-}
-
-UMEntryThunkData* GetMostRecentUMEntryThunkData()
-{
-    LIMITED_METHOD_CONTRACT;
-
-    UMEntryThunkData* result = t_MostRecentUMEntryThunkData;
-    t_MostRecentUMEntryThunkData = nullptr;
-    return result;
-}
-#endif // FEATURE_INTERPRETER
-
-PCODE TheUMEntryPrestubWorker(UMEntryThunkData* pUMEntryThunkData)
+PCODE TheUMEntryPrestubWorker(UMEntryThunkData * pUMEntryThunkData)
 {
     STATIC_CONTRACT_THROWS;
     STATIC_CONTRACT_GC_TRIGGERS;
@@ -214,15 +222,6 @@ PCODE TheUMEntryPrestubWorker(UMEntryThunkData* pUMEntryThunkData)
         CREATETHREAD_IF_NULL_FAILFAST(pThread, W("Failed to setup new thread during reverse P/Invoke"));
     }
 
-#ifdef FEATURE_INTERPRETER
-    PCODE pInterpreterTarget = pUMEntryThunkData->GetInterpreterTarget();
-    if (pInterpreterTarget != (PCODE)0)
-    {
-        t_MostRecentUMEntryThunkData = pUMEntryThunkData;
-        return pInterpreterTarget;
-    }
-#endif // FEATURE_INTERPRETER
-
     // Verify the current thread isn't in COOP mode.
     if (pThread->PreemptiveGCDisabled())
         ReversePInvokeBadTransition();
@@ -230,87 +229,52 @@ PCODE TheUMEntryPrestubWorker(UMEntryThunkData* pUMEntryThunkData)
     if (pUMEntryThunkData->IsCollectedDelegate())
         CallbackOnCollectedDelegate(pUMEntryThunkData);
 
-    PCODE entryPoint = (PCODE)NULL;
-
     INSTALL_MANAGED_EXCEPTION_DISPATCHER;
     // this method is called by stubs which are called by managed code,
     // so we need an unwind and continue handler so that our internal
     // exceptions don't leak out into managed code.
     INSTALL_UNWIND_AND_CONTINUE_HANDLER;
 
-    bool canSkipPreStub;
-    entryPoint = pUMEntryThunkData->RunTimeInit(&canSkipPreStub);
-
-#ifdef FEATURE_INTERPRETER
-    if (!canSkipPreStub)
-    {
-        _ASSERTE(pUMEntryThunkData->GetInterpreterTarget() != (PCODE)0);
-        t_MostRecentUMEntryThunkData = pUMEntryThunkData;
-    }
-#else
-    _ASSERTE(canSkipPreStub);
-#endif
+    pUMEntryThunkData->RunTimeInit();
 
     UNINSTALL_UNWIND_AND_CONTINUE_HANDLER;
     UNINSTALL_MANAGED_EXCEPTION_DISPATCHER;
 
-    return entryPoint;
+    return (PCODE)pUMEntryThunkData->GetCode();
 }
 
 UMEntryThunkData* UMEntryThunkData::CreateUMEntryThunk()
 {
-    CONTRACTL
+    CONTRACT (UMEntryThunkData*)
     {
         THROWS;
         GC_NOTRIGGER;
-        MODE_PREEMPTIVE;
+        MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM());
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     UMEntryThunkData * pData = s_thunkFreeList.GetUMEntryThunk();
 
     if (pData == NULL)
     {
-        static_assert(sizeof(UMEntryThunk) == sizeof(StubPrecode));
+        static_assert_no_msg(sizeof(UMEntryThunk) == sizeof(StubPrecode));
         LoaderAllocator *pLoaderAllocator = SystemDomain::GetGlobalLoaderAllocator();
         AllocMemTracker amTracker;
         AllocMemTracker *pamTracker = &amTracker;
-
+       
         pData = (UMEntryThunkData *)pamTracker->Track(pLoaderAllocator->GetLowFrequencyHeap()->AllocMem(S_SIZE_T(sizeof(UMEntryThunkData))));
-        UMEntryThunk* pThunk;
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-        PORTABILITY_ASSERT("WASM-TODO: Marshalled delegates are not supported with wasm.");
-        pThunk = NULL;
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
-        pThunk = (UMEntryThunk*)pamTracker->Track(pLoaderAllocator->GetNewStubPrecodeHeap()->AllocStub());
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
+        UMEntryThunk* pThunk = (UMEntryThunk*)pamTracker->Track(pLoaderAllocator->GetNewStubPrecodeHeap()->AllocStub());
+#ifdef FEATURE_PERFMAP
         PerfMap::LogStubs(__FUNCTION__, "UMEntryThunk", (PCODE)pThunk, sizeof(UMEntryThunk), PerfMapStubType::IndividualWithinBlock);
+#endif
         pData->m_pUMEntryThunk = pThunk;
         pThunk->Init(pThunk, dac_cast<TADDR>(pData), NULL, dac_cast<TADDR>(PRECODE_UMENTRY_THUNK));
         pamTracker->SuppressRelease();
     }
 
-    return pData;
-}
-
-UMEntryThunkData* UMEntryThunkData::CreateUMEntryThunk(LoaderAllocator* pLoaderAllocator, AllocMemTracker* pamTracker)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_NOTRIGGER;
-        MODE_ANY;
-        PRECONDITION(CheckPointer(pLoaderAllocator));
-        PRECONDITION(CheckPointer(pamTracker));
-    }
-    CONTRACTL_END;
-
-    UMEntryThunkData* pData = (UMEntryThunkData*)pamTracker->Track(pLoaderAllocator->GetLowFrequencyHeap()->AllocMem(S_SIZE_T(sizeof(UMEntryThunkData))));
-    UMEntryThunk* pThunk = (UMEntryThunk*)pamTracker->Track(pLoaderAllocator->GetNewStubPrecodeHeap()->AllocStub());
-    pData->m_pUMEntryThunk = pThunk;
-    pThunk->Init(pThunk, dac_cast<TADDR>(pData), NULL, dac_cast<TADDR>(PRECODE_UMENTRY_THUNK));
-
-    return pData;
+    RETURN pData;
 }
 
 void UMEntryThunkData::Terminate()
@@ -365,11 +329,11 @@ UMThunkMarshInfo::~UMThunkMarshInfo()
     CONTRACTL_END;
 
 #ifdef _DEBUG
-    FillMemory((void*)this, sizeof(*this), 0xcc);
+    FillMemory(this, sizeof(*this), 0xcc);
 #endif
 }
 
-MethodDesc* DelegateUMThunkMarshInfo::GetILStubMethodDesc(MethodDesc* pInvokeMD, PInvokeStaticSigInfo* pSigInfo, DWORD dwStubFlags)
+MethodDesc* UMThunkMarshInfo::GetILStubMethodDesc(MethodDesc* pInvokeMD, PInvokeStaticSigInfo* pSigInfo, DWORD dwStubFlags)
 {
     STANDARD_VM_CONTRACT;
 
@@ -400,14 +364,22 @@ MethodDesc* DelegateUMThunkMarshInfo::GetILStubMethodDesc(MethodDesc* pInvokeMD,
 // The RunTimeInit() must be called subsequently to fully
 // UMThunkMarshInfo.
 //----------------------------------------------------------
-DelegateUMThunkMarshInfo::DelegateUMThunkMarshInfo(MethodDesc* pMD)
-    : DelegateUMThunkMarshInfo(pMD->GetSignature(), pMD->GetModule(), pMD)
-{
-}
-
-DelegateUMThunkMarshInfo::DelegateUMThunkMarshInfo(Signature sig, Module * pModule, MethodDesc * pMD)
+VOID UMThunkMarshInfo::LoadTimeInit(MethodDesc* pMD)
 {
     LIMITED_METHOD_CONTRACT;
+    PRECONDITION(pMD != NULL);
+
+    LoadTimeInit(pMD->GetSignature(), pMD->GetModule(), pMD);
+}
+
+VOID UMThunkMarshInfo::LoadTimeInit(Signature sig, Module * pModule, MethodDesc * pMD)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    FillMemory(this, sizeof(UMThunkMarshInfo), 0); // Prevent problems with partial deletes
+
+    // This will be overwritten by the actual code pointer (or NULL) at the end of UMThunkMarshInfo::RunTimeInit()
+    m_pILStub = (PCODE)1;
 
     m_pMD = pMD;
     m_pModule = pModule;
@@ -421,25 +393,22 @@ DelegateUMThunkMarshInfo::DelegateUMThunkMarshInfo(Signature sig, Module * pModu
 // It can safely be called multiple times and by concurrent
 // threads.
 //----------------------------------------------------------
-PCODE DelegateUMThunkMarshInfo::RunTimeInit(bool *pCanSkipPreStub)
+VOID UMThunkMarshInfo::RunTimeInit()
 {
     STANDARD_VM_CONTRACT;
 
-    // If we successfully complete, we can always skip the prestub worker.
-    *pCanSkipPreStub = TRUE;
-
     // Nothing to do if already inited
     if (IsCompletelyInited())
-        return GetILStubEntry();
+        return;
 
-    MethodDesc * pMD = m_pMD;
+    MethodDesc * pMD = GetMethod();
 
     PInvokeStaticSigInfo sigInfo;
 
     if (pMD != NULL)
         new (&sigInfo) PInvokeStaticSigInfo(pMD);
     else
-        new (&sigInfo) PInvokeStaticSigInfo(m_sig, m_pModule);
+        new (&sigInfo) PInvokeStaticSigInfo(GetSignature(), GetModule());
 
     DWORD dwStubFlags = 0;
 
@@ -449,6 +418,6 @@ PCODE DelegateUMThunkMarshInfo::RunTimeInit(bool *pCanSkipPreStub)
     MethodDesc* pStubMD = GetILStubMethodDesc(pMD, &sigInfo, dwStubFlags);
     PCODE pFinalILStub = JitILStub(pStubMD);
 
-    return SetILStubEntry(pFinalILStub);
+    // Must be the last thing we set!
+    InterlockedCompareExchangeT<PCODE>(&m_pILStub, pFinalILStub, (PCODE)1);
 }
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS

@@ -1,9 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
-
-using Internal.Text;
 using Internal.TypeSystem;
 
 using Debug = System.Diagnostics.Debug;
@@ -71,7 +68,7 @@ namespace Internal.IL.Stubs
         {
             get
             {
-                return SystemDelegateType.GetKnownField("_extraFunctionPointerOrData"u8);
+                return SystemDelegateType.GetKnownField("_extraFunctionPointerOrData");
             }
         }
 
@@ -79,7 +76,7 @@ namespace Internal.IL.Stubs
         {
             get
             {
-                return SystemDelegateType.GetKnownField("_helperObject"u8);
+                return SystemDelegateType.GetKnownField("_helperObject");
             }
         }
 
@@ -87,7 +84,7 @@ namespace Internal.IL.Stubs
         {
             get
             {
-                return GetName();
+                return Name;
             }
         }
     }
@@ -130,11 +127,11 @@ namespace Internal.IL.Stubs
             return emitter.Link(this);
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "InvokeOpenStaticThunk"u8;
+                return "InvokeOpenStaticThunk";
             }
         }
     }
@@ -160,7 +157,7 @@ namespace Internal.IL.Stubs
             {
                 var emit = new ILEmitter();
                 ILCodeStream codeStream = emit.NewCodeStream();
-                codeStream.EmitCallThrowHelper(emit, Context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowNotSupportedException"u8));
+                codeStream.EmitCallThrowHelper(emit, Context.GetHelperEntryPoint("ThrowHelpers", "ThrowNotSupportedException"));
                 return emit.Link(specializedMethod);
             }
 
@@ -214,7 +211,7 @@ namespace Internal.IL.Stubs
                 }
             }
 
-            codeStream.Emit(ILOpcode.call, emitter.NewToken(SystemDelegateType.GetKnownMethod("GetActualTargetFunctionPointer"u8, null)));
+            codeStream.Emit(ILOpcode.call, emitter.NewToken(SystemDelegateType.GetKnownMethod("GetActualTargetFunctionPointer", null)));
 
             MethodSignature targetSignature = new MethodSignature(0, 0, Signature.ReturnType, parameters);
             codeStream.Emit(ILOpcode.calli, emitter.NewToken(targetSignature));
@@ -223,11 +220,11 @@ namespace Internal.IL.Stubs
             return emitter.Link(this);
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "InvokeOpenInstanceThunk"u8;
+                return "InvokeOpenInstanceThunk";
             }
         }
     }
@@ -283,11 +280,11 @@ namespace Internal.IL.Stubs
             return emitter.Link(this);
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "InvokeClosedStaticThunk"u8;
+                return "InvokeClosedStaticThunk";
             }
         }
     }
@@ -310,7 +307,7 @@ namespace Internal.IL.Stubs
             ILEmitter emitter = new ILEmitter();
             ILCodeStream codeStream = emitter.NewCodeStream();
 
-            TypeDesc delegateWrapperType = ((MetadataType)SystemDelegateType).GetKnownNestedType("Wrapper"u8);
+            TypeDesc delegateWrapperType = ((MetadataType)SystemDelegateType).GetKnownNestedType("Wrapper");
             ArrayType invocationListArrayType = delegateWrapperType.MakeArrayType();
 
             ILLocalVariable delegateArrayLocal = emitter.NewLocal(invocationListArrayType);
@@ -368,7 +365,7 @@ namespace Internal.IL.Stubs
             codeStream.EmitLdLoc(delegateArrayLocal);
             codeStream.EmitLdLoc(iteratorLocal);
             codeStream.Emit(ILOpcode.ldelema, emitter.NewToken(delegateWrapperType));
-            codeStream.Emit(ILOpcode.ldfld, emitter.NewToken(delegateWrapperType.GetKnownField("Value"u8)));
+            codeStream.Emit(ILOpcode.ldfld, emitter.NewToken(delegateWrapperType.GetKnownField("Value")));
 
             // Call the delegate
             // delegateArrayLocal[iteratorLocal].Value(...)
@@ -418,11 +415,11 @@ namespace Internal.IL.Stubs
             return emitter.Link(this);
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "InvokeMulticastThunk"u8;
+                return "InvokeMulticastThunk";
             }
         }
     }
@@ -466,11 +463,11 @@ namespace Internal.IL.Stubs
             return emitter.Link(this);
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "InvokeInstanceClosedOverGenericMethodThunk"u8;
+                return "InvokeInstanceClosedOverGenericMethodThunk";
             }
         }
     }
@@ -495,7 +492,7 @@ namespace Internal.IL.Stubs
             {
                 var emit = new ILEmitter();
                 ILCodeStream codeStream = emit.NewCodeStream();
-                codeStream.EmitCallThrowHelper(emit, Context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowNotSupportedException"u8));
+                codeStream.EmitCallThrowHelper(emit, Context.GetHelperEntryPoint("ThrowHelpers", "ThrowNotSupportedException"));
                 return emit.Link(specializedMethod);
             }
 
@@ -565,9 +562,7 @@ namespace Internal.IL.Stubs
             }
             else
             {
-                MethodDesc emptyObjectArrayMethod = Context.SystemModule.GetKnownType("System"u8, "Array"u8)
-                    .GetKnownMethod("Empty"u8, null)
-                    .MakeInstantiatedMethod(objectType);
+                MethodDesc emptyObjectArrayMethod = Context.GetHelperEntryPoint("DelegateHelpers", "GetEmptyObjectArray");
                 codeStream.Emit(ILOpcode.call, emitter.NewToken(emptyObjectArrayMethod));
                 codeStream.EmitStLoc(argsLocal);
             }
@@ -583,14 +578,14 @@ namespace Internal.IL.Stubs
             codeStream.EmitLdArg(0);
             codeStream.Emit(ILOpcode.ldfld, emitter.NewToken(HelperObjectField));
 
-            MetadataType funcType = Context.SystemModule.GetKnownType("System"u8, "Func`2"u8);
+            MetadataType funcType = Context.SystemModule.GetKnownType("System", "Func`2");
             TypeDesc instantiatedFunc = funcType.MakeInstantiatedType(objectArrayType, objectType);
 
             codeStream.Emit(ILOpcode.castclass, emitter.NewToken(instantiatedFunc));
 
             codeStream.EmitLdLoc(argsLocal);
 
-            MethodDesc invokeMethod = instantiatedFunc.GetKnownMethod("Invoke"u8, null);
+            MethodDesc invokeMethod = instantiatedFunc.GetKnownMethod("Invoke", null);
             codeStream.Emit(ILOpcode.callvirt, emitter.NewToken(invokeMethod));
 
             ILLocalVariable retLocal = (ILLocalVariable)(-1);
@@ -645,11 +640,11 @@ namespace Internal.IL.Stubs
             return emitter.Link(this);
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "InvokeObjectArrayThunk"u8;
+                return "InvokeObjectArrayThunk";
             }
         }
     }
@@ -762,11 +757,11 @@ namespace Internal.IL.Stubs
             }
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "GetThunk"u8;
+                return "GetThunk";
             }
         }
 

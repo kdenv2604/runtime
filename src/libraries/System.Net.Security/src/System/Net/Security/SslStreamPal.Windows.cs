@@ -26,15 +26,6 @@ namespace System.Net.Security
             // API is supported since Windows 10 1809 (17763) but there is no reason to use at the moment.
             Environment.OSVersion.Version.Major >= 10 && Environment.OSVersion.Version.Build >= 18836;
 
-        // On Windows Server 2022 (build 20348) and older, Schannel has a race condition where
-        // ApplyControlToken(SSL_SESSION_DISABLE_RECONNECTS) doesn't reliably prevent the session
-        // cache from being repopulated. The workaround is to delete the context and retry
-        // InitializeSecurityContext after ApplyControlToken. This follows the same pattern used by
-        // Schannel's own webcli.c test and http.sys. The issue was fixed in newer Schannel builds
-        // shipping with Windows 11+ (build 22000+).
-        private static readonly bool NeedsDisableTlsResumeWorkaround =
-            Environment.OSVersion.Version.Build < 22000;
-
         private const string SecurityPackage = "Microsoft Unified Security Protocol Provider";
 
         private const Interop.SspiCli.ContextFlags RequiredFlags =
@@ -53,14 +44,8 @@ namespace System.Net.Security
         }
 
         internal const bool StartMutualAuthAsAnonymous = true;
-        internal const bool CertValidationInCallback = false;
         internal const bool CanEncryptEmptyMessage = true;
         internal const bool CanGenerateCustomAlerts = true;
-
-        internal static bool CanGenerateCustomAlertsForContext(SafeDeleteContext? _)
-        {
-            return CanGenerateCustomAlerts;
-        }
 
         private static readonly byte[] s_sessionTokenBuffer = InitSessionTokenBuffer();
 
@@ -117,7 +102,7 @@ namespace System.Net.Security
             throw new PlatformNotSupportedException(nameof(SelectApplicationProtocol));
         }
 
-        public static unsafe ProtocolToken AcceptSecurityContext(
+        public static ProtocolToken AcceptSecurityContext(
             ref SafeFreeCredentials? credentialsHandle,
             ref SafeDeleteSslContext? context,
             ReadOnlySpan<byte> inputBuffer,
@@ -168,7 +153,7 @@ namespace System.Net.Security
             return false;
         }
 
-        public static unsafe ProtocolToken InitializeSecurityContext(
+        public static ProtocolToken InitializeSecurityContext(
             ref SafeFreeCredentials? credentialsHandle,
             ref SafeDeleteSslContext? context,
             string? targetName,
@@ -203,7 +188,14 @@ namespace System.Net.Security
 
             token.Status = SecurityStatusAdapterPal.GetSecurityStatusPalFromNativeInt(errorCode);
 
-            bool allowTlsResume = sslAuthenticationOptions.AllowTlsResume && !LocalAppContextSwitches.DisableTlsResume;
+            consumed = inputBuffer.Length;
+            if (inputBuffers._item1.Type == SecurityBufferType.SECBUFFER_EXTRA)
+            {
+                // not all data were consumed
+                consumed -= inputBuffers._item1.Token.Length;
+            }
+
+            bool allowTlsResume = sslAuthenticationOptions.AllowTlsResume && !SslStream.DisableTlsResume;
 
             if (!allowTlsResume && newContext && context != null)
             {
@@ -214,44 +206,11 @@ namespace System.Net.Security
                     ref context,
                     in securityBuffer));
 
+
                 if (result.ErrorCode != SecurityStatusPalErrorCode.OK)
                 {
                     token.Status = result;
                 }
-                else if (NeedsDisableTlsResumeWorkaround)
-                {
-                    // On affected builds, Schannel's internal LookupCacheByName finds a fresh
-                    // resumable entry and embeds the session ID in the ClientHello before
-                    // ApplyControlToken can expire it. Deleting the context and retrying ISC
-                    // ensures the new ClientHello is generated without a stale session ID.
-                    // We can reuse inputBuffers since this only runs on the very first ISC call
-                    // (newContext == true) where the input is empty.
-                    context?.Dispose();
-                    context = null;
-                    token.ReleasePayload();
-                    token = default;
-                    token.RentBuffer = true;
-
-                    errorCode = SSPIWrapper.InitializeSecurityContext(
-                                    GlobalSSPI.SSPISecureChannel,
-                                    ref credentialsHandle,
-                                    ref context,
-                                    targetName,
-                                    RequiredFlags | Interop.SspiCli.ContextFlags.InitManualCredValidation,
-                                    Interop.SspiCli.Endianness.SECURITY_NATIVE_DREP,
-                                    ref inputBuffers,
-                                    ref token,
-                                    ref unusedAttributes);
-
-                    token.Status = SecurityStatusAdapterPal.GetSecurityStatusPalFromNativeInt(errorCode);
-                }
-            }
-
-            consumed = inputBuffer.Length;
-            if (inputBuffers._item1.Type == SecurityBufferType.SECBUFFER_EXTRA)
-            {
-                // not all data were consumed
-                consumed -= inputBuffers._item1.Token.Length;
             }
 
             return token;
@@ -268,8 +227,6 @@ namespace System.Net.Security
         public static SafeFreeCredentials AcquireCredentialsHandle(SslAuthenticationOptions sslAuthenticationOptions, bool newCredentialsRequested)
         {
             SslStreamCertificateContext? certificateContext = sslAuthenticationOptions.CertificateContext;
-            // The copy retains the underlying certificate handle while native credentials are acquired.
-            using X509Certificate2? certificate = certificateContext is null ? null : new X509Certificate2(certificateContext.TargetCertificate);
 
             try
             {
@@ -278,8 +235,8 @@ namespace System.Net.Security
                 // New crypto API supports TLS1.3 but it does not allow to force NULL encryption.
 #pragma warning disable SYSLIB0040 // NoEncryption and AllowNoEncryption are obsolete
                 SafeFreeCredentials cred = !UseNewCryptoApi || policy == EncryptionPolicy.NoEncryption ?
-                    AcquireCredentialsHandleSchannelCred(sslAuthenticationOptions, certificate) :
-                    AcquireCredentialsHandleSchCredentials(sslAuthenticationOptions, certificate);
+                    AcquireCredentialsHandleSchannelCred(sslAuthenticationOptions) :
+                    AcquireCredentialsHandleSchCredentials(sslAuthenticationOptions);
 #pragma warning restore SYSLIB0040
 
                 if (certificateContext != null && certificateContext.Trust != null && certificateContext.Trust._sendTrustInHandshake)
@@ -300,8 +257,8 @@ namespace System.Net.Security
             }
             catch (Win32Exception e) when (e.NativeErrorCode == (int)Interop.SECURITY_STATUS.NoCredentials && certificateContext != null)
             {
-                Debug.Assert(certificate!.HasPrivateKey);
-                using SafeCertContextHandle safeCertContextHandle = Interop.Crypt32.CertDuplicateCertificateContext(certificate.Handle);
+                Debug.Assert(certificateContext.TargetCertificate.HasPrivateKey);
+                using SafeCertContextHandle safeCertContextHandle = Interop.Crypt32.CertDuplicateCertificateContext(certificateContext.TargetCertificate.Handle);
                 // on Windows we do not support ephemeral keys.
                 throw new AuthenticationException(safeCertContextHandle.HasEphemeralPrivateKey ? SR.net_auth_ephemeral : SR.net_auth_SSPI, e);
             }
@@ -319,9 +276,9 @@ namespace System.Net.Security
                 clientCertPolicy.pwszSslCtlStoreName = ptr;
                 Interop.SECURITY_STATUS errorCode = Interop.SspiCli.SetCredentialsAttributesW(
                             cred._handle,
-                            (uint)Interop.SspiCli.ContextAttribute.SECPKG_ATTR_CLIENT_CERT_POLICY,
+                            (long)Interop.SspiCli.ContextAttribute.SECPKG_ATTR_CLIENT_CERT_POLICY,
                             clientCertPolicy,
-                            (uint)sizeof(Interop.SspiCli.SecPkgCred_ClientCertPolicy));
+                            sizeof(Interop.SspiCli.SecPkgCred_ClientCertPolicy));
 
                 if (errorCode != Interop.SECURITY_STATUS.OK)
                 {
@@ -332,16 +289,17 @@ namespace System.Net.Security
             return;
         }
 
-        // This is legacy crypto API used on older Windows versions.
+        // This is legacy crypto API used on .NET Framework and older Windows versions.
         // It only supports TLS up to 1.2
-        public static unsafe SafeFreeCredentials AcquireCredentialsHandleSchannelCred(SslAuthenticationOptions authOptions, X509Certificate2? certificate)
+        public static unsafe SafeFreeCredentials AcquireCredentialsHandleSchannelCred(SslAuthenticationOptions authOptions)
         {
+            X509Certificate2? certificate = authOptions.CertificateContext?.TargetCertificate;
             bool isServer = authOptions.IsServer;
             int protocolFlags = GetProtocolFlagsFromSslProtocols(authOptions.EnabledSslProtocols, isServer);
             Interop.SspiCli.SCHANNEL_CRED.Flags flags = Interop.SspiCli.SCHANNEL_CRED.Flags.SCH_CRED_CACHE_ONLY_URL_RETRIEVAL_ON_CREATE;
             Interop.SspiCli.CredentialUse direction;
 
-            bool allowTlsResume = authOptions.AllowTlsResume && !LocalAppContextSwitches.DisableTlsResume;
+            bool allowTlsResume = authOptions.AllowTlsResume && !SslStream.DisableTlsResume;
 
             if (!isServer)
             {
@@ -396,26 +354,27 @@ namespace System.Net.Security
                 secureCredential.dwSessionLifespan = -1;
             }
 
-            Interop.Crypt32.CERT_CONTEXT* certificateContext;
-            if (certificate is not null)
+            Interop.Crypt32.CERT_CONTEXT* certificateHandle;
+            if (certificate != null)
             {
                 secureCredential.cCreds = 1;
-                certificateContext = (Interop.Crypt32.CERT_CONTEXT*)certificate.Handle;
-                secureCredential.paCred = &certificateContext;
+                certificateHandle = (Interop.Crypt32.CERT_CONTEXT*)certificate.Handle;
+                secureCredential.paCred = &certificateHandle;
             }
 
             return AcquireCredentialsHandle(direction, &secureCredential);
         }
 
         // This function uses new crypto API to support TLS 1.3 and beyond.
-        public static unsafe SafeFreeCredentials AcquireCredentialsHandleSchCredentials(SslAuthenticationOptions authOptions, X509Certificate2? certificate)
+        public static unsafe SafeFreeCredentials AcquireCredentialsHandleSchCredentials(SslAuthenticationOptions authOptions)
         {
+            X509Certificate2? certificate = authOptions.CertificateContext?.TargetCertificate;
             bool isServer = authOptions.IsServer;
             int protocolFlags = GetProtocolFlagsFromSslProtocols(authOptions.EnabledSslProtocols, isServer);
             Interop.SspiCli.SCH_CREDENTIALS.Flags flags = Interop.SspiCli.SCH_CREDENTIALS.Flags.SCH_CRED_CACHE_ONLY_URL_RETRIEVAL_ON_CREATE;
             Interop.SspiCli.CredentialUse direction;
 
-            bool allowTlsResume = authOptions.AllowTlsResume && !LocalAppContextSwitches.DisableTlsResume;
+            bool allowTlsResume = authOptions.AllowTlsResume && !SslStream.DisableTlsResume;
 
             if (isServer)
             {
@@ -477,12 +436,12 @@ namespace System.Net.Security
                 credential.dwSessionLifespan = -1;
             }
 
-            Interop.Crypt32.CERT_CONTEXT* certificateContext;
-            if (certificate is not null)
+            Interop.Crypt32.CERT_CONTEXT* certificateHandle;
+            if (certificate != null)
             {
                 credential.cCreds = 1;
-                certificateContext = (Interop.Crypt32.CERT_CONTEXT*)certificate.Handle;
-                credential.paCred = &certificateContext;
+                certificateHandle = (Interop.Crypt32.CERT_CONTEXT*)certificate.Handle;
+                credential.paCred = &certificateHandle;
             }
 
             if (NetEventSource.Log.IsEnabled()) NetEventSource.Info(null, $"flags=({flags}), ProtocolFlags=({protocolFlags}), EncryptionPolicy={policy}");
@@ -606,17 +565,8 @@ namespace System.Net.Security
             return token;
         }
 
-        public static unsafe SecurityStatusPal DecryptMessage(
-            SafeDeleteSslContext? securityContext,
-            Span<byte> encrypted,
-            Span<byte> destination,
-            out int bytesWritten,
-            out int leftoverOffset,
-            out int leftoverLength)
+        public static unsafe SecurityStatusPal DecryptMessage(SafeDeleteSslContext? securityContext, Span<byte> buffer, out int offset, out int count)
         {
-            // SChannel always decrypts in-place; the caller-provided `destination` is unused.
-            _ = destination;
-            bytesWritten = 0;
             const int NumSecBuffers = 4; // data + empty + empty + empty
 
             Span<Interop.SspiCli.SecBuffer> unmanagedBuffers = stackalloc Interop.SspiCli.SecBuffer[NumSecBuffers];
@@ -628,12 +578,12 @@ namespace System.Net.Security
                 emptyBuffer.cbBuffer = 0;
             }
 
-            fixed (byte* bufferPtr = encrypted)
+            fixed (byte* bufferPtr = buffer)
             {
                 ref Interop.SspiCli.SecBuffer dataBuffer = ref unmanagedBuffers[0];
                 dataBuffer.BufferType = SecurityBufferType.SECBUFFER_DATA;
                 dataBuffer.pvBuffer = (IntPtr)bufferPtr;
-                dataBuffer.cbBuffer = encrypted.Length;
+                dataBuffer.cbBuffer = buffer.Length;
 
                 Interop.SspiCli.SecBufferDesc sdcInOut = new Interop.SspiCli.SecBufferDesc(NumSecBuffers)
                 {
@@ -643,8 +593,8 @@ namespace System.Net.Security
 
                 // Decrypt may repopulate the sec buffers, likely with header + data + trailer + empty.
                 // We need to find the data.
-                leftoverLength = 0;
-                leftoverOffset = 0;
+                count = 0;
+                offset = 0;
                 for (int i = 0; i < NumSecBuffers; i++)
                 {
                     // Successfully decoded data and placed it at the following position in the buffer,
@@ -652,12 +602,12 @@ namespace System.Net.Security
                         // or we failed to decode the data, here is the encoded data.
                         || (errorCode != Interop.SECURITY_STATUS.OK && unmanagedBuffers[i].BufferType == SecurityBufferType.SECBUFFER_EXTRA))
                     {
-                        leftoverOffset = (int)((byte*)unmanagedBuffers[i].pvBuffer - bufferPtr);
-                        leftoverLength = unmanagedBuffers[i].cbBuffer;
+                        offset = (int)((byte*)unmanagedBuffers[i].pvBuffer - bufferPtr);
+                        count = unmanagedBuffers[i].cbBuffer;
 
-                        // destination is ignored on Windows. We always decrypt in place and we set leftoverOffset to indicate where the data start.
-                        Debug.Assert(leftoverOffset >= 0 && leftoverLength >= 0, $"Expected offset and length greater than or equal to 0, got {leftoverOffset} and {leftoverLength}");
-                        Debug.Assert(checked(leftoverOffset + leftoverLength) <= encrypted.Length, $"Expected offset+length <= encrypted.Length, got {leftoverOffset}+{leftoverLength}>{encrypted.Length}");
+                        // output is ignored on Windows. We always decrypt in place and we set outputOffset to indicate where the data start.
+                        Debug.Assert(offset >= 0 && count >= 0, $"Expected offset and count greater than 0, got {offset} and {count}");
+                        Debug.Assert(checked(offset + count) <= buffer.Length, $"Expected offset+count <= buffer.Length, got {offset}+{count}>={buffer.Length}");
 
                         break;
                     }
@@ -700,8 +650,14 @@ namespace System.Net.Security
             return SecurityStatusAdapterPal.GetSecurityStatusPalFromInterop(errorCode, attachException: true);
         }
 
-        public static SafeFreeContextBufferChannelBinding? QueryContextChannelBinding(SafeDeleteContext securityContext, ChannelBindingKind attribute)
+        public static SafeFreeContextBufferChannelBinding? QueryContextChannelBinding(
+            SafeDeleteContext securityContext,
+            ChannelBindingKind attribute,
+            bool isServer,
+            X509Certificate2? serverCertificate)
         {
+            _ = isServer;
+            _ = serverCertificate;
             return SSPIWrapper.QueryContextChannelBinding(GlobalSSPI.SSPISecureChannel, securityContext, (Interop.SspiCli.ContextAttribute)attribute);
         }
 
@@ -734,7 +690,7 @@ namespace System.Net.Security
             return protocolFlags;
         }
 
-        private static unsafe Interop.SspiCli.SCHANNEL_CRED CreateSecureCredential(
+        private static Interop.SspiCli.SCHANNEL_CRED CreateSecureCredential(
             Interop.SspiCli.SCHANNEL_CRED.Flags flags,
             int protocols, EncryptionPolicy policy)
         {

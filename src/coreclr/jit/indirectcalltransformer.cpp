@@ -10,8 +10,8 @@
 // pointers, guarded devirtualization candidates, or runtime lookup with dynamic dictionary expansion.
 // These transformations introduce control flow and so can't easily be done in the importer.
 //
-// A fat function pointer is a pointer with the FAT_POINTER_MASK bit set.
-// If the bit is set, the pointer (after clearing the bit)
+// A fat function pointer is a pointer with the second least significant bit
+// (aka FAT_POINTER_MASK) set. If the bit is set, the pointer (after clearing the bit)
 // actually points to a tuple <method pointer, instantiation argument> where
 // instantiationArgument is a hidden first argument required by method pointer.
 //
@@ -68,7 +68,7 @@ class IndirectCallTransformer
 {
 public:
     IndirectCallTransformer(Compiler* compiler)
-        : m_compiler(compiler)
+        : compiler(compiler)
     {
     }
 
@@ -81,7 +81,7 @@ public:
     {
         int count = 0;
 
-        for (BasicBlock* const block : m_compiler->Blocks())
+        for (BasicBlock* const block : compiler->Blocks())
         {
             count += TransformBlock(block);
         }
@@ -103,16 +103,16 @@ private:
 
         for (Statement* const stmt : block->Statements())
         {
-            if (m_compiler->doesMethodHaveFatPointer() && ContainsFatCalli(stmt))
+            if (compiler->doesMethodHaveFatPointer() && ContainsFatCalli(stmt))
             {
-                FatPointerCallTransformer transformer(m_compiler, block, stmt);
+                FatPointerCallTransformer transformer(compiler, block, stmt);
                 transformer.Run();
                 count++;
             }
-            else if (m_compiler->doesMethodHaveGuardedDevirtualization() &&
+            else if (compiler->doesMethodHaveGuardedDevirtualization() &&
                      ContainsGuardedDevirtualizationCandidate(stmt))
             {
-                GuardedDevirtualizationTransformer transformer(m_compiler, block, stmt);
+                GuardedDevirtualizationTransformer transformer(compiler, block, stmt);
                 transformer.Run();
                 count++;
             }
@@ -158,10 +158,16 @@ private:
     {
     public:
         Transformer(Compiler* compiler, BasicBlock* block, Statement* stmt)
-            : m_compiler(compiler)
-            , m_currBlock(block)
-            , m_stmt(stmt)
+            : compiler(compiler)
+            , currBlock(block)
+            , stmt(stmt)
         {
+            remainderBlock = nullptr;
+            checkBlock     = nullptr;
+            thenBlock      = nullptr;
+            elseBlock      = nullptr;
+            origCall       = nullptr;
+            likelihood     = HIGH_PROBABILITY;
         }
 
         //------------------------------------------------------------------------
@@ -174,7 +180,7 @@ private:
 
         void Transform()
         {
-            JITDUMP("*** %s: transforming " FMT_STMT "\n", Name(), m_stmt->GetID());
+            JITDUMP("*** %s: transforming " FMT_STMT "\n", Name(), stmt->GetID());
             FixupRetExpr();
             ClearFlag();
             CreateRemainder();
@@ -197,92 +203,17 @@ private:
         virtual void         FixupRetExpr()               = 0;
 
         //------------------------------------------------------------------------
-        // SplitCall: spill all side effect uses of the call and the useToSpill into temps.
-        //
-        // Parameters
-        //   block - the block to insert the spill statements into.
-        //   useToSpill - the use of the call to spill into a temp.
-        //
-        void SplitCall(BasicBlock* block, GenTree** useToSpill)
-        {
-            // Find last arg with a side effect. All args with any effect
-            // before that will need to be spilled.
-            GenTree** lastSideEffectUse = nullptr;
-            for (GenTree** use : m_origCall->UseEdges())
-            {
-                if (((*use)->gtFlags & GTF_SIDE_EFFECT) != 0)
-                {
-                    lastSideEffectUse = use;
-                }
-            }
-
-            if (lastSideEffectUse != nullptr)
-            {
-                for (GenTree** use : m_origCall->UseEdges())
-                {
-                    GenTree* node = *use;
-                    if (((node->gtFlags & GTF_ALL_EFFECT) != 0) ||
-                        (!m_compiler->impIsInvariant(node) && m_compiler->gtHasLocalsWithAddrOp(node)))
-                    {
-                        SpillUseToTemp(block, use);
-                    }
-
-                    if (use == lastSideEffectUse)
-                    {
-                        break;
-                    }
-                }
-            }
-
-            // We spill the use if it is complex, regardless of side effects.
-            if (!(*useToSpill)->IsLocal())
-            {
-                SpillUseToTemp(block, useToSpill);
-            }
-        }
-
-        //------------------------------------------------------------------------
-        // SpillUseToTemp: spill an argument into a temp.
-        //
-        // Parameters
-        //   arg - The arg to create a temp and local store for.
-        //
-        void SpillUseToTemp(BasicBlock* block, GenTree** use)
-        {
-            unsigned       tmpNum = m_compiler->lvaGrabTemp(true DEBUGARG("indirect call transform spill temp"));
-            GenTree* const node   = *use;
-            GenTree*       store  = m_compiler->gtNewTempStore(tmpNum, node);
-
-            if (node->TypeIs(TYP_REF))
-            {
-                bool                 isExact   = false;
-                bool                 isNonNull = false;
-                CORINFO_CLASS_HANDLE cls       = m_compiler->gtGetClassHandle(node, &isExact, &isNonNull);
-                if (cls != NO_CLASS_HANDLE)
-                {
-                    m_compiler->lvaSetClass(tmpNum, cls, isExact);
-                }
-            }
-
-            Statement* storeStmt = m_compiler->fgNewStmtFromTree(store, m_stmt->GetDebugInfo());
-            m_compiler->fgInsertStmtAtEnd(block, storeStmt);
-
-            *use = m_compiler->gtNewLclVarNode(tmpNum);
-        }
-
-        //------------------------------------------------------------------------
         // CreateRemainder: split current block at the call stmt and
-        // insert statements after the call into m_remainderBlock.
+        // insert statements after the call into remainderBlock.
         //
         void CreateRemainder()
         {
-            m_remainderBlock = m_compiler->fgSplitBlockAfterStatement(m_currBlock, m_stmt);
-            m_remainderBlock->SetFlags(BBF_INTERNAL);
-            m_remainderBlock->RemoveFlags(BBF_DONT_REMOVE);
+            remainderBlock = compiler->fgSplitBlockAfterStatement(currBlock, stmt);
+            remainderBlock->SetFlags(BBF_INTERNAL);
 
-            // We will be adding more blocks after m_currBlock, so remove edge to m_remainderBlock.
+            // We will be adding more blocks after currBlock, so remove edge to remainderBlock.
             //
-            m_compiler->fgRemoveRefPred(m_currBlock->GetTargetEdge());
+            compiler->fgRemoveRefPred(currBlock->GetTargetEdge());
         }
 
         virtual void CreateCheck(uint8_t checkIdx) = 0;
@@ -300,13 +231,12 @@ private:
         //    new basic block.
         BasicBlock* CreateAndInsertBasicBlock(BBKinds jumpKind, BasicBlock* insertAfter, BasicBlock* flagsSource)
         {
-            BasicBlock* block = m_compiler->fgNewBBafter(jumpKind, insertAfter, true);
+            BasicBlock* block = compiler->fgNewBBafter(jumpKind, insertAfter, true);
             block->SetFlags(BBF_IMPORTED);
             if (flagsSource != nullptr)
             {
                 block->CopyFlags(flagsSource, BBF_SPLIT_GAINED);
             }
-            block->RemoveFlags(BBF_DONT_REMOVE);
             return block;
         }
 
@@ -326,7 +256,7 @@ private:
         //
         void RemoveOldStatement()
         {
-            m_compiler->fgRemoveStmt(m_currBlock, m_stmt);
+            compiler->fgRemoveStmt(currBlock, stmt);
         }
 
         //------------------------------------------------------------------------
@@ -334,10 +264,10 @@ private:
         //
         virtual void SetWeights()
         {
-            m_remainderBlock->inheritWeight(m_currBlock);
-            m_checkBlock->inheritWeight(m_currBlock);
-            m_thenBlock->inheritWeightPercentage(m_currBlock, m_likelihood);
-            m_elseBlock->inheritWeightPercentage(m_currBlock, 100 - m_likelihood);
+            remainderBlock->inheritWeight(currBlock);
+            checkBlock->inheritWeight(currBlock);
+            thenBlock->inheritWeightPercentage(currBlock, likelihood);
+            elseBlock->inheritWeightPercentage(currBlock, 100 - likelihood);
         }
 
         //------------------------------------------------------------------------
@@ -345,50 +275,52 @@ private:
         //
         virtual void ChainFlow()
         {
-            assert(m_compiler->fgPredsComputed);
+            assert(compiler->fgPredsComputed);
 
-            // m_currBlock
-            if (m_checkBlock != m_currBlock)
+            // currBlock
+            if (checkBlock != currBlock)
             {
-                assert(m_currBlock->KindIs(BBJ_ALWAYS));
-                FlowEdge* const newEdge = m_compiler->fgAddRefPred(m_checkBlock, m_currBlock);
-                m_currBlock->SetTargetEdge(newEdge);
+                assert(currBlock->KindIs(BBJ_ALWAYS));
+                FlowEdge* const newEdge = compiler->fgAddRefPred(checkBlock, currBlock);
+                currBlock->SetTargetEdge(newEdge);
             }
 
-            // m_checkBlock
+            // checkBlock
             // Todo: get likelihoods right
             //
-            assert(m_checkBlock->KindIs(BBJ_ALWAYS));
-            FlowEdge* const thenEdge = m_compiler->fgAddRefPred(m_thenBlock, m_checkBlock);
+            assert(checkBlock->KindIs(BBJ_ALWAYS));
+            FlowEdge* const thenEdge = compiler->fgAddRefPred(thenBlock, checkBlock);
             thenEdge->setLikelihood(0.5);
-            FlowEdge* const elseEdge = m_compiler->fgAddRefPred(m_elseBlock, m_checkBlock);
+            FlowEdge* const elseEdge = compiler->fgAddRefPred(elseBlock, checkBlock);
             elseEdge->setLikelihood(0.5);
-            m_checkBlock->SetCond(elseEdge, thenEdge);
+            checkBlock->SetCond(elseEdge, thenEdge);
 
-            // m_thenBlock
+            // thenBlock
             {
-                assert(m_thenBlock->KindIs(BBJ_ALWAYS));
-                FlowEdge* const newEdge = m_compiler->fgAddRefPred(m_remainderBlock, m_thenBlock);
-                m_thenBlock->SetTargetEdge(newEdge);
+                assert(thenBlock->KindIs(BBJ_ALWAYS));
+                FlowEdge* const newEdge = compiler->fgAddRefPred(remainderBlock, thenBlock);
+                thenBlock->SetTargetEdge(newEdge);
             }
 
-            // m_elseBlock
+            // elseBlock
             {
-                assert(m_elseBlock->KindIs(BBJ_ALWAYS));
-                FlowEdge* const newEdge = m_compiler->fgAddRefPred(m_remainderBlock, m_elseBlock);
-                m_elseBlock->SetTargetEdge(newEdge);
+                assert(elseBlock->KindIs(BBJ_ALWAYS));
+                FlowEdge* const newEdge = compiler->fgAddRefPred(remainderBlock, elseBlock);
+                elseBlock->SetTargetEdge(newEdge);
             }
         }
 
-        Compiler*    m_compiler;
-        BasicBlock*  m_currBlock;
-        Statement*   m_stmt;
-        BasicBlock*  m_remainderBlock = nullptr;
-        BasicBlock*  m_checkBlock     = nullptr;
-        BasicBlock*  m_thenBlock      = nullptr;
-        BasicBlock*  m_elseBlock      = nullptr;
-        GenTreeCall* m_origCall       = nullptr;
-        unsigned     m_likelihood     = 80; // High likelihood that check succeeds
+        Compiler*    compiler;
+        BasicBlock*  currBlock;
+        BasicBlock*  remainderBlock;
+        BasicBlock*  checkBlock;
+        BasicBlock*  thenBlock;
+        BasicBlock*  elseBlock;
+        Statement*   stmt;
+        GenTreeCall* origCall;
+        unsigned     likelihood;
+
+        const int HIGH_PROBABILITY = 80;
     };
 
     class FatPointerCallTransformer final : public Transformer
@@ -397,10 +329,10 @@ private:
         FatPointerCallTransformer(Compiler* compiler, BasicBlock* block, Statement* stmt)
             : Transformer(compiler, block, stmt)
         {
-            m_doesReturnValue = stmt->GetRootNode()->OperIs(GT_STORE_LCL_VAR);
-            m_origCall        = GetCall(stmt);
-            m_fptrAddress     = m_origCall->gtControlExpr;
-            m_pointerType     = m_fptrAddress->TypeGet();
+            doesReturnValue = stmt->GetRootNode()->OperIs(GT_STORE_LCL_VAR);
+            origCall        = GetCall(stmt);
+            fptrAddress     = origCall->gtCallAddr;
+            pointerType     = fptrAddress->TypeGet();
         }
 
     protected:
@@ -421,7 +353,7 @@ private:
         {
             GenTree*     tree = callStmt->GetRootNode();
             GenTreeCall* call = nullptr;
-            if (m_doesReturnValue)
+            if (doesReturnValue)
             {
                 assert(tree->OperIs(GT_STORE_LCL_VAR));
                 call = tree->AsLclVar()->Data()->AsCall();
@@ -438,7 +370,7 @@ private:
         //
         virtual void ClearFlag()
         {
-            m_origCall->ClearFatPointerCandidate();
+            origCall->ClearFatPointerCandidate();
         }
 
         // FixupRetExpr: no action needed as we handle this in the importer.
@@ -453,21 +385,15 @@ private:
         {
             assert(checkIdx == 0);
 
-            if (m_origCall->IsGenericVirtual(m_compiler))
-            {
-                SplitCall(m_currBlock, &m_origCall->gtControlExpr);
-                m_fptrAddress = m_origCall->gtControlExpr;
-            }
-
-            m_checkBlock               = CreateAndInsertBasicBlock(BBJ_ALWAYS, m_currBlock, m_currBlock);
-            GenTree*   fatPointerMask  = new (m_compiler, GT_CNS_INT) GenTreeIntCon(TYP_I_IMPL, FAT_POINTER_MASK);
-            GenTree*   fptrAddressCopy = m_compiler->gtCloneExpr(m_fptrAddress);
-            GenTree*   fatPointerAnd   = m_compiler->gtNewOperNode(GT_AND, TYP_I_IMPL, fptrAddressCopy, fatPointerMask);
-            GenTree*   zero            = new (m_compiler, GT_CNS_INT) GenTreeIntCon(TYP_I_IMPL, 0);
-            GenTree*   fatPointerCmp   = m_compiler->gtNewOperNode(GT_NE, TYP_INT, fatPointerAnd, zero);
-            GenTree*   jmpTree         = m_compiler->gtNewOperNode(GT_JTRUE, TYP_VOID, fatPointerCmp);
-            Statement* jmpStmt         = m_compiler->fgNewStmtFromTree(jmpTree, m_stmt->GetDebugInfo());
-            m_compiler->fgInsertStmtAtEnd(m_checkBlock, jmpStmt);
+            checkBlock                 = CreateAndInsertBasicBlock(BBJ_ALWAYS, currBlock, currBlock);
+            GenTree*   fatPointerMask  = new (compiler, GT_CNS_INT) GenTreeIntCon(TYP_I_IMPL, FAT_POINTER_MASK);
+            GenTree*   fptrAddressCopy = compiler->gtCloneExpr(fptrAddress);
+            GenTree*   fatPointerAnd   = compiler->gtNewOperNode(GT_AND, TYP_I_IMPL, fptrAddressCopy, fatPointerMask);
+            GenTree*   zero            = new (compiler, GT_CNS_INT) GenTreeIntCon(TYP_I_IMPL, 0);
+            GenTree*   fatPointerCmp   = compiler->gtNewOperNode(GT_NE, TYP_INT, fatPointerAnd, zero);
+            GenTree*   jmpTree         = compiler->gtNewOperNode(GT_JTRUE, TYP_VOID, fatPointerCmp);
+            Statement* jmpStmt         = compiler->fgNewStmtFromTree(jmpTree, stmt->GetDebugInfo());
+            compiler->fgInsertStmtAtEnd(checkBlock, jmpStmt);
         }
 
         //------------------------------------------------------------------------
@@ -476,10 +402,10 @@ private:
         //
         virtual void CreateThen(uint8_t checkIdx)
         {
-            assert(m_remainderBlock != nullptr);
-            m_thenBlock                   = CreateAndInsertBasicBlock(BBJ_ALWAYS, m_checkBlock, m_currBlock);
-            Statement* copyOfOriginalStmt = m_compiler->gtCloneStmt(m_stmt);
-            m_compiler->fgInsertStmtAtEnd(m_thenBlock, copyOfOriginalStmt);
+            assert(remainderBlock != nullptr);
+            thenBlock                     = CreateAndInsertBasicBlock(BBJ_ALWAYS, checkBlock, currBlock);
+            Statement* copyOfOriginalStmt = compiler->gtCloneStmt(stmt);
+            compiler->fgInsertStmtAtEnd(thenBlock, copyOfOriginalStmt);
         }
 
         //------------------------------------------------------------------------
@@ -487,15 +413,15 @@ private:
         //
         virtual void CreateElse()
         {
-            m_elseBlock = CreateAndInsertBasicBlock(BBJ_ALWAYS, m_thenBlock, m_currBlock);
+            elseBlock = CreateAndInsertBasicBlock(BBJ_ALWAYS, thenBlock, currBlock);
 
             GenTree* fixedFptrAddress = GetFixedFptrAddress();
             GenTree* actualCallAddress =
-                m_compiler->gtNewIndir(m_pointerType, fixedFptrAddress, GTF_IND_NONFAULTING | GTF_IND_INVARIANT);
+                compiler->gtNewIndir(pointerType, fixedFptrAddress, GTF_IND_NONFAULTING | GTF_IND_INVARIANT);
             GenTree* hiddenArgument = GetHiddenArgument(fixedFptrAddress);
 
             Statement* fatStmt = CreateFatCallStmt(actualCallAddress, hiddenArgument);
-            m_compiler->fgInsertStmtAtEnd(m_elseBlock, fatStmt);
+            compiler->fgInsertStmtAtEnd(elseBlock, fatStmt);
         }
 
         //------------------------------------------------------------------------
@@ -505,9 +431,9 @@ private:
         //    address without fat pointer bit set.
         GenTree* GetFixedFptrAddress()
         {
-            GenTree* fptrAddressCopy = m_compiler->gtCloneExpr(m_fptrAddress);
-            GenTree* fatPointerMask  = new (m_compiler, GT_CNS_INT) GenTreeIntCon(TYP_I_IMPL, FAT_POINTER_MASK);
-            return m_compiler->gtNewOperNode(GT_SUB, m_pointerType, fptrAddressCopy, fatPointerMask);
+            GenTree* fptrAddressCopy = compiler->gtCloneExpr(fptrAddress);
+            GenTree* fatPointerMask  = new (compiler, GT_CNS_INT) GenTreeIntCon(TYP_I_IMPL, FAT_POINTER_MASK);
+            return compiler->gtNewOperNode(GT_SUB, pointerType, fptrAddressCopy, fatPointerMask);
         }
 
         //------------------------------------------------------------------------
@@ -520,12 +446,11 @@ private:
         //    generic context hidden argument.
         GenTree* GetHiddenArgument(GenTree* fixedFptrAddress)
         {
-            GenTree* fixedFptrAddressCopy = m_compiler->gtCloneExpr(fixedFptrAddress);
-            GenTree* wordSize = new (m_compiler, GT_CNS_INT) GenTreeIntCon(TYP_I_IMPL, genTypeSize(TYP_I_IMPL));
-            GenTree* hiddenArgumentPtr =
-                m_compiler->gtNewOperNode(GT_ADD, m_pointerType, fixedFptrAddressCopy, wordSize);
-            return m_compiler->gtNewIndir(fixedFptrAddressCopy->TypeGet(), hiddenArgumentPtr,
-                                          GTF_IND_NONFAULTING | GTF_IND_INVARIANT);
+            GenTree* fixedFptrAddressCopy = compiler->gtCloneExpr(fixedFptrAddress);
+            GenTree* wordSize          = new (compiler, GT_CNS_INT) GenTreeIntCon(TYP_I_IMPL, genTypeSize(TYP_I_IMPL));
+            GenTree* hiddenArgumentPtr = compiler->gtNewOperNode(GT_ADD, pointerType, fixedFptrAddressCopy, wordSize);
+            return compiler->gtNewIndir(fixedFptrAddressCopy->TypeGet(), hiddenArgumentPtr,
+                                        GTF_IND_NONFAULTING | GTF_IND_INVARIANT);
         }
 
         //------------------------------------------------------------------------
@@ -539,23 +464,19 @@ private:
         //    created call node.
         Statement* CreateFatCallStmt(GenTree* actualCallAddress, GenTree* hiddenArgument)
         {
-            Statement*   fatStmt   = m_compiler->gtCloneStmt(m_stmt);
-            GenTreeCall* fatCall   = GetCall(fatStmt);
-            fatCall->gtControlExpr = actualCallAddress;
-            fatCall->gtArgs.InsertInstParam(m_compiler, hiddenArgument);
+            Statement*   fatStmt = compiler->gtCloneStmt(stmt);
+            GenTreeCall* fatCall = GetCall(fatStmt);
+            fatCall->gtCallAddr  = actualCallAddress;
+            fatCall->gtArgs.InsertInstParam(compiler, hiddenArgument);
             return fatStmt;
         }
 
     private:
-#ifdef TARGET_WASM
-        const int FAT_POINTER_MASK = 0x80000000;
-#else
         const int FAT_POINTER_MASK = 0x2;
-#endif
 
-        GenTree*  m_fptrAddress;
-        var_types m_pointerType;
-        bool      m_doesReturnValue;
+        GenTree*  fptrAddress;
+        var_types pointerType;
+        bool      doesReturnValue;
     };
 
     class GuardedDevirtualizationTransformer final : public Transformer
@@ -563,6 +484,8 @@ private:
     public:
         GuardedDevirtualizationTransformer(Compiler* compiler, BasicBlock* block, Statement* stmt)
             : Transformer(compiler, block, stmt)
+            , returnTemp(BAD_VAR_NUM)
+            , returnValueUnused(false)
         {
         }
 
@@ -571,27 +494,36 @@ private:
         //
         virtual void Run()
         {
-            m_origCall = GetCall(m_stmt);
+            origCall = GetCall(stmt);
 
             JITDUMP("\n----------------\n\n*** %s contemplating [%06u] in " FMT_BB " \n", Name(),
-                    m_compiler->dspTreeID(m_origCall), m_currBlock->bbNum);
+                    compiler->dspTreeID(origCall), currBlock->bbNum);
 
-            m_likelihood = m_origCall->GetGDVCandidateInfo(0)->likelihood;
-            assert((m_likelihood >= 0) && (m_likelihood <= 100));
-            JITDUMP("Likelihood of correct guess is %u\n", m_likelihood);
+            // We currently need inline candidate info to guarded devirt.
+            //
+            if (!origCall->IsInlineCandidate())
+            {
+                JITDUMP("*** %s Bailing on [%06u] -- not an inline candidate\n", Name(), compiler->dspTreeID(origCall));
+                ClearFlag();
+                return;
+            }
+
+            likelihood = origCall->GetGDVCandidateInfo(0)->likelihood;
+            assert((likelihood >= 0) && (likelihood <= 100));
+            JITDUMP("Likelihood of correct guess is %u\n", likelihood);
 
             // TODO: implement chaining for multiple GDV candidates
             const bool canChainGdv =
-                (GetChecksCount() == 1) && ((m_origCall->gtCallMoreFlags & GTF_CALL_M_GUARDED_DEVIRT_EXACT) == 0);
+                (GetChecksCount() == 1) && ((origCall->gtCallMoreFlags & GTF_CALL_M_GUARDED_DEVIRT_EXACT) == 0);
             if (canChainGdv)
             {
-                m_compiler->Metrics.GDV++;
+                compiler->Metrics.GDV++;
                 if (GetChecksCount() > 1)
                 {
-                    m_compiler->Metrics.MultiGuessGDV++;
+                    compiler->Metrics.MultiGuessGDV++;
                 }
 
-                const bool isChainedGdv = (m_origCall->gtCallMoreFlags & GTF_CALL_M_GUARDED_DEVIRT_CHAIN) != 0;
+                const bool isChainedGdv = (origCall->gtCallMoreFlags & GTF_CALL_M_GUARDED_DEVIRT_CHAIN) != 0;
 
                 if (isChainedGdv)
                 {
@@ -602,7 +534,7 @@ private:
 
                 if (isChainedGdv)
                 {
-                    m_compiler->Metrics.ChainedGDV++;
+                    compiler->Metrics.ChainedGDV++;
                     TransformForChainedGdv();
                 }
 
@@ -646,20 +578,20 @@ private:
 
         virtual UINT8 GetChecksCount()
         {
-            return m_origCall->GetInlineCandidatesCount();
+            return origCall->GetInlineCandidatesCount();
         }
 
         virtual void ChainFlow()
         {
-            assert(m_compiler->fgPredsComputed);
+            assert(compiler->fgPredsComputed);
 
             // Chaining is done in-place.
         }
 
         virtual void SetWeights()
         {
-            // m_remainderBlock has the same weight as the original block.
-            m_remainderBlock->inheritWeight(m_currBlock);
+            // remainderBlock has the same weight as the original block.
+            remainderBlock->inheritWeight(currBlock);
 
             // The rest of the weights are assigned in-place.
         }
@@ -671,18 +603,18 @@ private:
         {
             if (checkIdx == 0)
             {
-                // There's no need for a new block here. We can just append to m_currBlock.
+                // There's no need for a new block here. We can just append to currBlock.
                 //
-                m_checkBlock        = m_currBlock;
-                m_checkFallsThrough = false;
+                checkBlock        = currBlock;
+                checkFallsThrough = false;
             }
             else
             {
-                // In case of multiple checks, append to the previous m_thenBlock block
-                // (Set jump target of new m_checkBlock in CreateThen())
-                BasicBlock* prevCheckBlock = m_checkBlock;
-                m_checkBlock               = CreateAndInsertBasicBlock(BBJ_ALWAYS, m_thenBlock, m_currBlock);
-                m_checkFallsThrough        = false;
+                // In case of multiple checks, append to the previous thenBlock block
+                // (Set jump target of new checkBlock in CreateThen())
+                BasicBlock* prevCheckBlock = checkBlock;
+                checkBlock                 = CreateAndInsertBasicBlock(BBJ_ALWAYS, thenBlock, currBlock);
+                checkFallsThrough          = false;
 
                 // We computed the "then" likelihood in CreateThen, so we
                 // just use that to figure out the "else" likelihood.
@@ -692,22 +624,55 @@ private:
                 FlowEdge* const prevCheckThenEdge = prevCheckBlock->GetTargetEdge();
                 weight_t        checkLikelihood   = max(0.0, 1.0 - prevCheckThenEdge->getLikelihood());
 
-                JITDUMP("Level %u Check block " FMT_BB " success likelihood " FMT_WT "\n", checkIdx,
-                        m_checkBlock->bbNum, checkLikelihood);
+                JITDUMP("Level %u Check block " FMT_BB " success likelihood " FMT_WT "\n", checkIdx, checkBlock->bbNum,
+                        checkLikelihood);
 
                 // prevCheckBlock is expected to jump to this new check (if its type check doesn't succeed)
                 //
-                FlowEdge* const prevCheckCheckEdge = m_compiler->fgAddRefPred(m_checkBlock, prevCheckBlock);
+                FlowEdge* const prevCheckCheckEdge = compiler->fgAddRefPred(checkBlock, prevCheckBlock);
                 prevCheckCheckEdge->setLikelihood(checkLikelihood);
-                m_checkBlock->inheritWeight(prevCheckBlock);
-                m_checkBlock->scaleBBWeight(checkLikelihood);
+                checkBlock->inheritWeight(prevCheckBlock);
+                checkBlock->scaleBBWeight(checkLikelihood);
                 prevCheckBlock->SetCond(prevCheckCheckEdge, prevCheckThenEdge);
             }
 
-            CallArg* thisArg = m_origCall->gtArgs.GetThisArg();
-            SplitCall(m_checkBlock, &thisArg->EarlyNodeRef());
+            // Find last arg with a side effect. All args with any effect
+            // before that will need to be spilled.
+            CallArg* lastSideEffArg = nullptr;
+            for (CallArg& arg : origCall->gtArgs.Args())
+            {
+                if ((arg.GetNode()->gtFlags & GTF_SIDE_EFFECT) != 0)
+                {
+                    lastSideEffArg = &arg;
+                }
+            }
 
-            GenTree* thisTree = m_compiler->gtCloneExpr(thisArg->GetNode());
+            if (lastSideEffArg != nullptr)
+            {
+                for (CallArg& arg : origCall->gtArgs.Args())
+                {
+                    GenTree* argNode = arg.GetNode();
+                    if (((argNode->gtFlags & GTF_ALL_EFFECT) != 0) || compiler->gtHasLocalsWithAddrOp(argNode))
+                    {
+                        SpillArgToTempBeforeGuard(&arg);
+                    }
+
+                    if (&arg == lastSideEffArg)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            CallArg* thisArg = origCall->gtArgs.GetThisArg();
+            // We spill 'this' if it is complex, regardless of side effects. It
+            // is going to be used multiple times due to the guard.
+            if (!thisArg->GetNode()->IsLocal())
+            {
+                SpillArgToTempBeforeGuard(thisArg);
+            }
+
+            GenTree* thisTree = compiler->gtCloneExpr(thisArg->GetNode());
 
             // Remember the current last statement. If we're doing a chained GDV, we'll clone/copy
             // all the code in the check block up to and including this statement.
@@ -715,20 +680,20 @@ private:
             // Note it's important that we clone/copy the temp assign above, if we created one,
             // because flow along the "cold path" is going to bypass the check block.
             //
-            m_lastStmt = m_checkBlock->lastStmt();
+            lastStmt = checkBlock->lastStmt();
 
             // In case if GDV candidates are "exact" (e.g. we have the full list of classes implementing
             // the given interface in the app - NativeAOT only at this moment) we assume the last
             // check will always be true, so we just simplify the block to BBJ_ALWAYS
-            const bool isLastCheck = (checkIdx == m_origCall->GetInlineCandidatesCount() - 1);
-            if (isLastCheck && ((m_origCall->gtCallMoreFlags & GTF_CALL_M_GUARDED_DEVIRT_EXACT) != 0))
+            const bool isLastCheck = (checkIdx == origCall->GetInlineCandidatesCount() - 1);
+            if (isLastCheck && ((origCall->gtCallMoreFlags & GTF_CALL_M_GUARDED_DEVIRT_EXACT) != 0))
             {
-                assert(m_checkBlock->KindIs(BBJ_ALWAYS));
-                m_checkFallsThrough = true;
+                assert(checkBlock->KindIs(BBJ_ALWAYS));
+                checkFallsThrough = true;
                 return;
             }
 
-            InlineCandidateInfo* guardedInfo = m_origCall->GetGDVCandidateInfo(checkIdx);
+            InlineCandidateInfo* guardedInfo = origCall->GetGDVCandidateInfo(checkIdx);
 
             // Create comparison. On success we will jump to do the indirect call.
             GenTree* compare;
@@ -736,52 +701,81 @@ private:
             {
                 // Find target method table
                 //
-                GenTree*             methodTable       = m_compiler->gtNewMethodTableLookup(thisTree);
+                GenTree*             methodTable       = compiler->gtNewMethodTableLookup(thisTree);
                 CORINFO_CLASS_HANDLE clsHnd            = guardedInfo->guardedClassHandle;
-                GenTree*             targetMethodTable = m_compiler->gtNewIconEmbClsHndNode(clsHnd);
+                GenTree*             targetMethodTable = compiler->gtNewIconEmbClsHndNode(clsHnd);
 
-                compare = m_compiler->gtNewOperNode(GT_NE, TYP_INT, targetMethodTable, methodTable);
-                m_compiler->Metrics.ClassGDV++;
+                compare = compiler->gtNewOperNode(GT_NE, TYP_INT, targetMethodTable, methodTable);
+                compiler->Metrics.ClassGDV++;
             }
             else
             {
-                assert(m_origCall->IsVirtualVtable() || m_origCall->IsDelegateInvoke());
+                assert(origCall->IsVirtualVtable() || origCall->IsDelegateInvoke());
                 // We reuse the target except if this is a chained GDV, in
                 // which case the check will be moved into the success case of
                 // a previous GDV and thus may not execute when we hit the cold
                 // path.
-                if (m_origCall->IsVirtualVtable())
+                if (origCall->IsVirtualVtable())
                 {
-                    GenTree* tarTree = m_compiler->fgExpandVirtualVtableCallTarget(m_origCall);
+                    GenTree* tarTree = compiler->fgExpandVirtualVtableCallTarget(origCall);
 
                     CORINFO_METHOD_HANDLE methHnd = guardedInfo->guardedMethodHandle;
                     CORINFO_CONST_LOOKUP  lookup;
-                    m_compiler->info.compCompHnd->getFunctionEntryPoint(methHnd, &lookup);
+                    compiler->info.compCompHnd->getFunctionEntryPoint(methHnd, &lookup);
 
                     GenTree* compareTarTree = CreateTreeForLookup(methHnd, lookup);
-                    compare                 = m_compiler->gtNewOperNode(GT_NE, TYP_INT, compareTarTree, tarTree);
+                    compare                 = compiler->gtNewOperNode(GT_NE, TYP_INT, compareTarTree, tarTree);
                 }
                 else
                 {
                     GenTree* offset =
-                        m_compiler->gtNewIconNode((ssize_t)m_compiler->eeGetEEInfo()->offsetOfDelegateFirstTarget,
-                                                  TYP_I_IMPL);
-                    GenTree* tarTree = m_compiler->gtNewOperNode(GT_ADD, TYP_BYREF, thisTree, offset);
-                    tarTree          = m_compiler->gtNewIndir(TYP_I_IMPL, tarTree, GTF_IND_INVARIANT);
+                        compiler->gtNewIconNode((ssize_t)compiler->eeGetEEInfo()->offsetOfDelegateFirstTarget,
+                                                TYP_I_IMPL);
+                    GenTree* tarTree = compiler->gtNewOperNode(GT_ADD, TYP_BYREF, thisTree, offset);
+                    tarTree          = compiler->gtNewIndir(TYP_I_IMPL, tarTree, GTF_IND_INVARIANT);
 
                     CORINFO_METHOD_HANDLE methHnd = guardedInfo->guardedMethodHandle;
                     CORINFO_CONST_LOOKUP  lookup;
-                    m_compiler->info.compCompHnd->getFunctionFixedEntryPoint(methHnd, false, &lookup);
+                    compiler->info.compCompHnd->getFunctionFixedEntryPoint(methHnd, false, &lookup);
 
                     GenTree* compareTarTree = CreateTreeForLookup(methHnd, lookup);
-                    compare                 = m_compiler->gtNewOperNode(GT_NE, TYP_INT, compareTarTree, tarTree);
+                    compare                 = compiler->gtNewOperNode(GT_NE, TYP_INT, compareTarTree, tarTree);
                 }
-                m_compiler->Metrics.MethodGDV++;
+                compiler->Metrics.MethodGDV++;
             }
 
-            GenTree*   jmpTree = m_compiler->gtNewOperNode(GT_JTRUE, TYP_VOID, compare);
-            Statement* jmpStmt = m_compiler->fgNewStmtFromTree(jmpTree, m_stmt->GetDebugInfo());
-            m_compiler->fgInsertStmtAtEnd(m_checkBlock, jmpStmt);
+            GenTree*   jmpTree = compiler->gtNewOperNode(GT_JTRUE, TYP_VOID, compare);
+            Statement* jmpStmt = compiler->fgNewStmtFromTree(jmpTree, stmt->GetDebugInfo());
+            compiler->fgInsertStmtAtEnd(checkBlock, jmpStmt);
+        }
+
+        //------------------------------------------------------------------------
+        // SpillArgToTempBeforeGuard: spill an argument into a temp in the guard/check block.
+        //
+        // Parameters
+        //   arg - The arg to create a temp and local store for.
+        //
+        void SpillArgToTempBeforeGuard(CallArg* arg)
+        {
+            unsigned       tmpNum  = compiler->lvaGrabTemp(true DEBUGARG("guarded devirt arg temp"));
+            GenTree* const argNode = arg->GetNode();
+            GenTree*       store   = compiler->gtNewTempStore(tmpNum, argNode);
+
+            if (argNode->TypeIs(TYP_REF))
+            {
+                bool                 isExact   = false;
+                bool                 isNonNull = false;
+                CORINFO_CLASS_HANDLE cls       = compiler->gtGetClassHandle(argNode, &isExact, &isNonNull);
+                if (cls != NO_CLASS_HANDLE)
+                {
+                    compiler->lvaSetClass(tmpNum, cls, isExact);
+                }
+            }
+
+            Statement* storeStmt = compiler->fgNewStmtFromTree(store, stmt->GetDebugInfo());
+            compiler->fgInsertStmtAtEnd(checkBlock, storeStmt);
+
+            arg->SetEarlyNode(compiler->gtNewLclVarNode(tmpNum));
         }
 
         //------------------------------------------------------------------------
@@ -795,7 +789,7 @@ private:
             //
             // Note implicit by-ref returns should have already been converted
             // so any struct copy we induce here should be cheap.
-            InlineCandidateInfo* const inlineInfo  = m_origCall->GetGDVCandidateInfo(0);
+            InlineCandidateInfo* const inlineInfo  = origCall->GetGDVCandidateInfo(0);
             GenTree* const             retExprNode = inlineInfo->retExpr;
 
             if (retExprNode == nullptr)
@@ -805,7 +799,7 @@ private:
             }
 
             GenTreeRetExpr* const retExpr       = retExprNode->AsRetExpr();
-            bool const            noReturnValue = m_origCall->TypeIs(TYP_VOID);
+            bool const            noReturnValue = origCall->TypeIs(TYP_VOID);
 
             // If there is a return value, search the next statement to see if we can find
             // retExprNode's parent. If we find it, see if retExprNode's value is unused.
@@ -814,16 +808,16 @@ private:
             //
             if (!noReturnValue)
             {
-                Statement* const nextStmt = m_stmt->GetNextStmt();
+                Statement* const nextStmt = stmt->GetNextStmt();
                 if (nextStmt != nullptr)
                 {
-                    Compiler::FindLinkData fld    = m_compiler->gtFindLink(nextStmt, retExprNode);
+                    Compiler::FindLinkData fld    = compiler->gtFindLink(nextStmt, retExprNode);
                     GenTree* const         parent = fld.parent;
 
                     if ((parent != nullptr) && parent->OperIs(GT_COMMA) && (parent->AsOp()->gtGetOp1() == retExprNode))
                     {
-                        m_returnValueUnused = true;
-                        JITDUMP("GT_RET_EXPR [%06u] value is unused\n", m_compiler->dspTreeID(retExprNode));
+                        returnValueUnused = true;
+                        JITDUMP("GT_RET_EXPR [%06u] value is unused\n", compiler->dspTreeID(retExprNode));
                     }
                 }
             }
@@ -831,35 +825,25 @@ private:
             if (noReturnValue)
             {
                 JITDUMP("Linking GT_RET_EXPR [%06u] for VOID return to NOP\n",
-                        m_compiler->dspTreeID(inlineInfo->retExpr));
-                inlineInfo->retExpr->gtSubstExpr = m_compiler->gtNewNothingNode();
+                        compiler->dspTreeID(inlineInfo->retExpr));
+                inlineInfo->retExpr->gtSubstExpr = compiler->gtNewNothingNode();
             }
-            else if (m_returnValueUnused)
+            else if (returnValueUnused)
             {
                 JITDUMP("Linking GT_RET_EXPR [%06u] for UNUSED return to NOP\n",
-                        m_compiler->dspTreeID(inlineInfo->retExpr));
-                inlineInfo->retExpr->gtSubstExpr = m_compiler->gtNewNothingNode();
+                        compiler->dspTreeID(inlineInfo->retExpr));
+                inlineInfo->retExpr->gtSubstExpr = compiler->gtNewNothingNode();
             }
             else
             {
-                // Only candidates that made it through impMarkInlineCandidateHelper get a
-                // spill temp, so candidate 0 may not be the one carrying it.
+                // If there's a spill temp already associated with this inline candidate,
+                // use that instead of allocating a new temp.
                 //
-                m_returnTemp = BAD_VAR_NUM;
-                for (uint8_t i = 0; i < m_origCall->GetInlineCandidatesCount(); i++)
-                {
-                    const unsigned spillTemp = m_origCall->GetGDVCandidateInfo(i)->preexistingSpillTemp;
-                    if (spillTemp != BAD_VAR_NUM)
-                    {
-                        // Same call site, so all candidates must agree.
-                        assert((m_returnTemp == BAD_VAR_NUM) || (m_returnTemp == spillTemp));
-                        m_returnTemp = spillTemp;
-                    }
-                }
+                returnTemp = inlineInfo->preexistingSpillTemp;
 
-                if (m_returnTemp != BAD_VAR_NUM)
+                if (returnTemp != BAD_VAR_NUM)
                 {
-                    JITDUMP("Reworking call(s) to return value via a existing return temp V%02u\n", m_returnTemp);
+                    JITDUMP("Reworking call(s) to return value via a existing return temp V%02u\n", returnTemp);
 
                     // We will be introducing multiple defs for this temp, so make sure
                     // it is no longer marked as single def.
@@ -874,53 +858,53 @@ private:
                     // Note local vars always live in the root method's symbol table. So we
                     // need to use the root compiler for lookup here.
                     //
-                    LclVarDsc* const returnTempLcl = m_compiler->impInlineRoot()->lvaGetDesc(m_returnTemp);
+                    LclVarDsc* const returnTempLcl = compiler->impInlineRoot()->lvaGetDesc(returnTemp);
 
                     if (returnTempLcl->lvSingleDef == 1)
                     {
                         // In this case it's ok if we already updated the type assuming single def,
                         // we just don't want any further updates.
                         //
-                        JITDUMP("Return temp V%02u is no longer a single def temp\n", m_returnTemp);
+                        JITDUMP("Return temp V%02u is no longer a single def temp\n", returnTemp);
                         returnTempLcl->lvSingleDef = 0;
                     }
                 }
                 else
                 {
-                    m_returnTemp = m_compiler->lvaGrabTemp(false DEBUGARG("guarded devirt return temp"));
-                    JITDUMP("Reworking call(s) to return value via a new temp V%02u\n", m_returnTemp);
+                    returnTemp = compiler->lvaGrabTemp(false DEBUGARG("guarded devirt return temp"));
+                    JITDUMP("Reworking call(s) to return value via a new temp V%02u\n", returnTemp);
 
                     // Keep the information about small typedness to avoid
                     // inserting unnecessary casts for normalization, which can
                     // make tailcall invariants unhappy. This is the same logic
                     // that impImportCall uses when it introduces call temps.
-                    if (varTypeIsSmall(m_origCall->gtReturnType))
+                    if (varTypeIsSmall(origCall->gtReturnType))
                     {
-                        assert(m_origCall->NormalizesSmallTypesOnReturn());
-                        m_compiler->lvaGetDesc(m_returnTemp)->lvType = m_origCall->gtReturnType;
+                        assert(origCall->NormalizesSmallTypesOnReturn());
+                        compiler->lvaGetDesc(returnTemp)->lvType = origCall->gtReturnType;
                     }
                 }
 
-                if (varTypeIsStruct(m_origCall))
+                if (varTypeIsStruct(origCall))
                 {
-                    m_compiler->lvaSetStruct(m_returnTemp, m_origCall->gtRetClsHnd, false);
+                    compiler->lvaSetStruct(returnTemp, origCall->gtRetClsHnd, false);
                 }
 
-                GenTree* tempTree = m_compiler->gtNewLclvNode(m_returnTemp, m_origCall->TypeGet());
+                GenTree* tempTree = compiler->gtNewLclvNode(returnTemp, origCall->TypeGet());
 
-                JITDUMP("Linking GT_RET_EXPR [%06u] to refer to temp V%02u\n",
-                        m_compiler->dspTreeID(inlineInfo->retExpr), m_returnTemp);
+                JITDUMP("Linking GT_RET_EXPR [%06u] to refer to temp V%02u\n", compiler->dspTreeID(inlineInfo->retExpr),
+                        returnTemp);
 
                 inlineInfo->retExpr->gtSubstExpr = tempTree;
             }
         }
 
         //------------------------------------------------------------------------
-        // Devirtualize m_origCall using the given inline candidate
+        // Devirtualize origCall using the given inline candidate
         //
         void DevirtualizeCall(BasicBlock* block, uint8_t candidateId)
         {
-            InlineCandidateInfo* inlineInfo = m_origCall->GetGDVCandidateInfo(candidateId);
+            InlineCandidateInfo* inlineInfo = origCall->GetGDVCandidateInfo(candidateId);
             CORINFO_CLASS_HANDLE clsHnd     = inlineInfo->guardedClassHandle;
 
             //
@@ -929,152 +913,167 @@ private:
             // temp. For delegate GDV, this will be the actual 'this' object
             // stored in the delegate.
             //
-            const unsigned thisTemp  = m_compiler->lvaGrabTemp(false DEBUGARG("guarded devirt this exact temp"));
-            GenTree*       clonedObj = m_compiler->gtCloneExpr(m_origCall->gtArgs.GetThisArg()->GetNode());
+            const unsigned thisTemp  = compiler->lvaGrabTemp(false DEBUGARG("guarded devirt this exact temp"));
+            GenTree*       clonedObj = compiler->gtCloneExpr(origCall->gtArgs.GetThisArg()->GetNode());
             GenTree*       newThisObj;
-            if (m_origCall->IsDelegateInvoke())
+            if (origCall->IsDelegateInvoke())
             {
                 GenTree* offset =
-                    m_compiler->gtNewIconNode((ssize_t)m_compiler->eeGetEEInfo()->offsetOfDelegateInstance, TYP_I_IMPL);
-                newThisObj = m_compiler->gtNewOperNode(GT_ADD, TYP_BYREF, clonedObj, offset);
-                newThisObj = m_compiler->gtNewIndir(TYP_REF, newThisObj);
+                    compiler->gtNewIconNode((ssize_t)compiler->eeGetEEInfo()->offsetOfDelegateInstance, TYP_I_IMPL);
+                newThisObj = compiler->gtNewOperNode(GT_ADD, TYP_BYREF, clonedObj, offset);
+                newThisObj = compiler->gtNewIndir(TYP_REF, newThisObj);
             }
             else
             {
                 newThisObj = clonedObj;
             }
-            GenTree* store = m_compiler->gtNewTempStore(thisTemp, newThisObj);
+            GenTree* store = compiler->gtNewTempStore(thisTemp, newThisObj);
 
             if (clsHnd != NO_CLASS_HANDLE)
             {
-                m_compiler->lvaSetClass(thisTemp, clsHnd, true);
+                compiler->lvaSetClass(thisTemp, clsHnd, true);
             }
             else
             {
-                m_compiler->lvaSetClass(thisTemp,
-                                        m_compiler->info.compCompHnd->getMethodClass(inlineInfo->guardedMethodHandle));
+                compiler->lvaSetClass(thisTemp,
+                                      compiler->info.compCompHnd->getMethodClass(inlineInfo->guardedMethodHandle));
             }
 
-            m_compiler->fgNewStmtAtEnd(block, store);
+            compiler->fgNewStmtAtEnd(block, store);
 
             // Clone call for the devirtualized case. Note we must use the
             // special candidate helper and we need to use the new 'this'.
-            GenTreeCall* call = m_compiler->gtCloneCandidateCall(m_origCall);
-            call->gtArgs.GetThisArg()->SetEarlyNode(m_compiler->gtNewLclvNode(thisTemp, TYP_REF));
+            GenTreeCall* call = compiler->gtCloneCandidateCall(origCall);
+            call->gtArgs.GetThisArg()->SetEarlyNode(compiler->gtNewLclvNode(thisTemp, TYP_REF));
+
+            // If the original call was flagged as one that might inspire enumerator de-abstraction
+            // cloning, move the flag to the devirtualized call.
+            //
+            if (compiler->hasImpEnumeratorGdvLocalMap())
+            {
+                Compiler::NodeToUnsignedMap* const map           = compiler->getImpEnumeratorGdvLocalMap();
+                unsigned                           enumeratorLcl = BAD_VAR_NUM;
+                if (map->Lookup(origCall, &enumeratorLcl))
+                {
+                    JITDUMP("Flagging [%06u] for enumerator cloning via V%02u\n", compiler->dspTreeID(call),
+                            enumeratorLcl);
+                    map->Remove(origCall);
+                    map->Set(call, enumeratorLcl);
+                }
+            }
 
             INDEBUG(call->SetIsGuarded());
 
-            JITDUMP("Direct call [%06u] in block " FMT_BB "\n", m_compiler->dspTreeID(call), block->bbNum);
+            JITDUMP("Direct call [%06u] in block " FMT_BB "\n", compiler->dspTreeID(call), block->bbNum);
 
-            CORINFO_METHOD_HANDLE methodHnd = inlineInfo->guardedMethodHandle;
+            CORINFO_METHOD_HANDLE  methodHnd = inlineInfo->guardedMethodHandle;
+            CORINFO_CONTEXT_HANDLE context   = inlineInfo->exactContextHandle;
+            if (clsHnd != NO_CLASS_HANDLE)
+            {
+                // If we devirtualized an array interface call,
+                // pass the original method handle and original context handle to the devirtualizer.
+                //
+                if (inlineInfo->arrayInterface)
+                {
+                    methodHnd = inlineInfo->originalMethodHandle;
+                    context   = inlineInfo->originalContextHandle;
+                }
 
-            bool objClassIsExact;
-            bool objIsNonNull;
-            // class-GDV uses the exact temp on the cloned call, method/delegate GDV uses newThisObj
-            GenTree* thisObj = (clsHnd != NO_CLASS_HANDLE) ? call->gtArgs.GetThisArg()->GetEarlyNode() : newThisObj;
-            m_compiler->gtGetClassHandle(thisObj, &objClassIsExact, &objIsNonNull);
+                // Then invoke impDevirtualizeCall to actually transform the call for us,
+                // given the original (base) method and the exact guarded class. It should succeed.
+                //
+                unsigned   methodFlags            = compiler->info.compCompHnd->getMethodAttribs(methodHnd);
+                const bool isLateDevirtualization = true;
+                const bool explicitTailCall = (call->AsCall()->gtCallMoreFlags & GTF_CALL_M_EXPLICIT_TAILCALL) != 0;
+                CORINFO_CONTEXT_HANDLE contextInput = context;
+                compiler->impDevirtualizeCall(call, nullptr, &methodHnd, &methodFlags, &contextInput, &context,
+                                              isLateDevirtualization, explicitTailCall);
+            }
+            else
+            {
+                // Otherwise we know the exact method already, so just change
+                // the call as necessary here.
+                call->gtFlags &= ~GTF_CALL_VIRT_KIND_MASK;
+                call->gtCallMethHnd = methodHnd = inlineInfo->guardedMethodHandle;
+                call->gtCallType                = CT_USER_FUNC;
+                INDEBUG(call->gtCallDebugFlags |= GTF_CALL_MD_DEVIRTUALIZED);
+                call->gtCallMoreFlags &= ~GTF_CALL_M_DELEGATE_INV;
+                // TODO-GDV: To support R2R we need to get the entry point
+                // here. We should unify with the tail of impDevirtualizeCall.
 
-            unsigned derivedMethodAttribs = m_compiler->info.compCompHnd->getMethodAttribs(methodHnd);
+                if (origCall->IsVirtual())
+                {
+                    // Virtual calls include an implicit null check, which we may
+                    // now need to make explicit.
+                    bool isExact;
+                    bool objIsNonNull;
+                    compiler->gtGetClassHandle(newThisObj, &isExact, &objIsNonNull);
 
-            // Transform the already-resolved GDV target into a direct call.
-            //
-            CORINFO_CONTEXT_HANDLE context      = nullptr;
-            CORINFO_CONTEXT_HANDLE exactContext = inlineInfo->exactContextHandle;
+                    if (!objIsNonNull)
+                    {
+                        call->gtFlags |= GTF_CALL_NULLCHECK;
+                    }
+                }
 
-            Compiler::DevirtualizedCallInfo dcInfo;
-            dcInfo.tokenLookupContext = exactContext;
-
-            CORINFO_SIG_INFO derivedSig;
-            m_compiler->info.compCompHnd->getMethodSig(methodHnd, &derivedSig);
-            dcInfo.pMethSig = &derivedSig;
-
-            // only for class-based GDV in R2R
-            dcInfo.pResolvedToken = (clsHnd != NO_CLASS_HANDLE) ? &inlineInfo->guardedMethodResolvedToken : nullptr;
-            dcInfo.pUnboxedResolvedToken =
-                (clsHnd != NO_CLASS_HANDLE) ? &inlineInfo->guardedMethodUnboxedResolvedToken : nullptr;
-
-            dcInfo.objIsNonNull         = objIsNonNull;
-            dcInfo.hadImplicitNullCheck = m_origCall->IsVirtual();
-            dcInfo.isDelegateCall       = m_origCall->IsDelegateInvoke();
-            dcInfo.isExplicitTailCall   = (call->gtCallMoreFlags & GTF_CALL_M_EXPLICIT_TAILCALL) != 0;
-            dcInfo.objClassIsExact      = (clsHnd != NO_CLASS_HANDLE) && objClassIsExact;
-            dcInfo.objClassIsFinal      = false;
-            dcInfo.ilOffset             = inlineInfo->ilOffset;
-            dcInfo.pInstParamLookup     = &inlineInfo->guardedMethodInstParamLookup;
-
-            m_compiler->impTransformDevirtualizedCall(call, &methodHnd, &derivedMethodAttribs, &dcInfo, block,
-                                                      &context COMMA_INDEBUG(inlineInfo->originalMethodHandle));
+                context = MAKE_METHODCONTEXT(methodHnd);
+            }
 
             // We know this call can devirtualize or we would not have set up GDV here.
             // So above code should succeed in devirtualizing.
             //
             assert(!call->IsVirtual() && !call->IsDelegateInvoke());
 
-            // Don't inline if the candidate was kept for devirtualization only, or if the
-            // devirtualizer couldn't use the unboxed entry (which invalidates the inline info).
-            // Either way we keep the direct call, we just don't re-mark it as a candidate.
+            // If this call is in tail position, see if we've created a recursive tail call
+            // candidate...
             //
-            CORINFO_METHOD_HANDLE unboxedMethodHnd = inlineInfo->guardedMethodUnboxedResolvedToken.hMethod;
-            const bool unboxedEntryMismatch        = (unboxedMethodHnd != nullptr) && (methodHnd != unboxedMethodHnd);
-
-            if (!inlineInfo->isInlineable || unboxedEntryMismatch)
+            if (call->CanTailCall() && compiler->gtIsRecursiveCall(methodHnd))
             {
-                if (unboxedEntryMismatch)
-                {
-                    JITDUMP("Devirtualization was unable to use the unboxed entry; so marking call (to boxed entry) as "
-                            "not inlineable\n");
-                }
-                else
-                {
-                    JITDUMP("Target of this GDV candidate is not inlineable; leaving the devirtualized call as a plain "
-                            "direct call\n");
-                    m_compiler->Metrics.NoInlineGDV++;
-                }
+                compiler->setMethodHasRecursiveTailcall();
+                block->SetFlags(BBF_RECURSIVE_TAILCALL);
+                JITDUMP("[%06u] is a recursive call in tail position\n", compiler->dspTreeID(call));
+            }
+            else
+            {
+                JITDUMP("[%06u] is%s in tail position and is%s recursive\n", compiler->dspTreeID(call),
+                        call->CanTailCall() ? "" : " not", compiler->gtIsRecursiveCall(methodHnd) ? "" : " not");
+            }
+
+            // If the devirtualizer was unable to transform the call to invoke the unboxed entry, the inline info
+            // we set up may be invalid. We won't be able to inline anyways. So demote the call as an inline candidate.
+            //
+            CORINFO_METHOD_HANDLE unboxedMethodHnd = inlineInfo->guardedMethodUnboxedEntryHandle;
+            if ((unboxedMethodHnd != nullptr) && (methodHnd != unboxedMethodHnd))
+            {
+                // Demote this call to a non-inline candidate
+                //
+                JITDUMP("Devirtualization was unable to use the unboxed entry; so marking call (to boxed entry) as not "
+                        "inlineable\n");
 
                 call->gtFlags &= ~GTF_CALL_INLINE_CANDIDATE;
                 call->ClearInlineInfo();
 
-                if (m_returnTemp != BAD_VAR_NUM)
+                if (returnTemp != BAD_VAR_NUM)
                 {
-                    GenTree* const store = m_compiler->gtNewTempStore(m_returnTemp, call);
-                    m_compiler->fgNewStmtAtEnd(block, store, m_stmt->GetDebugInfo());
+                    GenTree* const store = compiler->gtNewTempStore(returnTemp, call);
+                    compiler->fgNewStmtAtEnd(block, store);
                 }
                 else
                 {
-                    m_compiler->fgNewStmtAtEnd(block, call, m_stmt->GetDebugInfo());
+                    compiler->fgNewStmtAtEnd(block, call, stmt->GetDebugInfo());
                 }
             }
             else
             {
-                // If the original call was flagged as one that might inspire enumerator
-                // de-abstraction cloning, move the flag to the devirtualized call.
-                //
-                // Done here rather than right after the clone so a candidate we won't inline
-                // doesn't consume the mapping and hide it from one we will.
-                //
-                if (m_compiler->hasImpEnumeratorGdvLocalMap())
-                {
-                    Compiler::NodeToUnsignedMap* const map           = m_compiler->getImpEnumeratorGdvLocalMap();
-                    unsigned                           enumeratorLcl = BAD_VAR_NUM;
-                    if (map->Lookup(m_origCall, &enumeratorLcl))
-                    {
-                        JITDUMP("Flagging [%06u] for enumerator cloning via V%02u\n", m_compiler->dspTreeID(call),
-                                enumeratorLcl);
-                        map->Remove(m_origCall);
-                        map->Set(call, enumeratorLcl);
-                    }
-                }
-
                 // Add the call.
                 //
-                m_compiler->fgNewStmtAtEnd(block, call, m_stmt->GetDebugInfo());
+                compiler->fgNewStmtAtEnd(block, call, stmt->GetDebugInfo());
 
                 // Re-establish this call as an inline candidate.
                 //
                 GenTreeRetExpr* oldRetExpr       = inlineInfo->retExpr;
-                inlineInfo->clsHandle            = m_compiler->info.compCompHnd->getMethodClass(methodHnd);
-                inlineInfo->exactContextHandle   = exactContext;
-                inlineInfo->preexistingSpillTemp = m_returnTemp;
+                inlineInfo->clsHandle            = compiler->info.compCompHnd->getMethodClass(methodHnd);
+                inlineInfo->exactContextHandle   = context;
+                inlineInfo->preexistingSpillTemp = returnTemp;
                 call->SetSingleInlineCandidateInfo(inlineInfo);
 
                 // If there was a ret expr for this call, we need to create a new one
@@ -1084,21 +1083,21 @@ private:
                 // we set all this up in FixupRetExpr().
                 if (oldRetExpr != nullptr)
                 {
-                    inlineInfo->retExpr = m_compiler->gtNewInlineCandidateReturnExpr(call, call->TypeGet());
+                    inlineInfo->retExpr = compiler->gtNewInlineCandidateReturnExpr(call, call->TypeGet());
                     GenTree* newRetExpr = inlineInfo->retExpr;
 
-                    if (m_returnTemp != BAD_VAR_NUM)
+                    if (returnTemp != BAD_VAR_NUM)
                     {
-                        newRetExpr = m_compiler->gtNewTempStore(m_returnTemp, newRetExpr);
+                        newRetExpr = compiler->gtNewTempStore(returnTemp, newRetExpr);
                     }
                     else
                     {
                         // We should always have a return temp if we return results by value
                         // and that value is used.
-                        assert(m_origCall->TypeIs(TYP_VOID) || m_returnValueUnused);
-                        newRetExpr = m_compiler->gtUnusedValNode(newRetExpr);
+                        assert(origCall->TypeIs(TYP_VOID) || returnValueUnused);
+                        newRetExpr = compiler->gtUnusedValNode(newRetExpr);
                     }
-                    m_compiler->fgNewStmtAtEnd(block, newRetExpr, m_stmt->GetDebugInfo());
+                    compiler->fgNewStmtAtEnd(block, newRetExpr);
                 }
             }
         }
@@ -1125,12 +1124,12 @@ private:
             // So to figure out the proper divisor, we start with 1.0 and subtract off each
             // preceeding test's likelihood of success.
             //
-            unsigned const thenLikelihood = m_origCall->GetGDVCandidateInfo(checkIdx)->likelihood;
+            unsigned const thenLikelihood = origCall->GetGDVCandidateInfo(checkIdx)->likelihood;
             unsigned       baseLikelihood = 0;
 
             for (uint8_t i = 0; i < checkIdx; i++)
             {
-                baseLikelihood += m_origCall->GetGDVCandidateInfo(i)->likelihood;
+                baseLikelihood += origCall->GetGDVCandidateInfo(i)->likelihood;
             }
             assert(baseLikelihood < 100);
             baseLikelihood = 100 - baseLikelihood;
@@ -1138,26 +1137,26 @@ private:
             weight_t adjustedThenLikelihood = min(((weight_t)thenLikelihood) / baseLikelihood, 100.0);
             JITDUMP("For check in " FMT_BB ": orig likelihood " FMT_WT ", base likelihood " FMT_WT
                     ", adjusted likelihood " FMT_WT "\n",
-                    m_checkBlock->bbNum, (weight_t)thenLikelihood / 100.0, (weight_t)baseLikelihood / 100.0,
+                    checkBlock->bbNum, (weight_t)thenLikelihood / 100.0, (weight_t)baseLikelihood / 100.0,
                     adjustedThenLikelihood);
 
-            // m_thenBlock always jumps to m_remainderBlock
+            // thenBlock always jumps to remainderBlock
             //
-            m_thenBlock = CreateAndInsertBasicBlock(BBJ_ALWAYS, m_checkBlock, m_currBlock);
-            m_thenBlock->inheritWeight(m_checkBlock);
-            m_thenBlock->scaleBBWeight(adjustedThenLikelihood);
-            FlowEdge* const thenRemainderEdge = m_compiler->fgAddRefPred(m_remainderBlock, m_thenBlock);
-            m_thenBlock->SetTargetEdge(thenRemainderEdge);
+            thenBlock = CreateAndInsertBasicBlock(BBJ_ALWAYS, checkBlock, currBlock);
+            thenBlock->inheritWeight(checkBlock);
+            thenBlock->scaleBBWeight(adjustedThenLikelihood);
+            FlowEdge* const thenRemainderEdge = compiler->fgAddRefPred(remainderBlock, thenBlock);
+            thenBlock->SetTargetEdge(thenRemainderEdge);
 
-            // m_thenBlock has a single pred - last m_checkBlock.
+            // thenBlock has a single pred - last checkBlock.
             //
-            assert(m_checkBlock->KindIs(BBJ_ALWAYS));
-            FlowEdge* const checkThenEdge = m_compiler->fgAddRefPred(m_thenBlock, m_checkBlock);
-            m_checkBlock->SetTargetEdge(checkThenEdge);
-            assert(m_checkBlock->JumpsToNext());
+            assert(checkBlock->KindIs(BBJ_ALWAYS));
+            FlowEdge* const checkThenEdge = compiler->fgAddRefPred(thenBlock, checkBlock);
+            checkBlock->SetTargetEdge(checkThenEdge);
+            assert(checkBlock->JumpsToNext());
 
             // SetTargetEdge() gave checkThenEdge a (correct) likelihood of 1.0.
-            // Later on, we might convert this m_checkBlock into a BBJ_COND.
+            // Later on, we might convert this checkBlock into a BBJ_COND.
             // Since we have the adjusted likelihood calculated here, set it prematurely.
             // If we leave this block as a BBJ_ALWAYS, we'll assert later that the likelihood is 1.0.
             //
@@ -1166,7 +1165,7 @@ private:
             // We will set the "else edge" likelihood in CreateElse later,
             // based on the thenEdge likelihood.
             //
-            DevirtualizeCall(m_thenBlock, checkIdx);
+            DevirtualizeCall(thenBlock, checkIdx);
         }
 
         //------------------------------------------------------------------------
@@ -1174,68 +1173,67 @@ private:
         //
         virtual void CreateElse()
         {
-            m_elseBlock = CreateAndInsertBasicBlock(BBJ_ALWAYS, m_thenBlock, m_currBlock);
+            elseBlock = CreateAndInsertBasicBlock(BBJ_ALWAYS, thenBlock, currBlock);
 
             // We computed the "then" likelihood in CreateThen, so we
             // just use that to figure out the "else" likelihood.
             //
-            assert(m_checkBlock->KindIs(BBJ_ALWAYS));
-            FlowEdge* const checkThenEdge  = m_checkBlock->GetTargetEdge();
+            assert(checkBlock->KindIs(BBJ_ALWAYS));
+            FlowEdge* const checkThenEdge  = checkBlock->GetTargetEdge();
             weight_t        elseLikelihood = max(0.0, 1.0 - checkThenEdge->getLikelihood());
 
-            // CheckBlock flows into m_elseBlock unless we deal with the case
+            // CheckBlock flows into elseBlock unless we deal with the case
             // where we know the last check is always true (in case of "exact" GDV)
             //
-            if (!m_checkFallsThrough)
+            if (!checkFallsThrough)
             {
-                assert(m_checkBlock->JumpsToNext());
-                FlowEdge* const checkElseEdge = m_compiler->fgAddRefPred(m_elseBlock, m_checkBlock);
+                assert(checkBlock->JumpsToNext());
+                FlowEdge* const checkElseEdge = compiler->fgAddRefPred(elseBlock, checkBlock);
                 checkElseEdge->setLikelihood(elseLikelihood);
-                m_checkBlock->SetCond(checkElseEdge, checkThenEdge);
+                checkBlock->SetCond(checkElseEdge, checkThenEdge);
             }
             else
             {
                 // In theory, we could simplify the IR here, but since it's a rare case
                 // and is NativeAOT-only, we just assume the unreached block will be removed
                 // by other phases.
-                assert(m_origCall->gtCallMoreFlags & GTF_CALL_M_GUARDED_DEVIRT_EXACT);
+                assert(origCall->gtCallMoreFlags & GTF_CALL_M_GUARDED_DEVIRT_EXACT);
 
-                // We aren't converting m_checkBlock to a BBJ_COND. Its successor edge likelihood should remain 1.0.
+                // We aren't converting checkBlock to a BBJ_COND. Its successor edge likelihood should remain 1.0.
                 //
                 assert(checkThenEdge->getLikelihood() == 1.0);
             }
 
-            // m_elseBlock always flows into m_remainderBlock
-            FlowEdge* const elseRemainderEdge = m_compiler->fgAddRefPred(m_remainderBlock, m_elseBlock);
-            m_elseBlock->SetTargetEdge(elseRemainderEdge);
+            // elseBlock always flows into remainderBlock
+            FlowEdge* const elseRemainderEdge = compiler->fgAddRefPred(remainderBlock, elseBlock);
+            elseBlock->SetTargetEdge(elseRemainderEdge);
 
             // Remove everything related to inlining from the original call
-            m_origCall->ClearInlineInfo();
+            origCall->ClearInlineInfo();
 
-            m_elseBlock->inheritWeight(m_checkBlock);
-            m_elseBlock->scaleBBWeight(elseLikelihood);
+            elseBlock->inheritWeight(checkBlock);
+            elseBlock->scaleBBWeight(elseLikelihood);
 
-            GenTreeCall* call    = m_origCall;
-            Statement*   newStmt = m_compiler->gtNewStmt(call, m_stmt->GetDebugInfo());
+            GenTreeCall* call    = origCall;
+            Statement*   newStmt = compiler->gtNewStmt(call, stmt->GetDebugInfo());
 
             call->gtFlags &= ~GTF_CALL_INLINE_CANDIDATE;
 
             INDEBUG(call->SetIsGuarded());
 
-            JITDUMP("Residual call [%06u] moved to block " FMT_BB "\n", m_compiler->dspTreeID(call),
-                    m_elseBlock->bbNum);
+            JITDUMP("Residual call [%06u] moved to block " FMT_BB "\n", compiler->dspTreeID(call), elseBlock->bbNum);
 
-            if (m_returnTemp != BAD_VAR_NUM)
+            if (returnTemp != BAD_VAR_NUM)
             {
-                GenTree* store = m_compiler->gtNewTempStore(m_returnTemp, call);
+                GenTree* store = compiler->gtNewTempStore(returnTemp, call);
                 newStmt->SetRootNode(store);
             }
 
-            m_compiler->fgInsertStmtAtEnd(m_elseBlock, newStmt);
+            compiler->fgInsertStmtAtEnd(elseBlock, newStmt);
 
             // Set the original statement to a nop.
             //
-            m_stmt->SetRootNode(m_compiler->gtNewNothingNode());
+            stmt->SetRootNode(compiler->gtNewNothingNode());
         }
 
         // For chained gdv, we modify the expansion as follows:
@@ -1255,7 +1253,7 @@ private:
             // Find the hot/cold predecessors. (Consider: just record these when
             // we did the scouting).
             //
-            BasicBlock* const coldBlock = m_checkBlock->Prev();
+            BasicBlock* const coldBlock = checkBlock->Prev();
 
             if (!coldBlock->KindIs(BBJ_ALWAYS) || !coldBlock->JumpsToNext())
             {
@@ -1265,7 +1263,7 @@ private:
 
             BasicBlock* const hotBlock = coldBlock->Prev();
 
-            if (!hotBlock->KindIs(BBJ_ALWAYS) || !hotBlock->TargetIs(m_checkBlock))
+            if (!hotBlock->KindIs(BBJ_ALWAYS) || !hotBlock->TargetIs(checkBlock))
             {
                 JITDUMP("Unexpected flow from hot path " FMT_BB "\n", hotBlock->bbNum);
                 return;
@@ -1275,13 +1273,13 @@ private:
                     coldBlock->bbNum);
 
             // Clone and and copy the statements in the check block up to
-            // and including m_lastStmt over to the hot block.
+            // and including lastStmt over to the hot block.
             //
             // This will be the "hot" copy of the code.
             //
-            Statement* const afterLastStmt = m_lastStmt->GetNextStmt();
+            Statement* const afterLastStmt = lastStmt->GetNextStmt();
 
-            for (Statement* checkStmt = m_checkBlock->firstStmt(); checkStmt != afterLastStmt;)
+            for (Statement* checkStmt = checkBlock->firstStmt(); checkStmt != afterLastStmt;)
             {
                 Statement* const nextStmt = checkStmt->GetNextStmt();
 
@@ -1291,25 +1289,25 @@ private:
                 // Consider: allow inline candidates here, and keep them viable
                 // in the hot copy, and demote them in the cold copy.
                 //
-                Statement* const clonedStmt = m_compiler->gtCloneStmt(checkStmt);
-                m_compiler->fgInsertStmtAtEnd(hotBlock, clonedStmt);
+                Statement* const clonedStmt = compiler->gtCloneStmt(checkStmt);
+                compiler->fgInsertStmtAtEnd(hotBlock, clonedStmt);
                 checkStmt = nextStmt;
             }
 
             // Now move the same span of statements to the cold block.
             //
-            for (Statement* checkStmt = m_checkBlock->firstStmt(); checkStmt != afterLastStmt;)
+            for (Statement* checkStmt = checkBlock->firstStmt(); checkStmt != afterLastStmt;)
             {
                 Statement* const nextStmt = checkStmt->GetNextStmt();
-                m_compiler->fgUnlinkStmt(m_checkBlock, checkStmt);
-                m_compiler->fgInsertStmtAtEnd(coldBlock, checkStmt);
+                compiler->fgUnlinkStmt(checkBlock, checkStmt);
+                compiler->fgInsertStmtAtEnd(coldBlock, checkStmt);
                 checkStmt = nextStmt;
             }
 
             // Rewire the cold block to jump to the else block,
             // not fall through to the check block.
             //
-            m_compiler->fgRedirectEdge(coldBlock->TargetEdgeRef(), m_elseBlock);
+            compiler->fgRedirectEdge(coldBlock->TargetEdgeRef(), elseBlock);
 
             // Update the profile data
             //
@@ -1317,14 +1315,14 @@ private:
             {
                 // Check block
                 //
-                FlowEdge* const coldElseEdge   = m_compiler->fgGetPredForBlock(m_elseBlock, coldBlock);
-                weight_t        newCheckWeight = m_checkBlock->bbWeight - coldElseEdge->getLikelyWeight();
+                FlowEdge* const coldElseEdge   = compiler->fgGetPredForBlock(elseBlock, coldBlock);
+                weight_t        newCheckWeight = checkBlock->bbWeight - coldElseEdge->getLikelyWeight();
 
                 if (newCheckWeight < 0)
                 {
                     // If weights were consistent, we expect at worst a slight underflow.
                     //
-                    if (m_compiler->fgPgoConsistent)
+                    if (compiler->fgPgoConsistent)
                     {
                         bool const isReasonableUnderflow = Compiler::fgProfileWeightsEqual(newCheckWeight, 0.0);
                         assert(isReasonableUnderflow);
@@ -1332,12 +1330,12 @@ private:
                         if (!isReasonableUnderflow)
                         {
                             JITDUMP("Profile data could not be locally repaired. Data %s inconsistent.\n",
-                                    m_compiler->fgPgoConsistent ? "is now" : "was already");
+                                    compiler->fgPgoConsistent ? "is now" : "was already");
 
-                            if (m_compiler->fgPgoConsistent)
+                            if (compiler->fgPgoConsistent)
                             {
-                                m_compiler->Metrics.ProfileInconsistentChainedGDV++;
-                                m_compiler->fgPgoConsistent = false;
+                                compiler->Metrics.ProfileInconsistentChainedGDV++;
+                                compiler->fgPgoConsistent = false;
                             }
                         }
                     }
@@ -1346,25 +1344,25 @@ private:
                     //
                     newCheckWeight = 0;
                 }
-                m_checkBlock->setBBProfileWeight(newCheckWeight);
+                checkBlock->setBBProfileWeight(newCheckWeight);
 
                 // Else block
                 //
-                FlowEdge* const checkElseEdge = m_compiler->fgGetPredForBlock(m_elseBlock, m_checkBlock);
+                FlowEdge* const checkElseEdge = compiler->fgGetPredForBlock(elseBlock, checkBlock);
                 weight_t const  newElseWeight = checkElseEdge->getLikelyWeight() + coldElseEdge->getLikelyWeight();
-                m_elseBlock->setBBProfileWeight(newElseWeight);
+                elseBlock->setBBProfileWeight(newElseWeight);
 
                 // Then block
                 //
-                FlowEdge* const checkThenEdge = m_compiler->fgGetPredForBlock(m_thenBlock, m_checkBlock);
-                m_thenBlock->setBBProfileWeight(checkThenEdge->getLikelyWeight());
+                FlowEdge* const checkThenEdge = compiler->fgGetPredForBlock(thenBlock, checkBlock);
+                thenBlock->setBBProfileWeight(checkThenEdge->getLikelyWeight());
             }
         }
 
         // When the current candidate has sufficiently high likelihood, scan
         // the remainer block looking for another GDV candidate.
         //
-        // (also consider: if m_currBlock has sufficiently high execution frequency)
+        // (also consider: if currBlock has sufficiently high execution frequency)
         //
         // We want to see if it makes sense to mark the subsequent GDV site as a "chained"
         // GDV, where we duplicate the code in between to stitch together the high-likehood
@@ -1376,12 +1374,12 @@ private:
             //
             const unsigned gdvChainLikelihood = JitConfig.JitGuardedDevirtualizationChainLikelihood();
 
-            if (m_likelihood < gdvChainLikelihood)
+            if (likelihood < gdvChainLikelihood)
             {
                 return;
             }
 
-            JITDUMP("Scouting for possible GDV chain as likelihood %u >= %u\n", m_likelihood, gdvChainLikelihood);
+            JITDUMP("Scouting for possible GDV chain as likelihood %u >= %u\n", likelihood, gdvChainLikelihood);
 
             const unsigned maxStatementDup   = JitConfig.JitGuardedDevirtualizationChainStatements();
             unsigned       chainStatementDup = 0;
@@ -1445,7 +1443,7 @@ private:
                 }
             };
 
-            for (Statement* const nextStmt : m_remainderBlock->Statements())
+            for (Statement* const nextStmt : remainderBlock->Statements())
             {
                 JITDUMP(" Scouting " FMT_STMT "\n", nextStmt->GetID());
 
@@ -1462,8 +1460,8 @@ private:
                         (call->GetGDVCandidateInfo(0)->likelihood >= gdvChainLikelihood))
                     {
                         JITDUMP("GDV call at [%06u] has likelihood %u >= %u; chaining (%u stmts, %u nodes to dup).\n",
-                                m_compiler->dspTreeID(call), call->GetGDVCandidateInfo(0)->likelihood,
-                                gdvChainLikelihood, chainStatementDup, chainNodeDup);
+                                compiler->dspTreeID(call), call->GetGDVCandidateInfo(0)->likelihood, gdvChainLikelihood,
+                                chainStatementDup, chainNodeDup);
 
                         call->gtCallMoreFlags |= GTF_CALL_M_GUARDED_DEVIRT_CHAIN;
                         break;
@@ -1481,13 +1479,13 @@ private:
 
                 // See if this statement's tree is one that we can clone.
                 //
-                ClonabilityVisitor clonabilityVisitor(m_compiler);
+                ClonabilityVisitor clonabilityVisitor(compiler);
                 clonabilityVisitor.WalkTree(nextStmt->GetRootNodePointer(), nullptr);
 
                 if (clonabilityVisitor.m_unclonableNode != nullptr)
                 {
                     JITDUMP("  node [%06u] can't be cloned\n",
-                            m_compiler->dspTreeID(clonabilityVisitor.m_unclonableNode));
+                            compiler->dspTreeID(clonabilityVisitor.m_unclonableNode));
                     break;
                 }
 
@@ -1499,10 +1497,10 @@ private:
         }
 
     private:
-        unsigned   m_returnTemp        = BAD_VAR_NUM;
-        Statement* m_lastStmt          = nullptr;
-        bool       m_checkFallsThrough = false;
-        bool       m_returnValueUnused = false;
+        unsigned   returnTemp;
+        Statement* lastStmt;
+        bool       checkFallsThrough;
+        bool       returnValueUnused;
 
         //------------------------------------------------------------------------
         // CreateTreeForLookup: Create a tree representing a lookup of a method address.
@@ -1525,7 +1523,7 @@ private:
                 case IAT_PVALUE:
                 {
                     GenTree* tree = CreateFunctionTargetAddr(methHnd, lookup);
-                    tree          = m_compiler->gtNewIndir(TYP_I_IMPL, tree, GTF_IND_NONFAULTING | GTF_IND_INVARIANT);
+                    tree          = compiler->gtNewIndir(TYP_I_IMPL, tree, GTF_IND_NONFAULTING | GTF_IND_INVARIANT);
                     return tree;
                 }
                 case IAT_PPVALUE:
@@ -1537,8 +1535,8 @@ private:
                 {
                     GenTree* addr = CreateFunctionTargetAddr(methHnd, lookup);
                     GenTree* tree = CreateFunctionTargetAddr(methHnd, lookup);
-                    tree          = m_compiler->gtNewIndir(TYP_I_IMPL, tree, GTF_IND_NONFAULTING | GTF_IND_INVARIANT);
-                    tree          = m_compiler->gtNewOperNode(GT_ADD, TYP_I_IMPL, tree, addr);
+                    tree          = compiler->gtNewIndir(TYP_I_IMPL, tree, GTF_IND_NONFAULTING | GTF_IND_INVARIANT);
+                    tree          = compiler->gtNewOperNode(GT_ADD, TYP_I_IMPL, tree, addr);
                     return tree;
                 }
                 default:
@@ -1551,43 +1549,33 @@ private:
 
         GenTree* CreateFunctionTargetAddr(CORINFO_METHOD_HANDLE methHnd, const CORINFO_CONST_LOOKUP& lookup)
         {
-            GenTree* con = m_compiler->gtNewIconHandleNode((size_t)lookup.addr, GTF_ICON_FTN_ADDR);
-            INDEBUG(con->AsIntCon()->SetTargetHandle((size_t)methHnd));
+            GenTree* con = compiler->gtNewIconHandleNode((size_t)lookup.addr, GTF_ICON_FTN_ADDR);
+            INDEBUG(con->AsIntCon()->gtTargetHandle = (size_t)methHnd);
             return con;
         }
     };
 
-    Compiler* m_compiler;
+    Compiler* compiler;
 };
 
 #ifdef DEBUG
 
-class CheckTransformableIndirectCallsVisitor final : public GenTreeVisitor<CheckTransformableIndirectCallsVisitor>
+//------------------------------------------------------------------------
+// fgDebugCheckForTransformableIndirectCalls: callback to make sure there
+//  are no more GTF_CALL_M_FAT_POINTER_CHECK or GTF_CALL_M_GUARDED_DEVIRT
+//  calls remaining
+//
+Compiler::fgWalkResult Compiler::fgDebugCheckForTransformableIndirectCalls(GenTree** pTree, fgWalkData* data)
 {
-public:
-    enum
+    GenTree* tree = *pTree;
+    if (tree->IsCall())
     {
-        DoPreOrder = true,
-    };
-
-    CheckTransformableIndirectCallsVisitor(Compiler* compiler)
-        : GenTreeVisitor<CheckTransformableIndirectCallsVisitor>(compiler)
-    {
+        GenTreeCall* call = tree->AsCall();
+        assert(!call->IsFatPointerCandidate());
+        assert(!call->IsGuardedDevirtualizationCandidate());
     }
-
-    fgWalkResult PreOrderVisit(GenTree** use, GenTree* user)
-    {
-        GenTree* tree = *use;
-        if (tree->IsCall())
-        {
-            GenTreeCall* call = tree->AsCall();
-            assert(!call->IsFatPointerCandidate());
-            assert(!call->IsGuardedDevirtualizationCandidate());
-        }
-
-        return fgWalkResult::WALK_CONTINUE;
-    }
-};
+    return WALK_CONTINUE;
+}
 
 //------------------------------------------------------------------------
 // CheckNoTransformableIndirectCallsRemain: walk through blocks and check
@@ -1597,13 +1585,11 @@ void Compiler::CheckNoTransformableIndirectCallsRemain()
 {
     assert(!doesMethodHaveFatPointer());
 
-    CheckTransformableIndirectCallsVisitor visitor(this);
-
     for (BasicBlock* const block : Blocks())
     {
         for (Statement* const stmt : block->Statements())
         {
-            visitor.WalkTree(stmt->GetRootNodePointer(), nullptr);
+            fgWalkTreePre(stmt->GetRootNodePointer(), fgDebugCheckForTransformableIndirectCalls);
         }
     }
 }

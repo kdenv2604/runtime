@@ -290,7 +290,6 @@ export function mono_interp_flush_jitcall_queue (): void {
     const jitQueue: TrampolineInfo[] = [];
     let methodPtr = <MonoMethod><any>0;
     while ((methodPtr = <any>cwraps.mono_jiterp_tlqueue_next(JitQueue.JitCall)) != 0) {
-        methodPtr = methodPtr as any >>> 0 as any;
         const infos = infosByMethod[<any>methodPtr];
         if (!infos) {
             mono_log_info(`Failed to find corresponding info list for method ptr ${methodPtr} from jit queue!`);
@@ -334,11 +333,11 @@ export function mono_interp_flush_jitcall_queue (): void {
         return;
     }
 
-    if (builder.options.enableWasmFinalEh) {
-        if (!runtimeHelpers.featureWasmFinalEh) {
+    if (builder.options.enableWasmEh) {
+        if (!runtimeHelpers.featureWasmEh) {
             // The user requested to enable wasm EH but it's not supported, so turn the option back off
-            applyOptions(<any>{ enableWasmFinalEh: false });
-            builder.options.enableWasmFinalEh = false;
+            applyOptions(<any>{ enableWasmEh: false });
+            builder.options.enableWasmEh = false;
         }
     }
 
@@ -448,7 +447,7 @@ export function mono_interp_flush_jitcall_queue (): void {
         if (trace > 0)
             mono_log_info(`do_jit_call queue flush generated ${buffer.length} byte(s) of wasm`);
         modifyCounter(JiterpCounter.BytesGenerated, buffer.length);
-        const traceModule = new WebAssembly.Module(buffer as BufferSource);
+        const traceModule = new WebAssembly.Module(buffer);
         const wasmImports = builder.getWasmImports();
 
         const traceInstance = new WebAssembly.Instance(traceModule, wasmImports);
@@ -515,7 +514,7 @@ export function mono_interp_flush_jitcall_queue (): void {
                     builder.endSection();
             } catch {
                 // eslint-disable-next-line @typescript-eslint/no-extra-semi
-
+                ;
             }
 
             const buf = builder.getArrayView(false, true);
@@ -640,16 +639,10 @@ function generate_wasm_body (
 ): boolean {
     let stack_index = 0;
 
-    // If wasm EH is enabled we perform the call inside a try_table (standardized exnref proposal)
-    //  and set a flag if it throws a C++ exception. Structure:
-    //   (block $outer (block $catch (result i32) (try_table (catch __cpp_exception $catch) <body>) br $outer) <handler>)
-    if (builder.options.enableWasmFinalEh) {
-        builder.block(WasmValtype.void); // $outer
-        builder.block(WasmValtype.i32); // $catch - receives the exception pointer
-        // try_table catch labels are resolved in the scope surrounding the try_table (its own
-        //  block label is not counted), so depth 0 targets the immediately-enclosing $catch block.
-        builder.tryTable(WasmValtype.void, "__cpp_exception", 0); // catch __cpp_exception -> $catch
-    }
+    // If wasm EH is enabled we will perform the call inside a catch-all block and set a flag
+    //  if it throws any exception
+    if (builder.options.enableWasmEh)
+        builder.block(WasmValtype.void, WasmOpcode.try_);
 
     // Wrapper signature: [thisptr], [&retval], &arg0, ..., &funcdef
     // Desired stack layout for direct calls: [&retval], [thisptr], arg0, ..., &rgctx
@@ -785,13 +778,10 @@ function generate_wasm_body (
         builder.appendMemarg(0, 0);
     }
 
-    // If the call threw a C++ exception, set the thrown flag
-    if (builder.options.enableWasmFinalEh) {
-        builder.endBlock(); // end try_table
-        // Normal completion (no exception): skip the handler by branching out to $outer
-        builder.appendU8(WasmOpcode.br);
-        builder.appendULeb(1);
-        builder.endBlock(); // end $catch - reached only when caught, stack: [exception ptr]
+    // If the call threw a JS or wasm exception, set the thrown flag
+    if (builder.options.enableWasmEh) {
+        builder.appendU8(WasmOpcode.catch_);
+        builder.appendULeb(builder.getTypeIndex("__cpp_exception"));
         builder.callImport("begin_catch");
         builder.callImport("end_catch");
         builder.local("thrown");
@@ -799,7 +789,7 @@ function generate_wasm_body (
         builder.appendU8(WasmOpcode.i32_store);
         builder.appendMemarg(0, 2);
 
-        builder.endBlock(); // end $outer
+        builder.endBlock();
     }
 
     builder.appendU8(WasmOpcode.return_);

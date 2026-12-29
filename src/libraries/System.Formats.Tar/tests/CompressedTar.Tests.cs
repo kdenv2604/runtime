@@ -1,18 +1,16 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.IO;
 using System.IO.Compression;
-using System.Threading.Tasks;
+using System.IO;
 using Xunit;
 
 namespace System.Formats.Tar.Tests
 {
     public class CompressedTar_Tests : TarTestsBase
     {
-        [Theory]
-        [MemberData(nameof(GetBooleanData))]
-        public async Task TarGz_TarWriter_TarReader(bool async)
+        [Fact]
+        public void TarGz_TarWriter_TarReader()
         {
             using TempDirectory root = new TempDirectory();
 
@@ -20,54 +18,33 @@ namespace System.Formats.Tar.Tests
 
             string fileName = "file.txt";
             string filePath = Path.Join(root.Path, fileName);
-            // Create tar.gz archive
             File.Create(filePath).Dispose();
 
-            FileStreamOptions createOptions = new()
+            // Create tar.gz archive
+            using (FileStream streamToCompress = File.Create(archivePath))
             {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Options = async ? FileOptions.Asynchronous : FileOptions.None
-            };
-
-            using (FileStream streamToCompress = File.Open(archivePath, createOptions))
-            using (GZipStream compressorStream = new GZipStream(streamToCompress, CompressionMode.Compress))
-            {
-                await using TarWriterHolder writerHolder = CreateTarWriter(compressorStream, async);
-                TarWriter writer = writerHolder;
-
-                await WriteEntry(writer, filePath, fileName, async);
+                using GZipStream compressorStream = new GZipStream(streamToCompress, CompressionMode.Compress);
+                using TarWriter writer = new TarWriter(compressorStream);
+                writer.WriteEntry(fileName: filePath, entryName: fileName);
             }
-
             FileInfo fileInfo = new FileInfo(archivePath);
             Assert.True(fileInfo.Exists);
             Assert.True(fileInfo.Length > 0);
+
             // Verify tar.gz archive contents
-
-            FileStreamOptions readOptions = new()
+            using (FileStream streamToDecompress = File.OpenRead(archivePath))
             {
-                Mode = FileMode.Open,
-                Access = FileAccess.Read,
-                Options = async ? FileOptions.Asynchronous : FileOptions.None
-            };
-
-            using (FileStream streamToDecompress = File.Open(archivePath, readOptions))
-            using (GZipStream decompressorStream = new GZipStream(streamToDecompress, CompressionMode.Decompress))
-            {
-                await using TarReaderHolder readerHolder = CreateTarReader(decompressorStream, async, leaveOpen: false);
-                TarReader reader = readerHolder;
-
-                TarEntry entry = await GetNextEntry(reader, copyData: false, async: async);
-                Assert.NotNull(entry);
+                using GZipStream decompressorStream = new GZipStream(streamToDecompress, CompressionMode.Decompress);
+                using TarReader reader = new TarReader(decompressorStream);
+                TarEntry entry = reader.GetNextEntry();
                 Assert.Equal(TarEntryFormat.Pax, entry.Format);
                 Assert.Equal(fileName, entry.Name);
-                Assert.Null(await GetNextEntry(reader, copyData: false, async: async));
+                Assert.Null(reader.GetNextEntry());
             }
         }
 
-        [Theory]
-        [MemberData(nameof(GetBooleanData))]
-        public async Task TarGz_TarFile_CreateFromDir_ExtractToDir(bool async)
+        [Fact]
+        public void TarGz_TarFile_CreateFromDir_ExtractToDir()
         {
             using TempDirectory root = new TempDirectory();
 
@@ -81,40 +58,23 @@ namespace System.Formats.Tar.Tests
 
             string fileName = "file.txt";
             string filePath = Path.Join(sourceDirectory, fileName);
-            string extractedFilePath = Path.Join(destinationDirectory, fileName);
             File.Create(filePath).Dispose();
 
-            FileStreamOptions createOptions = new()
+            using (FileStream streamToCompress = File.Create(archivePath))
             {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Options = async ? FileOptions.Asynchronous : FileOptions.None
-            };
-
-            using (FileStream streamToCompress = File.Open(archivePath, createOptions))
-            using (GZipStream compressorStream = new GZipStream(streamToCompress, CompressionMode.Compress))
-            {
-                await CreateFromDirectory(sourceDirectory, compressorStream, includeBaseDirectory: false, async);
+                using GZipStream compressorStream = new GZipStream(streamToCompress, CompressionMode.Compress);
+                TarFile.CreateFromDirectory(sourceDirectory, compressorStream, includeBaseDirectory: false);
             }
-
             FileInfo fileInfo = new FileInfo(archivePath);
             Assert.True(fileInfo.Exists);
             Assert.True(fileInfo.Length > 0);
 
-            FileStreamOptions readOptions = new()
+            using (FileStream streamToDecompress = File.OpenRead(archivePath))
             {
-                Mode = FileMode.Open,
-                Access = FileAccess.Read,
-                Options = async ? FileOptions.Asynchronous : FileOptions.None
-            };
-
-            using (FileStream streamToDecompress = File.Open(archivePath, readOptions))
-            using (GZipStream decompressorStream = new GZipStream(streamToDecompress, CompressionMode.Decompress))
-            {
-                await ExtractToDirectory(decompressorStream, destinationDirectory, overwriteFiles: true, async);
+                using GZipStream decompressorStream = new GZipStream(streamToDecompress, CompressionMode.Decompress);
+                TarFile.ExtractToDirectory(decompressorStream, destinationDirectory, overwriteFiles: true);
+                Assert.True(File.Exists(filePath));
             }
-
-            Assert.True(File.Exists(extractedFilePath));
         }
     }
 }

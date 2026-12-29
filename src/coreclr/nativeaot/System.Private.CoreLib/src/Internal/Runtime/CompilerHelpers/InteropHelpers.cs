@@ -45,7 +45,9 @@ namespace Internal.Runtime.CompilerHelpers
 
                 fixed (char* pManaged = str)
                 {
-                    PInvokeMarshal.StringToAnsiString(pManaged, lenUnicode, pNative, /*terminateWithNull=*/true, bestFit, throwOnUnmappableChar);
+                    PInvokeMarshal.StringToAnsiString(pManaged, lenUnicode, pNative,
+                        /*terminateWithNull=*/true, bestFit, throwOnUnmappableChar,
+                        nativeByteLength: charCount);
                 }
             }
             else
@@ -275,7 +277,7 @@ namespace Internal.Runtime.CompilerHelpers
 
         internal static unsafe void FreeLibrary(IntPtr hModule)
         {
-#if TARGET_WINDOWS
+#if !TARGET_UNIX
             Interop.Kernel32.FreeLibrary(hModule);
 #else
             Interop.Sys.FreeLibrary(hModule);
@@ -445,17 +447,17 @@ namespace Internal.Runtime.CompilerHelpers
         /// <summary>
         /// Retrieves the function pointer for the current open static delegate that is being called
         /// </summary>
-        public static IntPtr GetCurrentCalleeOpenStaticDelegateFunctionPointer(IntPtr pContext)
+        public static IntPtr GetCurrentCalleeOpenStaticDelegateFunctionPointer()
         {
-            return PInvokeMarshal.GetCurrentCalleeOpenStaticDelegateFunctionPointer(pContext);
+            return PInvokeMarshal.GetCurrentCalleeOpenStaticDelegateFunctionPointer();
         }
 
         /// <summary>
         /// Retrieves the current delegate that is being called
         /// </summary>
-        public static T GetCurrentCalleeDelegate<T>(IntPtr pContext) where T : Delegate
+        public static T GetCurrentCalleeDelegate<T>() where T : Delegate
         {
-            return PInvokeMarshal.GetCurrentCalleeDelegate<T>(pContext);
+            return PInvokeMarshal.GetCurrentCalleeDelegate<T>();
         }
 
         public static IntPtr ConvertManagedComInterfaceToNative(object pUnk, Guid interfaceGuid)

@@ -68,12 +68,12 @@ protected:
     // sufficient to deal with memory barrier issues.
     Volatile<DWORD> m_RequestCounter;
     Volatile<DWORD> m_AnswerCounter;
-    CLREvent m_hPingEvent;
-    CLREvent m_hCanaryThreadExitedEvent;
+    HandleHolder m_hPingEvent;
 
     // We use a Manual wait event to replace Sleep.
-    CLREvent m_hWaitEvent;
+    HandleHolder m_hWaitEvent;
 };
 
 
 #endif // CANARY_H
+

@@ -55,6 +55,13 @@ method or field of the class. 'beforeFieldInit' semantics guarantees only that t
 time before the first static field access (note that calling methods (static or instance) or accessing
 instance fields does not cause .cctors to be run).
 
+Next you need to know that there are two kinds of code generation that can happen in the JIT: appdomain
+neutral and appdomain specialized. The difference between these two kinds of code is how statics are handled.
+For appdomain specific code, the address of a particular static variable is embedded in the code. This makes
+it usable only for one appdomain (since every appdomain gets a own copy of its statics). Appdomain neutral
+code calls a helper that looks up static variables off of a thread local variable. Thus the same code can be
+used by multiple appdomains in the same process.
+
 Generics also introduce a similar issue. Code for generic classes might be specialized for a particular set
 of type arguments, or it could use helpers to access data that depends on type parameters and thus be shared
 across several instantiations of the generic type.
@@ -168,18 +175,6 @@ TODO: Talk about initializing strutures before use
 #define _COR_INFO_H_
 
 #include "corhdr.h"
-
-#ifdef FEATURE_INTERPRETER_DIRECT_CALLS
-#define CORINFO_VIRTUAL
-#define CORINFO_PURE
-#define CORINFO_OVERRIDE
-#define CORINFO_OVERRIDE_FINAL
-#else
-#define CORINFO_VIRTUAL virtual
-#define CORINFO_PURE = 0
-#define CORINFO_OVERRIDE override
-#define CORINFO_OVERRIDE_FINAL override final
-#endif
 
 #if !defined(_In_)
 // Minimum set of SAL annotations so that non Windows builds work
@@ -372,6 +367,8 @@ enum CorInfoHelpFunc
     CORINFO_HELP_NEWARR_1_VC,       // optimized 1-D value class arrays
     CORINFO_HELP_NEWARR_1_ALIGN8,   // like VC, but aligns the array start
 
+    CORINFO_HELP_STRCNS,            // create a new string literal
+
     /* Object model */
 
     CORINFO_HELP_INITCLASS,         // Initialize class if not already initialized
@@ -422,6 +419,8 @@ enum CorInfoHelpFunc
     CORINFO_HELP_FIELD_ACCESS_EXCEPTION,
     CORINFO_HELP_CLASS_ACCESS_EXCEPTION,
 
+    CORINFO_HELP_ENDCATCH,          // call back into the EE at the end of a catch block
+
     /* Synchronization */
 
     CORINFO_HELP_MON_ENTER,
@@ -441,13 +440,10 @@ enum CorInfoHelpFunc
 
     CORINFO_HELP_ASSIGN_REF,        // universal helpers with F_CALL_CONV calling convention
     CORINFO_HELP_CHECKED_ASSIGN_REF,
+    CORINFO_HELP_ASSIGN_REF_ENSURE_NONHEAP,  // Do the store, and ensure that the target was not in the heap.
 
+    CORINFO_HELP_ASSIGN_BYREF,
     CORINFO_HELP_BULK_WRITEBARRIER,
-
-    // Same as CORINFO_HELP_BULK_WRITEBARRIER, but it is the raw worker: it does not split the copy
-    // into chunks and does not poll for GC afterwards. The JIT is only allowed to use it when the
-    // size is a small compile-time constant, so that the copy cannot starve the GC.
-    CORINFO_HELP_BULK_WRITEBARRIER_SMALL,
 
     /* Accessing fields */
 
@@ -477,8 +473,6 @@ enum CorInfoHelpFunc
     CORINFO_HELP_GET_NONGCTHREADSTATIC_BASE,
     CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE,
     CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE,
-    CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE_OPTIMIZED,
-    CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_OPTIMIZED,
     CORINFO_HELP_GET_GCTHREADSTATIC_BASE_NOCTOR,
     CORINFO_HELP_GET_NONGCTHREADSTATIC_BASE_NOCTOR,
     CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE_NOCTOR,
@@ -487,7 +481,6 @@ enum CorInfoHelpFunc
     CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED,
     CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED2,
     CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED2_NOJITOPT,
-    CORINFO_HELP_GETDIRECTONTHREADLOCALDATA_NONGCTHREADSTATIC_BASE,
 
     /* Debugger */
 
@@ -500,6 +493,7 @@ enum CorInfoHelpFunc
 
     /* Miscellaneous */
 
+    CORINFO_HELP_PINVOKE_CALLI,         // Indirect pinvoke call
     CORINFO_HELP_TAILCALL,              // Perform a tail call
 
     CORINFO_HELP_GETCURRENTMANAGEDTHREADID,
@@ -516,9 +510,11 @@ enum CorInfoHelpFunc
     CORINFO_HELP_RUNTIMEHANDLE_CLASS,           // determine a type/field/method handle at run-time
 
     CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPE, // Convert from a TypeHandle (native structure pointer) to RuntimeType at run-time
+    CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPE_MAYBENULL, // Convert from a TypeHandle (native structure pointer) to RuntimeType at run-time, the type may be null
     CORINFO_HELP_METHODDESC_TO_STUBRUNTIMEMETHOD, // Convert from a MethodDesc (native structure pointer) to RuntimeMethodHandle at run-time
     CORINFO_HELP_FIELDDESC_TO_STUBRUNTIMEFIELD, // Convert from a FieldDesc (native structure pointer) to RuntimeFieldHandle at run-time
     CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPEHANDLE, // Convert from a TypeHandle (native structure pointer) to RuntimeTypeHandle at run-time
+    CORINFO_HELP_TYPEHANDLE_TO_RUNTIMETYPEHANDLE_MAYBENULL, // Convert from a TypeHandle (native structure pointer) to RuntimeTypeHandle at run-time, handle might point to a null type
 
     CORINFO_HELP_VIRTUAL_FUNC_PTR,      // look up a virtual method at run-time
 
@@ -572,16 +568,13 @@ enum CorInfoHelpFunc
 
     CORINFO_HELP_JIT_PINVOKE_BEGIN, // Transition to preemptive mode before a P/Invoke, frame is the first argument
     CORINFO_HELP_JIT_PINVOKE_END,   // Transition to cooperative mode after a P/Invoke, frame is the first argument
-    CORINFO_HELP_JIT_RESUME_AFTER_CATCH, // Re-permit GC mode transitions before resuming managed code after a catch
 
     CORINFO_HELP_JIT_REVERSE_PINVOKE_ENTER, // Transition to cooperative mode in reverse P/Invoke prolog, frame is the first argument
     CORINFO_HELP_JIT_REVERSE_PINVOKE_ENTER_TRACK_TRANSITIONS, // Transition to cooperative mode and track transitions in reverse P/Invoke prolog.
     CORINFO_HELP_JIT_REVERSE_PINVOKE_EXIT,  // Transition to preemptive mode in reverse P/Invoke epilog, frame is the first argument
     CORINFO_HELP_JIT_REVERSE_PINVOKE_EXIT_TRACK_TRANSITIONS, // Transition to preemptive mode and track transitions in reverse P/Invoke prolog.
 
-    CORINFO_HELP_GVMLOOKUP_FOR_SLOT,        // Resolve a generic virtual method target from this pointer and dispatch cell
-    CORINFO_HELP_INTERFACEDISPATCH_FOR_SLOT,  // Dispatch a non-generic interface method from this pointer and dispatch cell
-    CORINFO_HELP_INTERFACELOOKUP_FOR_SLOT,  // Resolve a non-generic interface method from this pointer and dispatch cell
+    CORINFO_HELP_GVMLOOKUP_FOR_SLOT,        // Resolve a generic virtual method target from this pointer and runtime method handle
 
     CORINFO_HELP_STACK_PROBE,               // Probes each page of the allocated stack frame
 
@@ -602,12 +595,9 @@ enum CorInfoHelpFunc
     CORINFO_HELP_VALIDATE_INDIRECT_CALL,    // CFG: Validate function pointer
     CORINFO_HELP_DISPATCH_INDIRECT_CALL,    // CFG: Validate and dispatch to pointer
 
-    // Helpers for runtime async (see System.Runtime.CompilerServices.AsyncHelpers)
     CORINFO_HELP_ALLOC_CONTINUATION,
     CORINFO_HELP_ALLOC_CONTINUATION_METHOD,
     CORINFO_HELP_ALLOC_CONTINUATION_CLASS,
-
-    CORINFO_HELP_WASM_PROF_SAMPLEPOINT,     // WASM only: cooperative EventPipe CPU-sampling samplepoint
 
     CORINFO_HELP_COUNT,
 };
@@ -631,31 +621,28 @@ enum CorInfoType
     CORINFO_TYPE_NATIVEUINT      = 0xd,
     CORINFO_TYPE_FLOAT           = 0xe,
     CORINFO_TYPE_DOUBLE          = 0xf,
-    CORINFO_TYPE_PTR             = 0x10,
-    CORINFO_TYPE_BYREF           = 0x11,
-    CORINFO_TYPE_VALUECLASS      = 0x12,
-    CORINFO_TYPE_CLASS           = 0x13,
+    CORINFO_TYPE_STRING          = 0x10,         // Not used, should remove
+    CORINFO_TYPE_PTR             = 0x11,
+    CORINFO_TYPE_BYREF           = 0x12,
+    CORINFO_TYPE_VALUECLASS      = 0x13,
+    CORINFO_TYPE_CLASS           = 0x14,
+    CORINFO_TYPE_REFANY          = 0x15,
 
+    // CORINFO_TYPE_VAR is for a generic type variable.
+    // Generic type variables only appear when the JIT is doing
+    // verification (not NOT compilation) of generic code
+    // for the EE, in which case we're running
+    // the JIT in "import only" mode.
+
+    CORINFO_TYPE_VAR             = 0x16,
     CORINFO_TYPE_COUNT,                         // number of jit types
-};
-
-// Used by Wasm RyuJIT to represent native WebAssembly types and exchanged via some JIT-EE APIs
-enum CorInfoWasmType
-{
-    CORINFO_WASM_TYPE_VOID = 0x40,
-    CORINFO_WASM_TYPE_V128 = 0x7B,
-    CORINFO_WASM_TYPE_F64  = 0x7C,
-    CORINFO_WASM_TYPE_F32  = 0x7D,
-    CORINFO_WASM_TYPE_I64  = 0x7E,
-    CORINFO_WASM_TYPE_I32  = 0x7F,
 };
 
 enum CorInfoTypeWithMod
 {
-    CORINFO_TYPE_MASK                     = 0x3F,  // lower 6 bits are type mask
-    CORINFO_TYPE_MOD_PINNED               = 0x40,  // can be applied to CLASS, or BYREF to indicate pinned
-    CORINFO_TYPE_MOD_COPY_WITH_HELPER     = 0x80,  // can be applied to VALUECLASS to indicate 'needs helper to copy'
-    CORINFO_TYPE_MOD_SECRET_STUB_ARGUMENT = 0x100, // can be applied to NATIVEINT to indicate the secret stub argument
+    CORINFO_TYPE_MASK            = 0x3F,        // lower 6 bits are type mask
+    CORINFO_TYPE_MOD_PINNED      = 0x40,        // can be applied to CLASS, or BYREF to indicate pinned
+    CORINFO_TYPE_MOD_COPY_WITH_HELPER = 0x80    // can be applied to VALUECLASS to indicate 'needs helper to copy'
 };
 
 inline CorInfoType strip(CorInfoTypeWithMod val) {
@@ -686,8 +673,7 @@ enum CorInfoCallConv
     CORINFO_CALLCONV_HASTHIS    = 0x20,
     CORINFO_CALLCONV_EXPLICITTHIS=0x40,
     CORINFO_CALLCONV_PARAMTYPE  = 0x80,     // Passed last. Same as CORINFO_GENERICS_CTXT_FROM_PARAMTYPEARG
-    CORINFO_CALLCONV_ASYNCCALL  = 0x100,    // Is this a call with async calling convention?
-
+    CORINFO_CALLCONV_ASYNCCALL  = 0x100,    // Is this a call to an async function?
 };
 
 // Represents the calling conventions supported with the extensible calling convention syntax
@@ -709,7 +695,11 @@ enum class CorInfoCallConvExtension
 #ifdef TARGET_X86
 inline bool IsCallerPop(CorInfoCallConvExtension callConv)
 {
+#ifdef UNIX_X86_ABI
+    return callConv == CorInfoCallConvExtension::Managed || callConv == CorInfoCallConvExtension::C || callConv == CorInfoCallConvExtension::CMemberFunction;
+#else
     return callConv == CorInfoCallConvExtension::C || callConv == CorInfoCallConvExtension::CMemberFunction;
+#endif // UNIX_X86_ABI
 }
 #endif
 
@@ -731,8 +721,6 @@ enum CorInfoOptions
                                                CORINFO_GENERICS_CTXT_FROM_METHODDESC |
                                                CORINFO_GENERICS_CTXT_FROM_METHODTABLE),
     CORINFO_GENERICS_CTXT_KEEP_ALIVE        = 0x00000100, // Keep the generics context alive throughout the method even if there is no explicit use, and report its location to the CLR
-    CORINFO_ASYNC_SAVE_CONTEXTS             = 0x00000200, // Runtime async method must save and restore contexts
-    CORINFO_ASYNC_VERSION                   = 0x00000400, // This is an async version whose IL belongs to a non-async method
 };
 
 //
@@ -819,7 +807,6 @@ enum CORINFO_ACCESS_FLAGS
     CORINFO_ACCESS_NONNULL    = 0x0004, // Instance is guaranteed non-null
 
     CORINFO_ACCESS_LDFTN      = 0x0010, // Accessed via ldftn
-    CORINFO_ACCESS_UNMANAGED_CALLER_MAYBE = 0x0020, // Method might be attributed with UnmanagedCallersOnlyAttribute.
 
     // Field access flags
     CORINFO_ACCESS_GET        = 0x0100, // Field get (ldfld)
@@ -862,83 +849,6 @@ enum InfoAccessType
     IAT_RELPVALUE   // The value needs to be accessed via a relative indirection
 };
 
-enum class CorInfoReloc
-{
-    NONE,
-
-    // General relocation types
-    DIRECT,                                // Direct/absolute pointer sized address
-    RELATIVE32,                            // 32-bit relative address from byte following reloc
-
-    // Arm64 relocs
-    ARM64_BRANCH26,                        // Arm64: B, BL
-    ARM64_PAGEBASE_REL21,                  // ADRP
-    ARM64_PAGEOFFSET_12A,                  // ADD/ADDS (immediate) with zero shift, for page offset
-    ARM64_PAGEOFFSET_12L,                  // LDR (indexed, unsigned immediate), for page offset
-    // Linux arm64
-    ARM64_LIN_TLSDESC_ADR_PAGE21,
-    ARM64_LIN_TLSDESC_LD64_LO12,
-    ARM64_LIN_TLSDESC_ADD_LO12,
-    ARM64_LIN_TLSDESC_CALL,
-    // Windows arm64
-    ARM64_WIN_TLS_SECREL_HIGH12A,          // ADD high 12-bit offset for tls
-    ARM64_WIN_TLS_SECREL_LOW12A,           // ADD low 12-bit offset for tls
-
-    // Windows x64
-    AMD64_WIN_SECREL,
-
-    // Linux x64
-    // GD model
-    AMD64_LIN_TLSGD,
-
-    // Arm32 relocs
-    ARM32_THUMB_BRANCH24,                  // Thumb2: B, BL
-    ARM32_THUMB_MOV32,                     // Thumb2: MOVW/MOVT
-    // The identifier for ARM32-specific PC-relative address
-    // computation corresponds to the following instruction
-    // sequence:
-    //  l0: movw rX, #imm_lo  // 4 byte
-    //  l4: movt rX, #imm_hi  // 4 byte
-    //  l8: add  rX, pc <- after this instruction rX = relocTarget
-    //
-    // Program counter at l8 is address of l8 + 4
-    // Address of relocated movw/movt is l0
-    // So, imm should be calculated as the following:
-    //  imm = relocTarget - (l8 + 4) = relocTarget - (l0 + 8 + 4) = relocTarget - (l_0 + 12)
-    // So, the value of offset correction is 12
-    ARM32_THUMB_MOV32_PCREL,               // Thumb2: MOVW/MOVT
-
-    // LoongArch64 relocs
-    LOONGARCH64_PC,                        // LoongArch64: pcalau12i+imm12
-    LOONGARCH64_JIR,                       // LoongArch64: pcaddu18i+jirl
-
-    // RISCV64 relocs
-    RISCV64_CALL_PLT,                      // RiscV64: auipc + jalr
-    RISCV64_PCREL_I,                       // RiscV64: auipc + I-type
-    RISCV64_PCREL_S,                       // RiscV64: auipc + S-type
-
-    // Wasm relocs
-    WASM_FUNCTION_INDEX_LEB,             // Wasm: a function index encoded as a 5-byte varuint32. Used for the immediate argument of a call instruction.
-    WASM_TABLE_INDEX_SLEB,               // Wasm: a function table index encoded as a 5-byte varint32. Used to refer to the immediate argument of a
-                                           //  i32.const instruction, e.g. taking the address of a function.
-    WASM_TABLE_INDEX_I32,                // Wasm: a function table index stored as a 4-byte little-endian uint32 in the data section,
-                                           //  e.g. recording a function reference in a JIT-emitted constant pool entry.
-    WASM_MEMORY_ADDR_LEB,                // Wasm: a linear memory index encoded as a 5-byte varuint32. Used for the immediate argument of a load or store instruction,
-                                           //  e.g. directly loading from or storing to a C++ global.
-    WASM_MEMORY_ADDR_SLEB,               // Wasm: a linear memory index encoded as a 5-byte varint32. Used for the immediate argument of a i32.const instruction,
-                                           //  e.g. taking the address of a C++ global.
-    WASM_MEMORY_ADDR_REL_SLEB,          // Wasm: a relative linear memory index encoded as a 5-byte varint32. Used as the immediate argument of an i32.const instruction,
-                                           // e.g. in R2R scenarios as an offset from __image_base
-    WASM_TYPE_INDEX_LEB,                 // Wasm: a type index encoded as a 5-byte varuint32, e.g. the type immediate in a call_indirect.
-    WASM_GLOBAL_INDEX_LEB,               // Wasm: a global index encoded as a 5-byte varuint32, e.g. the index immediate in a get_global.
-    WASM_MEMORY_ADDR_REL_LEB,            // Wasm: a relative linear memory index encoded as a 5-byte varuint32. Used as the immediate argument of a load or store instruction,
-                                           // e.g. in R2R scenarios as an offset from __image_base
-    WASM_CLR_RESTORE_CONTEXT_EXCEPTION_TAG_LEB, // Wasm: an exception tag index encoded as a 5-byte varuint32. Used to refer to the CoreCLR restore context exception tag.
-    WASM_METHOD_RELATIVE_VIRTUAL_IP_I32, // Wasm: the current method's virtual IP relative to the image virtual IP base, stored as a 4-byte uint32.
-    WASM_METHOD_FRAME_IDENTITY_SLEB, // Wasm: the current method's runtime-specific shadow-frame identity, encoded as a 5-byte varint32.
-    WASM_DEFERRED_CALL, // Wasm: metadata for a deferred direct call; the target is its exact signature handle and the location is its first immediate byte. Does not write bytes.
-};
-
 enum CorInfoGCType
 {
     TYPE_GC_NONE,   // no embedded objectrefs
@@ -957,7 +867,6 @@ enum CorInfoClassId
     CLASSID_STRING,
     CLASSID_ARGUMENT_HANDLE,
     CLASSID_RUNTIME_TYPE,
-    CLASSID_NUMERICS_VECTORT,
 };
 
 enum CorInfoInline
@@ -1018,8 +927,6 @@ typedef struct CORINFO_ARG_LIST_STRUCT_*    CORINFO_ARG_LIST_HANDLE;    // repre
 typedef struct CORINFO_JUST_MY_CODE_HANDLE_*CORINFO_JUST_MY_CODE_HANDLE;
 typedef struct CORINFO_PROFILING_STRUCT_*   CORINFO_PROFILING_HANDLE;   // a handle guaranteed to be unique per process
 typedef struct CORINFO_GENERIC_STRUCT_*     CORINFO_GENERIC_HANDLE;     // a generic handle (could be any of the above)
-typedef struct CORINFO_WASM_TYPE_SYMBOL_STRUCT_* CORINFO_WASM_TYPE_SYMBOL_HANDLE; // a handle for WASM type symbols
-typedef struct CORINFO_WASM_GLOBAL_SYMBOL_STRUCT_* CORINFO_WASM_GLOBAL_SYMBOL_HANDLE; // a handle for a WASM global symbol
 
 // what is actually passed on the varargs call
 typedef struct CORINFO_VarArgInfo *         CORINFO_VARARGS_HANDLE;
@@ -1167,6 +1074,7 @@ struct CORINFO_CONST_LOOKUP
     //     IAT_PVALUE    --> "addr" stores a pointer to a location which will hold the real handle
     //     IAT_RELPVALUE --> "addr" stores a relative pointer to a location which will hold the real handle
     //     IAT_PPVALUE   --> "addr" stores a double indirection to a location which will hold the real handle
+
     InfoAccessType              accessType;
     union
     {
@@ -1187,6 +1095,11 @@ struct CORINFO_LOOKUP_KIND
 {
     bool                        needsRuntimeLookup;
     CORINFO_RUNTIME_LOOKUP_KIND runtimeLookupKind;
+
+    // The 'runtimeLookupFlags' and 'runtimeLookupArgs' fields
+    // are just for internal VM / ZAP communication, not to be used by the JIT.
+    uint16_t                    runtimeLookupFlags;
+    void *                      runtimeLookupArgs;
 } ;
 
 
@@ -1207,12 +1120,11 @@ struct CORINFO_RUNTIME_LOOKUP
     // This is signature you must pass back to the runtime lookup helper
     void*                   signature;
 
-    // Here is the helper to call.
+    // Here is the helper you must call. It is one of CORINFO_HELP_RUNTIMEHANDLE_* helpers.
     CorInfoHelpFunc         helper;
 
     // Number of indirections to get there
-    // CORINFO_USEHELPER = don't know how to get it, so use helper function at run-time instead.
-    //                     For AOT the entry point of the helper is stored in helperEntryPoint.
+    // CORINFO_USEHELPER = don't know how to get it, so use helper function at run-time instead
     // CORINFO_USENULL = the context should be null because the callee doesn't actually use it
     // 0 = use the this pointer itself (e.g. token is C<!0> inside code in sealed class C)
     //     or method desc itself (e.g. token is method void M::mymeth<!!0>() inside code in M::mymeth)
@@ -1238,11 +1150,7 @@ struct CORINFO_RUNTIME_LOOKUP
     // 1 means that value stored at second offset (offsets[1]) from pointer is offset2, and the next pointer is
     // stored at pointer+offsets[1]+offset2.
     bool                indirectSecondOffset;
-
-    // Used for the helper call's entry point when indirections ==
-    // CORINFO_USEHELPER and this is an AOT compilation
-    CORINFO_CONST_LOOKUP helperEntryPoint;
-};
+} ;
 
 // Result of calling embedGenericHandle
 struct CORINFO_LOOKUP
@@ -1568,13 +1476,15 @@ struct CORINFO_CALL_INFO
     };
 
     CORINFO_CONST_LOOKUP    instParamLookup;
+
+    bool                    wrapperDelegateInvoke;
 };
 
 enum CORINFO_DEVIRTUALIZATION_DETAIL
 {
     CORINFO_DEVIRTUALIZATION_UNKNOWN,                              // no details available
     CORINFO_DEVIRTUALIZATION_SUCCESS,                              // devirtualization was successful
-    CORINFO_DEVIRTUALIZATION_FAILED_CANON,                         // object class or method was canonical
+    CORINFO_DEVIRTUALIZATION_FAILED_CANON,                         // object class was canonical
     CORINFO_DEVIRTUALIZATION_FAILED_COM,                           // object class was com
     CORINFO_DEVIRTUALIZATION_FAILED_CAST,                          // object class could not be cast to interface class
     CORINFO_DEVIRTUALIZATION_FAILED_LOOKUP,                        // interface method could not be found
@@ -1607,22 +1517,21 @@ struct CORINFO_DEVIRTUALIZATION_INFO
     // [Out] results of resolveVirtualMethod.
     // - devirtualizedMethod is set to MethodDesc of devirt'ed method iff we were able to devirtualize.
     //      invariant is `resolveVirtualMethod(...) == (devirtualizedMethod != nullptr)`.
-    // - tokenLookupContext is set to the wrapped context handle to use for token lookups and the instantiation
-    //   parameter after devirtualization.
+    // - exactContext is set to wrapped CORINFO_CLASS_HANDLE of devirt'ed method table.
     // - details on the computation done by the jit host
-    // - resolvedTokenDevirtualizedMethod is used as the parameter to getCallInfo when targeting an R2R image.
-    // - resolvedTokenDevirtualizedUnboxedMethod is set when devirtualizedMethod is an unboxing stub. Its hMethod
-    //   is the unboxed entry point, and the resolved token is used as the parameter to getCallInfo when targeting
-    //   an R2R image.
-    // - instParamLookup contains all the information necessary to pass the instantiation parameter for
-    //   the devirtualized method or its unboxed entry point.
+    // - If pResolvedTokenDevirtualizedMethod is not set to NULL and targeting an R2R image
+    //   use it as the parameter to getCallInfo
+    // - isInstantiatingStub is set to TRUE if the devirtualized method is a generic method instantiating stub
+    // - wasArrayInterfaceDevirt is set TRUE for array interface method devirtualization
+    //     (in which case the method handle and context will be a generic method)
     //
     CORINFO_METHOD_HANDLE           devirtualizedMethod;
-    CORINFO_CONTEXT_HANDLE          tokenLookupContext;
+    CORINFO_CONTEXT_HANDLE          exactContext;
     CORINFO_DEVIRTUALIZATION_DETAIL detail;
     CORINFO_RESOLVED_TOKEN          resolvedTokenDevirtualizedMethod;
     CORINFO_RESOLVED_TOKEN          resolvedTokenDevirtualizedUnboxedMethod;
-    CORINFO_LOOKUP                  instParamLookup;
+    bool                            isInstantiatingStub;
+    bool                            wasArrayInterfaceDevirt;
 };
 
 //----------------------------------------------------------------------------
@@ -1724,17 +1633,6 @@ struct CORINFO_EH_CLAUSE
     };
 };
 
-enum CorInfoArch
-{
-    CORINFO_ARCH_X86,
-    CORINFO_ARCH_X64,
-    CORINFO_ARCH_ARM,
-    CORINFO_ARCH_ARM64,
-    CORINFO_ARCH_LOONGARCH64,
-    CORINFO_ARCH_RISCV64,
-    CORINFO_ARCH_WASM32,
-};
-
 enum CORINFO_OS
 {
     CORINFO_WINNT,
@@ -1781,6 +1679,9 @@ struct CORINFO_EE_INFO
     unsigned    offsetOfDelegateInstance;
     unsigned    offsetOfDelegateFirstTarget;
 
+    // Wrapper delegate offsets
+    unsigned    offsetOfWrapperDelegateIndirectCell;
+
     // Reverse PInvoke offsets
     unsigned    sizeOfReversePInvokeFrame;
 
@@ -1797,41 +1698,29 @@ struct CORINFO_EE_INFO
     CORINFO_OS  osType;
 };
 
-// Keep in sync with ContinuationFlags enum in BCL sources
 enum CorInfoContinuationFlags
 {
+    // Whether or not the continuation expects the result to be boxed and
+    // placed in the GCData array at index 0. Not set if the callee is void.
+    CORINFO_CONTINUATION_RESULT_IN_GCDATA = 1,
+    // If this bit is set the continuation resumes inside a try block and thus
+    // if an exception is being propagated, needs to be resumed. The exception
+    // should be placed at index 0 or 1 depending on whether the continuation
+    // also expects a result.
+    CORINFO_CONTINUATION_NEEDS_EXCEPTION = 2,
+    // If this bit is set the continuation has the IL offset that inspired the
+    // OSR method saved in the beginning of 'Data', or -1 if the continuation
+    // belongs to a tier 0 method.
+    CORINFO_CONTINUATION_OSR_IL_OFFSET_IN_DATA = 4,
     // If this bit is set the continuation should continue on the thread
     // pool.
-    CORINFO_CONTINUATION_CONTINUE_ON_THREAD_POOL = 1 << 0,
-    // If this bit is set the continuation context is a
-    // SynchronizationContext that we should continue on.
-    CORINFO_CONTINUATION_CONTINUE_ON_CAPTURED_SYNCHRONIZATION_CONTEXT = 1 << 1,
-    // If this bit is set the continuation context is a TaskScheduler that
-    // we should continue on.
-    CORINFO_CONTINUATION_CONTINUE_ON_CAPTURED_TASK_SCHEDULER = 1 << 2,
-    // If this bit is set this is an await of valueTask.AsTask()
-    // (common pattern when returning a value-task in an async version)
-    CORINFO_CONTINUATION_VALUETASK_ADAPTED_TO_TASK = 1 << 3,
-
-    // The flags encode where in the continuation various members are stored.
-    // If the encoded index is 0, it means no such member is present.
-    // Otherwise the exact offset of the member is computed as
-    //   OFFSETOF__CORINFO_Continuation__data + (index - 1) * PointerSize
-
-    CORINFO_CONTINUATION_EXECUTION_CONTEXT_INDEX_FIRST_BIT = 4,
-    CORINFO_CONTINUATION_EXECUTION_CONTEXT_INDEX_NUM_BITS = 2,
-
-    CORINFO_CONTINUATION_CONTEXT_INDEX_FIRST_BIT = 6,
-    CORINFO_CONTINUATION_CONTEXT_INDEX_NUM_BITS = 2,
-
-    CORINFO_CONTINUATION_EXCEPTION_INDEX_FIRST_BIT = 8,
-    CORINFO_CONTINUATION_EXCEPTION_INDEX_NUM_BITS = 3,
-
-    // For JIT, the continuation stores space for every possible type of
-    // async callee's result. We need to represent the offset to each of
-    // these, so we allocate the rest of the bits for this.
-    CORINFO_CONTINUATION_RESULT_INDEX_FIRST_BIT = 11,
-    CORINFO_CONTINUATION_RESULT_INDEX_NUM_BITS = 21,
+    CORINFO_CONTINUATION_CONTINUE_ON_THREAD_POOL = 8,
+    // If this bit is set the continuation has a SynchronizationContext
+    // that we should continue on.
+    CORINFO_CONTINUATION_CONTINUE_ON_CAPTURED_SYNCHRONIZATION_CONTEXT = 16,
+    // If this bit is set the continuation has a TaskScheduler
+    // that we should continue on.
+    CORINFO_CONTINUATION_CONTINUE_ON_CAPTURED_TASK_SCHEDULER = 32,
 };
 
 struct CORINFO_ASYNC_INFO
@@ -1840,49 +1729,26 @@ struct CORINFO_ASYNC_INFO
     CORINFO_CLASS_HANDLE continuationClsHnd;
     // 'Next' field
     CORINFO_FIELD_HANDLE continuationNextFldHnd;
-    // 'ResumeInfo' field
-    CORINFO_FIELD_HANDLE continuationResumeInfoFldHnd;
+    // 'Resume' field
+    CORINFO_FIELD_HANDLE continuationResumeFldHnd;
     // 'State' field
     CORINFO_FIELD_HANDLE continuationStateFldHnd;
     // 'Flags' field
     CORINFO_FIELD_HANDLE continuationFlagsFldHnd;
-    // Method handle for AsyncHelpers.CaptureExecutionContext, used during suspension
+    // 'Data' field
+    CORINFO_FIELD_HANDLE continuationDataFldHnd;
+    // 'GCData' field
+    CORINFO_FIELD_HANDLE continuationGCDataFldHnd;
+    // Whether or not the continuation needs to be allocated through the
+    // helper that also takes a method handle
+    bool continuationsNeedMethodHandle;
+    // Method handle for AsyncHelpers.CaptureExecutionContext
     CORINFO_METHOD_HANDLE captureExecutionContextMethHnd;
-    // Method handle for AsyncHelpers.CaptureContinuationContext, used during suspension
+    // Method handle for AsyncHelpers.RestoreExecutionContext
+    CORINFO_METHOD_HANDLE restoreExecutionContextMethHnd;
     CORINFO_METHOD_HANDLE captureContinuationContextMethHnd;
-    // Method handle for AsyncHelpers.CaptureContexts, used at the beginning of async methods
     CORINFO_METHOD_HANDLE captureContextsMethHnd;
-    // Method handle for AsyncHelpers.RestoreContexts, used before normal returns from async methods
     CORINFO_METHOD_HANDLE restoreContextsMethHnd;
-    // Method handle for AsyncHelpers.RestoreContextsOnSuspension, used before suspending in async methods
-    CORINFO_METHOD_HANDLE restoreContextsOnSuspensionMethHnd;
-    // Method handle for AsyncHelpers.RestoreInlinedFrameContexts, used when an inlined
-    // async callee logically returns to its caller after having been resumed
-    CORINFO_METHOD_HANDLE restoreInlinedFrameContextsMethHnd;
-    // Method handles for AsyncHelpers.CaptureInlinedFrameTransition*, used on suspension to capture
-    // the contexts each inlined async frame hands to its caller
-    CORINFO_METHOD_HANDLE captureInlinedFrameTransitionWithContinuationContextMethHnd;
-    CORINFO_METHOD_HANDLE captureInlinedFrameTransitionNoContinuationContextMethHnd;
-    CORINFO_METHOD_HANDLE captureInlinedFrameTransitionContinueOnThreadPoolMethHnd;
-    // Finish suspension without saving continuation context (i.e. custom awaiter or ConfigureAwait(false))
-    CORINFO_METHOD_HANDLE finishSuspensionNoContinuationContextMethHnd;
-    // Finish suspension with saving continuation context (i.e. normal task await)
-    CORINFO_METHOD_HANDLE finishSuspensionWithContinuationContextMethHnd;
-};
-
-// The well-known wasm globals that JIT-generated code references via
-// WASM_GLOBAL_INDEX_LEB relocations. Each handle is the relocation target for the
-// corresponding well-known global; the object writer resolves it to the final wasm global index.
-struct CORINFO_WASM_WELLKNOWN_GLOBALS
-{
-    // Shadow stack pointer global (read at the root frame, then threaded through locals).
-    CORINFO_WASM_GLOBAL_SYMBOL_HANDLE stackPointer;
-    // Image base global (__memory_base), added to static data offsets.
-    CORINFO_WASM_GLOBAL_SYMBOL_HANDLE imageBase;
-    // Table base global (__table_base), added to funclet pointer offsets.
-    CORINFO_WASM_GLOBAL_SYMBOL_HANDLE tableBase;
-    // Runtime-async continuation return slot (Wasm analogue of REG_ASYNC_CONTINUATION_RET).
-    CORINFO_WASM_GLOBAL_SYMBOL_HANDLE asyncContinuation;
 };
 
 // Flags passed from JIT to runtime.
@@ -1918,13 +1784,7 @@ enum { LCL_FINALLY_MARK = 0xFC }; // FC = "Finally Call"
  * when it generates code
  **********************************************************************************/
 
-#ifdef TARGET_64BIT
-typedef uint64_t TARGET_SIZE_T;
-#else
-typedef uint32_t TARGET_SIZE_T;
-#endif
-
-typedef TARGET_SIZE_T CORINFO_MethodPtr;            // a generic method pointer
+typedef void* CORINFO_MethodPtr;            // a generic method pointer
 
 struct CORINFO_Object
 {
@@ -1997,24 +1857,17 @@ struct CORINFO_RefArray : public CORINFO_Object
     CORINFO_Object*         refElems[1];    // actually of variable size;
 };
 
+struct CORINFO_RefAny
+{
+    void                      * dataPtr;
+    CORINFO_CLASS_HANDLE        type;
+};
+
 // The jit assumes the CORINFO_VARARGS_HANDLE is a pointer to a subclass of this
 struct CORINFO_VarArgInfo
 {
     unsigned                argBytes;       // number of bytes the arguments take up.
                                             // (The CORINFO_VARARGS_HANDLE counts as an arg)
-};
-
-// Note: Keep synchronized with AsyncHelpers.ResumeInfo
-// Any changes to this are an R2R breaking change. Update the R2R verion as needed
-struct CORINFO_AsyncResumeInfo
-{
-    // delegate*<Continuation, ref byte, Continuation>
-    TARGET_SIZE_T Resume;
-    // Pointer in main code for diagnostics. See comments on
-    // ICorDebugInfo::AsyncSuspensionPoint::DiagnosticNativeOffset and
-    // ResumeInfo.DiagnosticIP in SPC.
-    // This can be null for handrolled continuations without diagnostics.
-    TARGET_SIZE_T DiagnosticIP;
 };
 
 struct CORINFO_TYPE_LAYOUT_NODE
@@ -2107,8 +1960,6 @@ struct CORINFO_FPSTRUCT_LOWERING
 #define OFFSETOF__CORINFO_Span__reference                 0
 #define OFFSETOF__CORINFO_Span__length                    TARGET_POINTER_SIZE
 
-#define OFFSETOF__CORINFO_Continuation__data              (SIZEOF__CORINFO_Object + TARGET_POINTER_SIZE /* Next */ + TARGET_POINTER_SIZE /* Resume */ + 8 /* Flags + State */)
-
 
 /* data to optimize delegate construction */
 struct DelegateCtorArgs
@@ -2158,17 +2009,7 @@ public:
     /**********************************************************************************/
 
     // Quick check whether the method is a jit intrinsic. Returns the same value as getMethodAttribs(ftn) & CORINFO_FLG_INTRINSIC, except faster.
-    CORINFO_VIRTUAL bool isIntrinsic(CORINFO_METHOD_HANDLE ftn) CORINFO_PURE;
-
-    // Check whether the value type instance pointer ('this') passed to a value
-    // type instance method 'ftn' could possibly escape the method when it is
-    // called.
-    //
-    // A 'false' result means the runtime can guarantee, based on the ECMA-335
-    // augment III.1.7.7, that the instance pointer does not escape 'ftn'. A
-    // 'true' (conservative) result means no such guarantee can be made.
-    //
-    CORINFO_VIRTUAL bool canValueClassInstancePointerEscape(CORINFO_METHOD_HANDLE ftn) CORINFO_PURE;
+    virtual bool isIntrinsic(CORINFO_METHOD_HANDLE ftn) = 0;
 
     // Notify EE about intent to rely on given MethodInfo in the current method
     // EE returns false if we're not allowed to do so and the methodinfo may change.
@@ -2181,28 +2022,28 @@ public:
     //     and the new version of the call no longer throws and does some work.
     //  4) The breakpoint instruction is now reachable in the MyApp.dll.
     //
-    CORINFO_VIRTUAL bool notifyMethodInfoUsage(CORINFO_METHOD_HANDLE ftn) CORINFO_PURE;
+    virtual bool notifyMethodInfoUsage(CORINFO_METHOD_HANDLE ftn) = 0;
 
     // return flags (a bitfield of CorInfoFlags values)
-    CORINFO_VIRTUAL uint32_t getMethodAttribs (
+    virtual uint32_t getMethodAttribs (
             CORINFO_METHOD_HANDLE       ftn         /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // sets private JIT flags, which can be, retrieved using getAttrib.
-    CORINFO_VIRTUAL void setMethodAttribs (
+    virtual void setMethodAttribs (
             CORINFO_METHOD_HANDLE       ftn,        /* IN */
             CorInfoMethodRuntimeFlags   attribs     /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Given a method descriptor ftnHnd, extract signature information into sigInfo
     //
     // 'memberParent' is typically only set when verifying.  It should be the
     // result of calling getMemberParent.
-    CORINFO_VIRTUAL void getMethodSig (
+    virtual void getMethodSig (
              CORINFO_METHOD_HANDLE      ftn,        /* IN  */
              CORINFO_SIG_INFO          *sig,        /* OUT */
              CORINFO_CLASS_HANDLE       memberParent = NULL /* IN */
-             ) CORINFO_PURE;
+             ) = 0;
 
     /*********************************************************************
      * Note the following methods can only be used on functions known
@@ -2213,11 +2054,11 @@ public:
     // return information about a method private to the implementation
     //      returns false if method is not IL, or is otherwise unavailable.
     //      This method is used to fetch data needed to inline functions
-    CORINFO_VIRTUAL bool getMethodInfo (
+    virtual bool getMethodInfo (
             CORINFO_METHOD_HANDLE   ftn,            /* IN  */
             CORINFO_METHOD_INFO*    info,           /* OUT */
             CORINFO_CONTEXT_HANDLE  context = NULL  /* IN  */
-            ) CORINFO_PURE;
+            ) = 0;
 
     //------------------------------------------------------------------------------
     // haveSameMethodDefinition: Check if two method handles have the same
@@ -2234,9 +2075,9 @@ public:
     //   For example, Foo<int> and Foo<uint> have different method handles but
     //   share the same method definition.
     //
-    CORINFO_VIRTUAL bool haveSameMethodDefinition(
+    virtual bool haveSameMethodDefinition(
         CORINFO_METHOD_HANDLE meth1Hnd,
-        CORINFO_METHOD_HANDLE meth2Hnd) CORINFO_PURE;
+        CORINFO_METHOD_HANDLE meth2Hnd) = 0;
 
     //------------------------------------------------------------------------------
     // getTypeDefinition: Get the (unconstructed) type definition from a given type handle.
@@ -2252,106 +2093,110 @@ public:
     //   return the original type definition (eg. for Foo<int> it will return Foo<>). If called with
     //   an unconstructed generic type, the method returns the same type as the input. This method
     //   should only be called when the input type is in fact a generic type.
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getTypeDefinition(CORINFO_CLASS_HANDLE type) CORINFO_PURE;
+    virtual CORINFO_CLASS_HANDLE getTypeDefinition(CORINFO_CLASS_HANDLE type) = 0;
 
     // Decides if you have any limitations for inlining. If everything's OK, it will return
     // INLINE_PASS.
     //
     // The callerHnd must be the immediate caller (i.e. when we have a chain of inlined calls)
 
-    CORINFO_VIRTUAL CorInfoInline canInline (
+    virtual CorInfoInline canInline (
             CORINFO_METHOD_HANDLE       callerHnd,                  /* IN  */
             CORINFO_METHOD_HANDLE       calleeHnd                   /* IN  */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Report that an inlining related process has begun. This will always be paired with
     // a call to reportInliningDecision unless the jit fails.
-    CORINFO_VIRTUAL void beginInlining (CORINFO_METHOD_HANDLE inlinerHnd,
-                                CORINFO_METHOD_HANDLE inlineeHnd) CORINFO_PURE;
+    virtual void beginInlining (CORINFO_METHOD_HANDLE inlinerHnd,
+                                CORINFO_METHOD_HANDLE inlineeHnd) = 0;
 
     // Reports whether or not a method can be inlined, and why.  canInline is responsible for reporting all
     // inlining results when it returns INLINE_FAIL and INLINE_NEVER.  All other results are reported by the
     // JIT.
-    CORINFO_VIRTUAL void reportInliningDecision (CORINFO_METHOD_HANDLE inlinerHnd,
+    virtual void reportInliningDecision (CORINFO_METHOD_HANDLE inlinerHnd,
                                          CORINFO_METHOD_HANDLE inlineeHnd,
                                          CorInfoInline inlineResult,
-                                         const char * reason) CORINFO_PURE;
+                                         const char * reason) = 0;
 
 
     // Returns false if the call is across security boundaries thus we cannot tailcall
     //
     // The callerHnd must be the immediate caller (i.e. when we have a chain of inlined calls)
-    CORINFO_VIRTUAL bool canTailCall (
+    virtual bool canTailCall (
             CORINFO_METHOD_HANDLE   callerHnd,          /* IN */
             CORINFO_METHOD_HANDLE   declaredCalleeHnd,  /* IN */
             CORINFO_METHOD_HANDLE   exactCalleeHnd,     /* IN */
             bool                    fIsTailPrefix       /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Reports whether or not a method can be tail called, and why.
     // canTailCall is responsible for reporting all results when it returns
     // false.  All other results are reported by the JIT.
-    CORINFO_VIRTUAL void reportTailCallDecision (CORINFO_METHOD_HANDLE callerHnd,
+    virtual void reportTailCallDecision (CORINFO_METHOD_HANDLE callerHnd,
                                          CORINFO_METHOD_HANDLE calleeHnd,
                                          bool fIsTailPrefix,
                                          CorInfoTailCall tailCallResult,
-                                         const char * reason) CORINFO_PURE;
+                                         const char * reason) = 0;
 
     // get individual exception handler
-    CORINFO_VIRTUAL void getEHinfo(
+    virtual void getEHinfo(
             CORINFO_METHOD_HANDLE ftn,              /* IN  */
             unsigned              EHnumber,         /* IN */
             CORINFO_EH_CLAUSE*    clause            /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // return class it belongs to
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getMethodClass (
+    virtual CORINFO_CLASS_HANDLE getMethodClass (
             CORINFO_METHOD_HANDLE       method
-            ) CORINFO_PURE;
+            ) = 0;
 
     // This function returns the offset of the specified method in the
     // vtable of it's owning class or interface.
-    CORINFO_VIRTUAL void getMethodVTableOffset (
+    virtual void getMethodVTableOffset (
             CORINFO_METHOD_HANDLE       method,                 /* IN */
             unsigned*                   offsetOfIndirection,    /* OUT */
             unsigned*                   offsetAfterIndirection, /* OUT */
             bool*                       isRelative              /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Finds the virtual method in info->objClass that overrides info->virtualMethod,
     // or the method in info->objClass that implements the interface method
     // represented by info->virtualMethod.
     //
     // Returns false if devirtualization is not possible.
-    CORINFO_VIRTUAL bool resolveVirtualMethod(CORINFO_DEVIRTUALIZATION_INFO * info) CORINFO_PURE;
+    virtual bool resolveVirtualMethod(CORINFO_DEVIRTUALIZATION_INFO * info) = 0;
 
-    // Get the other variant of an async method, if possible.
-    // If this is a method with async calling convention: returns the corresponding task-returning method.
-    // If this is a task-returning method: returns the corresponding method with async calling convention.
-    // Otherwise returns null.
-    // variantIsThunk is set to true if the returned method is a thunk provided by the VM.
-    CORINFO_VIRTUAL CORINFO_METHOD_HANDLE getAsyncOtherVariant(
+    // Get the unboxed entry point for a method, if possible.
+    virtual CORINFO_METHOD_HANDLE getUnboxedEntry(
         CORINFO_METHOD_HANDLE ftn,
-        bool*                 variantIsThunk
-        ) CORINFO_PURE;
+        bool*                 requiresInstMethodTableArg
+        ) = 0;
+
+    // Get the wrapped entry point for an instantiating stub, if possible.
+    // Sets methodArg for method instantiations, classArg for class instantiations.
+    virtual CORINFO_METHOD_HANDLE getInstantiatedEntry(
+        CORINFO_METHOD_HANDLE ftn,
+        CORINFO_METHOD_HANDLE* methodArg,
+        CORINFO_CLASS_HANDLE* classArg
+        ) = 0;
 
     // Given T, return the type of the default Comparer<T>.
     // Returns null if the type can't be determined exactly.
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getDefaultComparerClass(
+    virtual CORINFO_CLASS_HANDLE getDefaultComparerClass(
             CORINFO_CLASS_HANDLE elemType
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Given T, return the type of the default EqualityComparer<T>.
     // Returns null if the type can't be determined exactly.
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getDefaultEqualityComparerClass(
+    virtual CORINFO_CLASS_HANDLE getDefaultEqualityComparerClass(
             CORINFO_CLASS_HANDLE elemType
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Given T, return the type of the SZArrayHelper enumerator
     // Returns null if the type can't be determined exactly.
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getSZArrayHelperEnumeratorClass(
+    virtual CORINFO_CLASS_HANDLE getSZArrayHelperEnumeratorClass(
             CORINFO_CLASS_HANDLE elemType
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Given resolved token that corresponds to an intrinsic classified to
     // get a raw handle (NI_System_Activator_AllocatorOf etc.), fetch the
@@ -2359,14 +2204,14 @@ public:
     // compile-time (because the current method's code is shared and the
     // token contains generic parameters) then indicate how the handle
     // should be looked up at runtime.
-    CORINFO_VIRTUAL void expandRawHandleIntrinsic(
+    virtual void expandRawHandleIntrinsic(
         CORINFO_RESOLVED_TOKEN *        pResolvedToken,
         CORINFO_METHOD_HANDLE           callerHandle,
-        CORINFO_GENERICHANDLE_RESULT *  pResult) CORINFO_PURE;
+        CORINFO_GENERICHANDLE_RESULT *  pResult) = 0;
 
     // Is the given type in System.Private.Corelib and marked with IntrinsicAttribute?
     // This defaults to false.
-    CORINFO_VIRTUAL bool isIntrinsicType(
+    virtual bool isIntrinsicType(
             CORINFO_CLASS_HANDLE        classHnd
             ) { return false; }
 
@@ -2374,41 +2219,46 @@ public:
     // - a P/Invoke
     // - a method marked with UnmanagedCallersOnly
     // - a function pointer with the CORINFO_CALLCONV_UNMANAGED calling convention.
-    CORINFO_VIRTUAL CorInfoCallConvExtension getUnmanagedCallConv(
+    virtual CorInfoCallConvExtension getUnmanagedCallConv(
             CORINFO_METHOD_HANDLE       method,
             CORINFO_SIG_INFO*           callSiteSig,
             bool*                       pSuppressGCTransition /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // return if any marshaling is required for PInvoke methods.  Note that
     // method == 0 => calli.  The call site sig is only needed for the varargs or calli case
-    CORINFO_VIRTUAL bool pInvokeMarshalingRequired(
+    virtual bool pInvokeMarshalingRequired(
             CORINFO_METHOD_HANDLE       method,
             CORINFO_SIG_INFO*           callSiteSig
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Check constraints on method type arguments (only).
-    CORINFO_VIRTUAL bool satisfiesMethodConstraints(
+    virtual bool satisfiesMethodConstraints(
             CORINFO_CLASS_HANDLE        parent, // the exact parent of the method
             CORINFO_METHOD_HANDLE       method
-            ) CORINFO_PURE;
+            ) = 0;
+
+    // load and restore the method
+    virtual void methodMustBeLoadedBeforeCodeIsRun(
+            CORINFO_METHOD_HANDLE       method
+            ) = 0;
 
     // Returns the global cookie for the /GS unsafe buffer checks
     // The cookie might be a constant value (JIT), or a handle to memory location (Ngen)
-    CORINFO_VIRTUAL void getGSCookie(
+    virtual void getGSCookie(
             GSCookie *  pCookieVal,                    // OUT
             GSCookie ** ppCookieVal                    // OUT
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Provide patchpoint info for the method currently being jitted.
-    CORINFO_VIRTUAL void setPatchpointInfo(
+    virtual void setPatchpointInfo(
             PatchpointInfo* patchpointInfo
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Get patchpoint info and il offset for the method currently being jitted.
-    CORINFO_VIRTUAL PatchpointInfo* getOSRInfo(
+    virtual PatchpointInfo* getOSRInfo(
             unsigned                       *ilOffset        // [OUT] il offset of OSR entry point
-            ) CORINFO_PURE;
+            ) = 0;
 
     /**********************************************************************************/
     //
@@ -2419,41 +2269,38 @@ public:
     // Resolve metadata token into runtime method handles. This function may not
     // return normally (e.g. it may throw) if it encounters invalid metadata or other
     // failures during token resolution.
-    CORINFO_VIRTUAL void resolveToken(/* IN, OUT */ CORINFO_RESOLVED_TOKEN * pResolvedToken) CORINFO_PURE;
+    virtual void resolveToken(/* IN, OUT */ CORINFO_RESOLVED_TOKEN * pResolvedToken) = 0;
 
     // Signature information about the call sig
-    CORINFO_VIRTUAL void findSig (
+    virtual void findSig (
             CORINFO_MODULE_HANDLE       module,     /* IN */
             unsigned                    sigTOK,     /* IN */
             CORINFO_CONTEXT_HANDLE      context,    /* IN */
             CORINFO_SIG_INFO           *sig         /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // for Varargs, the signature at the call site may differ from
     // the signature at the definition.  Thus we need a way of
     // fetching the call site information
-    CORINFO_VIRTUAL void findCallSiteSig (
+    virtual void findCallSiteSig (
             CORINFO_MODULE_HANDLE       module,     /* IN */
             unsigned                    methTOK,    /* IN */
             CORINFO_CONTEXT_HANDLE      context,    /* IN */
             CORINFO_SIG_INFO           *sig         /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getTokenTypeAsHandle (
-            CORINFO_RESOLVED_TOKEN *    pResolvedToken /* IN  */) CORINFO_PURE;
+    virtual CORINFO_CLASS_HANDLE getTokenTypeAsHandle (
+            CORINFO_RESOLVED_TOKEN *    pResolvedToken /* IN  */) = 0;
 
     // Returns (sub)string length and content (can be null for dynamic context)
-    // for given metaTOK and module, length `-1` means input is incorrect.
-    //
-    // Return value: The actual length of the (sub)string. Note that this may be larger
-    // than bufferSize, in which case only bufferSize characters are copied to buffer.
-    CORINFO_VIRTUAL int getStringLiteral (
+    // for given metaTOK and module, length `-1` means input is incorrect
+    virtual int getStringLiteral (
             CORINFO_MODULE_HANDLE       module,     /* IN  */
             unsigned                    metaTOK,    /* IN  */
             char16_t*                   buffer,     /* OUT */
             int                         bufferSize, /* IN  */
             int                         startIndex = 0 /* IN  */
-            ) CORINFO_PURE;
+            ) = 0;
 
 
     //------------------------------------------------------------------------------
@@ -2481,12 +2328,12 @@ public:
     //    If the return value is less than bufferSize - 1 then the full string was written. In this case
     //    it is guaranteed that return value == *pRequiredBufferSize - 1.
     //
-    CORINFO_VIRTUAL size_t printObjectDescription (
+    virtual size_t printObjectDescription (
             CORINFO_OBJECT_HANDLE       handle,                       /* IN  */
             char*                       buffer,                       /* OUT */
             size_t                      bufferSize,                   /* IN  */
             size_t*                     pRequiredBufferSize = nullptr /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     /**********************************************************************************/
     //
@@ -2496,105 +2343,99 @@ public:
 
     // If the value class 'cls' is isomorphic to a primitive type it will
     // return that type, otherwise it will return CORINFO_TYPE_VALUECLASS
-    CORINFO_VIRTUAL CorInfoType asCorInfoType (
+    virtual CorInfoType asCorInfoType (
             CORINFO_CLASS_HANDLE    cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Return class name as in metadata, or nullptr if there is none.
     // Suitable for non-debugging use.
-    CORINFO_VIRTUAL const char* getClassNameFromMetadata (
+    virtual const char* getClassNameFromMetadata (
             CORINFO_CLASS_HANDLE    cls,
             const char            **namespaceName   /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Return the type argument of the instantiated generic class,
     // which is specified by the index
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getTypeInstantiationArgument(
+    virtual CORINFO_CLASS_HANDLE getTypeInstantiationArgument(
             CORINFO_CLASS_HANDLE cls,
             unsigned             index
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Return the type argument of the instantiated generic method,
     // which is specified by the index
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getMethodInstantiationArgument(
+    virtual CORINFO_CLASS_HANDLE getMethodInstantiationArgument(
             CORINFO_METHOD_HANDLE ftn,
             unsigned              index
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Prints the name for a specified class including namespaces and enclosing
     // classes.
     // See printObjectDescription for documentation for the parameters.
-    CORINFO_VIRTUAL size_t printClassName(
+    virtual size_t printClassName(
             CORINFO_CLASS_HANDLE cls,                          /* IN  */
             char*                buffer,                       /* OUT */
             size_t               bufferSize,                   /* IN  */
             size_t*              pRequiredBufferSize = nullptr /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Quick check whether the type is a value class. Returns the same value as getClassAttribs(cls) & CORINFO_FLG_VALUECLASS, except faster.
-    CORINFO_VIRTUAL bool isValueClass(CORINFO_CLASS_HANDLE cls) CORINFO_PURE;
-
-    // Quick check whether the type is byref-like. Returns the same value as getClassAttribs(cls) & CORINFO_FLG_BYREF_LIKE, except faster.
-    CORINFO_VIRTUAL bool isByRefLike(CORINFO_CLASS_HANDLE cls) CORINFO_PURE;
-
-    // Quick check whether the type is shared by generic instantiations. Returns the same value as getClassAttribs(cls) & CORINFO_FLG_SHAREDINST, except faster.
-    CORINFO_VIRTUAL bool isSharedInst(CORINFO_CLASS_HANDLE cls) CORINFO_PURE;
+    virtual bool isValueClass(CORINFO_CLASS_HANDLE cls) = 0;
 
     // return flags (a bitfield of CorInfoFlags values)
-    CORINFO_VIRTUAL uint32_t getClassAttribs (
+    virtual uint32_t getClassAttribs (
             CORINFO_CLASS_HANDLE    cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns the assembly name of the class "cls", or nullptr if there is none.
-    CORINFO_VIRTUAL const char* getClassAssemblyName (
+    virtual const char* getClassAssemblyName (
             CORINFO_CLASS_HANDLE cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Allocate and delete process-lifetime objects.  Should only be
     // referred to from static fields, lest a leak occur.
     // Note that "LongLifetimeFree" does not execute destructors, if "obj"
     // is an array of a struct type with a destructor.
-    CORINFO_VIRTUAL void* LongLifetimeMalloc(size_t sz) CORINFO_PURE;
-    CORINFO_VIRTUAL void LongLifetimeFree(void* obj) CORINFO_PURE;
+    virtual void* LongLifetimeMalloc(size_t sz) = 0;
+    virtual void LongLifetimeFree(void* obj) = 0;
 
-    CORINFO_VIRTUAL bool getIsClassInitedFlagAddress(
+    virtual bool getIsClassInitedFlagAddress(
             CORINFO_CLASS_HANDLE  cls,
             CORINFO_CONST_LOOKUP* addr,
             int*                  offset
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL void* getClassStaticDynamicInfo (
+    virtual size_t getClassStaticDynamicInfo (
             CORINFO_CLASS_HANDLE    cls
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL void* getClassThreadStaticDynamicInfo (
+    virtual size_t getClassThreadStaticDynamicInfo (
             CORINFO_CLASS_HANDLE    cls
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL bool getStaticBaseAddress(
+    virtual bool getStaticBaseAddress(
             CORINFO_CLASS_HANDLE  cls,
             bool                  isGc,
             CORINFO_CONST_LOOKUP* addr
-            ) CORINFO_PURE;
+            ) = 0;
 
     // return the number of bytes needed by an instance of the class
-    CORINFO_VIRTUAL unsigned getClassSize (
+    virtual unsigned getClassSize (
             CORINFO_CLASS_HANDLE    cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // return the number of bytes needed by an instance of the class allocated on the heap
-    CORINFO_VIRTUAL unsigned getHeapClassSize(
+    virtual unsigned getHeapClassSize(
             CORINFO_CLASS_HANDLE     cls
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL bool canAllocateOnStack(
+    virtual bool canAllocateOnStack(
             CORINFO_CLASS_HANDLE cls
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL unsigned getClassAlignmentRequirement (
+    virtual unsigned getClassAlignmentRequirement (
             CORINFO_CLASS_HANDLE        cls,
             bool                        fDoubleAlignHint = false
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns a boolean array representing 'cls' from a GC perspective.
     // The class is assumed to be an array of machine words
@@ -2605,20 +2446,20 @@ public:
     // to one of the CorInfoGCType values which is the GC type of
     // the i-th machine word of an object of type 'cls'
     // returns the number of GC pointers in the array
-    CORINFO_VIRTUAL unsigned getClassGClayout (
+    virtual unsigned getClassGClayout (
             CORINFO_CLASS_HANDLE        cls,        /* IN */
             uint8_t                    *gcPtrs      /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // returns the number of instance fields in a class
-    CORINFO_VIRTUAL unsigned getClassNumInstanceFields (
+    virtual unsigned getClassNumInstanceFields (
             CORINFO_CLASS_HANDLE        cls        /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL CORINFO_FIELD_HANDLE getFieldInClass(
+    virtual CORINFO_FIELD_HANDLE getFieldInClass(
             CORINFO_CLASS_HANDLE        clsHnd,
             int32_t                     num
-            ) CORINFO_PURE;
+            ) = 0;
 
     //------------------------------------------------------------------------------
     // getTypeLayout: Obtain a tree describing the layout of a type.
@@ -2654,16 +2495,16 @@ public:
     //   function that would break if those fields were removed or shifted
     //   around.
     //
-    CORINFO_VIRTUAL GetTypeLayoutResult getTypeLayout(
+    virtual GetTypeLayoutResult getTypeLayout(
             CORINFO_CLASS_HANDLE typeHnd,
             CORINFO_TYPE_LAYOUT_NODE* treeNodes,
-            size_t* numTreeNodes) CORINFO_PURE;
+            size_t* numTreeNodes) = 0;
 
-    CORINFO_VIRTUAL bool checkMethodModifier(
+    virtual bool checkMethodModifier(
             CORINFO_METHOD_HANDLE       hMethod,
             const char *                modifier,
             bool                        fOptional
-            ) CORINFO_PURE;
+            ) = 0;
 
     //------------------------------------------------------------------------------
     // getNewHelper: Returns the allocation helper optimized for a specific class.
@@ -2677,38 +2518,38 @@ public:
     // Returns:
     //   Helper to call to allocate the specified type.
     //
-    CORINFO_VIRTUAL CorInfoHelpFunc getNewHelper(
+    virtual CorInfoHelpFunc getNewHelper(
             CORINFO_CLASS_HANDLE  classHandle,
             bool*                 pHasSideEffects
-            ) CORINFO_PURE;
+            ) = 0;
 
     // returns the newArr (1-Dim array) helper optimized for "arrayCls."
-    CORINFO_VIRTUAL CorInfoHelpFunc getNewArrHelper(
+    virtual CorInfoHelpFunc getNewArrHelper(
             CORINFO_CLASS_HANDLE        arrayCls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // returns the optimized "IsInstanceOf" or "ChkCast" helper
-    CORINFO_VIRTUAL CorInfoHelpFunc getCastingHelper(
+    virtual CorInfoHelpFunc getCastingHelper(
             CORINFO_RESOLVED_TOKEN *    pResolvedToken,
             bool                        fThrowing
-            ) CORINFO_PURE;
+            ) = 0;
 
     // returns helper to trigger static constructor
-    CORINFO_VIRTUAL CorInfoHelpFunc getSharedCCtorHelper(
+    virtual CorInfoHelpFunc getSharedCCtorHelper(
             CORINFO_CLASS_HANDLE        clsHnd
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Boxing nullable<T> actually returns a boxed<T> not a boxed Nullable<T>.
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getTypeForBox(
+    virtual CORINFO_CLASS_HANDLE getTypeForBox(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // returns the correct box helper for a particular class.  Note
     // that if this returns CORINFO_HELP_BOX, the JIT can assume
     // 'standard' boxing (allocate object and copy), and optimize
-    CORINFO_VIRTUAL CorInfoHelpFunc getBoxHelper(
+    virtual CorInfoHelpFunc getBoxHelper(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // returns the unbox helper.  If 'helperCopies' points to a true
     // value it means the JIT is requesting a helper that unboxes the
@@ -2722,13 +2563,13 @@ public:
     // The EE set 'helperCopies' on return to indicate what kind of
     // helper has been created.
 
-    CORINFO_VIRTUAL CorInfoHelpFunc getUnBoxHelper(
+    virtual CorInfoHelpFunc getUnBoxHelper(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL CORINFO_OBJECT_HANDLE getRuntimeTypePointer(
+    virtual CORINFO_OBJECT_HANDLE getRuntimeTypePointer(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     //------------------------------------------------------------------------------
     // isObjectImmutable: checks whether given object is known to be immutable or not
@@ -2739,9 +2580,9 @@ public:
     // Return Value:
     //    Returns true if object is known to be immutable
     //
-    CORINFO_VIRTUAL bool isObjectImmutable(
+    virtual bool isObjectImmutable(
             CORINFO_OBJECT_HANDLE       objPtr
-            ) CORINFO_PURE;
+            ) = 0;
 
     //------------------------------------------------------------------------------
     // getStringChar: returns char at the given index if the given object handle
@@ -2755,11 +2596,11 @@ public:
     // Return Value:
     //    Returns true if value was successfully obtained
     //
-    CORINFO_VIRTUAL bool getStringChar(
+    virtual bool getStringChar(
             CORINFO_OBJECT_HANDLE strObj,
             int                   index,
             uint16_t*             value
-            ) CORINFO_PURE;
+            ) = 0;
 
     //------------------------------------------------------------------------------
     // getObjectType: obtains type handle for given object
@@ -2770,154 +2611,169 @@ public:
     // Return Value:
     //    Returns CORINFO_CLASS_HANDLE handle that represents given object's type
     //
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getObjectType(
+    virtual CORINFO_CLASS_HANDLE getObjectType(
             CORINFO_OBJECT_HANDLE       objPtr
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL bool getReadyToRunHelper(
+    virtual bool getReadyToRunHelper(
             CORINFO_RESOLVED_TOKEN *        pResolvedToken,
+            CORINFO_LOOKUP_KIND *           pGenericLookupKind,
             CorInfoHelpFunc                 id,
             CORINFO_METHOD_HANDLE           callerHandle,
             CORINFO_CONST_LOOKUP *          pLookup
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL void getReadyToRunDelegateCtorHelper(
+    virtual void getReadyToRunDelegateCtorHelper(
             CORINFO_RESOLVED_TOKEN *    pTargetMethod,
             mdToken                     targetConstraint,
             CORINFO_CLASS_HANDLE        delegateType,
             CORINFO_METHOD_HANDLE       callerHandle,
             CORINFO_LOOKUP *            pLookup
-            ) CORINFO_PURE;
+            ) = 0;
 
     // This function tries to initialize the class (run the class constructor).
     // this function returns whether the JIT must insert helper calls before
     // accessing static field or method.
     //
     // See code:ICorClassInfo#ClassConstruction.
-    CORINFO_VIRTUAL CorInfoInitClassResult initClass(
+    virtual CorInfoInitClassResult initClass(
             CORINFO_FIELD_HANDLE    field,          // Non-NULL - inquire about cctor trigger before static field access
                                                     // NULL - inquire about cctor trigger in method prolog
             CORINFO_METHOD_HANDLE   method,         // Method referencing the field or prolog
                                                     // NULL - method being compiled
             CORINFO_CONTEXT_HANDLE  context         // Exact context of method
-            ) CORINFO_PURE;
+            ) = 0;
+
+    // This used to be called "loadClass".  This records the fact
+    // that the class must be loaded (including restored if necessary) before we execute the
+    // code that we are currently generating.  When jitting code
+    // the function loads the class immediately.  When zapping code
+    // the zapper will if necessary use the call to record the fact that we have
+    // to do a fixup/restore before running the method currently being generated.
+    //
+    // This is typically used to ensure value types are loaded before zapped
+    // code that manipulates them is executed, so that the GC can access information
+    // about those value types.
+    virtual void classMustBeLoadedBeforeCodeIsRun(
+            CORINFO_CLASS_HANDLE        cls
+            ) = 0;
 
     // returns the class handle for the special builtin classes
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getBuiltinClass (
+    virtual CORINFO_CLASS_HANDLE getBuiltinClass (
             CorInfoClassId              classId
-            ) CORINFO_PURE;
+            ) = 0;
 
     // "System.Int32" ==> CORINFO_TYPE_INT..
-    CORINFO_VIRTUAL CorInfoType getTypeForPrimitiveValueClass(
+    virtual CorInfoType getTypeForPrimitiveValueClass(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // "System.Int32" ==> CORINFO_TYPE_INT..
     // "System.UInt32" ==> CORINFO_TYPE_UINT..
-    CORINFO_VIRTUAL CorInfoType getTypeForPrimitiveNumericClass(
+    virtual CorInfoType getTypeForPrimitiveNumericClass(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // `true` if child is a subtype of parent
     // if parent is an interface, then does child implement / extend parent
-    CORINFO_VIRTUAL bool canCast(
+    virtual bool canCast(
             CORINFO_CLASS_HANDLE        child,  // subtype (extends parent)
             CORINFO_CLASS_HANDLE        parent  // base type
-            ) CORINFO_PURE;
+            ) = 0;
 
     // See if a cast from fromClass to toClass will succeed, fail, or needs
     // to be resolved at runtime.
-    CORINFO_VIRTUAL TypeCompareState compareTypesForCast(
+    virtual TypeCompareState compareTypesForCast(
             CORINFO_CLASS_HANDLE        fromClass,
             CORINFO_CLASS_HANDLE        toClass
-            ) CORINFO_PURE;
+            ) = 0;
 
     // See if types represented by cls1 and cls2 compare equal, not
     // equal, or the comparison needs to be resolved at runtime.
-    CORINFO_VIRTUAL TypeCompareState compareTypesForEquality(
+    virtual TypeCompareState compareTypesForEquality(
             CORINFO_CLASS_HANDLE        cls1,
             CORINFO_CLASS_HANDLE        cls2
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns true if cls2 is known to be a more specific type
     // than cls1 (a subtype or more restrictive shared type)
     // for purposes of jit type tracking. This is a hint to the
     // jit for optimization; it does not have correctness
     // implications.
-    CORINFO_VIRTUAL bool isMoreSpecificType(
+    virtual bool isMoreSpecificType(
             CORINFO_CLASS_HANDLE        cls1,
             CORINFO_CLASS_HANDLE        cls2
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns true if a class handle can only describe values of exactly one type.
-    CORINFO_VIRTUAL bool isExactType(
+    virtual bool isExactType(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns whether a class handle represents a generic type, if that can be statically determined.
-    CORINFO_VIRTUAL TypeCompareState isGenericType(
+    virtual TypeCompareState isGenericType(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns whether a class handle represents a Nullable type, if that can be statically determined.
-    CORINFO_VIRTUAL TypeCompareState isNullableType(
+    virtual TypeCompareState isNullableType(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns TypeCompareState::Must if cls is known to be an enum.
     // For enums with known exact type returns the underlying
     // type in underlyingType when the provided pointer is
     // non-NULL.
     // Returns TypeCompareState::May when a runtime check is required.
-    CORINFO_VIRTUAL TypeCompareState isEnum(
+    virtual TypeCompareState isEnum(
             CORINFO_CLASS_HANDLE        cls,
             CORINFO_CLASS_HANDLE*       underlyingType
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Given a class handle, returns the Parent type.
     // For COMObjectType, it returns Class Handle of System.Object.
     // Returns 0 if System.Object is passed in.
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getParentType (
+    virtual CORINFO_CLASS_HANDLE getParentType (
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns the CorInfoType of the "child type". If the child type is
     // not a primitive type, *clsRet will be set.
     // Given an Array of Type Foo, returns Foo.
     // Given BYREF Foo, returns Foo
-    CORINFO_VIRTUAL CorInfoType getChildType (
+    virtual CorInfoType getChildType (
             CORINFO_CLASS_HANDLE        clsHnd,
             CORINFO_CLASS_HANDLE*       clsRet
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Check if this is a single dimensional array type
-    CORINFO_VIRTUAL bool isSDArray(
+    virtual bool isSDArray(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Get the number of dimensions in an array
-    CORINFO_VIRTUAL unsigned getArrayRank(
+    virtual unsigned getArrayRank(
             CORINFO_CLASS_HANDLE        cls
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Get the index of runtime provided array method
-    CORINFO_VIRTUAL CorInfoArrayIntrinsic getArrayIntrinsicID(
+    virtual CorInfoArrayIntrinsic getArrayIntrinsicID(
             CORINFO_METHOD_HANDLE       ftn
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Get static field data for an array
-    CORINFO_VIRTUAL void * getArrayInitializationData(
+    virtual void * getArrayInitializationData(
             CORINFO_FIELD_HANDLE        field,
             uint32_t                    size
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Check Visibility rules.
-    CORINFO_VIRTUAL CorInfoIsAccessAllowedResult canAccessClass(
+    virtual CorInfoIsAccessAllowedResult canAccessClass(
             CORINFO_RESOLVED_TOKEN * pResolvedToken,
             CORINFO_METHOD_HANDLE    callerHandle,
             CORINFO_HELPER_DESC *    pAccessHelper /* If canAccessMethod returns something other
                                                       than ALLOWED, then this is filled in. */
-            ) CORINFO_PURE;
+            ) = 0;
 
     /**********************************************************************************/
     //
@@ -2926,17 +2782,17 @@ public:
     /**********************************************************************************/
 
     // Prints the name of a field into a buffer. See printObjectDescription for more documentation.
-    CORINFO_VIRTUAL size_t printFieldName(
+    virtual size_t printFieldName(
                         CORINFO_FIELD_HANDLE field,
                         char* buffer,
                         size_t bufferSize,
                         size_t* pRequiredBufferSize = nullptr
-                        ) CORINFO_PURE;
+                        ) = 0;
 
     // return class it belongs to
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getFieldClass (
+    virtual CORINFO_CLASS_HANDLE getFieldClass (
                         CORINFO_FIELD_HANDLE    field
-                        ) CORINFO_PURE;
+                        ) = 0;
 
     // Return the field's type, if it is CORINFO_TYPE_VALUECLASS 'structType' is set
     // the field's value class (if 'structType' == 0, then don't bother
@@ -2944,45 +2800,45 @@ public:
     //
     // 'fieldOwnerHint' is, potentially, a more exact owner of the field.
     // it's fine for it to be non-precise, it's just a hint.
-    CORINFO_VIRTUAL CorInfoType getFieldType(
+    virtual CorInfoType getFieldType(
             CORINFO_FIELD_HANDLE        field,
             CORINFO_CLASS_HANDLE *      structType = NULL,
             CORINFO_CLASS_HANDLE        fieldOwnerHint = NULL /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // return the data member's instance offset
-    CORINFO_VIRTUAL unsigned getFieldOffset(
+    virtual unsigned getFieldOffset(
             CORINFO_FIELD_HANDLE        field
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL void getFieldInfo(
+    virtual void getFieldInfo(
             CORINFO_RESOLVED_TOKEN *    pResolvedToken,
             CORINFO_METHOD_HANDLE       callerHandle,
             CORINFO_ACCESS_FLAGS        flags,
             CORINFO_FIELD_INFO *        pResult
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns the index against which the field's thread static block in stored in TLS.
-    CORINFO_VIRTUAL uint32_t getThreadLocalFieldInfo (
+    virtual uint32_t getThreadLocalFieldInfo (
             CORINFO_FIELD_HANDLE        field,
             bool                        isGCType
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns the thread static block information like offsets, etc. from current TLS.
-    CORINFO_VIRTUAL void getThreadLocalStaticBlocksInfo (
+    virtual void getThreadLocalStaticBlocksInfo (
             CORINFO_THREAD_STATIC_BLOCKS_INFO*  pInfo
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL void getThreadLocalStaticInfo_NativeAOT(
+    virtual void getThreadLocalStaticInfo_NativeAOT(
             CORINFO_THREAD_STATIC_INFO_NATIVEAOT* pInfo
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns true iff "fldHnd" represents a static field.
-    CORINFO_VIRTUAL bool isFieldStatic(CORINFO_FIELD_HANDLE fldHnd) CORINFO_PURE;
+    virtual bool isFieldStatic(CORINFO_FIELD_HANDLE fldHnd) = 0;
 
     // Returns Length of an Array or of a String object, otherwise -1.
     // objHnd must not be null.
-    CORINFO_VIRTUAL int getArrayOrStringLength(CORINFO_OBJECT_HANDLE objHnd) CORINFO_PURE;
+    virtual int getArrayOrStringLength(CORINFO_OBJECT_HANDLE objHnd) = 0;
 
     /*********************************************************************************/
     //
@@ -2997,13 +2853,13 @@ public:
     // Note that unless CORJIT_FLAG_DEBUG_CODE is specified, this function will
     // be used only as a hint and the native compiler should not change its
     // code generation.
-    CORINFO_VIRTUAL void getBoundaries(
+    virtual void getBoundaries(
             CORINFO_METHOD_HANDLE   ftn,                // [IN] method of interest
             unsigned int           *cILOffsets,         // [OUT] size of pILOffsets
             uint32_t              **pILOffsets,         // [OUT] IL offsets of interest
                                                         //       jit MUST free with freeArray!
             ICorDebugInfo::BoundaryTypes *implicitBoundaries // [OUT] tell jit, all boundaries of this type
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Report back the mapping from IL to native code,
     // this map should include all boundaries that 'getBoundaries'
@@ -3012,12 +2868,12 @@ public:
     // Note that debugger (and profiler) is assuming that all of the
     // offsets form a contiguous block of memory, and that the
     // OffsetMapping is sorted in order of increasing native offset.
-    CORINFO_VIRTUAL void setBoundaries(
+    virtual void setBoundaries(
             CORINFO_METHOD_HANDLE         ftn,      // [IN] method of interest
             uint32_t                      cMap,     // [IN] size of pMap
             ICorDebugInfo::OffsetMapping *pMap      // [IN] map including all points of interest.
                                                     //      jit allocated with allocateArray, EE frees
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Query the EE to find out the scope of local variables.
     // normally the JIT would trash variables after last use, but
@@ -3027,68 +2883,58 @@ public:
     // Note that unless CORJIT_FLAG_DEBUG_CODE is specified, this function will
     // be used only as a hint and the native compiler should not change its
     // code generation.
-    CORINFO_VIRTUAL void getVars(
+    virtual void getVars(
             CORINFO_METHOD_HANDLE           ftn,            // [IN]  method of interest
             uint32_t                       *cVars,          // [OUT] size of 'vars'
             ICorDebugInfo::ILVarInfo      **vars,           // [OUT] scopes of variables of interest
                                                             //       jit MUST free with freeArray!
             bool                           *extendOthers    // [OUT] if `true`, then assume the scope
                                                             //       of unmentioned vars is entire method
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Report back to the EE the location of every variable.
     // note that the JIT might split lifetimes into different
     // locations etc.
-    CORINFO_VIRTUAL void setVars(
+    virtual void setVars(
             CORINFO_METHOD_HANDLE           ftn,            // [IN] method of interest
             uint32_t                        cVars,          // [IN] size of 'vars'
             ICorDebugInfo::NativeVarInfo   *vars            // [IN] map telling where local vars are stored at what points
                                                             //      jit allocated with allocateArray, EE frees
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Report inline tree and rich offset mappings to EE.
     // The arrays are expected to be allocated with allocateArray
     // and ownership is transferred to the EE with this call.
-    CORINFO_VIRTUAL void reportRichMappings(
+    virtual void reportRichMappings(
             ICorDebugInfo::InlineTreeNode*    inlineTreeNodes,    // [IN] Nodes of the inline tree
             uint32_t                          numInlineTreeNodes, // [IN] Number of nodes in the inline tree
             ICorDebugInfo::RichOffsetMapping* mappings,           // [IN] Rich mappings
             uint32_t                          numMappings         // [IN] Number of rich mappings
-            ) CORINFO_PURE;
-
-    // Report async debug information to EE.
-    // The arrays are expected to be allocated with allocateArray
-    // and ownership is transferred to the EE with this call.
-    CORINFO_VIRTUAL void reportAsyncDebugInfo(
-            ICorDebugInfo::AsyncInfo*             asyncInfo,         // [IN] Async method information
-            ICorDebugInfo::AsyncSuspensionPoint*  suspensionPoints,  // [IN] Array of async suspension points, indexed by state number
-            ICorDebugInfo::AsyncContinuationVarInfo* vars,           // [IN] Array of async continuation variable info
-            uint32_t                              numVars            // [IN] Number of entries in the async vars array
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Report back some metadata about the compilation to the EE -- for
     // example, metrics about the compilation.
-    CORINFO_VIRTUAL void reportMetadata(
+    virtual void reportMetadata(
         const char* key,
         const void* value,
-        size_t length) CORINFO_PURE;
+        size_t length) = 0;
 
     /*-------------------------- Misc ---------------------------------------*/
 
     // Used to allocate memory that needs to handed to the EE.
     // For eg, use this to allocated memory for reporting debug info,
     // which will be handed to the EE by setVars() and setBoundaries()
-    CORINFO_VIRTUAL void * allocateArray(
+    virtual void * allocateArray(
             size_t              cBytes
-            ) CORINFO_PURE;
+            ) = 0;
 
     // JitCompiler will free arrays passed by the EE using this
     // For eg, The EE returns memory in getVars() and getBoundaries()
     // to the JitCompiler, which the JitCompiler should release using
     // freeArray()
-    CORINFO_VIRTUAL void freeArray(
+    virtual void freeArray(
             void *              array
-            ) CORINFO_PURE;
+            ) = 0;
 
     /*********************************************************************************/
     //
@@ -3098,9 +2944,9 @@ public:
 
     // advance the pointer to the argument list.
     // a ptr of 0, is special and always means the first argument
-    CORINFO_VIRTUAL CORINFO_ARG_LIST_HANDLE getArgNext (
+    virtual CORINFO_ARG_LIST_HANDLE getArgNext (
             CORINFO_ARG_LIST_HANDLE     args            /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Get the type of a particular argument
     // CORINFO_TYPE_UNDEF is returned when there are no more arguments
@@ -3111,50 +2957,50 @@ public:
     // The return value is the type that is used for calling convention purposes
     // (Thus if the EE wants a value class to be passed like an int, then it will
     // return CORINFO_TYPE_INT
-    CORINFO_VIRTUAL CorInfoTypeWithMod getArgType (
+    virtual CorInfoTypeWithMod getArgType (
             CORINFO_SIG_INFO*           sig,            /* IN */
             CORINFO_ARG_LIST_HANDLE     args,           /* IN */
             CORINFO_CLASS_HANDLE*       vcTypeRet       /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Obtains a list of exact classes for a given base type. Returns -1 if the number of
     // the exact classes is greater than maxExactClasses or if more types might be loaded
     // in future.
-    CORINFO_VIRTUAL int getExactClasses(
+    virtual int getExactClasses(
             CORINFO_CLASS_HANDLE        baseType,            /* IN */
             int                         maxExactClasses,     /* IN */
             CORINFO_CLASS_HANDLE*       exactClsRet          /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // If the Arg is a CORINFO_TYPE_CLASS fetch the class handle associated with it
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getArgClass (
+    virtual CORINFO_CLASS_HANDLE getArgClass (
             CORINFO_SIG_INFO*           sig,            /* IN */
             CORINFO_ARG_LIST_HANDLE     args            /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns type of HFA for valuetype
-    CORINFO_VIRTUAL CorInfoHFAElemType getHFAType (
+    virtual CorInfoHFAElemType getHFAType (
             CORINFO_CLASS_HANDLE        hClass
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Runs the given function under an error trap. This allows the JIT to make calls
     // to interface functions that may throw exceptions without needing to be aware of
     // the EH ABI, exception types, etc. Returns true if the given function completed
     // successfully and false otherwise.
     typedef void (*errorTrapFunction)(void*);
-    CORINFO_VIRTUAL bool runWithErrorTrap(
+    virtual bool runWithErrorTrap(
             errorTrapFunction           function, // The function to run
             void*                       parameter // The context parameter that will be passed to the function and the handler
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Runs the given function under an error trap. This allows the JIT to make calls
     // to interface functions that may throw exceptions without needing to be aware of
     // the EH ABI, exception types, etc. Returns true if the given function completed
     // successfully and false otherwise. This error trap checks for SuperPMI exceptions
-    CORINFO_VIRTUAL bool runWithSPMIErrorTrap(
+    virtual bool runWithSPMIErrorTrap(
             errorTrapFunction           function, // The function to run
             void*                       parameter // The context parameter that will be passed to the function and the handler
-            ) CORINFO_PURE;
+            ) = 0;
 
 /*****************************************************************************
  * ICorStaticInfo contains EE interface methods which return values that are
@@ -3164,45 +3010,13 @@ public:
  *****************************************************************************/
 
     // Return details about EE internal data structures
-    CORINFO_VIRTUAL void getEEInfo(
+    virtual void getEEInfo(
             CORINFO_EE_INFO            *pEEInfoOut
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL void getAsyncInfo(
+    virtual void getAsyncInfo(
         CORINFO_ASYNC_INFO* pAsyncInfoOut
-    ) CORINFO_PURE;
-
-    // Get information about which await call to use to await the return type
-    // of the non-async version of an async call.
-    //
-    // Returns the method handle of the await call to insert. 'contextHandle' is
-    // set to the context to use when inlining the await call, exactly as
-    // getCallInfo would report it for a direct call to it (it may be an
-    // approximate/shared instantiation when 'instArg' requires a runtime
-    // lookup). 'instArg' is filled with the (potentially runtime-looked-up)
-    // instantiation argument that must be passed to the await call.
-    CORINFO_VIRTUAL CORINFO_METHOD_HANDLE getAwaitReturnCall(CORINFO_METHOD_HANDLE callerHandle, CORINFO_CONTEXT_HANDLE* contextHandle, CORINFO_LOOKUP* instArg) CORINFO_PURE;
-
-    // Get the method to use to await a struct awaiter that is stored inside the
-    // continuation instead of being boxed. 'pResolvedToken' is the resolved
-    // token of the AsyncHelpers.AwaitAwaiter/UnsafeAwaitAwaiter call site that
-    // is being replaced, and 'isUnsafe' indicates whether the unsafe variant is
-    // being replaced.
-    //
-    // Returns the method handle of the call to insert, or NULL if the
-    // transformation cannot be performed. 'contextHandle' is set to the context
-    // to use when inlining the call, exactly as getCallInfo would report it for
-    // a direct call to it (it may be an approximate/shared instantiation when
-    // 'instArg' requires a runtime lookup). 'instArg' is filled with the
-    // (potentially runtime-looked-up) instantiation argument that must be
-    // passed to the call.
-    CORINFO_VIRTUAL CORINFO_METHOD_HANDLE getAwaitAwaiterInContinuationCall(
-        CORINFO_METHOD_HANDLE callerHandle,
-        CORINFO_RESOLVED_TOKEN* pResolvedToken,
-        bool isUnsafe,
-        CORINFO_CONTEXT_HANDLE* contextHandle,
-        CORINFO_LOOKUP* instArg
-    ) CORINFO_PURE;
+    ) = 0;
 
     /*********************************************************************************/
     //
@@ -3212,19 +3026,19 @@ public:
 
     // this function is for debugging only. Returns method token.
     // Returns mdMethodDefNil for dynamic methods.
-    CORINFO_VIRTUAL mdMethodDef getMethodDefFromMethod(
+    virtual mdMethodDef getMethodDefFromMethod(
             CORINFO_METHOD_HANDLE hMethod
-            ) CORINFO_PURE;
+            ) = 0;
 
     // This is similar to getMethodNameFromMetadata except that it also returns
     // reasonable names for functions without metadata.
     // See printObjectDescription for documentation of parameters.
-    CORINFO_VIRTUAL size_t printMethodName(
+    virtual size_t printMethodName(
             CORINFO_METHOD_HANDLE ftn,
             char*                 buffer,
             size_t                bufferSize,
             size_t*               pRequiredBufferSize = nullptr
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Return method name as in metadata, or nullptr if there is none, and
     // optionally return the class, enclosing classes, and namespace name as
@@ -3233,52 +3047,33 @@ public:
     // enclosing classes were left. The namespace returned corresponds to the
     // outer most (potentially enclosing) class that was returned.
     // Suitable for non-debugging use.
-    CORINFO_VIRTUAL const char* getMethodNameFromMetadata(
+    virtual const char* getMethodNameFromMetadata(
             CORINFO_METHOD_HANDLE       ftn,                   /* IN */
             const char**                className,             /* OUT */
             const char**                namespaceName,         /* OUT */
             const char**                enclosingClassNames,   /* OUT */
             size_t                      maxEnclosingClassNames /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // this function is for debugging only.  It returns a value that
     // is will always be the same for a given method.  It is used
     // to implement the 'jitRange' functionality
-    CORINFO_VIRTUAL unsigned getMethodHash (
+    virtual unsigned getMethodHash (
             CORINFO_METHOD_HANDLE       ftn         /* IN */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // returns whether the struct is enregisterable. Only valid on a System V VM. Returns true on success, false on failure.
-    CORINFO_VIRTUAL bool getSystemVAmd64PassStructInRegisterDescriptor(
+    virtual bool getSystemVAmd64PassStructInRegisterDescriptor(
             CORINFO_CLASS_HANDLE                                    structHnd,              /* IN */
             SYSTEMV_AMD64_CORINFO_STRUCT_REG_PASSING_DESCRIPTOR*    structPassInRegDescPtr  /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Classifies a swift structure into primitives or an implicit byref for ABI purposes.
-    CORINFO_VIRTUAL void getSwiftLowering(CORINFO_CLASS_HANDLE structHnd, CORINFO_SWIFT_LOWERING* pLowering) CORINFO_PURE;
+    virtual void getSwiftLowering(CORINFO_CLASS_HANDLE structHnd, CORINFO_SWIFT_LOWERING* pLowering) = 0;
 
     // Returns lowering info for fields of a RISC-V/LoongArch struct passed in registers according to
     // hardware floating-point calling convention.
-    CORINFO_VIRTUAL void getFpStructLowering(CORINFO_CLASS_HANDLE structHnd, CORINFO_FPSTRUCT_LOWERING* pLowering) CORINFO_PURE;
-
-    // Returns the primitive type for passing/returning a Wasm struct by value,
-    // or CORINFO_WASM_TYPE_VOID if passing/returning must be by reference.
-    CORINFO_VIRTUAL CorInfoWasmType getWasmLowering(CORINFO_CLASS_HANDLE structHnd) CORINFO_PURE;
-
-    // Returns the guaranteed alignment, in bytes, of the data referenced by 'address'.
-    // 'address' is a relocation target such as a static, RVA, or frozen-data blob. The JIT
-    // uses this to decide whether it can emit an alignment-sensitive relocation against the
-    // target (e.g. the Arm64 LDST64 ':lo12:' page-offset fold, which requires the target to
-    // be 8-byte aligned).
-    CORINFO_VIRTUAL uint32_t getAddressAlignment(
-            void* address
-            ) CORINFO_PURE;
-
-    // Get the well-known wasm global symbols (shadow stack pointer, image base, table base,
-    // async continuation) that JIT-generated wasm code references via WASM_GLOBAL_INDEX_LEB relocations.
-    CORINFO_VIRTUAL void getWasmWellKnownGlobals(
-        CORINFO_WASM_WELLKNOWN_GLOBALS* pWellKnownGlobalsOut
-    ) CORINFO_PURE;
+    virtual void getFpStructLowering(CORINFO_CLASS_HANDLE structHnd, CORINFO_FPSTRUCT_LOWERING* pLowering) = 0;
 };
 
 /*****************************************************************************
@@ -3313,58 +3108,64 @@ public:
 
     // Return details about EE internal data structures
 
-    CORINFO_VIRTUAL uint32_t getThreadTLSIndex(
+    virtual uint32_t getThreadTLSIndex(
             void                  **ppIndirection = NULL
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL int32_t * getAddrOfCaptureThreadGlobal(
+    virtual int32_t * getAddrOfCaptureThreadGlobal(
             void                  **ppIndirection = NULL
-            ) CORINFO_PURE;
+            ) = 0;
 
     // return the native entry point and/or managed method of an EE helper (see CorInfoHelpFunc)
-    CORINFO_VIRTUAL void getHelperFtn (
+    virtual void getHelperFtn (
             CorInfoHelpFunc         ftnNum,
             CORINFO_CONST_LOOKUP *  pNativeEntrypoint,
             CORINFO_METHOD_HANDLE * pMethodHandle = NULL /* OUT */
-            ) CORINFO_PURE;
+            ) = 0;
 
     // return a callable address of the function (native code). This function
     // may return a different value (depending on whether the method has
     // been JITed or not.
-    CORINFO_VIRTUAL void getFunctionEntryPoint(
+    virtual void getFunctionEntryPoint(
             CORINFO_METHOD_HANDLE   ftn,                 /* IN  */
             CORINFO_CONST_LOOKUP *  pResult,             /* OUT */
             CORINFO_ACCESS_FLAGS    accessFlags = CORINFO_ACCESS_ANY
-            ) CORINFO_PURE;
+            ) = 0;
 
     // return a directly callable address. This can be used similarly to the
     // value returned by getFunctionEntryPoint() except that it is
     // guaranteed to be multi callable entrypoint.
-    CORINFO_VIRTUAL void getFunctionFixedEntryPoint(
+    virtual void getFunctionFixedEntryPoint(
             CORINFO_METHOD_HANDLE   ftn,
             bool                    isUnsafeFunctionPointer,
             CORINFO_CONST_LOOKUP *  pResult
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL CORINFO_MODULE_HANDLE embedModuleHandle(
+    // get slow lazy string literal helper to use (CORINFO_HELP_STRCNS*).
+    // Returns CORINFO_HELP_UNDEF if lazy string literal helper cannot be used.
+    virtual CorInfoHelpFunc getLazyStringLiteralHelper(
+            CORINFO_MODULE_HANDLE   handle
+            ) = 0;
+
+    virtual CORINFO_MODULE_HANDLE embedModuleHandle(
             CORINFO_MODULE_HANDLE   handle,
             void                  **ppIndirection = NULL
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE embedClassHandle(
+    virtual CORINFO_CLASS_HANDLE embedClassHandle(
             CORINFO_CLASS_HANDLE    handle,
             void                  **ppIndirection = NULL
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL CORINFO_METHOD_HANDLE embedMethodHandle(
+    virtual CORINFO_METHOD_HANDLE embedMethodHandle(
             CORINFO_METHOD_HANDLE   handle,
             void                  **ppIndirection = NULL
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL CORINFO_FIELD_HANDLE embedFieldHandle(
+    virtual CORINFO_FIELD_HANDLE embedFieldHandle(
             CORINFO_FIELD_HANDLE    handle,
             void                  **ppIndirection = NULL
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Given a module scope (module), a method handle (context) and
     // a metadata token (metaTOK), fetch the handle
@@ -3373,12 +3174,12 @@ public:
     // code is shared and the token contains generic parameters)
     // then indicate how the handle should be looked up at run-time.
     //
-    CORINFO_VIRTUAL void embedGenericHandle(
+    virtual void embedGenericHandle(
             CORINFO_RESOLVED_TOKEN *        pResolvedToken,
             bool                            fEmbedParent, // `true` - embeds parent type handle of the field/method handle
             CORINFO_METHOD_HANDLE           callerHandle,
             CORINFO_GENERICHANDLE_RESULT *  pResult
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Return information used to locate the exact enclosing type of the current method.
     // Used only to invoke .cctor method from code shared across generic instantiations
@@ -3387,40 +3188,46 @@ public:
     //      CORINFO_LOOKUP_THISOBJ     use vtable pointer of 'this' param
     //      CORINFO_LOOKUP_CLASSPARAM  use vtable hidden param
     //      CORINFO_LOOKUP_METHODPARAM use enclosing type of method-desc hidden param
-    CORINFO_VIRTUAL void getLocationOfThisType(
+    virtual void getLocationOfThisType(
             CORINFO_METHOD_HANDLE   context,
             CORINFO_LOOKUP_KIND*    pLookupKind
-            ) CORINFO_PURE;
+            ) = 0;
 
     // return the address of the PInvoke target. May be a fixup area in the
     // case of late-bound PInvoke calls.
-    CORINFO_VIRTUAL void getAddressOfPInvokeTarget(
+    virtual void getAddressOfPInvokeTarget(
             CORINFO_METHOD_HANDLE   method,
             CORINFO_CONST_LOOKUP *  pLookup
-            ) CORINFO_PURE;
+            ) = 0;
+
+    // Generate a cookie based on the signature to pass to CORINFO_HELP_PINVOKE_CALLI
+    virtual void* GetCookieForPInvokeCalliSig(
+            CORINFO_SIG_INFO*   szMetaSig,
+            void**              ppIndirection = NULL
+            ) = 0;
 
     // Generate a cookie based on the signature to pass to INTOP_CALLI in the interpreter.
-    CORINFO_VIRTUAL void* GetCookieForInterpreterCalliSig(
-            CORINFO_SIG_INFO*   szMetaSig) CORINFO_PURE;
+    virtual void* GetCookieForInterpreterCalliSig(
+            CORINFO_SIG_INFO*   szMetaSig) = 0;
 
     // Gets a handle that is checked to see if the current method is
     // included in "JustMyCode"
-    CORINFO_VIRTUAL CORINFO_JUST_MY_CODE_HANDLE getJustMyCodeHandle(
+    virtual CORINFO_JUST_MY_CODE_HANDLE getJustMyCodeHandle(
             CORINFO_METHOD_HANDLE           method,
             CORINFO_JUST_MY_CODE_HANDLE**   ppIndirection = NULL
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Gets a method handle that can be used to correlate profiling data.
     // This is the IP of a native method, or the address of the descriptor struct
     // for IL.  Always guaranteed to be unique per process, and not to move. */
-    CORINFO_VIRTUAL void GetProfilingHandle(
+    virtual void GetProfilingHandle(
             bool                      *pbHookFunction,
             void                     **pProfilerHandle,
             bool                      *pbIndirectedHandles
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Returns instructions on how to make the call. See code:CORINFO_CALL_INFO for possible return values.
-    CORINFO_VIRTUAL void getCallInfo(
+    virtual void getCallInfo(
             // Token info (in)
             CORINFO_RESOLVED_TOKEN * pResolvedToken,
 
@@ -3435,7 +3242,7 @@ public:
 
             // out params
             CORINFO_CALL_INFO       *pResult
-            ) CORINFO_PURE;
+            ) = 0;
 
     //------------------------------------------------------------------------------
     // getStaticFieldContent: returns true and the actual field's value if the given
@@ -3450,20 +3257,20 @@ public:
     // Return Value:
     //    Returns true if field's constant value was available and successfully copied to buffer
     //
-    CORINFO_VIRTUAL bool getStaticFieldContent(
+    virtual bool getStaticFieldContent(
             CORINFO_FIELD_HANDLE    field,
             uint8_t                *buffer,
             int                     bufferSize,
             int                     valueOffset = 0,
             bool                    ignoreMovableObjects = true
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL bool getObjectContent(
+    virtual bool getObjectContent(
             CORINFO_OBJECT_HANDLE   obj,
             uint8_t*                buffer,
             int                     bufferSize,
             int                     valueOffset
-            ) CORINFO_PURE;
+            ) = 0;
 
     // If pIsSpeculative is NULL, return the class handle for the value of ref-class typed
     // static readonly fields, if there is a unique location for the static and the class
@@ -3476,50 +3283,50 @@ public:
     // Set *pIsSpeculative true if this type may change over time (field is not readonly or
     // is readonly but class has not yet finished initialization). Set *pIsSpeculative false
     // if this type will not change.
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getStaticFieldCurrentClass(
+    virtual CORINFO_CLASS_HANDLE getStaticFieldCurrentClass(
             CORINFO_FIELD_HANDLE    field,
             bool                   *pIsSpeculative = NULL
-            ) CORINFO_PURE;
+            ) = 0;
 
     // registers a vararg sig & returns a VM cookie for it (which can contain other stuff)
-    CORINFO_VIRTUAL CORINFO_VARARGS_HANDLE getVarArgsHandle(
+    virtual CORINFO_VARARGS_HANDLE getVarArgsHandle(
             CORINFO_SIG_INFO       *pSig,
             CORINFO_METHOD_HANDLE   methHnd,
             void                  **ppIndirection = NULL
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Allocate a string literal on the heap and return a handle to it
-    CORINFO_VIRTUAL InfoAccessType constructStringLiteral(
+    virtual InfoAccessType constructStringLiteral(
             CORINFO_MODULE_HANDLE   module,
             mdToken                 metaTok,
             void                  **ppValue
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL InfoAccessType emptyStringLiteral(
+    virtual InfoAccessType emptyStringLiteral(
             void                  **ppValue
-            ) CORINFO_PURE;
+            ) = 0;
 
     // (static fields only) given that 'field' refers to thread local store,
     // return the ID (TLS index), which is used to find the beginning of the
     // TLS data area for the particular DLL 'field' is associated with.
-    CORINFO_VIRTUAL uint32_t getFieldThreadLocalStoreID (
+    virtual uint32_t getFieldThreadLocalStoreID (
             CORINFO_FIELD_HANDLE    field,
             void                  **ppIndirection = NULL
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL CORINFO_METHOD_HANDLE GetDelegateCtor(
+    virtual CORINFO_METHOD_HANDLE GetDelegateCtor(
             CORINFO_METHOD_HANDLE  methHnd,
             CORINFO_CLASS_HANDLE   clsHnd,
             CORINFO_METHOD_HANDLE  targetMethodHnd,
             DelegateCtorArgs *     pCtorData
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL void MethodCompileComplete(
+    virtual void MethodCompileComplete(
             CORINFO_METHOD_HANDLE methHnd
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Obtain tailcall help for the specified call site.
-    CORINFO_VIRTUAL bool getTailCallHelpers(
+    virtual bool getTailCallHelpers(
             // The resolved token for the call. Can be null for calli.
             CORINFO_RESOLVED_TOKEN* callToken,
 
@@ -3531,46 +3338,75 @@ public:
 
             // The resulting help.
             CORINFO_TAILCALL_HELPERS* pResult
-            ) CORINFO_PURE;
+            ) = 0;
 
-    CORINFO_VIRTUAL CORINFO_METHOD_HANDLE getAsyncResumptionStub(void** entryPoint) CORINFO_PURE;
-
-    CORINFO_VIRTUAL CORINFO_CLASS_HANDLE getContinuationType(
-        size_t dataSize,
-        bool* objRefs,
-        size_t objRefsSize
-        ) CORINFO_PURE;
+    virtual CORINFO_METHOD_HANDLE getAsyncResumptionStub() = 0;
 
     // Optionally, convert calli to regular method call. This is for PInvoke argument marshalling.
-    // On success, pResolvedToken->hMethod and pResolvedToken->hClass are set to the method
-    // and class that should be called instead.
-    CORINFO_VIRTUAL bool convertPInvokeCalliToCall(
+    virtual bool convertPInvokeCalliToCall(
             CORINFO_RESOLVED_TOKEN *    pResolvedToken,
             bool                        fMustConvert
-            ) CORINFO_PURE;
+            ) = 0;
 
     // Notify EE about intent to use or not to use instruction set in the method. Returns true if the instruction set is supported unconditionally.
-    // preserveNegativeDependency requests that the absence of the instruction set be preserved as a prerequisite.
-    CORINFO_VIRTUAL bool notifyInstructionSetUsage(
+    virtual bool notifyInstructionSetUsage(
             CORINFO_InstructionSet      instructionSet,
-            bool                        supportEnabled,
-            bool                        preserveNegativeDependency
-            ) CORINFO_PURE;
+            bool                        supportEnabled
+            ) = 0;
 
     // Notify EE that JIT needs an entry-point that is tail-callable.
     // This is used for AOT on x64 to support delay loaded fast tailcalls.
     // Normally the indirection cell is retrieved from the return address,
     // but for tailcalls, the contract is that JIT leaves the indirection cell in
     // a register during tailcall.
-    CORINFO_VIRTUAL void updateEntryPointForTailCall(CORINFO_CONST_LOOKUP* entryPoint) CORINFO_PURE;
+    virtual void updateEntryPointForTailCall(CORINFO_CONST_LOOKUP* entryPoint) = 0;
 
-    CORINFO_VIRTUAL CORINFO_WASM_TYPE_SYMBOL_HANDLE getWasmTypeSymbol(
-        CorInfoWasmType*          types,
-        size_t                    typesSize
-        ) CORINFO_PURE;
-
-    CORINFO_VIRTUAL CORINFO_METHOD_HANDLE getSpecialCopyHelper(CORINFO_CLASS_HANDLE type) CORINFO_PURE;
+    virtual CORINFO_METHOD_HANDLE getSpecialCopyHelper(CORINFO_CLASS_HANDLE type) = 0;
 };
+
+/**********************************************************************************/
+
+// It would be nicer to use existing IMAGE_REL_XXX constants instead of defining our own here...
+#define IMAGE_REL_BASED_REL32           0x10
+#define IMAGE_REL_BASED_THUMB_BRANCH24  0x13
+#define IMAGE_REL_SECREL                0x104
+
+// Linux x64
+// GD model
+#define IMAGE_REL_TLSGD                 0x105
+
+// Linux arm64
+//    TLSDESC  (dynamic)
+#define IMAGE_REL_AARCH64_TLSDESC_ADR_PAGE21   0x107
+#define IMAGE_REL_AARCH64_TLSDESC_LD64_LO12    0x108
+#define IMAGE_REL_AARCH64_TLSDESC_ADD_LO12     0x109
+#define IMAGE_REL_AARCH64_TLSDESC_CALL         0x10A
+
+// The identifier for ARM32-specific PC-relative address
+// computation corresponds to the following instruction
+// sequence:
+//  l0: movw rX, #imm_lo  // 4 byte
+//  l4: movt rX, #imm_hi  // 4 byte
+//  l8: add  rX, pc <- after this instruction rX = relocTarget
+//
+// Program counter at l8 is address of l8 + 4
+// Address of relocated movw/movt is l0
+// So, imm should be calculated as the following:
+//  imm = relocTarget - (l8 + 4) = relocTarget - (l0 + 8 + 4) = relocTarget - (l_0 + 12)
+// So, the value of offset correction is 12
+//
+#define IMAGE_REL_BASED_REL_THUMB_MOV32_PCREL   0x14
+
+//
+// LOONGARCH64 relocation types
+//
+#define IMAGE_REL_LOONGARCH64_PC        0x0003
+#define IMAGE_REL_LOONGARCH64_JIR       0x0004
+
+//
+// RISCV64 relocation types
+//
+#define IMAGE_REL_RISCV64_PC            0x0003
 
 /**********************************************************************************/
 #ifdef TARGET_64BIT

@@ -1,14 +1,21 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
+//
+// File: methodtable.inl
+//
+
+
+//
+
+//
+// ============================================================================
 
 #ifndef _METHODTABLE_INL_
 #define _METHODTABLE_INL_
 
 #include "methodtable.h"
 #include "genericdict.h"
-#ifdef FEATURE_MULTITHREADING
 #include "threadstatics.h"
-#endif // FEATURE_MULTITHREADING
 
 //==========================================================================================
 // DO NOT ADD ANY ASSERTS OR ANY OTHER CODE TO THIS METHOD.
@@ -65,6 +72,25 @@ inline Assembly * MethodTable::GetAssembly()
 }
 
 //==========================================================================================
+inline BOOL MethodTable::IsClassPointerValid()
+{
+    WRAPPER_NO_CONTRACT;
+    SUPPORTS_DAC;
+
+    LowBits lowBits = union_getLowBits(m_pCanonMT);
+    if (lowBits == UNION_EECLASS)
+    {
+        return (m_pEEClass != NULL);
+    }
+    else
+    {
+        // pointer to canonical MethodTable.
+        TADDR canonicalMethodTable = union_getPointer(m_pCanonMT);
+        return (PTR_MethodTable(canonicalMethodTable)->m_pEEClass != NULL);
+    }
+}
+
+//==========================================================================================
 inline PTR_Module MethodTable::GetLoaderModule()
 {
     LIMITED_METHOD_DAC_CONTRACT;
@@ -104,28 +130,28 @@ inline WORD MethodTable::GetNumNonVirtualSlots()
 inline WORD MethodTable::GetNumInstanceFields()
 {
     WRAPPER_NO_CONTRACT;
-    return GetClass()->GetNumInstanceFields();
+    return (GetClass()->GetNumInstanceFields());
 }
 
 //==========================================================================================
 inline WORD MethodTable::GetNumStaticFields()
 {
     LIMITED_METHOD_DAC_CONTRACT;
-    return GetClass()->GetNumStaticFields();
+    return (GetClass()->GetNumStaticFields());
 }
 
 //==========================================================================================
 inline WORD MethodTable::GetNumThreadStaticFields()
 {
     LIMITED_METHOD_DAC_CONTRACT;
-    return GetClass()->GetNumThreadStaticFields();
+    return (GetClass()->GetNumThreadStaticFields());
 }
 
 //==========================================================================================
 inline DWORD MethodTable::GetNumInstanceFieldBytes()
 {
     LIMITED_METHOD_DAC_CONTRACT;
-    return GetBaseSize() - GetClass()->GetBaseSizePadding();
+    return(GetBaseSize() - GetClass()->GetBaseSizePadding());
 }
 
 //==========================================================================================
@@ -147,7 +173,7 @@ inline WORD MethodTable::GetNumIntroducedInstanceFields()
         wNumFields -= wNumParentFields;
     }
 
-    return wNumFields;
+    return(wNumFields);
 }
 
 //==========================================================================================
@@ -241,7 +267,7 @@ inline BOOL MethodTable::HasExplicitGuid()
 
     GUID guid;
     GetGuid(&guid, FALSE);
-    return guid != GUID_NULL;
+    return (guid != GUID_NULL);
 }
 
 #endif // FEATURE_COMINTEROP
@@ -261,7 +287,7 @@ inline BOOL MethodTable::IsEnum()
     // Make sure that we are not using this method during startup
     _ASSERTE(g_pEnumClass != NULL);
 
-    return pParentMT == g_pEnumClass;
+    return (pParentMT == g_pEnumClass);
 }
 
 //==========================================================================================
@@ -282,26 +308,21 @@ inline DWORD MethodTable::GetRank()
     if (GetFlag(enum_flag_Category_IfArrayThenSzArray))
         return 1;  // ELEMENT_TYPE_SZARRAY
     else
-    {
-        // Multidim array: BaseSize = ARRAYBASE_BASESIZE + Rank * sizeof(DWORD) * 2
-        DWORD boundsSize = GetBaseSize() - ARRAYBASE_BASESIZE;
-        return boundsSize / (sizeof(DWORD) * 2);
-    }
+        return dac_cast<PTR_ArrayClass>(GetClass())->GetRank();
 }
 
 //==========================================================================================
-inline bool MethodTable::IsTruePrimitive()
+inline BOOL MethodTable::IsTruePrimitive()
 {
     LIMITED_METHOD_DAC_CONTRACT;
     return GetFlag(enum_flag_Category_Mask) == enum_flag_Category_TruePrimitive;
 }
 
 //==========================================================================================
-inline bool MethodTable::IsPrimitive()
+inline void MethodTable::SetIsTruePrimitive()
 {
     LIMITED_METHOD_DAC_CONTRACT;
-    // enum_flag_Category_ElementTypeMask maps both Category_TruePrimitive and Category_Primitive here.
-    return GetFlag(enum_flag_Category_ElementTypeMask) == enum_flag_Category_Primitive;
+    SetFlag(enum_flag_Category_TruePrimitive);
 }
 
 //==========================================================================================
@@ -381,7 +402,7 @@ inline MethodDesc* MethodTable::GetMethodDescForSlot(DWORD slot)
     {
         THROWS;
         GC_NOTRIGGER;
-        MODE_PREEMPTIVE;
+        MODE_ANY;
     }
     CONTRACTL_END;
 
@@ -391,10 +412,10 @@ inline MethodDesc* MethodTable::GetMethodDescForSlot(DWORD slot)
     // for an interface virtual, since their slots usually point to stub.
     if (IsInterface() && slot < GetNumVirtuals())
     {
-        return MethodDesc::GetMethodDescFromPrecode(pCode);
+        return MethodDesc::GetMethodDescFromStubAddr(pCode);
     }
 
-    return NonVirtualEntry2MethodDesc(pCode);
+    return MethodTable::GetMethodDescForSlotAddress(pCode);
 }
 #endif // DACCESS_COMPILE
 
@@ -435,20 +456,21 @@ inline MethodDesc* MethodTable::GetMethodDescForSlot_NoThrow(DWORD slot)
     // for an interface virtual, since their slots point to stub.
     if (IsInterface() && slot < GetNumVirtuals())
     {
-        return MethodDesc::GetMethodDescFromPrecode(pCode);
+        return MethodDesc::GetMethodDescFromStubAddr(pCode);
     }
 
-    return NonVirtualEntry2MethodDesc(pCode);
+    return MethodTable::GetMethodDescForSlotAddress(pCode);
 }
 
 #ifndef DACCESS_COMPILE
 
 //==========================================================================================
-inline void MethodTable::CopySlotFrom(UINT32 slotNumber, MethodData *pSourceMTData, MethodTable *pSourceMT)
+inline void MethodTable::CopySlotFrom(UINT32 slotNumber, MethodDataWrapper &hSourceMTData, MethodTable *pSourceMT)
 {
     WRAPPER_NO_CONTRACT;
 
-    MethodDesc *pMD = pSourceMTData->GetImplMethodDesc(slotNumber);
+    MethodDesc *pMD = hSourceMTData->GetImplMethodDesc(slotNumber);
+    _ASSERTE(CheckPointer(pMD));
     _ASSERTE(pMD == pSourceMT->GetMethodDescForSlot_NoThrow(slotNumber));
     SetSlot(slotNumber, pMD->GetInitialEntryPointForCopiedSlot(NULL, NULL));
 }
@@ -498,7 +520,7 @@ inline BOOL MethodTable::MethodIterator::Prev()
     WRAPPER_NO_CONTRACT;
     if (IsValid())
         --m_iCur;
-    return IsValid();
+    return (IsValid());
 }
 
 //==========================================================================================
@@ -507,7 +529,7 @@ inline BOOL MethodTable::MethodIterator::Next()
     WRAPPER_NO_CONTRACT;
     if (IsValid())
         ++m_iCur;
-    return IsValid();
+    return (IsValid());
 }
 
 //==========================================================================================
@@ -682,7 +704,7 @@ inline UINT32 MethodTable::GetIndexAfterVtableIndirection(UINT32 slotNum)
     LIMITED_METHOD_DAC_CONTRACT;
     _ASSERTE((1 << VTABLE_SLOTS_PER_CHUNK_LOG2) == VTABLE_SLOTS_PER_CHUNK);
 
-    return slotNum & (VTABLE_SLOTS_PER_CHUNK - 1);
+    return (slotNum & (VTABLE_SLOTS_PER_CHUNK - 1));
 }
 
 //==========================================================================================
@@ -737,14 +759,14 @@ inline BOOL MethodTable::VtableIndirectionSlotIterator::Next()
     PRECONDITION(!Finished());
     if (m_i != (DWORD) -1)
         m_pSlot++;
-    return ++m_i < m_count;
+    return (++m_i < m_count);
 }
 
 //==========================================================================================
 inline BOOL MethodTable::VtableIndirectionSlotIterator::Finished()
 {
     LIMITED_METHOD_DAC_CONTRACT;
-    return m_i == m_count;
+    return (m_i == m_count);
 }
 
 //==========================================================================================
@@ -973,13 +995,6 @@ inline BOOL MethodTable::IsInt128OrHasInt128Fields()
 }
 
 //==========================================================================================
-inline BOOL MethodTable::IsDecimalFloatingPointOrHasDecimalFloatingPointFields()
-{
-    LIMITED_METHOD_CONTRACT;
-    return HasLayout() && GetClass()->IsDecimalFloatingPointOrHasDecimalFloatingPointFields();
-}
-
-//==========================================================================================
 inline DWORD MethodTable::GetPerInstInfoSize()
 {
     LIMITED_METHOD_DAC_CONTRACT;
@@ -1033,7 +1048,7 @@ inline BOOL MethodTable::IsCanonicalMethodTable()
 {
     LIMITED_METHOD_DAC_CONTRACT;
 
-    return union_getLowBits(m_pCanonMT) == UNION_EECLASS;
+    return (union_getLowBits(m_pCanonMT) == UNION_EECLASS);
 }
 
 //==========================================================================================
@@ -1086,7 +1101,7 @@ FORCEINLINE DWORD MethodTable::GetOffsetOfOptionalMember(OptionalMemberId id)
     if (id == OptionalMember_##NAME) { \
         return offset; \
     } \
-    static_assert(sizeof(TYPE) % sizeof(UINT_PTR) == 0); /* To ensure proper alignment */ \
+    C_ASSERT(sizeof(TYPE) % sizeof(UINT_PTR) == 0); /* To ensure proper alignment */ \
     if (Has##NAME()) { \
         offset += sizeof(TYPE); \
     }
@@ -1145,7 +1160,6 @@ inline PTR_BYTE MethodTable::GetGCStaticsBasePointer()
     }
 }
 
-#ifdef FEATURE_MULTITHREADING
 #ifndef DACCESS_COMPILE
 //==========================================================================================
 inline PTR_BYTE MethodTable::GetNonGCThreadStaticsBasePointer()
@@ -1204,7 +1218,6 @@ inline PTR_BYTE MethodTable::GetGCThreadStaticsBasePointer(PTR_Thread pThread)
 
     return (PTR_BYTE)GetThreadLocalStaticBaseNoCreate(pThread, tlsIndex);
 }
-#endif // FEATURE_MULTITHREADING
 
 //==========================================================================================
 inline OBJECTREF MethodTable::AllocateNoChecks()

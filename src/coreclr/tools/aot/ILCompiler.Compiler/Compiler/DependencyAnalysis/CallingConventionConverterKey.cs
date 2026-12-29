@@ -164,12 +164,12 @@ namespace ILCompiler.DependencyAnalysis
 
         private static string GetTypeName(DefType type)
         {
-            return type.GetName();
+            return type.Name;
         }
 
         private static string GetTypeNamespace(DefType type)
         {
-            return type.GetNamespace();
+            return type.Namespace;
         }
 
         private static char[] s_escapedChars = new char[] { ',', '=', '"', ']', '[', '*', '&', '+', '\\' };

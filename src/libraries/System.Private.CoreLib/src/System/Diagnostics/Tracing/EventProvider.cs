@@ -4,10 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -131,7 +129,7 @@ namespace System.Diagnostics.Tracing
         {
             //
             // explicit cleanup is done by calling Dispose with true from
-            // Dispose() or Close(). The disposing argument is ignored because there
+            // Dispose() or Close(). The disposing arguement is ignored because there
             // are no unmanaged resources.
             // The finalizer calls Dispose with false.
             //
@@ -208,6 +206,20 @@ namespace System.Diagnostics.Tracing
         public bool IsEnabled()
         {
             return _eventProvider.IsEnabled();
+        }
+
+        /// <summary>
+        /// IsEnabled, method used to test if event is enabled
+        /// </summary>
+        /// <param name="level">
+        /// Level  to test
+        /// </param>
+        /// <param name="keywords">
+        /// Keyword  to test
+        /// </param>
+        public bool IsEnabled(byte level, long keywords)
+        {
+            return _eventProvider.IsEnabled(level, keywords);
         }
 
         public static WriteEventErrorCode GetLastWriteEventError()
@@ -451,175 +463,179 @@ namespace System.Diagnostics.Tracing
         internal unsafe bool WriteEvent(ref EventDescriptor eventDescriptor, IntPtr eventHandle, Guid* activityID, Guid* childActivityID, object?[] eventPayload)
         {
             WriteEventErrorCode status = WriteEventErrorCode.NoError;
-            int argCount = eventPayload.Length;
 
-            if (argCount > EtwMaxNumberArguments)
+            if (IsEnabled(eventDescriptor.Level, eventDescriptor.Keywords))
             {
-                s_returnCode = WriteEventErrorCode.TooManyArgs;
-                return false;
-            }
+                int argCount = eventPayload.Length;
 
-            uint totalEventSize = 0;
-            int index;
-            int refObjIndex = 0;
-
-            Debug.Assert(EtwAPIMaxRefObjCount == 8, $"{nameof(EtwAPIMaxRefObjCount)} must equal the number of fields in {nameof(InlineArray8<>)}");
-            InlineArray8<object?> eightObjectStack = default;
-            Span<int> refObjPosition = stackalloc int[EtwAPIMaxRefObjCount];
-            Span<object?> dataRefObj = eightObjectStack;
-
-            EventData* userData = stackalloc EventData[2 * argCount];
-            for (int i = 0; i < 2 * argCount; i++)
-                userData[i] = default;
-
-            EventData* userDataPtr = userData;
-            byte* dataBuffer = stackalloc byte[BasicTypeAllocationBufferSize * 2 * argCount]; // Assume 16 chars for non-string argument
-            byte* currentBuffer = dataBuffer;
-
-            //
-            // The loop below goes through all the arguments and fills in the data
-            // descriptors. For strings save the location in the dataString array.
-            // Calculates the total size of the event by adding the data descriptor
-            // size value set in EncodeObject method.
-            //
-            bool hasNonStringRefArgs = false;
-            for (index = 0; index < eventPayload.Length; index++)
-            {
-                if (eventPayload[index] != null)
+                if (argCount > EtwMaxNumberArguments)
                 {
-                    object? supportedRefObj = EncodeObject(ref eventPayload[index], ref userDataPtr, ref currentBuffer, ref totalEventSize);
+                    s_returnCode = WriteEventErrorCode.TooManyArgs;
+                    return false;
+                }
 
-                    if (supportedRefObj != null)
+                uint totalEventSize = 0;
+                int index;
+                int refObjIndex = 0;
+
+                Debug.Assert(EtwAPIMaxRefObjCount == 8, $"{nameof(EtwAPIMaxRefObjCount)} must equal the number of fields in {nameof(EightObjects)}");
+                EightObjects eightObjectStack = default;
+                Span<int> refObjPosition = stackalloc int[EtwAPIMaxRefObjCount];
+                Span<object?> dataRefObj = eightObjectStack;
+
+                EventData* userData = stackalloc EventData[2 * argCount];
+                for (int i = 0; i < 2 * argCount; i++)
+                    userData[i] = default;
+
+                EventData* userDataPtr = userData;
+                byte* dataBuffer = stackalloc byte[BasicTypeAllocationBufferSize * 2 * argCount]; // Assume 16 chars for non-string argument
+                byte* currentBuffer = dataBuffer;
+
+                //
+                // The loop below goes through all the arguments and fills in the data
+                // descriptors. For strings save the location in the dataString array.
+                // Calculates the total size of the event by adding the data descriptor
+                // size value set in EncodeObject method.
+                //
+                bool hasNonStringRefArgs = false;
+                for (index = 0; index < eventPayload.Length; index++)
+                {
+                    if (eventPayload[index] != null)
                     {
-                        // EncodeObject advanced userDataPtr to the next empty slot
-                        int idx = (int)(userDataPtr - userData - 1);
-                        if (supportedRefObj is not string)
+                        object? supportedRefObj = EncodeObject(ref eventPayload[index], ref userDataPtr, ref currentBuffer, ref totalEventSize);
+
+                        if (supportedRefObj != null)
                         {
-                            if (eventPayload.Length + idx + 1 - index > EtwMaxNumberArguments)
+                            // EncodeObject advanced userDataPtr to the next empty slot
+                            int idx = (int)(userDataPtr - userData - 1);
+                            if (supportedRefObj is not string)
                             {
-                                s_returnCode = WriteEventErrorCode.TooManyArgs;
-                                return false;
+                                if (eventPayload.Length + idx + 1 - index > EtwMaxNumberArguments)
+                                {
+                                    s_returnCode = WriteEventErrorCode.TooManyArgs;
+                                    return false;
+                                }
+                                hasNonStringRefArgs = true;
                             }
-                            hasNonStringRefArgs = true;
-                        }
 
-                        if (refObjIndex >= dataRefObj.Length)
+                            if (refObjIndex >= dataRefObj.Length)
+                            {
+                                Span<object?> newDataRefObj = new object?[dataRefObj.Length * 2];
+                                dataRefObj.CopyTo(newDataRefObj);
+                                dataRefObj = newDataRefObj;
+
+                                Span<int> newRefObjPosition = new int[refObjPosition.Length * 2];
+                                refObjPosition.CopyTo(newRefObjPosition);
+                                refObjPosition = newRefObjPosition;
+                            }
+
+                            dataRefObj[refObjIndex] = supportedRefObj;
+                            refObjPosition[refObjIndex] = idx;
+                            refObjIndex++;
+                        }
+                    }
+                    else
+                    {
+                        s_returnCode = WriteEventErrorCode.NullInput;
+                        return false;
+                    }
+                }
+
+                // update argCount based on actual number of arguments written to 'userData'
+                argCount = (int)(userDataPtr - userData);
+
+                if (totalEventSize > TraceEventMaximumSize)
+                {
+                    s_returnCode = WriteEventErrorCode.EventTooBig;
+                    return false;
+                }
+
+                // the optimized path (using "fixed" instead of allocating pinned GCHandles
+                if (!hasNonStringRefArgs && (refObjIndex <= EtwAPIMaxRefObjCount))
+                {
+                    // Fast path: at most 8 string arguments
+
+                    // ensure we have at least s_etwAPIMaxStringCount in dataString, so that
+                    // the "fixed" statement below works
+                    while (refObjIndex < EtwAPIMaxRefObjCount)
+                    {
+                        dataRefObj[refObjIndex] = null;
+                        refObjPosition[refObjIndex] = -1;
+                        ++refObjIndex;
+                    }
+
+                    //
+                    // now fix any string arguments and set the pointer on the data descriptor
+                    //
+                    fixed (char* v0 = (string?)dataRefObj[0], v1 = (string?)dataRefObj[1], v2 = (string?)dataRefObj[2], v3 = (string?)dataRefObj[3],
+                            v4 = (string?)dataRefObj[4], v5 = (string?)dataRefObj[5], v6 = (string?)dataRefObj[6], v7 = (string?)dataRefObj[7])
+                    {
+                        userDataPtr = userData;
+                        if (dataRefObj[0] != null)
                         {
-                            Span<object?> newDataRefObj = new object?[dataRefObj.Length * 2];
-                            dataRefObj.CopyTo(newDataRefObj);
-                            dataRefObj = newDataRefObj;
-
-                            Span<int> newRefObjPosition = new int[refObjPosition.Length * 2];
-                            refObjPosition.CopyTo(newRefObjPosition);
-                            refObjPosition = newRefObjPosition;
+                            userDataPtr[refObjPosition[0]].Ptr = (ulong)v0;
+                        }
+                        if (dataRefObj[1] != null)
+                        {
+                            userDataPtr[refObjPosition[1]].Ptr = (ulong)v1;
+                        }
+                        if (dataRefObj[2] != null)
+                        {
+                            userDataPtr[refObjPosition[2]].Ptr = (ulong)v2;
+                        }
+                        if (dataRefObj[3] != null)
+                        {
+                            userDataPtr[refObjPosition[3]].Ptr = (ulong)v3;
+                        }
+                        if (dataRefObj[4] != null)
+                        {
+                            userDataPtr[refObjPosition[4]].Ptr = (ulong)v4;
+                        }
+                        if (dataRefObj[5] != null)
+                        {
+                            userDataPtr[refObjPosition[5]].Ptr = (ulong)v5;
+                        }
+                        if (dataRefObj[6] != null)
+                        {
+                            userDataPtr[refObjPosition[6]].Ptr = (ulong)v6;
+                        }
+                        if (dataRefObj[7] != null)
+                        {
+                            userDataPtr[refObjPosition[7]].Ptr = (ulong)v7;
                         }
 
-                        dataRefObj[refObjIndex] = supportedRefObj;
-                        refObjPosition[refObjIndex] = idx;
-                        refObjIndex++;
+                        status = _eventProvider.EventWriteTransfer(in eventDescriptor, eventHandle, activityID, childActivityID, argCount, userData);
                     }
                 }
                 else
                 {
-                    s_returnCode = WriteEventErrorCode.NullInput;
-                    return false;
-                }
-            }
-
-            // update argCount based on actual number of arguments written to 'userData'
-            argCount = (int)(userDataPtr - userData);
-
-            if (totalEventSize > TraceEventMaximumSize)
-            {
-                s_returnCode = WriteEventErrorCode.EventTooBig;
-                return false;
-            }
-
-            // the optimized path (using "fixed" instead of allocating pinned GCHandles
-            if (!hasNonStringRefArgs && (refObjIndex <= EtwAPIMaxRefObjCount))
-            {
-                // Fast path: at most 8 string arguments
-
-                // ensure we have at least s_etwAPIMaxStringCount in dataString, so that
-                // the "fixed" statement below works
-                while (refObjIndex < EtwAPIMaxRefObjCount)
-                {
-                    dataRefObj[refObjIndex] = null;
-                    refObjPosition[refObjIndex] = -1;
-                    ++refObjIndex;
-                }
-
-                //
-                // now fix any string arguments and set the pointer on the data descriptor
-                //
-                fixed (char* v0 = (string?)dataRefObj[0], v1 = (string?)dataRefObj[1], v2 = (string?)dataRefObj[2], v3 = (string?)dataRefObj[3],
-                        v4 = (string?)dataRefObj[4], v5 = (string?)dataRefObj[5], v6 = (string?)dataRefObj[6], v7 = (string?)dataRefObj[7])
-                {
+                    // Slow path: use pinned handles
                     userDataPtr = userData;
-                    if (dataRefObj[0] != null)
+
+                    GCHandle[] rgGCHandle = new GCHandle[refObjIndex];
+                    for (int i = 0; i < refObjIndex; ++i)
                     {
-                        userDataPtr[refObjPosition[0]].Ptr = (ulong)v0;
-                    }
-                    if (dataRefObj[1] != null)
-                    {
-                        userDataPtr[refObjPosition[1]].Ptr = (ulong)v1;
-                    }
-                    if (dataRefObj[2] != null)
-                    {
-                        userDataPtr[refObjPosition[2]].Ptr = (ulong)v2;
-                    }
-                    if (dataRefObj[3] != null)
-                    {
-                        userDataPtr[refObjPosition[3]].Ptr = (ulong)v3;
-                    }
-                    if (dataRefObj[4] != null)
-                    {
-                        userDataPtr[refObjPosition[4]].Ptr = (ulong)v4;
-                    }
-                    if (dataRefObj[5] != null)
-                    {
-                        userDataPtr[refObjPosition[5]].Ptr = (ulong)v5;
-                    }
-                    if (dataRefObj[6] != null)
-                    {
-                        userDataPtr[refObjPosition[6]].Ptr = (ulong)v6;
-                    }
-                    if (dataRefObj[7] != null)
-                    {
-                        userDataPtr[refObjPosition[7]].Ptr = (ulong)v7;
+                        // below we still use "fixed" to avoid taking dependency on the offset of the first field
+                        // in the object (the way we would need to if we used GCHandle.AddrOfPinnedObject)
+                        rgGCHandle[i] = GCHandle.Alloc(dataRefObj[i], GCHandleType.Pinned);
+                        if (dataRefObj[i] is string)
+                        {
+                            fixed (char* p = (string?)dataRefObj[i])
+                                userDataPtr[refObjPosition[i]].Ptr = (ulong)p;
+                        }
+                        else
+                        {
+                            fixed (byte* p = (byte[]?)dataRefObj[i])
+                                userDataPtr[refObjPosition[i]].Ptr = (ulong)p;
+                        }
                     }
 
                     status = _eventProvider.EventWriteTransfer(in eventDescriptor, eventHandle, activityID, childActivityID, argCount, userData);
-                }
-            }
-            else
-            {
-                // Slow path: use pinned handles
-                userDataPtr = userData;
 
-                GCHandle[] rgGCHandle = new GCHandle[refObjIndex];
-                for (int i = 0; i < refObjIndex; ++i)
-                {
-                    // below we still use "fixed" to avoid taking dependency on the offset of the first field
-                    // in the object (the way we would need to if we used GCHandle.AddrOfPinnedObject)
-                    rgGCHandle[i] = GCHandle.Alloc(dataRefObj[i], GCHandleType.Pinned);
-                    if (dataRefObj[i] is string)
+                    for (int i = 0; i < refObjIndex; ++i)
                     {
-                        fixed (char* p = (string?)dataRefObj[i])
-                            userDataPtr[refObjPosition[i]].Ptr = (ulong)p;
+                        rgGCHandle[i].Free();
                     }
-                    else
-                    {
-                        fixed (byte* p = (byte[]?)dataRefObj[i])
-                            userDataPtr[refObjPosition[i]].Ptr = (ulong)p;
-                    }
-                }
-
-                status = _eventProvider.EventWriteTransfer(in eventDescriptor, eventHandle, activityID, childActivityID, argCount, userData);
-
-                for (int i = 0; i < refObjIndex; ++i)
-                {
-                    rgGCHandle[i].Free();
                 }
             }
 
@@ -871,6 +887,14 @@ namespace System.Diagnostics.Tracing
             };
         }
 
+        // Get or set the per-thread activity ID.
+        internal override int ActivityIdControl(Interop.Advapi32.ActivityControl ControlCode, ref Guid ActivityId)
+        {
+            return Interop.Advapi32.EventActivityIdControl(
+                ControlCode,
+                ref ActivityId);
+        }
+
         // Define an EventPipeEvent handle.
         internal override unsafe IntPtr DefineEventHandle(uint eventID, string eventName, long keywords, uint eventVersion,
             uint level, byte* pMetadata, uint metadataLength)
@@ -879,16 +903,32 @@ namespace System.Diagnostics.Tracing
         }
 
 
+        private static bool s_setInformationMissing;
+
         internal unsafe int SetInformation(
             Interop.Advapi32.EVENT_INFO_CLASS eventInfoClass,
             void* data,
             uint dataSize)
         {
-            return Interop.Advapi32.EventSetInformation(
-                _registrationHandle,
-                eventInfoClass,
-                data,
-                dataSize);
+            int status = Interop.Errors.ERROR_NOT_SUPPORTED;
+
+            if (!s_setInformationMissing)
+            {
+                try
+                {
+                    status = Interop.Advapi32.EventSetInformation(
+                        _registrationHandle,
+                        eventInfoClass,
+                        data,
+                        dataSize);
+                }
+                catch (TypeLoadException)
+                {
+                    s_setInformationMissing = true;
+                }
+            }
+
+            return status;
         }
 
         /// <summary>
@@ -1040,9 +1080,9 @@ namespace System.Diagnostics.Tracing
                     {
                         byte* toFree = buffer;
                         buffer = null;
-                        NativeMemory.Free(toFree);
+                        Marshal.FreeHGlobal((IntPtr)toFree);
                     }
-                    buffer = (byte*)NativeMemory.Alloc((nuint)buffSize);
+                    buffer = (byte*)Marshal.AllocHGlobal(buffSize);
                 }
 
                 var providerInfos = (Interop.Advapi32.TRACE_GUID_INFO*)buffer;
@@ -1069,7 +1109,7 @@ namespace System.Diagnostics.Tracing
             {
                 if (buffer != null && buffer != stackSpace)
                 {
-                    NativeMemory.Free(buffer);
+                    Marshal.FreeHGlobal((IntPtr)buffer);
                 }
             }
         }
@@ -1138,6 +1178,44 @@ namespace System.Diagnostics.Tracing
             return _enabled;
         }
 
+        /// <summary>
+        /// IsEnabled, method used to test if event is enabled
+        /// </summary>
+        /// <param name="level">
+        /// Level  to test
+        /// </param>
+        /// <param name="keywords">
+        /// Keyword  to test
+        /// </param>
+        public bool IsEnabled(byte level, long keywords)
+        {
+            //
+            // If not enabled at all, return false.
+            //
+            if (!_enabled)
+            {
+                return false;
+            }
+
+            // This also covers the case of Level == 0.
+            if ((level <= _level) ||
+                (_level == 0))
+            {
+                //
+                // Check if Keyword is enabled
+                //
+
+                if ((keywords == 0) ||
+                    (((keywords & _anyKeywordMask) != 0) &&
+                     ((keywords & _allKeywordMask) == _allKeywordMask)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         internal void Enable(byte level, long anyKeyword, long allKeyword)
         {
             _enabled = true;
@@ -1171,6 +1249,11 @@ namespace System.Diagnostics.Tracing
             EventProvider.EventData* userData)
         {
             return EventProvider.WriteEventErrorCode.NoError;
+        }
+
+        internal virtual int ActivityIdControl(Interop.Advapi32.ActivityControl ControlCode, ref Guid ActivityId)
+        {
+            return 0;
         }
 
         // Define an EventPipeEvent handle.

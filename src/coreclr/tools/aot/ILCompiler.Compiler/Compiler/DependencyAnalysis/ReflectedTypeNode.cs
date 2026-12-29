@@ -32,14 +32,19 @@ namespace ILCompiler.DependencyAnalysis
 
         public TypeDesc Type => _type;
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            sink.Add(factory.MaximallyConstructableType(_type), "Reflection target");
+            var result = new DependencyList
+            {
+                new DependencyListEntry(factory.MaximallyConstructableType(_type), "Reflection target"),
+            };
 
             if (_type.IsCanonicalSubtype(CanonicalFormKind.Any))
             {
-                GenericTypesTemplateMap.AddTemplateTypeDependencies(sink, factory, _type);
+                GenericTypesTemplateMap.GetTemplateTypeDependencies(ref result, factory, _type);
             }
+
+            return result;
         }
         protected override string GetName(NodeFactory factory)
         {
@@ -50,7 +55,7 @@ namespace ILCompiler.DependencyAnalysis
         public override bool HasDynamicDependencies => false;
         public override bool HasConditionalStaticDependencies => false;
         public override bool StaticDependenciesAreComputed => true;
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory) { }
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory factory) { }
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory) => null;
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory factory) => null;
     }
 }

@@ -98,12 +98,12 @@ namespace System.Data
 
         internal static string GenUniqueColumnName(string proposedName, DataTable table)
         {
-            if (table.Columns.Contains(proposedName))
+            if (table.Columns.IndexOf(proposedName) >= 0)
             {
                 for (int i = 0; i <= table.Columns.Count; i++)
                 {
                     string tempName = proposedName + "_" + (i).ToString(CultureInfo.InvariantCulture);
-                    if (table.Columns.Contains(tempName))
+                    if (table.Columns.IndexOf(tempName) >= 0)
                     {
                         continue;
                     }
@@ -278,7 +278,10 @@ namespace System.Data
                     if (name == "DataType")
                     {
                         DataColumn? col = instance as DataColumn;
-                        col?.DataType = DataStorage.GetType(value);
+                        if (col != null)
+                        {
+                            col.DataType = DataStorage.GetType(value);
+                        }
 
                         continue;
                     }
@@ -823,8 +826,9 @@ namespace System.Data
             }
 
             DataTable? tmpTable = ds.Tables[ds.DataSetName, ds.Namespace];
-            // this fix is done to support round-trip problem in case if there is one table with same name and NS
-            tmpTable?._fNestedInDataset = true;
+            if (tmpTable != null) // this fix is done to support round-trip problem in case if there is one table with same name and NS
+                tmpTable._fNestedInDataset = true;
+
 
             // this fix is for backward compatibility with old inference engine
             if (FromInference && ds.Tables.Count == 0 && string.Equals(ds.DataSetName, "NewDataSet", StringComparison.Ordinal))
@@ -2656,7 +2660,10 @@ namespace System.Data
                         }
 
                         DataTable? child = HandleTable((XmlSchemaElement)el);
-                        child?._fNestedInDataset = true;
+                        if (child != null)
+                        {
+                            child._fNestedInDataset = true;
+                        }
                         if (FromInference)
                         {
                             tableSequenceList.Add(child!);
@@ -2681,7 +2688,10 @@ namespace System.Data
                                 {
                                     tableSequenceList.Add(child);
                                 }
-                                child?._fNestedInDataset = true;
+                                if (child != null)
+                                {
+                                    child._fNestedInDataset = true;
+                                }
                             }
                         }
                     }
@@ -2834,7 +2844,7 @@ namespace System.Data
         }
 
         //        internal bool IsTopLevelElement (XmlSchemaElement node) {
-        //            return (elements.Contains(node));
+        //            return (elements.IndexOf(node) != -1);
         //        }
         [RequiresUnreferencedCode(DataSet.RequiresUnreferencedCodeMessage)]
         [RequiresDynamicCode(DataSet.RequiresDynamicCodeMessage)]

@@ -87,7 +87,7 @@ namespace Internal.IL
             sb.Append(' ');
             AppendOwningType(sb, method.OwningType);
             sb.Append("::");
-            sb.Append(method.GetName());
+            sb.Append(method.Name);
 
             if (method.HasInstantiation)
             {
@@ -141,7 +141,7 @@ namespace Internal.IL
             sb.Append(' ');
             AppendOwningType(sb, field.OwningType);
             sb.Append("::");
-            sb.Append(field.GetName());
+            sb.Append(field.Name);
         }
 
         private static void AppendStringLiteral(StringBuilder sb, string s)
@@ -283,7 +283,7 @@ namespace Internal.IL
             // Quick and dirty way to get the opcode name is to convert the enum value to string.
             // We need some adjustments though.
             string opCodeString = opCode.ToString().Replace("_", ".");
-            if (opCodeString.EndsWith('.'))
+            if (opCodeString.EndsWith("."))
                 opCodeString = opCodeString.Substring(0, opCodeString.Length - 1);
 
             decodedInstruction.Append(opCodeString);
@@ -614,20 +614,20 @@ namespace Internal.IL
                     sb.Append(']');
                 }
 
-                string ns = type.GetNamespace();
+                string ns = type.Namespace;
                 if (ns.Length > 0)
                 {
                     sb.Append(ns);
                     sb.Append('.');
                 }
-                sb.Append(type.GetName());
+                sb.Append(type.Name);
             }
 
             protected override void AppendNameForNestedType(StringBuilder sb, DefType nestedType, DefType containingType)
             {
                 AppendName(sb, containingType);
                 sb.Append('/');
-                sb.Append(nestedType.GetName());
+                sb.Append(nestedType.Name);
             }
         }
         #endregion

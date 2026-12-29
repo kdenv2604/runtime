@@ -29,18 +29,9 @@ namespace Internal.IL
 
     class VerifierException : Exception
     {
-        internal VerifierException(string message)
-            : this(VerifierError.None, message)
+        internal VerifierException(string message) : base(message)
         {
         }
-
-        internal VerifierException(VerifierError code, string message)
-            : base(message)
-        {
-            Code = code;
-        }
-
-        internal VerifierError Code { get; }
     }
 
     partial class ILImporter
@@ -218,21 +209,11 @@ namespace Internal.IL
 
         public void Verify()
         {
-            // Check code size before any other processing
-            FatalCheck(_ilBytes.Length > 0, VerifierError.CodeSizeZero);
-
             _instructionBoundaries = new bool[_ilBytes.Length];
 
             FindBasicBlocks();
-            InitialPass();
-            VerifyExceptionRegions();
             FindEnclosingExceptionRegions();
-
-            // ECMA-335 I.12.4.2.8.1 forbids filters and handlers at method entry.
-            _currentInstructionOffset = 0;
-            Check(!_basicBlocks[0].HandlerIndex.HasValue, VerifierError.FallthroughIntoHandler);
-            Check(!_basicBlocks[0].FilterIndex.HasValue, VerifierError.FallthroughIntoFilter);
-
+            InitialPass();
             ImportBasicBlocks();
         }
 
@@ -262,7 +243,7 @@ namespace Internal.IL
                             var probeItem = _exceptionRegions[j].ILRegion;
 
                             if (currentlySelected.TryOffset < probeItem.TryOffset &&
-                                currentlySelected.TryOffset + currentlySelected.TryLength >= probeItem.TryOffset + probeItem.TryLength)
+                                currentlySelected.TryOffset + currentlySelected.TryLength > probeItem.TryOffset + probeItem.TryLength)
                             {
                                 basicBlock.TryIndex = j;
                             }
@@ -281,7 +262,7 @@ namespace Internal.IL
                             var probeItem = _exceptionRegions[j].ILRegion;
 
                             if (currentlySelected.HandlerOffset < probeItem.HandlerOffset &&
-                                currentlySelected.HandlerOffset + currentlySelected.HandlerLength >= probeItem.HandlerOffset + probeItem.HandlerLength)
+                                currentlySelected.HandlerOffset + currentlySelected.HandlerLength > probeItem.HandlerOffset + probeItem.HandlerLength)
                             {
                                 basicBlock.HandlerIndex = j;
                             }
@@ -296,15 +277,6 @@ namespace Internal.IL
                         }
                     }
                 }
-
-                // Empty regions can mark an entry without enclosing the block. Do not
-                // initialize an EH entry stack from an unrelated enclosing region.
-                basicBlock.TryStart &= basicBlock.TryIndex.HasValue &&
-                    _exceptionRegions[basicBlock.TryIndex.Value].ILRegion.TryOffset == offset;
-                basicBlock.HandlerStart &= basicBlock.HandlerIndex.HasValue &&
-                    _exceptionRegions[basicBlock.HandlerIndex.Value].ILRegion.HandlerOffset == offset;
-                basicBlock.FilterStart &= basicBlock.FilterIndex.HasValue &&
-                    _exceptionRegions[basicBlock.FilterIndex.Value].ILRegion.FilterOffset == offset;
             }
         }
 
@@ -314,6 +286,8 @@ namespace Internal.IL
         /// </summary>
         private void InitialPass()
         {
+            FatalCheck(_ilBytes.Length > 0, VerifierError.CodeSizeZero);
+
             _modifiesThisPtr = false;
             _validTargetOffsets = new bool[_ilBytes.Length];
 
@@ -628,11 +602,8 @@ namespace Internal.IL
 
         void CheckIsArray(StackValue value)
         {
-            if (!Check((value.Kind == StackValueKind.ObjRef) && ((value.Type == null) || value.Type.IsSzArray),
-                VerifierError.ExpectedArray /* , value */))
-            {
-                AbortBasicBlockVerification();
-            }
+            Check((value.Kind == StackValueKind.ObjRef) && ((value.Type == null) || value.Type.IsSzArray),
+                VerifierError.ExpectedArray /* , value */);
         }
 
         void CheckIsAssignable(StackValue src, StackValue dst, VerifierError error = VerifierError.StackUnexpected)
@@ -842,7 +813,7 @@ namespace Internal.IL
                     }
                     isValid = false;
                 }
-                else if (target.FilterIndex == null)
+                else if (target.HandlerIndex == null)
                 {
                     if (reportErrors)
                     {
@@ -1126,7 +1097,7 @@ namespace Internal.IL
                     VerificationError(VerifierError.DelegatePattern);
                     return;
                 }
-                if (!ftn.Method.Signature.IsStatic)
+                else
                 {
                     // See "Rules for non-virtual call to a non-final virtual method" in ImportCall
                     if (ftn.Method.IsVirtual && !ftn.Method.IsFinal && !obj.IsBoxedValueType)
@@ -1150,9 +1121,9 @@ namespace Internal.IL
                 VerificationError(VerifierError.DelegatePattern);
         }
 
-        bool IsDelegateAssignable(MethodDesc targetMethod, TypeDesc delegateType, StackValue firstArg)
+        bool IsDelegateAssignable(MethodDesc targetMethod, TypeDesc delegateType, TypeDesc firstArg)
         {
-            var invokeMethod = delegateType.GetMethod("Invoke"u8, null);
+            var invokeMethod = delegateType.GetMethod("Invoke", null);
             if (invokeMethod == null)
                 return false;
 
@@ -1196,19 +1167,23 @@ namespace Internal.IL
 
             int consumedArgs = 0;
 
+            TypeDesc firstInvokeArg;
             if (isOpenDelegate)
             {
                 // If we're looking at an open delegate but the caller has provided a target it's not a match.
-                if (firstArg.Type != null)
+                if (firstArg != null)
                     return false;
 
+                firstInvokeArg = invokeSignature[0];
                 consumedArgs++;
             }
             else
             {
                 // If we're looking at a closed delegate but the caller has not provided a target it's not a match.
-                if (firstArg.Type == null)
+                if (firstArg == null)
                     return false;
+
+                firstInvokeArg = firstArg;
             }
 
             TypeDesc firstTargetArg;
@@ -1234,14 +1209,7 @@ namespace Internal.IL
                     firstTargetArg = firstTargetArg.MakeByRefType();
             }
 
-            // For a closed delegate it is the target pushed on the stack, so compare against the stack value itself:
-            // it keeps track of boxed value types, which are object references and assignable to anything they can be cast to
-            // (e.g. a boxed int32 target for ToString()).
-            bool firstArgAssignable = isOpenDelegate
-                ? IsAssignable(invokeSignature[0], firstTargetArg)
-                : IsAssignable(firstArg, StackValue.CreateObjRef(firstTargetArg));
-
-            if (!firstArgAssignable)
+            if (!IsAssignable(firstInvokeArg, firstTargetArg))
                 return false;
 
             // We better have same number of remaining args
@@ -1344,39 +1312,49 @@ namespace Internal.IL
 
         void StartImportingBasicBlock(BasicBlock basicBlock)
         {
-            _currentInstructionOffset = basicBlock.StartOffset;
             _delegateCreateStart = null;
             _isThisInitialized = basicBlock.IsThisInitialized;
 
             if (basicBlock.TryStart)
             {
+                Check(basicBlock.EntryStack == null || basicBlock.EntryStack.Length == 0, VerifierError.TryNonEmptyStack);
+
                 for (int i = 0; i < _exceptionRegions.Length; i++)
                 {
                     var r = _exceptionRegions[i];
 
-                    if (basicBlock.StartOffset != r.ILRegion.TryOffset || r.ILRegion.TryLength == 0)
+                    if (basicBlock.StartOffset != r.ILRegion.TryOffset)
                         continue;
 
-                    if (r.ILRegion.Kind == ILExceptionRegionKind.Filter && _validTargetOffsets[r.ILRegion.FilterOffset])
+                    if (r.ILRegion.Kind == ILExceptionRegionKind.Filter)
                     {
                         var filterBlock = _basicBlocks[r.ILRegion.FilterOffset];
                         PropagateThisState(basicBlock, filterBlock);
                         MarkBasicBlock(filterBlock);
                     }
 
-                    if (r.ILRegion.HandlerLength != 0 && _validTargetOffsets[r.ILRegion.HandlerOffset])
-                    {
-                        var handlerBlock = _basicBlocks[r.ILRegion.HandlerOffset];
-                        PropagateThisState(basicBlock, handlerBlock);
-                        MarkBasicBlock(handlerBlock);
-                    }
+                    var handlerBlock = _basicBlocks[r.ILRegion.HandlerOffset];
+                    PropagateThisState(basicBlock, handlerBlock);
+                    MarkBasicBlock(handlerBlock);
                 }
             }
 
             if (basicBlock.FilterStart || basicBlock.HandlerStart)
             {
-                ExceptionRegion r = _exceptionRegions[basicBlock.FilterStart ?
-                    basicBlock.FilterIndex.Value : basicBlock.HandlerIndex.Value];
+                ExceptionRegion r;
+                if (basicBlock.HandlerIndex.HasValue)
+                {
+                    r = _exceptionRegions[basicBlock.HandlerIndex.Value];
+                }
+                else if (basicBlock.FilterIndex.HasValue)
+                {
+                    r = _exceptionRegions[basicBlock.FilterIndex.Value];
+                }
+                else
+                {
+                    Debug.Fail("Block marked as filter / handler start but no filter / handler index set.");
+                    return;
+                }
 
                 if (r.ILRegion.Kind == ILExceptionRegionKind.Filter || r.ILRegion.Kind == ILExceptionRegionKind.Catch)
                 {
@@ -1411,13 +1389,6 @@ namespace Internal.IL
                     if (basicBlock.EntryStack == null)
                         basicBlock.EntryStack = s_emptyStack;
                 }
-            }
-
-            if (basicBlock.TryStart)
-            {
-                // A catch/filter entry supplies an exception object even when no predecessor
-                // propagated a stack. Check after initializing that entry stack.
-                Check(basicBlock.EntryStack == null || basicBlock.EntryStack.Length == 0, VerifierError.TryNonEmptyStack);
             }
 
             if (basicBlock.EntryStack?.Length > 0)
@@ -1572,27 +1543,12 @@ namespace Internal.IL
             TypeDesc constrained = null;
             bool tailCall = false;
 
-            MethodDesc method = ResolveMethodToken(token);
-            MethodSignature sig = method.Signature;
-
             if (opcode != ILOpcode.newobj)
             {
-                if (HasPendingPrefix(Prefix.Constrained))
+                if (HasPendingPrefix(Prefix.Constrained) && opcode == ILOpcode.callvirt)
                 {
-                    if (opcode == ILOpcode.callvirt)
-                    {
-                        ClearPendingPrefix(Prefix.Constrained);
-                        constrained = _constrained;
-                    }
-                    else if (opcode == ILOpcode.call && method.IsVirtual && sig.IsStatic && method.OwningType.IsInterface)
-                    {
-                        ClearPendingPrefix(Prefix.Constrained);
-                        constrained = _constrained;
-
-                        // The constrained type must implement the interface declaring the static virtual method
-                        if (!constrained.CanCastTo(method.OwningType))
-                            VerificationError(VerifierError.ConstrainedTypeNoInterfaceImpl, constrained, method.OwningType);
-                    }
+                    ClearPendingPrefix(Prefix.Constrained);
+                    constrained = _constrained;
                 }
 
                 if (HasPendingPrefix(Prefix.Tail))
@@ -1606,20 +1562,22 @@ namespace Internal.IL
             // if (sig.isVarArg())
             //      eeGetCallSiteSig(memberRef, getCurrentModuleHandle(), getCurrentContext(), &sig, false);
 
+            MethodDesc method = ResolveMethodToken(token);
+
+            MethodSignature sig = method.Signature;
+
             TypeDesc methodType = sig.IsStatic ? null : method.OwningType;
 
             if (opcode == ILOpcode.callvirt)
             {
-                FatalCheck(methodType != null, VerifierError.CallVirtOnStatic);
+                Check(methodType != null, VerifierError.CallVirtOnStatic);
                 Check(!methodType.IsValueType, VerifierError.CallVirtOnValueType);
             }
             else if (opcode != ILOpcode.newobj)
             {
                 EcmaMethod ecmaMethod = method.GetTypicalMethodDefinition() as EcmaMethod;
                 if (ecmaMethod != null)
-                {
-                    Check(!ecmaMethod.IsAbstract || (method.OwningType.IsInterface && constrained != null), VerifierError.CallAbstract);
-                }
+                    Check(!ecmaMethod.IsAbstract, VerifierError.CallAbstract);
             }
 
             if (opcode == ILOpcode.newobj && methodType.IsDelegate)
@@ -1640,9 +1598,7 @@ namespace Internal.IL
 
                 CheckDelegateCreation(actualFtn, actualObj);
 
-                // A function pointer that did not come from ldftn/ldvirtftn carries no method;
-                // StackMethod has already been reported for it above.
-                if (actualFtn.IsMethod && !IsDelegateAssignable(actualFtn.Method, methodType, actualObj))
+                if (!IsDelegateAssignable(actualFtn.Method, methodType, actualObj.Type))
                     VerificationError(VerifierError.DelegateCtor);
             }
             else
@@ -1776,7 +1732,31 @@ namespace Internal.IL
 
             // special checks for tailcalls
             if (tailCall)
-                CheckTailCallReturn(returnType);
+            {
+                TypeDesc callerReturnType = _methodSignature.ReturnType;
+
+                if (returnType.IsVoid || callerReturnType.IsVoid)
+                {
+                    Check(returnType.IsVoid && callerReturnType.IsVoid, VerifierError.TailRetVoid);
+                }
+                // else
+                // if (returnType.IsValueType || callerReturnType.IsValueType)
+                // {
+                //      TODO: Check exact match
+                // }
+                else
+                {
+                    var retStackType = StackValue.CreateFromType(returnType);
+                    var callerRetStackType = StackValue.CreateFromType(callerReturnType);
+                    Check(IsAssignable(retStackType, callerRetStackType), VerifierError.TailRetType, retStackType, callerRetStackType);
+                }
+
+                // for tailcall, stack must be empty
+                Check(_stackTop == 0, VerifierError.TailStackEmpty);
+
+                // The instruction following a tail.call shall be a ret
+                Check(_currentOffset < _ilBytes.Length && (ILOpcode)_ilBytes[_currentOffset] == ILOpcode.ret, VerifierError.TailRet);
+            }
 
             // now push on the result
             if (opcode == ILOpcode.newobj)
@@ -1808,81 +1788,9 @@ namespace Internal.IL
             }
         }
 
-        void CheckTailCallReturn(TypeDesc returnType)
-        {
-            TypeDesc callerReturnType = _methodSignature.ReturnType;
-
-            if (returnType.IsVoid || callerReturnType.IsVoid)
-            {
-                Check(returnType.IsVoid && callerReturnType.IsVoid, VerifierError.TailRetVoid);
-            }
-            // else
-            // if (returnType.IsValueType || callerReturnType.IsValueType)
-            // {
-            //      TODO: Check exact match
-            // }
-            else
-            {
-                var retStackType = StackValue.CreateFromType(returnType);
-                var callerRetStackType = StackValue.CreateFromType(callerReturnType);
-                Check(IsAssignable(retStackType, callerRetStackType), VerifierError.TailRetType, retStackType, callerRetStackType);
-            }
-
-            // for tailcall, stack must be empty
-            Check(_stackTop == 0, VerifierError.TailStackEmpty);
-
-            // The instruction following a tail.call shall be a ret
-            Check(_currentOffset < _ilBytes.Length && (ILOpcode)_ilBytes[_currentOffset] == ILOpcode.ret, VerifierError.TailRet);
-        }
-
         void ImportCalli(int token)
         {
-            // calli is always reported as unverifiable. The runtime does not track the lifetime of function
-            // pointers, so the target may be code that has been unloaded. The call site is still checked, and
-            // verification goes on.
-            Unverifiable();
-
-            bool tailCall = HasPendingPrefix(Prefix.Tail);
-            ClearPendingPrefix(Prefix.Tail);
-
-            object tokenObj = ResolveToken(token);
-            FatalCheck(tokenObj is MethodSignature, VerifierError.ExpectedSignatureToken);
-            var sig = (MethodSignature)tokenObj;
-
-            var ftn = Pop();
-            Check(ftn.Kind == StackValueKind.NativeInt, VerifierError.StackMethod, ftn);
-
-            // An instance call site that does not list the type of 'this' takes one argument more than it declares.
-            bool implicitThis = !sig.IsStatic && !sig.IsExplicitThis;
-            var args = new StackValue[sig.Length + (implicitThis ? 1 : 0)];
-            for (int i = args.Length - 1; i >= 0; i--)
-                args[i] = Pop();
-
-            int firstParameter = args.Length - sig.Length;
-            for (int i = 0; i < sig.Length; i++)
-            {
-                var declared = StackValue.CreateFromType(sig[i]);
-                CheckIsAssignable(args[firstParameter + i], declared);
-
-                if (tailCall)
-                    Check(!IsByRefLike(declared), VerifierError.TailByRef, declared);
-            }
-
-            if (implicitThis && tailCall)
-                Check(!IsByRefLike(args[0]), VerifierError.TailByRef, args[0]);
-
-            if (tailCall)
-                CheckTailCallReturn(sig.ReturnType);
-
-            if (!sig.ReturnType.IsVoid)
-            {
-                var returnValue = StackValue.CreateFromType(sig.ReturnType);
-
-                if (returnValue.Kind == StackValueKind.ByRef)
-                    returnValue.SetIsPermanentHome();
-
-                Push(returnValue);
-            }
+            throw new NotImplementedException($"{nameof(ImportCalli)} not implemented");
         }
 
         void ImportLdFtn(int token, ILOpcode opCode)
@@ -1902,18 +1810,6 @@ namespace Internal.IL
                 _delegateCreateStart = _currentInstructionOffset;
 
                 instance = null;
-
-                if (HasPendingPrefix(Prefix.Constrained) && method.IsVirtual &&
-                    method.Signature.IsStatic && method.OwningType.IsInterface)
-                {
-                    ClearPendingPrefix(Prefix.Constrained);
-                    if (!_constrained.CanCastTo(method.OwningType))
-                        VerificationError(VerifierError.ConstrainedTypeNoInterfaceImpl, _constrained, method.OwningType);
-                }
-                else
-                {
-                    Check(!method.IsAbstract, VerifierError.CallAbstract);
-                }
             }
             else if (opCode == ILOpcode.ldvirtftn)
             {
@@ -1979,22 +1875,7 @@ namespace Internal.IL
 
             var declaredReturnType = _method.Signature.ReturnType;
 
-            // For async methods, unwrap Task/ValueTask return types
-            TypeDesc expectedReturnType = declaredReturnType;
-            if (_method.IsAsync)
-            {
-                if (IsTaskOrValueTaskType(declaredReturnType, out TypeDesc unwrappedType))
-                {
-                    expectedReturnType = unwrappedType;
-                }
-                else
-                {
-                    // Async methods must return Task or ValueTask
-                    VerificationError(VerifierError.StackUnexpected);
-                }
-            }
-
-            if (expectedReturnType.IsVoid)
+            if (declaredReturnType.IsVoid)
             {
                 Debug.Assert(_stackTop >= 0);
 
@@ -2010,49 +1891,11 @@ namespace Internal.IL
                     Check(_stackTop == 1, VerifierError.ReturnEmpty);
 
                     var actualReturnType = Pop();
-                    CheckIsAssignable(actualReturnType, StackValue.CreateFromType(expectedReturnType));
+                    CheckIsAssignable(actualReturnType, StackValue.CreateFromType(declaredReturnType));
 
-                    Check((!expectedReturnType.IsByRef && !expectedReturnType.IsByRefLike) || actualReturnType.IsPermanentHome, VerifierError.ReturnPtrToStack);
+                    Check((!declaredReturnType.IsByRef && !declaredReturnType.IsByRefLike) || actualReturnType.IsPermanentHome, VerifierError.ReturnPtrToStack);
                 }
             }
-        }
-
-        bool IsTaskOrValueTaskType(TypeDesc type, out TypeDesc unwrappedType)
-        {
-            unwrappedType = null;
-
-            if (type is not MetadataType metadataType)
-                return false;
-
-            if (metadataType.Namespace != "System.Threading.Tasks"u8)
-                return false;
-
-            // Check for Task (non-generic)
-            if (metadataType.Name == "Task"u8 && !metadataType.HasInstantiation)
-            {
-                unwrappedType = _typeSystemContext.GetWellKnownType(WellKnownType.Void);
-                return true;
-            }
-
-            // Check for ValueTask (non-generic)
-            if (metadataType.Name == "ValueTask"u8 && !metadataType.HasInstantiation)
-            {
-                unwrappedType = _typeSystemContext.GetWellKnownType(WellKnownType.Void);
-                return true;
-            }
-
-            // Check for Task<T> and ValueTask<T>
-            if (metadataType.HasInstantiation && metadataType.Instantiation.Length == 1)
-            {
-                if (metadataType.Name == "Task`1"u8 ||
-                    metadataType.Name == "ValueTask`1"u8)
-                {
-                    unwrappedType = metadataType.Instantiation[0];
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         void ImportFallthrough(BasicBlock next)
@@ -2316,7 +2159,8 @@ namespace Internal.IL
                 isPermanentHome = true;
                 instance = null;
 
-                // TODO: verification of readonly references https://github.com/dotnet/runtime/issues/57444
+                if (field.IsInitOnly)
+                    Check(_method.IsStaticConstructor && field.OwningType == _method.OwningType, VerifierError.InitOnly);
             }
             else
             {
@@ -2525,43 +2369,11 @@ namespace Internal.IL
 
         void ImportEndFinally()
         {
-            // ECMA-335 I.12.4.2.8.2.6: the innermost enclosing protected block, filter or handler
-            // shall be a finally or fault handler.
-            if (Check(_currentBasicBlock.HandlerIndex.HasValue, VerifierError.Endfinally))
-            {
-                Check(_exceptionRegions[_currentBasicBlock.HandlerIndex.Value].ILRegion.Kind
-                    is ILExceptionRegionKind.Finally or ILExceptionRegionKind.Fault &&
-                    !IsInTryOrFilterNestedInHandler(_currentBasicBlock), VerifierError.Endfinally);
-            }
+            Check(_currentBasicBlock.HandlerIndex.HasValue, VerifierError.Endfinally);
+            Check(_exceptionRegions[_currentBasicBlock.HandlerIndex.Value].ILRegion.Kind == ILExceptionRegionKind.Finally ||
+                _exceptionRegions[_currentBasicBlock.HandlerIndex.Value].ILRegion.Kind == ILExceptionRegionKind.Fault, VerifierError.Endfinally);
 
             EmptyTheStack();
-        }
-
-        /// <summary>
-        /// Checks whether the innermost try block or filter enclosing <paramref name="block"/> lies
-        /// inside the innermost handler enclosing it, so that the handler is not the innermost
-        /// enclosing exception-handling block.
-        /// </summary>
-        bool IsInTryOrFilterNestedInHandler(BasicBlock block)
-        {
-            ref var handler = ref _exceptionRegions[block.HandlerIndex.Value].ILRegion;
-            int handlerEnd = handler.HandlerOffset + handler.HandlerLength;
-
-            if (block.TryIndex.HasValue)
-            {
-                ref var tryRegion = ref _exceptionRegions[block.TryIndex.Value].ILRegion;
-                if (handler.HandlerOffset <= tryRegion.TryOffset && tryRegion.TryOffset + tryRegion.TryLength <= handlerEnd)
-                    return true;
-            }
-
-            if (block.FilterIndex.HasValue)
-            {
-                ref var filterRegion = ref _exceptionRegions[block.FilterIndex.Value].ILRegion;
-                if (handler.HandlerOffset <= filterRegion.FilterOffset && filterRegion.HandlerOffset <= handlerEnd)
-                    return true;
-            }
-
-            return false;
         }
 
         void ImportNewArray(int token)
@@ -2603,8 +2415,7 @@ namespace Internal.IL
                 }
             }
 
-            // ldelem.ref on a null array has no element type; the result is a null reference
-            Push(elementType != null ? StackValue.CreateFromType(elementType) : StackValue.CreateObjRef(null));
+            Push(StackValue.CreateFromType(elementType));
         }
 
         void ImportStoreElement(int token)
@@ -2782,8 +2593,8 @@ namespace Internal.IL
 
         void ImportEndFilter()
         {
-            if (Check(_currentBasicBlock.FilterIndex.HasValue, VerifierError.Endfilter))
-                Check(_currentOffset == _exceptionRegions[_currentBasicBlock.FilterIndex.Value].ILRegion.HandlerOffset, VerifierError.Endfilter);
+            Check(_currentBasicBlock.FilterIndex.HasValue, VerifierError.Endfilter);
+            Check(_currentOffset == _exceptionRegions[_currentBasicBlock.FilterIndex.Value].ILRegion.HandlerOffset, VerifierError.Endfilter);
 
             var result = Pop(allowUninitThis: true);
             Check(result.Kind == StackValueKind.Int32, VerifierError.StackUnexpected, result);
@@ -2860,7 +2671,6 @@ namespace Internal.IL
 
         void ImportUnalignedPrefix(byte alignment)
         {
-            Check(alignment is 1 or 2 or 4, VerifierError.UnalignedAlignment);
             CheckPendingPrefix(_pendingPrefix & ~Prefix.Volatile);
             _pendingPrefix |= Prefix.Unaligned;
         }
@@ -2920,7 +2730,7 @@ namespace Internal.IL
             {
                 foreach (var data in signature.GetEmbeddedSignatureData())
                 {
-                    if (data.type is MetadataType mdType && mdType.Namespace == "System.Runtime.CompilerServices"u8 && mdType.Name == "IsExternalInit"u8 &&
+                    if (data.type is MetadataType mdType && mdType.Namespace == "System.Runtime.CompilerServices" && mdType.Name == "IsExternalInit" &&
                         data.index == MethodSignature.IndexOfCustomModifiersOnReturnType)
                         return true;
                 }
@@ -2942,14 +2752,11 @@ namespace Internal.IL
         void ReportInvalidBranchTarget(int targetOffset)
         {
             VerificationError(VerifierError.BadBranch);
-            // The later passes index the basic block array with the branch target.
-            AbortMethodVerification();
         }
 
         void ReportFallthroughAtEndOfMethod()
         {
             VerificationError(VerifierError.MethodFallthrough);
-            AbortMethodVerification();
         }
 
         void ReportMethodEndInsideInstruction()
@@ -2963,14 +2770,8 @@ namespace Internal.IL
             VerificationError(VerifierError.UnknownOpcode);
         }
 
-        void ReportInvalidExceptionRegion()
-        {
-            VerificationError(VerifierError.EHClauseOutOfRange);
-            AbortMethodVerification();
-        }
-
         //
-        // Variable argument lists and typed references
+        // Deprecated
         //
 
         void ImportArgList()
@@ -2980,43 +2781,17 @@ namespace Internal.IL
 
         void ImportRefAnyType()
         {
-            var typedReference = Pop();
-            CheckIsAssignable(typedReference, StackValue.CreateValueType(GetWellKnownType(WellKnownType.TypedReference)));
-
-            Push(StackValue.CreateValueType(GetWellKnownType(WellKnownType.RuntimeTypeHandle)));
+            throw new PlatformNotSupportedException("TypedReference not supported in .NET Core");
         }
 
         void ImportMkRefAny(int token)
         {
-            var type = ResolveTypeToken(token);
-
-            var ptr = Pop();
-
-            // ECMA-335 III.4.19: verification requires a managed pointer to an instance of the class.
-            // The class may be byref-like: the ECMA-335 augments allow a managed pointer to a byref-like type.
-            if (Check(ptr.Kind == StackValueKind.ByRef, VerifierError.StackByRef, ptr))
-            {
-                // III.1.8.1.2.2: a controlled-mutability managed pointer cannot be used with mkrefany.
-                Check(!ptr.IsReadOnly, VerifierError.ReadOnlyInMkrefany);
-
-                if (ptr.Type != type)
-                    VerificationError(VerifierError.StackUnexpected, ptr, StackValue.CreateByRef(type));
-            }
-
-            Check(_method.OwningType.CanAccess(type), VerifierError.TypeAccess);
-
-            Push(StackValue.CreateValueType(GetWellKnownType(WellKnownType.TypedReference)));
+            throw new PlatformNotSupportedException("TypedReference not supported in .NET Core");
         }
 
         void ImportRefAnyVal(int token)
         {
-            var type = ResolveTypeToken(token);
-
-            var typedReference = Pop();
-            CheckIsAssignable(typedReference, StackValue.CreateValueType(GetWellKnownType(WellKnownType.TypedReference)));
-
-            // The address can point to a local of a caller, so it does not have a permanent home.
-            Push(StackValue.CreateByRef(type));
+            throw new PlatformNotSupportedException("TypedReference not supported in .NET Core");
         }
     }
 }

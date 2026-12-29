@@ -353,14 +353,9 @@ namespace System.Threading.Tasks.Dataflow
                     if (!consumed) return DataflowMessageStatus.NotAvailable;
                 }
 
-                // Update the value and then the header.
-                // The header is used to determine whether a value is available, so it's important
-                // to set the value before the header to avoid a race condition where another thread
-                // sees HasValue as true but reads a default value because _value hasn't been set yet.
-                // The memory barrier ensures the write to _value is visible before _header.IsValid becomes true.
-                _value = messageValue;
-                Interlocked.MemoryBarrier();
+                // Update the header and the value
                 _header = Common.SingleMessageHeader;
+                _value = messageValue;
 
                 // We got what we needed. Start declining permanently.
                 _decliningPermanently = true;
@@ -381,7 +376,7 @@ namespace System.Threading.Tasks.Dataflow
         {
             // Validate arguments
             if (!messageHeader.IsValid) throw new ArgumentException(SR.Argument_InvalidMessageHeader, nameof(messageHeader));
-            ArgumentNullException.ThrowIfNull(target);
+            if (target == null) throw new ArgumentNullException(nameof(target));
 
             // As long as the message being requested is the one we have, allow it to be consumed,
             // but make a copy using the provided cloning function.
@@ -402,7 +397,7 @@ namespace System.Threading.Tasks.Dataflow
         {
             // Validate arguments
             if (!messageHeader.IsValid) throw new ArgumentException(SR.Argument_InvalidMessageHeader, nameof(messageHeader));
-            ArgumentNullException.ThrowIfNull(target);
+            if (target == null) throw new ArgumentNullException(nameof(target));
 
             // As long as the message is the one we have, it can be "reserved."
             // Reservations on a WriteOnceBlock are not exclusive, because
@@ -415,7 +410,7 @@ namespace System.Threading.Tasks.Dataflow
         {
             // Validate arguments
             if (!messageHeader.IsValid) throw new ArgumentException(SR.Argument_InvalidMessageHeader, nameof(messageHeader));
-            ArgumentNullException.ThrowIfNull(target);
+            if (target == null) throw new ArgumentNullException(nameof(target));
 
             // As long as the message is the one we have, everything's fine.
             if (_header.Id != messageHeader.Id) throw new InvalidOperationException(SR.InvalidOperation_MessageNotReservedByTarget);

@@ -11,7 +11,6 @@
 #ifndef SHIMPRIV_H
 #define SHIMPRIV_H
 
-#include "CLREventBase.h"
 #include "helpers.h"
 
 #include "shimdatatarget.h"
@@ -21,7 +20,6 @@
 // Forward declarations
 class CordbWin32EventThread;
 class Cordb;
-struct IDacDbiInterface;
 
 class ShimStackWalk;
 class ShimChain;
@@ -354,7 +352,7 @@ public:
     // Initialization phases.
     // 1. allocate new ShimProcess(). This lets us spin up a Win32 EventThread, which can then
     //    be used to
-    // 2. Call ShimProcess::DebugActiveProcess. This will call CreateAndStartWin32ET to
+    // 2. Call ShimProcess::CreateProcess/DebugActiveProcess. This will call CreateAndStartWin32ET to
     //     craete the w32et.
     // 3. Create OS-debugging pipeline. This establishes the physical OS process and gets us a pid/handle
     // 4. pShim->InitializeDataTarget - this creates a reader/writer abstraction around the OS process.
@@ -365,6 +363,22 @@ public:
     //-----------------------------------------------------------
     // Creation
     //-----------------------------------------------------------
+
+    static HRESULT CreateProcess(
+          Cordb * pCordb,
+          ICorDebugRemoteTarget * pRemoteTarget,
+          LPCWSTR programName,
+          _In_z_ LPWSTR  programArgs,
+          LPSECURITY_ATTRIBUTES lpProcessAttributes,
+          LPSECURITY_ATTRIBUTES lpThreadAttributes,
+          BOOL bInheritHandles,
+          DWORD dwCreationFlags,
+          PVOID lpEnvironment,
+          LPCWSTR lpCurrentDirectory,
+          LPSTARTUPINFOW lpStartupInfo,
+          LPPROCESS_INFORMATION lpProcessInformation,
+          CorDebugCreateProcessFlags corDebugFlags
+    );
 
     static HRESULT DebugActiveProcess(
         Cordb * pCordb,
@@ -505,8 +519,8 @@ protected:
     // Synchronization events to ensure that AttachPending bit is marked before DebugActiveProcess
     // returns or debugger is detaching
     //
-    CLREventBase m_markAttachPendingEvent;
-    CLREventBase m_terminatingEvent;
+    HANDLE  m_markAttachPendingEvent;
+    HANDLE  m_terminatingEvent;
 
     //
     // Event Queues
@@ -640,10 +654,6 @@ public:
     ShimChain *       GetChain(UINT32 index);
     ICorDebugFrame *  GetFrame(UINT32 index);
 
-    // The target's CONTEXT size in bytes (forwards to CordbProcess::GetTargetContextSize,
-    // which memoizes it). ShimStackWalk owns no context buffer, so it caches nothing itself.
-    ULONG32           GetContextSize();
-
     // Get the number of frames and chains.
     ULONG             GetChainCount();
     ULONG             GetFrameCount();
@@ -690,25 +700,13 @@ private:
     struct ChainInfo
     {
     public:
-        ChainInfo(ULONG32 contextSize)
-          : m_leafNativeContext(new BYTE[contextSize]),
-            m_leafManagedContext(new BYTE[contextSize]),
-            m_contextSize(contextSize),
-            m_rootFP(LEAF_MOST_FRAME),
-            m_reason(CHAIN_NONE),
-            m_fNeedEnterManagedChain(FALSE),
-            m_fLeafNativeContextIsValid(FALSE) {}
+        ChainInfo() : m_rootFP(LEAF_MOST_FRAME), m_reason(CHAIN_NONE), m_fNeedEnterManagedChain(FALSE), m_fLeafNativeContextIsValid(FALSE) {}
 
         void CancelUMChain() { m_reason = CHAIN_NONE; }
         BOOL IsTrackingUMChain() { return (m_reason == CHAIN_ENTER_UNMANAGED); }
 
-        ContextBuffer GetLeafNativeContext()  { return { m_leafNativeContext, m_contextSize }; }
-        ContextBuffer GetLeafManagedContext() { return { m_leafManagedContext, m_contextSize }; }
-
-        // Leaf CONTEXT buffers, sized at construction to the target's CONTEXT size.
-        NewArrayHolder<BYTE> m_leafNativeContext;
-        NewArrayHolder<BYTE> m_leafManagedContext;
-        ULONG32             m_contextSize;
+        DT_CONTEXT          m_leafNativeContext;
+        DT_CONTEXT          m_leafManagedContext;
         FramePointer        m_rootFP;
         CorDebugChainReason m_reason;
         bool                m_fNeedEnterManagedChain;
@@ -794,7 +792,7 @@ private:
     void Clear();
 
     // Get a FramePointer to mark the root boundary of a chain.
-    FramePointer GetFramePointerForChain(ContextBuffer contextBuffer);
+    FramePointer GetFramePointerForChain(DT_CONTEXT * pContext);
     FramePointer GetFramePointerForChain(ICorDebugInternalFrame2 * pInternalFrame2);
 
     CorDebugInternalFrameType GetInternalFrameType(ICorDebugInternalFrame2 * pFrame2);
@@ -805,14 +803,14 @@ private:
 
     // Append a chain to the array.
     void AppendChainWorker(StackWalkInfo *     pStackWalkInfo,
-                           ContextBuffer       contextBuffer,
+                           DT_CONTEXT *        pLeafContext,
                            FramePointer        fpRoot,
                            CorDebugChainReason chainReason,
                            BOOL                fIsManagedChain);
     void AppendChain(ChainInfo * pChainInfo, StackWalkInfo * pStackWalkInfo);
 
     // Save information on the ChainInfo regarding the current chain.
-    void SaveChainContext(ICorDebugStackWalk * pSW, ChainInfo * pChainInfo, ContextBuffer contextBuffer);
+    void SaveChainContext(ICorDebugStackWalk * pSW, ChainInfo * pChainInfo, DT_CONTEXT * pContext);
 
     // Check what we are process next, a internal frame or a stack frame.
     BOOL CheckInternalFrame(ICorDebugFrame *     pNextStackFrame,
@@ -860,7 +858,7 @@ class ShimChain : public ICorDebugChain
 {
 public:
     ShimChain(ShimStackWalk *     pSW,
-              ContextBuffer       contextBuffer,
+              DT_CONTEXT *        pContext,
               FramePointer        fpRoot,
               UINT32              chainIndex,
               UINT32              frameStartIndex,
@@ -916,10 +914,7 @@ private:
     // end of the chain, and a frame pointer where the chain ends (rootmost).  This stack range is exposed
     // publicly via ICDChain::GetStackRange(), and can be used to stitch managed and native stack frames
     // together into a unified stack.
-    // The CONTEXT is held as an opaque byte buffer sized to the target's CONTEXT (GetTargetContextSize),
-    // so ShimChain keeps no per-arch knowledge of the CONTEXT layout.
-    NewArrayHolder<BYTE> m_pContext;         // the leaf end of the chain
-    ULONG32             m_contextSize;
+    DT_CONTEXT          m_context;          // the leaf end of the chain
     FramePointer        m_fpRoot;           // the root end of the chain
 
     ShimStackWalk *     m_pStackWalk;       // the owning ShimStackWalk
@@ -1067,3 +1062,4 @@ private:
 
 
 #endif // SHIMPRIV_H
+

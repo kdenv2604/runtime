@@ -19,7 +19,6 @@
 
 #include "eventtracepriv.h"
 
-#ifdef FEATURE_COMINTEROP
 //---------------------------------------------------------------------------------------
 // BulkComLogger: Batches up and logs RCW and CCW
 //---------------------------------------------------------------------------------------
@@ -91,6 +90,7 @@ void BulkComLogger::WriteRcw(RCW *pRcw, Object *obj)
 
     _ASSERTE(m_currRcw < kMaxRcwCount);
 
+#ifdef FEATURE_COMINTEROP
     TypeHandle typeHandle = obj->GetGCSafeTypeHandleIfPossible();
     if (typeHandle == NULL)
     {
@@ -106,6 +106,7 @@ void BulkComLogger::WriteRcw(RCW *pRcw, Object *obj)
 
     if (++m_currRcw >= kMaxRcwCount)
         FlushRcw();
+#endif
 }
 
 void BulkComLogger::FlushRcw()
@@ -131,12 +132,16 @@ void BulkComLogger::FlushRcw()
 
     unsigned short instance = GetClrInstanceId();
 
+#if !defined(HOST_UNIX)
     EVENT_DATA_DESCRIPTOR eventData[3];
     EventDataDescCreate(&eventData[0], &m_currRcw, sizeof(const unsigned int));
     EventDataDescCreate(&eventData[1], &instance, sizeof(const unsigned short));
     EventDataDescCreate(&eventData[2], m_etwRcwData, sizeof(EventRCWEntry) * m_currRcw);
 
     ULONG result = EventWrite(Microsoft_Windows_DotNETRuntimeHandle, &GCBulkRCW, ARRAY_SIZE(eventData), eventData);
+#else
+    ULONG result = FireEtXplatGCBulkRCW(m_currRcw, instance, sizeof(EventRCWEntry) * m_currRcw, m_etwRcwData);
+#endif // !defined(HOST_UNIX)
     result |= EventPipeWriteEventGCBulkRCW(m_currRcw, instance, sizeof(EventRCWEntry) * m_currRcw, m_etwRcwData);
 
     _ASSERTE(result == ERROR_SUCCESS);
@@ -158,6 +163,7 @@ void BulkComLogger::WriteCcw(ComCallWrapper *pCcw, Object **handle, Object *obj)
 
     _ASSERTE(m_currCcw < kMaxCcwCount);
 
+#ifdef FEATURE_COMINTEROP
     IUnknown *iUnk = NULL;
     int refCount = 0;
     ULONG flags = 0;
@@ -191,6 +197,7 @@ void BulkComLogger::WriteCcw(ComCallWrapper *pCcw, Object **handle, Object *obj)
 
     if (m_currCcw >= kMaxCcwCount)
         FlushCcw();
+#endif
 }
 
 void BulkComLogger::FlushCcw()
@@ -216,12 +223,16 @@ void BulkComLogger::FlushCcw()
 
     unsigned short instance = GetClrInstanceId();
 
+#if !defined(HOST_UNIX)
     EVENT_DATA_DESCRIPTOR eventData[3];
     EventDataDescCreate(&eventData[0], &m_currCcw, sizeof(const unsigned int));
     EventDataDescCreate(&eventData[1], &instance, sizeof(const unsigned short));
     EventDataDescCreate(&eventData[2], m_etwCcwData, sizeof(EventCCWEntry) * m_currCcw);
 
     ULONG result = EventWrite(Microsoft_Windows_DotNETRuntimeHandle, &GCBulkRootCCW, ARRAY_SIZE(eventData), eventData);
+#else
+    ULONG result = FireEtXplatGCBulkRootCCW(m_currCcw, instance, sizeof(EventCCWEntry) * m_currCcw, m_etwCcwData);
+#endif //!defined(HOST_UNIX)
     result |= EventPipeWriteEventGCBulkRootCCW(m_currCcw, instance, sizeof(EventCCWEntry) * m_currCcw, m_etwCcwData);
 
     _ASSERTE(result == ERROR_SUCCESS);
@@ -355,13 +366,17 @@ void BulkComLogger::AddCcwHandle(Object **handle)
 
     curr->Handles[curr->Count++] = handle;
 }
-#endif // FEATURE_COMINTEROP
+
+
+
 
 //---------------------------------------------------------------------------------------
 // BulkStaticsLogger: Batches up and logs static variable roots
 //---------------------------------------------------------------------------------------
 
-#include "assembly.hpp"
+
+
+#include "domainassembly.h"
 
 BulkStaticsLogger::BulkStaticsLogger(BulkTypeEventLogger *typeLogger)
     : m_buffer(0), m_used(0), m_count(0), m_domain(0), m_typeLogger(typeLogger)
@@ -420,11 +435,9 @@ void BulkStaticsLogger::FireBulkStaticsEvent()
     EventDataDescCreate(&eventData[3], m_buffer, m_used);
 
     ULONG result = EventWrite(Microsoft_Windows_DotNETRuntimeHandle, &GCBulkRootStaticVar, ARRAY_SIZE(eventData), eventData);
-#elif defined(FEATURE_EVENTSOURCE_XPLAT)
-    ULONG result = FireEtXplatGCBulkRootStaticVar(m_count, appDomain, instance, m_used, m_buffer);
 #else
-    ULONG result = ERROR_SUCCESS;
-#endif
+    ULONG result = FireEtXplatGCBulkRootStaticVar(m_count, appDomain, instance, m_used, m_buffer);
+#endif //!defined(HOST_UNIX)
     result |= EventPipeWriteEventGCBulkRootStaticVar(m_count, appDomain, instance, m_used, m_buffer);
 
     _ASSERTE(result == ERROR_SUCCESS);
@@ -465,14 +478,14 @@ void BulkStaticsLogger::WriteEntry(AppDomain *domain, Object **address, Object *
     ULONGLONG th = (ULONGLONG)typeHandle.AsTAddr();
     ETW::TypeSystemLog::LogTypeAndParametersIfNecessary(m_typeLogger, th, ETW::TypeSystemLog::kTypeLogBehaviorTakeLockAndLogIfFirstTime);
 
-    // We should have room for an entry with the longest field name in the buffer here.
+    // We should have at least 512 characters remaining in the buffer here.
     int remaining = kMaxBytesValues - m_used;
-    _ASSERTE(remaining >= EventStaticEntry::MaxEntrySize());
+    _ASSERTE(kMaxBytesValues - m_used > 512);
 
     int len = EventStaticEntry::WriteEntry(m_buffer + m_used, remaining, (ULONGLONG)address,
                                            (ULONGLONG)obj, th, 0, fieldDesc);
 
-    // There was not enough buffer?  This shouldn't happen, so we'll skip emitting the
+    // 512 bytes was not enough buffer?  This shouldn't happen, so we'll skip emitting the
     // event on error.
     if (len > 0)
     {
@@ -481,7 +494,7 @@ void BulkStaticsLogger::WriteEntry(AppDomain *domain, Object **address, Object *
     }
 
     // When we are close to running out of buffer, emit the event.
-    if (kMaxBytesValues - m_used < EventStaticEntry::MaxEntrySize())
+    if (kMaxBytesValues - m_used < 512)
         FireBulkStaticsEvent();
 }
 
@@ -500,8 +513,8 @@ void BulkStaticsLogger::LogAllStatics()
         AppDomain *domain = ::GetAppDomain(); // There is only 1 AppDomain, so no iterator here.
 
         AppDomain::AssemblyIterator assemblyIter = domain->IterateAssembliesEx((AssemblyIterationFlags)(kIncludeLoaded|kIncludeExecution));
-        CollectibleAssemblyHolder pAssembly;
-        while (assemblyIter.Next(&pAssembly))
+        CollectibleAssemblyHolder<Assembly *> pAssembly;
+        while (assemblyIter.Next(pAssembly.This()))
         {
             // Make sure the assembly is loaded.
             if (!pAssembly->IsLoaded())
@@ -512,8 +525,8 @@ void BulkStaticsLogger::LogAllStatics()
             if (module == NULL)
                 continue;
 
-            Assembly *assembly = module->GetAssembly();
-            if (assembly == NULL)
+            DomainAssembly *domainAssembly = module->GetDomainAssembly();
+            if (domainAssembly == NULL)
                 continue;
 
             // Ensure the module has fully loaded.
@@ -561,7 +574,7 @@ void BulkStaticsLogger::LogAllStatics()
                     WriteEntry(domain, address, *address, field);
                 } // foreach static field
             }
-        } // foreach assembly
+        } // foreach domain assembly
     } // foreach AppDomain
 } // BulkStaticsLogger::LogAllStatics
 
@@ -737,17 +750,10 @@ int BulkTypeEventLogger::LogSingleType(TypeHandle th)
         return -1;
 
     pVal->fixedSizedData.TypeID = (ULONGLONG) th.AsTAddr();
-
-    // Runtime Async continuation MethodTables have no metadata (nil TypeDef token, no name).
-    // Describe them via the base Continuation type so heap dumps show a real name instead of
-    // "Type(0x02000000)"; the per-object TypeID above stays the derived MT so GCBulkNode entries
-    // still resolve. See https://github.com/dotnet/runtime/issues/120800.
-    TypeHandle thNamed = th.UpCastTypeIfNeeded();
-
-    pVal->fixedSizedData.ModuleID = (ULONGLONG) (TADDR) thNamed.GetModule();
-    pVal->fixedSizedData.TypeNameID = (thNamed.GetMethodTable() == NULL) ? 0 : thNamed.GetCl();
+    pVal->fixedSizedData.ModuleID = (ULONGLONG) (TADDR) th.GetModule();
+    pVal->fixedSizedData.TypeNameID = (th.GetMethodTable() == NULL) ? 0 : th.GetCl();
     pVal->fixedSizedData.Flags = 0;
-    pVal->fixedSizedData.CorElementType = (BYTE) thNamed.GetInternalCorElementType();
+    pVal->fixedSizedData.CorElementType = (BYTE) th.GetInternalCorElementType();
 
     if (th.IsArray())
     {
@@ -853,7 +859,7 @@ int BulkTypeEventLogger::LogSingleType(TypeHandle th)
             TRACE_LEVEL_INFORMATION,
             CLR_GCHEAPANDTYPENAMES_KEYWORD))
         {
-            thNamed.GetName(pVal->sName);
+            th.GetName(pVal->sName);
         }
         pVal->sName.Normalize();
     }

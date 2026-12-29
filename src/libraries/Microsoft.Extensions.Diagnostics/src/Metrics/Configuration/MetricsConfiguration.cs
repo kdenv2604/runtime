@@ -10,8 +10,7 @@ namespace Microsoft.Extensions.Diagnostics.Metrics.Configuration
     {
         public MetricsConfiguration(IConfiguration configuration)
         {
-            ArgumentNullException.ThrowIfNull(configuration);
-            Configuration = configuration;
+            Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         }
 
         public IConfiguration Configuration { get; }

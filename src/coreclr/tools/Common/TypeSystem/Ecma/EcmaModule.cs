@@ -7,9 +7,6 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
-using System.Text;
-
-using Internal.Text;
 
 using Debug = System.Diagnostics.Debug;
 
@@ -103,7 +100,7 @@ namespace Internal.TypeSystem.Ecma
                         {
                             MethodDefinitionHandle methodDefinitionHandle = (MethodDefinitionHandle)handle;
                             TypeDefinitionHandle typeDefinitionHandle = _module._metadataReader.GetMethodDefinition(methodDefinitionHandle).GetDeclaringType();
-                            EcmaType type = _module.GetType(typeDefinitionHandle);
+                            EcmaType type = (EcmaType)_module.GetObject(typeDefinitionHandle, NotFoundBehavior.Throw);
                             item = new EcmaMethod(type, methodDefinitionHandle);
                         }
                         break;
@@ -112,7 +109,7 @@ namespace Internal.TypeSystem.Ecma
                         {
                             FieldDefinitionHandle fieldDefinitionHandle = (FieldDefinitionHandle)handle;
                             TypeDefinitionHandle typeDefinitionHandle = _module._metadataReader.GetFieldDefinition(fieldDefinitionHandle).GetDeclaringType();
-                            EcmaType type = _module.GetType(typeDefinitionHandle);
+                            EcmaType type = (EcmaType)_module.GetObject(typeDefinitionHandle, NotFoundBehavior.Throw);
                             item = new EcmaField(type, fieldDefinitionHandle);
                         }
                         break;
@@ -287,124 +284,51 @@ namespace Internal.TypeSystem.Ecma
             }
         }
 
-        private TypeDefinitionHandle[] _typeDefinitionBuckets;
-        private volatile TypeDefinitionHandle[] _typeDefinitionBucketHeads;
+        private Dictionary<(string Name, string Namespace), EntityHandle> _nameLookupCache;
 
-        private TypeDefinitionHandle[] InitializeTypeDefinitionBucketHeads()
+        private Dictionary<(string Name, string Namespace), EntityHandle> CreateNameLookupCache()
         {
-            TypeDefinitionHandle[] buckets = new TypeDefinitionHandle[_metadataReader.TypeDefinitions.Count + 1];
-            TypeDefinitionHandle[] bucketHeads = new TypeDefinitionHandle[(buckets.Length / 8) + 1];
+            // TODO: it's not particularly efficient to materialize strings just to hash them and hold
+            // onto them forever. We could instead hash the UTF-8 bytes and hold the TypeDefinitionHandle
+            // so we can obtain the bytes again when needed.
+            // E.g. see the scheme explored in the first commit of https://github.com/dotnet/runtime/pull/84285.
 
-            MetadataReader reader = _metadataReader;
-            foreach (TypeDefinitionHandle typeHandle in reader.TypeDefinitions)
+            var result = new Dictionary<(string Name, string Namespace), EntityHandle>();
+
+            MetadataReader metadataReader = _metadataReader;
+            foreach (TypeDefinitionHandle typeDefHandle in metadataReader.TypeDefinitions)
             {
-                TypeDefinition typeDef = reader.GetTypeDefinition(typeHandle);
-                if (typeDef.Attributes.IsNested())
+                TypeDefinition typeDefinition = metadataReader.GetTypeDefinition(typeDefHandle);
+                if (typeDefinition.Attributes.IsNested())
                     continue;
 
-                int hashCode = VersionResilientHashCode.NameHashCode(reader.GetStringBytes(typeDef.Namespace), reader.GetStringBytes(typeDef.Name));
-
-                ref TypeDefinitionHandle head = ref bucketHeads[(uint)hashCode % bucketHeads.Length];
-                ref TypeDefinitionHandle entry = ref buckets[MetadataTokens.GetRowNumber(typeHandle)];
-
-                entry = head;
-                head = typeHandle;
+                result.Add((metadataReader.GetString(typeDefinition.Name), metadataReader.GetString(typeDefinition.Namespace)), typeDefHandle);
             }
 
-            _typeDefinitionBuckets = buckets;
-            _typeDefinitionBucketHeads = bucketHeads;
-
-            return bucketHeads;
-        }
-
-        private TypeDefinitionHandle FindDefinedType(int hashCode, Utf8Span nameSpace, Utf8Span name)
-        {
-            MetadataReader reader = _metadataReader;
-
-            TypeDefinitionHandle[] bucketHeads = _typeDefinitionBucketHeads ?? InitializeTypeDefinitionBucketHeads();
-            TypeDefinitionHandle entry = bucketHeads[(uint)hashCode % bucketHeads.Length];
-            while (!entry.IsNil)
+            foreach (ExportedTypeHandle exportedTypeHandle in metadataReader.ExportedTypes)
             {
-                var typeDefinition = reader.GetTypeDefinition(entry);
-                if (reader.StringEquals(typeDefinition.Name, name) &&
-                    reader.StringEquals(typeDefinition.Namespace, nameSpace))
-                {
-                    return entry;
-                }
-
-                entry = _typeDefinitionBuckets[MetadataTokens.GetRowNumber(entry)];
-            }
-
-            return default;
-        }
-
-        private ExportedTypeHandle[] _exportedTypeBuckets;
-        private volatile ExportedTypeHandle[] _exportedTypeBucketHeads;
-
-        private ExportedTypeHandle[] InitializeExportedTypeBucketHeads()
-        {
-            ExportedTypeHandle[] buckets = new ExportedTypeHandle[_metadataReader.ExportedTypes.Count + 1];
-            ExportedTypeHandle[] bucketHeads = new ExportedTypeHandle[(buckets.Length / 8) + 1];
-
-            MetadataReader reader = _metadataReader;
-            foreach (ExportedTypeHandle typeHandle in reader.ExportedTypes)
-            {
-                ExportedType exportDef = reader.GetExportedType(typeHandle);
-                if (exportDef.Implementation.Kind == HandleKind.ExportedType)
+                ExportedType exportedType = metadataReader.GetExportedType(exportedTypeHandle);
+                if (exportedType.Implementation.Kind == HandleKind.ExportedType)
                     continue;
 
-                int hashCode = VersionResilientHashCode.NameHashCode(reader.GetStringBytes(exportDef.Namespace), reader.GetStringBytes(exportDef.Name));
-
-                ref ExportedTypeHandle head = ref bucketHeads[(uint)hashCode % bucketHeads.Length];
-                ref ExportedTypeHandle entry = ref buckets[MetadataTokens.GetRowNumber(typeHandle)];
-
-                entry = head;
-                head = typeHandle;
+                result.Add((metadataReader.GetString(exportedType.Name), metadataReader.GetString(exportedType.Namespace)), exportedTypeHandle);
             }
 
-            _exportedTypeBuckets = buckets;
-            _exportedTypeBucketHeads = bucketHeads;
-
-            return bucketHeads;
+            return _nameLookupCache = result;
         }
 
-        private ExportedTypeHandle FindExportedType(int hashCode, Utf8Span nameSpace, Utf8Span name)
+        public sealed override object GetType(string nameSpace, string name, NotFoundBehavior notFoundBehavior)
         {
-            MetadataReader reader = _metadataReader;
-
-            ExportedTypeHandle[] bucketHeads = _exportedTypeBucketHeads ?? InitializeExportedTypeBucketHeads();
-            ExportedTypeHandle entry = bucketHeads[(uint)hashCode % bucketHeads.Length];
-            while (!entry.IsNil)
-            {
-                var exportedType = reader.GetExportedType(entry);
-                if (reader.StringEquals(exportedType.Name, name) &&
-                    reader.StringEquals(exportedType.Namespace, nameSpace))
-                {
-                    return entry;
-                }
-
-                entry = _exportedTypeBuckets[MetadataTokens.GetRowNumber(entry)];
-            }
-
-            return default;
-        }
-
-        public sealed override object GetType(Utf8Span nameSpace, Utf8Span name, NotFoundBehavior notFoundBehavior)
-        {
-            int hashCode = VersionResilientHashCode.NameHashCode(nameSpace, name);
-
             var currentModule = this;
             // src/coreclr/vm/clsload.cpp use the same restriction to detect a loop in the type forwarding.
             for (int typeForwardingChainSize = 0; typeForwardingChainSize <= 1024; typeForwardingChainSize++)
             {
-                TypeDefinitionHandle typeDefHandle = currentModule.FindDefinedType(hashCode, nameSpace, name);
-                if (!typeDefHandle.IsNil)
-                    return currentModule.GetType(typeDefHandle);
-
-                ExportedTypeHandle exportedTypeHandle = currentModule.FindExportedType(hashCode, nameSpace, name);
-                if (!exportedTypeHandle.IsNil)
+                if ((currentModule._nameLookupCache ?? currentModule.CreateNameLookupCache()).TryGetValue((name, nameSpace), out EntityHandle foundHandle))
                 {
-                    ExportedType exportedType = currentModule._metadataReader.GetExportedType(exportedTypeHandle);
+                    if (foundHandle.Kind == HandleKind.TypeDefinition)
+                        return currentModule.GetType((TypeDefinitionHandle)foundHandle);
+
+                    ExportedType exportedType = currentModule._metadataReader.GetExportedType((ExportedTypeHandle)foundHandle);
                     if (exportedType.IsForwarder)
                     {
                         object implementation = currentModule.GetObject(exportedType.Implementation, notFoundBehavior);
@@ -442,7 +366,7 @@ namespace Internal.TypeSystem.Ecma
 
             if (notFoundBehavior != NotFoundBehavior.ReturnNull)
             {
-                var failure = ResolutionFailure.GetTypeLoadResolutionFailure(Encoding.UTF8.GetString(nameSpace.ToArray()), Encoding.UTF8.GetString(name.ToArray()), this);
+                var failure = ResolutionFailure.GetTypeLoadResolutionFailure(nameSpace, name, this);
                 if (notFoundBehavior == NotFoundBehavior.Throw)
                     failure.Throw();
 
@@ -460,11 +384,6 @@ namespace Internal.TypeSystem.Ecma
             return type;
         }
 
-        public EcmaType GetType(TypeDefinitionHandle handle)
-        {
-            return (EcmaType)GetType((EntityHandle)handle);
-        }
-
         public MethodDesc GetMethod(EntityHandle handle)
         {
             MethodDesc method = GetObject(handle, NotFoundBehavior.Throw) as MethodDesc;
@@ -473,22 +392,12 @@ namespace Internal.TypeSystem.Ecma
             return method;
         }
 
-        public EcmaMethod GetMethod(MethodDefinitionHandle handle)
-        {
-            return (EcmaMethod)GetMethod((EntityHandle)handle);
-        }
-
         public FieldDesc GetField(EntityHandle handle)
         {
             FieldDesc field = GetObject(handle, NotFoundBehavior.Throw) as FieldDesc;
             if (field == null)
                 ThrowHelper.ThrowBadImageFormatException();
             return field;
-        }
-
-        public EcmaField GetField(FieldDefinitionHandle handle)
-        {
-            return (EcmaField)GetField((EntityHandle)handle);
         }
 
         internal EcmaField GetField(FieldDefinitionHandle handle, EcmaType owningType)
@@ -572,10 +481,9 @@ namespace Internal.TypeSystem.Ecma
             TypeSpecification typeSpecification = _metadataReader.GetTypeSpecification(handle);
 
             BlobReader signatureReader = _metadataReader.GetBlobReader(typeSpecification.Signature);
-
             EcmaSignatureParser parser = new EcmaSignatureParser(this, signatureReader, NotFoundBehavior.ReturnResolutionFailure);
 
-            TypeDesc parsedType = parser.ParseTypeSpec(handle);
+            TypeDesc parsedType = parser.ParseType();
             if (parsedType == null)
                 return parser.ResolutionFailure;
             else
@@ -598,7 +506,7 @@ namespace Internal.TypeSystem.Ecma
 
                 EcmaSignatureParser parser = new EcmaSignatureParser(this, signatureReader, NotFoundBehavior.ReturnResolutionFailure);
 
-                ReadOnlySpan<byte> name = _metadataReader.GetStringBytes(memberReference.Name);
+                string name = _metadataReader.GetString(memberReference.Name);
 
                 if (parser.IsFieldSignature)
                 {
@@ -606,7 +514,7 @@ namespace Internal.TypeSystem.Ecma
                     if (field != null)
                         return field;
 
-                    return ResolutionFailure.GetMissingFieldFailure(parentTypeDesc, System.Text.Encoding.UTF8.GetString(name.ToArray()));
+                    return ResolutionFailure.GetMissingFieldFailure(parentTypeDesc, name);
                 }
                 else
                 {
@@ -658,7 +566,7 @@ namespace Internal.TypeSystem.Ecma
                         typeDescToInspect = baseType;
                     } while (typeDescToInspect != null);
 
-                    return ResolutionFailure.GetMissingMethodFailure(parentTypeDesc, System.Text.Encoding.UTF8.GetString(name.ToArray()), sig);
+                    return ResolutionFailure.GetMissingMethodFailure(parentTypeDesc, name, sig);
                 }
             }
             else if (parent is MethodDesc)
@@ -686,19 +594,19 @@ namespace Internal.TypeSystem.Ecma
 
             if (resolutionScope is ModuleDesc)
             {
-                return ((ModuleDesc)(resolutionScope)).GetType(_metadataReader.GetStringBytes(typeReference.Namespace), _metadataReader.GetStringBytes(typeReference.Name), NotFoundBehavior.ReturnResolutionFailure);
+                return ((ModuleDesc)(resolutionScope)).GetType(_metadataReader.GetString(typeReference.Namespace), _metadataReader.GetString(typeReference.Name), NotFoundBehavior.ReturnResolutionFailure);
             }
             else
             if (resolutionScope is MetadataType)
             {
-                ReadOnlySpan<byte> typeName = _metadataReader.GetStringBytes(typeReference.Name);
+                string typeName = _metadataReader.GetString(typeReference.Name);
                 if (!typeReference.Namespace.IsNil)
-                    typeName = _metadataReader.GetStringBytes(typeReference.Namespace).Append("."u8, typeName);
+                    typeName = _metadataReader.GetString(typeReference.Namespace) + "." + typeName;
                 MetadataType result = ((MetadataType)(resolutionScope)).GetNestedType(typeName);
                 if (result != null)
                     return result;
 
-                return ResolutionFailure.GetTypeLoadResolutionFailure(Encoding.UTF8.GetString(typeName), ((MetadataType)resolutionScope).Module);
+                return ResolutionFailure.GetTypeLoadResolutionFailure(typeName, ((MetadataType)resolutionScope).Module);
             }
 
             // TODO
@@ -732,17 +640,17 @@ namespace Internal.TypeSystem.Ecma
             var implementation = GetObject(exportedType.Implementation, NotFoundBehavior.ReturnResolutionFailure);
             if (implementation is ModuleDesc module)
             {
-                ReadOnlySpan<byte> nameSpace = _metadataReader.GetStringBytes(exportedType.Namespace);
-                ReadOnlySpan<byte> name = _metadataReader.GetStringBytes(exportedType.Name);
+                string nameSpace = _metadataReader.GetString(exportedType.Namespace);
+                string name = _metadataReader.GetString(exportedType.Name);
                 return module.GetType(nameSpace, name, NotFoundBehavior.ReturnResolutionFailure);
             }
             else
             if (implementation is MetadataType type)
             {
-                ReadOnlySpan<byte> name = _metadataReader.GetStringBytes(exportedType.Name);
+                string name = _metadataReader.GetString(exportedType.Name);
                 var nestedType = type.GetNestedType(name);
                 if (nestedType == null)
-                    return ResolutionFailure.GetTypeLoadResolutionFailure(Encoding.UTF8.GetString(name), this);
+                    return ResolutionFailure.GetTypeLoadResolutionFailure(name, this);
                 return nestedType;
             }
             else if (implementation is ResolutionFailure)
@@ -756,21 +664,21 @@ namespace Internal.TypeSystem.Ecma
             }
         }
 
-        public sealed override IEnumerable<EcmaType> GetAllTypes()
+        public sealed override IEnumerable<MetadataType> GetAllTypes()
         {
             foreach (var typeDefinitionHandle in _metadataReader.TypeDefinitions)
             {
-                yield return GetType(typeDefinitionHandle);
+                yield return (MetadataType)GetType(typeDefinitionHandle);
             }
         }
 
-        public sealed override EcmaType GetGlobalModuleType()
+        public sealed override MetadataType GetGlobalModuleType()
         {
             int typeDefinitionsCount = _metadataReader.TypeDefinitions.Count;
             if (typeDefinitionsCount == 0)
                 return null;
 
-            return (EcmaType)GetType(MetadataTokens.EntityHandle(0x02000001 /* COR_GLOBAL_PARENT_TOKEN */));
+            return (MetadataType)GetType(MetadataTokens.EntityHandle(0x02000001 /* COR_GLOBAL_PARENT_TOKEN */));
         }
 
         public string GetUserString(UserStringHandle userStringHandle)

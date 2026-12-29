@@ -18,8 +18,7 @@ namespace Microsoft.Extensions.Diagnostics.Metrics.Configuration
 
         public MetricsConfigureOptions(IConfiguration configuration)
         {
-            ArgumentNullException.ThrowIfNull(configuration);
-            _configuration = configuration;
+            _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         }
 
         public void Configure(MetricsOptions options) => LoadConfig(options);

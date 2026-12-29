@@ -32,25 +32,20 @@ namespace BasicEventSourceTests
         public EtwListener(string dataFileName = "EventSourceTestData.etl", string sessionName = "EventSourceTestSession")
         {
             _dataFileName = dataFileName;
-            _sessionName = sessionName;
-            _pendingCommands = new List<(string eventSourceName, EventCommand command, FilteringOptions options)>();
 
             // Today you have to be Admin to turn on ETW events (anyone can write ETW events).
             if (TraceEventSession.IsElevated() != true)
             {
                 throw new SkipTestException("Need to be elevated to run. ");
             }
-        }
 
-        public override void Start()
-        {
-            if (_dataFileName == null)
+            if (dataFileName == null)
             {
-                Debug.WriteLine("Creating a real time session " + _sessionName);
+                Debug.WriteLine("Creating a real time session " + sessionName);
 
                 Task.Factory.StartNew(delegate ()
                 {
-                    var session = new TraceEventSession(_sessionName, _dataFileName);
+                    var session = new TraceEventSession(sessionName, dataFileName);
                     session.Source.AllEvents += OnEventHelper;
                     Debug.WriteLine("Listening for real time events");
                     _session = session;    // Indicate that we are alive.
@@ -63,39 +58,20 @@ namespace BasicEventSourceTests
             else
             {
                 // Normalize to a full path name.
-                _dataFileName = Path.GetFullPath(_dataFileName);
-                Debug.WriteLine("Creating ETW data file " + Path.GetFullPath(_dataFileName));
-                _session = new TraceEventSession(_sessionName, _dataFileName);
-            }
-            foreach(var cmd in _pendingCommands)
-            {
-                ApplyEventSourceCommand(cmd.eventSourceName, cmd.command, cmd.options);
+                dataFileName = Path.GetFullPath(dataFileName);
+                Debug.WriteLine("Creating ETW data file " + Path.GetFullPath(dataFileName));
+                _session = new TraceEventSession(sessionName, dataFileName);
             }
         }
-
-        public override bool IsDynamicConfigChangeSupported => true;
 
         public override void EventSourceCommand(string eventSourceName, EventCommand command, FilteringOptions options = null)
-        {
-            if (_session == null)
-            {
-                _pendingCommands.Add((eventSourceName, command, options));
-            }
-            else
-            {
-                ApplyEventSourceCommand(eventSourceName, command, options);
-            }
-        }
-
-        private void ApplyEventSourceCommand(string eventSourceName, EventCommand command, FilteringOptions options = null)
         {
             if (command == EventCommand.Enable)
             {
                 if (options == null)
                     options = new FilteringOptions();
 
-                var providerGuid = TraceEventProviders.GetEventSourceGuidFromName(eventSourceName);
-                _session.EnableProvider(providerGuid, (TraceEventLevel)options.Level, (ulong)options.Keywords,
+                _session.EnableProvider(eventSourceName, (TraceEventLevel)options.Level, (ulong)options.Keywords,
                     new TraceEventProviderOptions() { Arguments = options.Args });
             }
             else if (command == EventCommand.Disable)
@@ -135,8 +111,6 @@ namespace BasicEventSourceTests
             }
         }
 
-        public override string ToString() => "EtwListener";
-
     #region private
         private void OnEventHelper(TraceEvent data)
         {
@@ -162,8 +136,7 @@ namespace BasicEventSourceTests
         /// </summary>
         internal class EtwEvent : Event
         {
-            public override bool IsEnumValueStronglyTyped(bool selfDescribing, bool isWriteEvent) => !selfDescribing;
-            public override bool IsSizeAndPointerCoallescedIntoSingleArg => true;
+            public override bool IsEtw { get { return true; } }
             public override string ProviderName { get { return _data.ProviderName; } }
             public override string EventName { get { return _data.EventName; } }
             public override object PayloadValue(int propertyIndex, string propertyName)
@@ -189,9 +162,7 @@ namespace BasicEventSourceTests
 
         private bool _disposed;
         private string _dataFileName;
-        private string _sessionName;
         private volatile TraceEventSession _session;
-        private List<(string eventSourceName, EventCommand command, FilteringOptions options)> _pendingCommands;
     #endregion
 
     }

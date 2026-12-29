@@ -10,7 +10,6 @@ using Internal.IL;
 using Internal.IL.Stubs;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using static ILCompiler.TypeMapMetadata;
 
 namespace ILCompiler
 {
@@ -26,32 +25,21 @@ namespace ILCompiler
 
             public override bool StaticDependenciesAreComputed => true;
 
-            public override void AddConditionalDependencies(DependencySink sink, NodeFactory context)
+            public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory context)
             {
+                List<CombinedDependencyListEntry> entries = [];
                 foreach ((TypeDesc typeMapGroup, TypeMapMetadata.Map typeMap) in typeMapState.Maps)
                 {
-                    sink.Add(new CombinedDependencyListEntry(GetExternalTypeMapNode(typeMapGroup, typeMap), context.ExternalTypeMapRequest(typeMapGroup), "ExternalTypeMap"));
-                    sink.Add(new CombinedDependencyListEntry(GetProxyTypeMapNode(typeMapGroup, typeMap), context.ProxyTypeMapRequest(typeMapGroup), "ProxyTypeMap"));
+                    entries.Add(new CombinedDependencyListEntry(typeMap.GetExternalTypeMapNode(), context.ExternalTypeMapRequest(typeMapGroup), "ExternalTypeMap"));
+                    entries.Add(new CombinedDependencyListEntry(typeMap.GetProxyTypeMapNode(), context.ProxyTypeMapRequest(typeMapGroup), "ProxyTypeMap"));
                 }
+
+                return entries;
             }
 
-            public override void AddStaticDependencies(DependencySink sink, NodeFactory context) { }
-            public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory context) { }
+            public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory context) => Array.Empty<DependencyListEntry>();
+            public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory context) => Array.Empty<CombinedDependencyListEntry>();
             protected override string GetName(NodeFactory context) => $"Type maps root node: {typeMapState.DiagnosticName}";
-
-            private static IExternalTypeMapNode GetExternalTypeMapNode(TypeDesc typeMapGroup, IExternalTypeMap map)
-            {
-                return map.ThrowingMethodStub is not null
-                    ? new InvalidExternalTypeMapNode(typeMapGroup, map.ThrowingMethodStub)
-                    : new ExternalTypeMapNode(typeMapGroup, map.TypeMap);
-            }
-
-            private static IProxyTypeMapNode GetProxyTypeMapNode(TypeDesc typeMapGroup, IProxyTypeMap map)
-            {
-                return map.ThrowingMethodStub is not null
-                    ? new InvalidProxyTypeMapNode(typeMapGroup, map.ThrowingMethodStub)
-                    : new ProxyTypeMapNode(typeMapGroup, map.TypeMap);
-            }
         }
 
         private readonly HashSet<TypeDesc> _requestedExternalTypeMaps = [];

@@ -11,7 +11,6 @@
 //
 // ============================================================
 
-#include "common.h"
 #include "failurecache.hpp"
 
 namespace BINDER_SPACE
@@ -33,8 +32,7 @@ namespace BINDER_SPACE
     }
 
     HRESULT FailureCache::Add(SString &assemblyNameorPath,
-                              HRESULT hrBindingResult,
-                              LPCWSTR diagnosticInfo)
+                              HRESULT hrBindingResult)
     {
         HRESULT hr = S_OK;
 
@@ -46,20 +44,15 @@ namespace BINDER_SPACE
 
         pFailureCacheEntry->GetAssemblyNameOrPath().Set(assemblyNameorPath);
         pFailureCacheEntry->SetBindingResult(hrBindingResult);
-        if (diagnosticInfo != nullptr)
-        {
-            pFailureCacheEntry->SetDiagnosticInfo(diagnosticInfo);
-        }
 
         Hash::Add(pFailureCacheEntry);
-        pFailureCacheEntry.Detach();
+        pFailureCacheEntry.SuppressRelease();
 
     Exit:
         return hr;
     }
 
-    HRESULT FailureCache::Lookup(SString &assemblyNameorPath,
-                                 SString *pDiagnosticInfo)
+    HRESULT FailureCache::Lookup(SString &assemblyNameorPath)
     {
         HRESULT hr = S_OK;
         FailureCacheEntry *pFailureCachEntry = Hash::Lookup(assemblyNameorPath);
@@ -67,12 +60,6 @@ namespace BINDER_SPACE
         if (pFailureCachEntry != NULL)
         {
             hr = pFailureCachEntry->GetBindingResult();
-            if (pDiagnosticInfo != NULL && !pFailureCachEntry->GetDiagnosticInfo().IsEmpty())
-            {
-                StackSString format;
-                format.LoadResource(IDS_BINDING_CACHED_FAILURE_PREFIX);
-                pDiagnosticInfo->Printf(format.GetUTF8(), pFailureCachEntry->GetDiagnosticInfo().GetUTF8());
-            }
         }
 
         return hr;

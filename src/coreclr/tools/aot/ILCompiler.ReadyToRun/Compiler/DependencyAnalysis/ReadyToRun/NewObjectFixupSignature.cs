@@ -24,7 +24,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
         public override ObjectData GetData(NodeFactory factory, bool relocsOnly = false)
         {
-            ObjectDataSignatureBuilder dataBuilder = new ObjectDataSignatureBuilder(factory, relocsOnly);
+            ObjectDataSignatureBuilder dataBuilder = new ObjectDataSignatureBuilder();
 
             if (!relocsOnly)
             {
@@ -49,12 +49,6 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
         {
             NewObjectFixupSignature otherNode = (NewObjectFixupSignature)other;
             return comparer.Compare(_typeDesc, otherNode._typeDesc);
-        }
-
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
-        {
-            base.ComputeNonRelocationBasedDependencies(sink, factory);
-            factory.AddVirtualMethodDiscoveryDependencies(sink, _typeDesc);
         }
     }
 }

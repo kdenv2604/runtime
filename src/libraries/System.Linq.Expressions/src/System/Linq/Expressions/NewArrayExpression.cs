@@ -165,7 +165,10 @@ namespace System.Linq.Expressions
                         }
                     }
                 }
-                newList?[i] = expr;
+                if (newList != null)
+                {
+                    newList[i] = expr;
+                }
             }
             if (newList != null)
             {

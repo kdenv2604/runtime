@@ -3,93 +3,66 @@
 
 using System.Collections;
 using System.Collections.Generic;
-using System.Runtime.CompilerServices;
+using System.IO;
 using System.Threading;
+using System.Xml;
+using System.Xml.Serialization;
 using Xunit;
+using TestLibrary;
 
 public class Runtime_131713
 {
-    [ActiveIssue("https://github.com/dotnet/runtime/issues/134949", typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsWasi), nameof(TestLibrary.PlatformDetection.IsReadyToRunCompiled))]
+    [ActiveIssue("needs triage", TestRuntimes.Mono)]
     [Fact]
     public static void Test()
     {
-        CustomList<Bar> bars = [new Bar(), new Bar(), new Bar()];
-        CustomList<Foo> foos = [new Foo(), new Foo()];
-
-        int expected = Count(bars, foos);
-
-        // Count must reach tier-1 with PGO data.
-        for (int i = 0; i < 50; i++)
+        // The bug needs the serializer's methods to reach tier-1 with PGO data, so give
+        // the background compilations time to land in between calls.
+        for (int i = 0; i < 100; i++)
         {
-            for (int j = 0; j < 1000; j++)
-            {
-                int actual = Count(bars, foos);
-                if (actual != expected)
-                {
-                    Assert.Fail($"expected {expected}, got {actual}");
-                }
-            }
-
-            Thread.Sleep(5);
+            Serialize();
+            Thread.Sleep(15);
         }
     }
 
-    // The repro needs all of the following:
-    //
-    //  * one non-generic IEnumerator local, shared by two loops, so that the
-    //    enumerator var has two defining GDVs,
-    //  * each def coming directly from a GetEnumerator that returns a boxed
-    //    struct enumerator, and
-    //  * a null check on the enumerator in that same block, which is what makes
-    //    the allocation block conditional.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int Count(CustomList<Bar> bars, CustomList<Foo> foos)
+    private static void Serialize()
     {
-        int n = 0;
-
-        IEnumerator e = bars.GetEnumerator();
-        if (e != null)
+        Foo model = new()
         {
-            while (e.MoveNext())
-            {
-                if (e.Current is Bar)
+            Foos =
+            [
+                new Foo
                 {
-                    n += 1;
+                    Bars = [new Bar()]
                 }
-            }
-        }
+            ]
+        };
 
-        e = foos.GetEnumerator();
-        if (e != null)
-        {
-            while (e.MoveNext())
-            {
-                if (e.Current is Foo)
-                {
-                    n += 100;
-                }
-            }
-        }
-
-        return n;
+        XmlSerializer serializer = new(typeof(Foo));
+        using StringWriter stringWriter = new();
+        using XmlWriter xmlWriter = XmlWriter.Create(stringWriter);
+        serializer.Serialize(xmlWriter, model);
     }
+}
 
-    public class Foo
-    {
-    }
+public class Foo
+{
+    public CustomList<Bar> Bars { get; set; } = [];
 
-    public class Bar
-    {
-    }
+    public CustomList<Foo> Foos { get; set; } = [];
+}
 
-    public class CustomList<T> : IEnumerable<T>
-    {
-        private readonly List<T> _innerList = [];
+public class Bar
+{
+}
 
-        public void Add(T item) => _innerList.Add(item);
+public class CustomList<T> : IEnumerable<T>
+{
+    private readonly List<T> _innerList = [];
 
-        public IEnumerator<T> GetEnumerator() => _innerList.GetEnumerator();
+    public void Add(T item) => _innerList.Add(item);
 
-        IEnumerator IEnumerable.GetEnumerator() => _innerList.GetEnumerator();
-    }
+    public IEnumerator<T> GetEnumerator() => _innerList.GetEnumerator();
+
+    IEnumerator IEnumerable.GetEnumerator() => _innerList.GetEnumerator();
 }

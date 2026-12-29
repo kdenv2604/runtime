@@ -96,7 +96,8 @@ namespace System.Xml.Xsl.Runtime
             {
                 // If new writer might remove itself from pipeline, have it callback on this method when it's ready to go
                 IRemovableWriter? removable = value as IRemovableWriter;
-                removable?.OnRemoveWriterEvent = SetWrappedWriter;
+                if (removable != null)
+                    removable.OnRemoveWriterEvent = SetWrappedWriter;
 
                 _xwrt = value;
             }

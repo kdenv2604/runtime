@@ -8,10 +8,11 @@ namespace System.Diagnostics
     /// </summary>
     internal sealed class RandomNumberGenerator
     {
+        [ThreadStatic] private static RandomNumberGenerator? t_random;
+
         private ulong _s0, _s1, _s2, _s3;
 
-        [field: ThreadStatic]
-        public static RandomNumberGenerator Current => field ??= new();
+        public static RandomNumberGenerator Current => t_random ??= new RandomNumberGenerator();
 
         public unsafe RandomNumberGenerator()
         {

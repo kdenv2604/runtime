@@ -4,7 +4,6 @@
 #include "common.h"
 
 #include "appdomain.hpp"
-#include "externalmemoryhandle.h"
 #include "peimagelayout.inl"
 #include "field.h"
 #include "strongnameinternal.h"
@@ -61,6 +60,9 @@
 #include "../binder/inc/defaultassemblybinder.h"
 #include "../binder/inc/assemblybindercommon.hpp"
 
+// this file handles string conversion errors for itself
+#undef  MAKE_TRANSLATIONFAILED
+
 // Define these macro's to do strict validation for jit lock and class
 // init entry leaks.  This defines determine if the asserts that
 // verify for these leaks are defined or not.  These asserts can
@@ -109,6 +111,7 @@ PinnedHeapHandleBucket::PinnedHeapHandleBucket(PinnedHeapHandleBucket *pNext, PT
         THROWS;
         GC_NOTRIGGER;
         MODE_COOPERATIVE;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -171,8 +174,8 @@ OBJECTREF *PinnedHeapHandleBucket::TryAllocateEmbeddedFreeHandle()
     }
     CONTRACTL_END;
 
-    OBJECTREF pPreallocatedSentinelObject = g_pPreallocatedSentinelObject;
-    _ASSERTE(pPreallocatedSentinelObject != NULL);
+    OBJECTREF pPreallocatedSentinelObject = ObjectFromHandle(g_pPreallocatedSentinelObject);
+    _ASSERTE(pPreallocatedSentinelObject  != NULL);
 
     for (int  i = m_CurrentEmbeddedFreePos; i < m_CurrentPos; i++)
     {
@@ -218,6 +221,7 @@ PinnedHeapHandleTable::PinnedHeapHandleTable(DWORD InitialBucketSize)
         THROWS;
         GC_TRIGGERS;
         MODE_COOPERATIVE;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -255,6 +259,7 @@ OBJECTREF* PinnedHeapHandleTable::AllocateHandles(DWORD nRequested)
         GC_TRIGGERS;
         MODE_COOPERATIVE;
         PRECONDITION(nRequested > 0);
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -402,8 +407,8 @@ void PinnedHeapHandleTable::ReleaseHandlesLocked(OBJECTREF *pObjRef, DWORD nRele
     _ASSERTE(m_Crst.OwnedByCurrentThread());
 #endif
 
-    OBJECTREF pPreallocatedSentinelObject = g_pPreallocatedSentinelObject;
-    _ASSERTE(pPreallocatedSentinelObject != NULL);
+    OBJECTREF pPreallocatedSentinelObject = ObjectFromHandle(g_pPreallocatedSentinelObject);
+    _ASSERTE(pPreallocatedSentinelObject  != NULL);
 
 
     // Add the released handles to the list of available handles.
@@ -425,6 +430,23 @@ void PinnedHeapHandleTable::EnumStaticGCRefs(promote_func* fn, ScanContext* sc)
 }
 
 #undef LOADERHEAP_PROFILE_COUNTER
+
+void AppDomain::ClearBinderContext()
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    }
+    CONTRACTL_END;
+
+    if (m_pDefaultBinder)
+    {
+        delete m_pDefaultBinder;
+        m_pDefaultBinder = NULL;
+    }
+}
 
 void AppDomain::ShutdownFreeLoaderAllocators()
 {
@@ -521,9 +543,9 @@ void AppDomain::SetNativeDllSearchDirectories(LPCWSTR wszNativeDllSearchDirector
                     qualifiedPath.Append(DIRECTORY_SEPARATOR_CHAR_W);
                 }
 
-                NewHolder<SString> stringHolder{ new SString(qualifiedPath) };
-                IfFailThrow(m_NativeDllSearchDirectories.Append(stringHolder));
-                stringHolder.Detach();
+                NewHolder<SString> stringHolder(new SString(qualifiedPath));
+                IfFailThrow(m_NativeDllSearchDirectories.Append(stringHolder.GetValue()));
+                stringHolder.SuppressRelease();
             }
         }
     }
@@ -537,6 +559,7 @@ OBJECTREF* AppDomain::AllocateObjRefPtrsInLargeTable(int nRequested, DynamicStat
         GC_TRIGGERS;
         MODE_ANY;
         PRECONDITION((nRequested > 0));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -624,6 +647,7 @@ STRINGREF* AppDomain::IsStringInterned(STRINGREF *pString)
         THROWS;
         MODE_COOPERATIVE;
         PRECONDITION(CheckPointer(pString));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -638,6 +662,7 @@ STRINGREF* AppDomain::GetOrInternString(STRINGREF *pString)
         THROWS;
         MODE_COOPERATIVE;
         PRECONDITION(CheckPointer(pString));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -651,6 +676,7 @@ void AppDomain::InitPinnedHeapHandleTable()
         THROWS;
         GC_TRIGGERS;
         MODE_COOPERATIVE;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -688,25 +714,21 @@ void SystemDomain::Attach()
         GC_TRIGGERS;
         MODE_ANY;
         PRECONDITION(m_pSystemDomain == NULL);
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
     // Initialize stub managers
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
     PrecodeStubManager::Init();
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
+    JumpStubStubManager::Init();
     RangeSectionStubManager::Init();
     ILStubManager::Init();
-    PInvokeStubManager::Init();
-#ifdef FEATURE_COMINTEROP
-    CLRToCOMStubManager::Init();
-#endif // FEATURE_COMINTEROP
-#ifdef FEATURE_VARARGS
     InteropDispatchStubManager::Init();
-#endif // FEATURE_VARARGS
     StubLinkStubManager::Init();
     TailCallStubManager::Init();
-    AsyncThunkStubManager::Init();
+#ifdef FEATURE_TIERED_COMPILATION
+    CallCountingStubManager::Init();
+#endif
 
     m_SystemDomainCrst.Init(CrstSystemDomain, (CrstFlags)(CRST_REENTRANCY | CRST_TAKEN_DURING_SHUTDOWN));
     m_DelayedUnloadCrst.Init(CrstSystemDomainDelayedUnloadList, CRST_UNSAFE_COOPGC);
@@ -749,6 +771,26 @@ void SystemDomain::DetachBegin()
         m_pSystemDomain->Stop();
 }
 
+void SystemDomain::DetachEnd()
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_TRIGGERS;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+    // Shut down the domain and its children (but don't deallocate anything just
+    // yet).
+    if(m_pSystemDomain)
+    {
+        GCX_PREEMP();
+        AppDomain* pAppDomain = GetAppDomain();
+        if (pAppDomain)
+            pAppDomain->ClearBinderContext();
+    }
+}
+
 void SystemDomain::Stop()
 {
     WRAPPER_NO_CONTRACT;
@@ -762,19 +804,14 @@ void SystemDomain::PreallocateSpecialObjects()
         THROWS;
         GC_TRIGGERS;
         MODE_COOPERATIVE;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
     _ASSERTE(g_pPreallocatedSentinelObject == NULL);
 
-    g_pPreallocatedSentinelObject = TryAllocateFrozenObject(g_pObjectClass);
-    if (g_pPreallocatedSentinelObject == NULL)
-    {
-        OBJECTREF pPreallocatedSentinelObject = AllocateObject(g_pObjectClass);
-        // Keep the fallback object alive and immovable for the lifetime of the runtime.
-        OBJECTHANDLE handle = AppDomain::GetCurrentDomain()->CreatePinningHandle(pPreallocatedSentinelObject);
-        g_pPreallocatedSentinelObject = ObjectFromHandle(handle);
-    }
+    OBJECTREF pPreallocatedSentinelObject = AllocateObject(g_pObjectClass);
+    g_pPreallocatedSentinelObject = AppDomain::GetCurrentDomain()->CreatePinningHandle( pPreallocatedSentinelObject );
 }
 
 void SystemDomain::CreatePreallocatedExceptions()
@@ -784,6 +821,7 @@ void SystemDomain::CreatePreallocatedExceptions()
         THROWS;
         GC_TRIGGERS;
         MODE_COOPERATIVE;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -821,11 +859,11 @@ void SystemDomain::Init()
     LOG((
         LF_EEMEM,
         LL_INFO10,
-        "sizeof(EEClass)     = %zu\n"
-        "sizeof(MethodTable) = %zu\n"
-        "sizeof(MethodDesc)= %zu\n"
-        "sizeof(FieldDesc)   = %zu\n"
-        "sizeof(Module)      = %zu\n",
+        "sizeof(EEClass)     = %d\n"
+        "sizeof(MethodTable) = %d\n"
+        "sizeof(MethodDesc)= %d\n"
+        "sizeof(FieldDesc)   = %d\n"
+        "sizeof(Module)      = %d\n",
         sizeof(EEClass),
         sizeof(MethodTable),
         sizeof(MethodDesc),
@@ -861,6 +899,13 @@ void SystemDomain::Init()
 
         // Finish loading CoreLib now.
         m_pSystemAssembly->EnsureActive();
+
+        // Set AwareLock's offset of the holding OS thread ID field into ThreadBlockingInfo's static field. That can be used
+        // when doing managed debugging to get the OS ID of the thread holding the lock. The offset is currently not zero, and
+        // zero is used in managed code to determine if the static variable has been initialized.
+        _ASSERTE(AwareLock::GetOffsetOfHoldingOSThreadId() != 0);
+        CoreLibBinder::GetField(FIELD__THREAD_BLOCKING_INFO__OFFSET_OF_LOCK_OWNER_OS_THREAD_ID)
+            ->SetStaticValue32(AwareLock::GetOffsetOfHoldingOSThreadId());
     }
 }
 
@@ -871,18 +916,19 @@ void SystemDomain::LazyInitGlobalStringLiteralMap()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
     // Allocate the global string literal map.
-    NewHolder<GlobalStringLiteralMap> pGlobalStringLiteralMap{ new GlobalStringLiteralMap() };
+    NewHolder<GlobalStringLiteralMap> pGlobalStringLiteralMap(new GlobalStringLiteralMap());
 
     // Initialize the global string literal map.
     pGlobalStringLiteralMap->Init();
 
     if (InterlockedCompareExchangeT<GlobalStringLiteralMap *>(&m_pGlobalStringLiteralMap, pGlobalStringLiteralMap, NULL) == NULL)
     {
-        pGlobalStringLiteralMap.Detach();
+        pGlobalStringLiteralMap.SuppressRelease();
     }
 }
 
@@ -893,13 +939,14 @@ void SystemDomain::LazyInitFrozenObjectsHeap()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
-    NewHolder<FrozenObjectHeapManager> pFoh{ new FrozenObjectHeapManager() };
+    NewHolder<FrozenObjectHeapManager> pFoh(new FrozenObjectHeapManager());
     if (InterlockedCompareExchangeT<FrozenObjectHeapManager*>(&m_FrozenObjectHeapManager, pFoh, nullptr) == nullptr)
     {
-        pFoh.Detach();
+        pFoh.SuppressRelease();
     }
 }
 
@@ -924,10 +971,12 @@ void SystemDomain::LazyInitFrozenObjectsHeap()
     }
 }
 
-#ifndef TARGET_WASM
+extern "C" PCODE g_pGetGCStaticBase;
+PCODE g_pGetGCStaticBase;
+extern "C" PCODE g_pGetNonGCStaticBase;
+PCODE g_pGetNonGCStaticBase;
 extern "C" PCODE g_pPollGC;
 PCODE g_pPollGC;
-#endif // !TARGET_WASM
 #if defined(TARGET_X86) && defined(TARGET_WINDOWS)
 extern "C" PCODE g_pThrowOverflowException;
 PCODE g_pThrowOverflowException;
@@ -1060,17 +1109,19 @@ void SystemDomain::LoadBaseSystemClasses()
         }
     #endif
 
+#ifdef FEATURE_EH_FUNCLETS
         g_pEHClass = CoreLibBinder::GetClass(CLASS__EH);
         g_pExceptionServicesInternalCallsClass = CoreLibBinder::GetClass(CLASS__EXCEPTIONSERVICES_INTERNALCALLS);
         g_pStackFrameIteratorClass = CoreLibBinder::GetClass(CLASS__STACKFRAMEITERATOR);
+#endif
 
-#ifndef TARGET_WASM
+        g_pGetGCStaticBase = CoreLibBinder::GetMethod(METHOD__STATICSHELPERS__GET_GC_STATIC)->GetMultiCallableAddrOfCode();
+        g_pGetNonGCStaticBase = CoreLibBinder::GetMethod(METHOD__STATICSHELPERS__GET_NONGC_STATIC)->GetMultiCallableAddrOfCode();
         g_pPollGC = CoreLibBinder::GetMethod(METHOD__THREAD__POLLGC)->GetMultiCallableAddrOfCode();
-#endif // !TARGET_WASM
-#if defined(FEATURE_PERFTRACING) && defined(FEATURE_MULTITHREADING)
+#ifdef FEATURE_PERFTRACING
         // Bind before managed execution; stack walks cannot load methods.
         CoreLibBinder::GetMethod(METHOD__THREAD__POLLGC_WORKER);
-#endif // FEATURE_PERFTRACING && FEATURE_MULTITHREADING
+#endif // FEATURE_PERFTRACING
 #if defined(TARGET_X86) && defined(TARGET_WINDOWS)
         g_pThrowOverflowException = CoreLibBinder::GetMethod(METHOD__THROWHELPERS__THROWOVERFLOWEXCEPTION)->GetMultiCallableAddrOfCode();
         g_pThrowDivideByZeroException = CoreLibBinder::GetMethod(METHOD__THROWHELPERS__THROWDIVIDEBYZEROEXCEPTION)->GetMultiCallableAddrOfCode();
@@ -1081,7 +1132,7 @@ void SystemDomain::LoadBaseSystemClasses()
         // all base system classes are loaded.  Profilers are not allowed to call any type-loading
         // APIs until g_profControlBlock.fBaseSystemClassesLoaded is TRUE.  It is important that
         // all base system classes need to be loaded before profilers can trigger the type loading.
-        g_profControlBlock.fBaseSystemClassesLoaded = true;
+        g_profControlBlock.fBaseSystemClassesLoaded = TRUE;
     #endif // PROFILING_SUPPORTED
 
     #if defined(_DEBUG)
@@ -1186,7 +1237,7 @@ bool SystemDomain::IsReflectionInvocationMethod(MethodDesc* pMeth)
         // Even if a user-created DynamicMethod uses the same naming convention, it will likely not
         // get here since since DynamicMethods by default are created in a special (non-system) module.
         // If this is not sufficient for conflict prevention, we can create a new private module.
-        return strncmp(pMeth->GetName(), "InvokeStub_", ARRAY_SIZE("InvokeStub_") - 1) == 0;
+        return (strncmp(pMeth->GetName(), "InvokeStub_", ARRAY_SIZE("InvokeStub_") - 1) == 0);
     }
 
     /* List of types that should be skipped to identify true caller */
@@ -1216,9 +1267,8 @@ bool SystemDomain::IsReflectionInvocationMethod(MethodDesc* pMeth)
         CLASS__RUNTIME_HELPERS,
         CLASS__DYNAMICMETHOD,
         CLASS__DELEGATE,
+        CLASS__MULTICAST_DELEGATE,
         CLASS__METHODBASEINVOKER,
-        CLASS__INSTANCE_CALLI_HELPER,
-        CLASS__INTRINSIC_INVOKE_HELPER,
         CLASS__INITHELPERS,
         CLASS__STATICSHELPERS,
     };
@@ -1250,30 +1300,10 @@ bool SystemDomain::IsReflectionInvocationMethod(MethodDesc* pMeth)
 
 struct CallersDataWithStackMark
 {
-    CallersDataWithStackMark(StackCrawlMark* mark, PTR_Thread thread) :
-        stackMark(mark)
-#ifdef FEATURE_INTERPRETER
-        // Since the interpreter has its own stack, we need to get a pointer which can be compared on the real
-        // stack so that IsInCalleesFrames can work correctly.
-        , stackMarkOnOSStack(ConvertStackMarkToPointerOnOSStack(thread, mark))
-#endif
-    {
-    }
-    StackCrawlMark* const stackMark;
-#ifdef FEATURE_INTERPRETER
-    PTR_VOID const stackMarkOnOSStack;
-#endif
-    PTR_VOID GetStackMarkPointerToCheckAgainstStack()
-    {
-#ifdef FEATURE_INTERPRETER
-        return stackMarkOnOSStack;
-#else
-        return (PTR_VOID)stackMark;
-#endif
-    }
-    BOOL foundMe = FALSE;
-    MethodDesc* pFoundMethod = NULL;
-    MethodDesc* pPrevMethod = NULL;
+    StackCrawlMark* stackMark;
+    BOOL foundMe;
+    MethodDesc* pFoundMethod;
+    MethodDesc* pPrevMethod;
 };
 
 /*static*/
@@ -1285,6 +1315,7 @@ Module* SystemDomain::GetCallersModule(StackCrawlMark* stackMark)
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -1293,16 +1324,23 @@ Module* SystemDomain::GetCallersModule(StackCrawlMark* stackMark)
 
     GCX_COOP();
 
-    PTR_Thread pThread = GetThread();
-    CallersDataWithStackMark cdata(stackMark, pThread);
+    CallersDataWithStackMark cdata;
+    ZeroMemory(&cdata, sizeof(CallersDataWithStackMark));
+    cdata.stackMark = stackMark;
 
-    pThread->StackWalkFrames(CallersMethodCallbackWithStackMark, &cdata, FUNCTIONSONLY | LIGHTUNWIND);
+    GetThread()->StackWalkFrames(CallersMethodCallbackWithStackMark, &cdata, FUNCTIONSONLY | LIGHTUNWIND);
 
     if(cdata.pFoundMethod) {
         return cdata.pFoundMethod->GetModule();
     } else
         return NULL;
 }
+
+struct CallersData
+{
+    int skip;
+    MethodDesc* pMethod;
+};
 
 /*static*/
 Assembly* SystemDomain::GetCallersAssembly(StackCrawlMark *stackMark)
@@ -1322,6 +1360,7 @@ StackWalkAction SystemDomain::CallersMethodCallbackWithStackMark(CrawlFrame* pCf
         THROWS;
         GC_TRIGGERS;
         MODE_COOPERATIVE;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -1334,7 +1373,7 @@ StackWalkAction SystemDomain::CallersMethodCallbackWithStackMark(CrawlFrame* pCf
     CallersDataWithStackMark* pCaller = (CallersDataWithStackMark*) data;
     if (pCaller->stackMark)
     {
-        if (!pCf->IsInCalleesFrames(pCaller->GetStackMarkPointerToCheckAgainstStack()))
+        if (!pCf->IsInCalleesFrames(pCaller->stackMark))
         {
             // save the current in case it is the one we want
             pCaller->pPrevMethod = pFunc;
@@ -1390,7 +1429,7 @@ StackWalkAction SystemDomain::CallersMethodCallbackWithStackMark(CrawlFrame* pCf
 
     // If we got here, we must already be in the frame containing the stack mark and we are not looking for "me".
     _ASSERTE(pCaller->stackMark &&
-             pCf->IsInCalleesFrames(pCaller->GetStackMarkPointerToCheckAgainstStack()) &&
+             pCf->IsInCalleesFrames(pCaller->stackMark) &&
              *(pCaller->stackMark) != LookForMe);
 
     // When looking for caller's caller, we delay returning results for another
@@ -1410,17 +1449,37 @@ StackWalkAction SystemDomain::CallersMethodCallbackWithStackMark(CrawlFrame* pCf
     return SWA_ABORT;
 }
 
+/*private static*/
+StackWalkAction SystemDomain::CallersMethodCallback(CrawlFrame* pCf, VOID* data)
+{
+    LIMITED_METHOD_CONTRACT;
+    MethodDesc *pFunc = pCf->GetFunction();
+
+    /* We asked to be called back only for functions */
+    _ASSERTE(pFunc);
+
+    CallersData* pCaller = (CallersData*) data;
+    if(pCaller->skip == 0) {
+        pCaller->pMethod = pFunc;
+        return SWA_ABORT;
+    }
+    else {
+        pCaller->skip--;
+        return SWA_CONTINUE;
+    }
+}
+
 void AppDomain::Create()
 {
     STANDARD_VM_CONTRACT;
 
     _ASSERTE(m_pTheAppDomain == NULL);
 
-    NewHolder<AppDomain> pDomain{ new AppDomain() };
+    NewHolder<AppDomain> pDomain(new AppDomain());
     pDomain->Init();
     pDomain->CreateDefaultBinder();
 
-    m_pTheAppDomain = pDomain.Detach();
+    m_pTheAppDomain = pDomain.Extract();
 
     LOG((LF_CLASSLOADER | LF_CORDB,
          LL_INFO10,
@@ -1439,7 +1498,7 @@ void SystemDomain::PublishAppDomainAndInformDebugger (AppDomain *pDomain)
     }
     CONTRACTL_END;
 
-    LOG((LF_CORDB, LL_INFO100, "SD::PADAID: Adding %p\n", (void*)pDomain));
+    LOG((LF_CORDB, LL_INFO100, "SD::PADAID: Adding 0x%x\n", pDomain));
 
     //
     // We need to synchronize this routine with the attach logic.  The "normal"
@@ -1506,6 +1565,45 @@ void SystemDomain::NotifyProfilerStartup()
     }
 }
 
+HRESULT SystemDomain::NotifyProfilerShutdown()
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    }
+    CONTRACTL_END;
+
+    {
+        BEGIN_PROFILER_CALLBACK(CORProfilerTrackAppDomainLoads());
+        _ASSERTE(System());
+        (&g_profControlBlock)->AppDomainShutdownStarted((AppDomainID) System());
+        END_PROFILER_CALLBACK();
+    }
+
+    {
+        BEGIN_PROFILER_CALLBACK(CORProfilerTrackAppDomainLoads());
+        _ASSERTE(System());
+        (&g_profControlBlock)->AppDomainShutdownFinished((AppDomainID) System(), S_OK);
+        END_PROFILER_CALLBACK();
+    }
+
+    {
+        BEGIN_PROFILER_CALLBACK(CORProfilerTrackAppDomainLoads());
+        _ASSERTE(AppDomain::GetCurrentDomain());
+        (&g_profControlBlock)->AppDomainShutdownStarted((AppDomainID) AppDomain::GetCurrentDomain());
+        END_PROFILER_CALLBACK();
+    }
+
+    {
+        BEGIN_PROFILER_CALLBACK(CORProfilerTrackAppDomainLoads());
+        _ASSERTE(AppDomain::GetCurrentDomain());
+        (&g_profControlBlock)->AppDomainShutdownFinished((AppDomainID) AppDomain::GetCurrentDomain(), S_OK);
+        END_PROFILER_CALLBACK();
+    }
+    return (S_OK);
+}
 #endif // PROFILING_SUPPORTED
 
 AppDomain::AppDomain()
@@ -1538,6 +1636,7 @@ AppDomain::AppDomain()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        FORBID_FAULT;
     }
     CONTRACTL_END;
 
@@ -1600,6 +1699,10 @@ void AppDomain::Init()
     m_AssemblyCache.Init(&m_DomainCacheCrst, GetHighFrequencyHeap());
 
     m_handleStore = GCHandleUtilities::GetGCHandleManager()->GetGlobalHandleStore();
+    if (!m_handleStore)
+    {
+        COMPlusThrowOM();
+    }
 
 #ifdef FEATURE_TYPEEQUIVALENCE
     m_TypeEquivalenceCrst.Init(CrstTypeEquivalenceMap);
@@ -1646,13 +1749,14 @@ void AppDomain::Stop()
 
 #ifndef DACCESS_COMPILE
 
-void AppDomain::AddAssembly(Assembly * assem)
+void AppDomain::AddAssembly(DomainAssembly * assem)
 {
     CONTRACTL
     {
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -1660,12 +1764,12 @@ void AppDomain::AddAssembly(Assembly * assem)
         CrstHolder ch(GetAssemblyListLock());
 
         // Attempt to find empty space in assemblies list
-        ArrayList::Iterator i = m_Assemblies.GetArrayListIterator();
-        while (i.Next())
+        DWORD asmCount = m_Assemblies.GetCount_Unlocked();
+        for (DWORD i = 0; i < asmCount; ++i)
         {
-            if (i.GetElement() == nullptr)
+            if (m_Assemblies.Get_UnlockedNoReference(i) == NULL)
             {
-                m_Assemblies.Set_Unlocked(i.GetIndex(), assem);
+                m_Assemblies.Set_Unlocked(i, assem);
                 return;
             }
         }
@@ -1675,7 +1779,7 @@ void AppDomain::AddAssembly(Assembly * assem)
     }
 }
 
-void AppDomain::RemoveAssembly(Assembly * pAsm)
+void AppDomain::RemoveAssembly(DomainAssembly * pAsm)
 {
     CONTRACTL
     {
@@ -1685,12 +1789,12 @@ void AppDomain::RemoveAssembly(Assembly * pAsm)
     CONTRACTL_END;
 
     CrstHolder ch(GetAssemblyListLock());
-    ArrayList::Iterator i = m_Assemblies.GetArrayListIterator();
-    while (i.Next())
+    DWORD asmCount = m_Assemblies.GetCount_Unlocked();
+    for (DWORD i = 0; i < asmCount; ++i)
     {
-        if (i.GetElement() == pAsm)
+        if (m_Assemblies.Get_UnlockedNoReference(i) == pAsm)
         {
-            m_Assemblies.Set_Unlocked(i.GetIndex(), nullptr);
+            m_Assemblies.Set_Unlocked(i, NULL);
             return;
         }
     }
@@ -1703,9 +1807,9 @@ BOOL AppDomain::ContainsAssembly(Assembly * assem)
     WRAPPER_NO_CONTRACT;
     AssemblyIterator i = IterateAssembliesEx((AssemblyIterationFlags)(
         kIncludeLoaded | kIncludeExecution));
-    CollectibleAssemblyHolder pAssembly;
+    CollectibleAssemblyHolder<Assembly *> pAssembly;
 
-    while (i.Next(&pAssembly))
+    while (i.Next(pAssembly.This()))
     {
         if (pAssembly == assem)
             return TRUE;
@@ -1721,6 +1825,7 @@ EEClassFactoryInfoHashTable* AppDomain::SetupClassFactHash()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -1748,6 +1853,7 @@ DispIDCache* AppDomain::SetupRefDispIDCache()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -1778,14 +1884,15 @@ FileLoadLock* FileLoadLock::Create(PEFileListLock* pLock, PEAssembly* pPEAssembl
         MODE_ANY;
         PRECONDITION(pLock->HasLock());
         PRECONDITION(pLock->FindFileLock(pPEAssembly) == NULL);
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
-    NewHolder<FileLoadLock> result{ new FileLoadLock(pLock, pPEAssembly) };
+    NewHolder<FileLoadLock> result(new FileLoadLock(pLock, pPEAssembly));
 
     pLock->AddElement(result);
     result->AddRef(); // Add one ref on behalf of the ListLock's reference. The corresponding Release() happens in FileLoadLock::CompleteLoadLevel.
-    return result.Detach();
+    return result.Extract();
 }
 
 FileLoadLock::~FileLoadLock()
@@ -1866,10 +1973,10 @@ static const char *fileLoadLevelName[] =
     "ALLOCATE",                           // FILE_LOAD_ALLOCATE
     "BEGIN",                              // FILE_LOAD_BEGIN
     "BEFORE_TYPE_LOAD",                   // FILE_LOAD_BEFORE_TYPE_LOAD
+    "EAGER_FIXUPS",                       // FILE_LOAD_EAGER_FIXUPS
     "DELIVER_EVENTS",                     // FILE_LOAD_DELIVER_EVENTS
     "VTABLE FIXUPS",                      // FILE_LOAD_VTABLE_FIXUPS
     "LOADED",                             // FILE_LOADED
-    "EAGER_FIXUPS",                       // FILE_LOAD_EAGER_FIXUPS
     "ACTIVE",                             // FILE_ACTIVE
 };
 #endif // !DACCESS_COMPILE && (LOGGING || STRESS_LOG)
@@ -1897,7 +2004,7 @@ BOOL FileLoadLock::CompleteLoadLevel(FileLoadLevel level, BOOL success)
         {
             {
                 GCX_COOP();
-                PEFileListLockHolder lock = static_cast<PEFileListLock*>(m_pList)->TakeLock();
+                PEFileListLockHolder lock((PEFileListLock*)m_pList);
 
 #if _DEBUG
                 BOOL fDbgOnly_SuccessfulUnlink =
@@ -1913,7 +2020,7 @@ BOOL FileLoadLock::CompleteLoadLevel(FileLoadLevel level, BOOL success)
 
                 // Dev11 bug 236344
                 // In AppDomain::IsLoading, if the lock is taken on m_pList and then FindFileLock returns NULL,
-                // we depend on the Assembly's load level being up to date. Hence we must update the load
+                // we depend on the DomainAssembly's load level being up to date. Hence we must update the load
                 // level while the m_pList lock is held.
                 if (success)
                     m_pAssembly->SetLoadLevel(level);
@@ -1971,6 +2078,7 @@ void FileLoadLock::SetError(Exception *ex)
         THROWS;
         PRECONDITION(CheckPointer(ex));
         PRECONDITION(HasLock());
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2015,6 +2123,12 @@ FileLoadLock::FileLoadLock(PEFileListLock* pLock, PEAssembly* pPEAssembly)
 {
     WRAPPER_NO_CONTRACT;
     pPEAssembly->AddRef();
+}
+
+void FileLoadLock::HolderLeave(FileLoadLock *pThis)
+{
+    LIMITED_METHOD_CONTRACT;
+    pThis->Leave();
 }
 
 
@@ -2075,9 +2189,9 @@ BOOL AppDomain::IsLoading(Assembly *pAssembly, FileLoadLevel level)
     {
         FileLoadLock *pLock = NULL;
         {
-            LoadLockHolder lock = TakeLoadLock();
+            LoadLockHolder lock(this);
 
-            pLock = (FileLoadLock *)m_FileLoadLock.FindFileLock(pAssembly->GetPEAssembly());
+            pLock = (FileLoadLock *) lock->FindFileLock(pAssembly->GetPEAssembly());
 
             if (pLock == NULL)
             {
@@ -2112,9 +2226,9 @@ CHECK AppDomain::CheckLoading(Assembly *pAssembly, FileLoadLevel level)
     {
         FileLoadLock *pLock = NULL;
 
-        LoadLockHolder lock = TakeLoadLock();
+        LoadLockHolder lock(this);
 
-        pLock = (FileLoadLock *)m_FileLoadLock.FindFileLock(pAssembly->GetPEAssembly());
+        pLock = (FileLoadLock *) lock->FindFileLock(pAssembly->GetPEAssembly());
 
         if (pLock != NULL
             && pLock->CanAcquire(level))
@@ -2178,6 +2292,8 @@ void AppDomain::LoadAssembly(Assembly *pAssembly,
     {
         if (FORBIDGC_LOADER_USE_ENABLED()) NOTHROW; else THROWS;
         if (FORBIDGC_LOADER_USE_ENABLED()) GC_NOTRIGGER; else GC_TRIGGERS;
+        if (FORBIDGC_LOADER_USE_ENABLED()) FORBID_FAULT; else { INJECT_FAULT(COMPlusThrowOM();); }
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2196,19 +2312,18 @@ void AppDomain::LoadAssembly(Assembly *pAssembly,
         GCX_PREEMP();
 
         // Load some more if appropriate
-        FileLoadLock* pLockEntry;
+        LoadLockHolder lock(this);
+
+        FileLoadLock* pLockEntry = (FileLoadLock *) lock->FindFileLock(pAssembly->GetPEAssembly());
+        if (pLockEntry == NULL)
         {
-            LoadLockHolder lock = TakeLoadLock();
-
-            pLockEntry = (FileLoadLock *)m_FileLoadLock.FindFileLock(pAssembly->GetPEAssembly());
-            if (pLockEntry == NULL)
-            {
-                _ASSERTE (!pAssembly->IsLoading());
-                return;
-            }
-
-            pLockEntry->AddRef();
+            _ASSERTE (!pAssembly->IsLoading());
+            return;
         }
+
+        pLockEntry->AddRef();
+
+        lock.Release();
 
         LoadAssembly(pLockEntry, targetLevel);
     }
@@ -2222,23 +2337,37 @@ void AppDomain::LoadAssembly(Assembly *pAssembly,
 
 thread_local LoadLevelLimiter* LoadLevelLimiter::t_currentLoadLevelLimiter = nullptr;
 
+namespace
+{
+    FileLoadLevel GetCurrentFileLoadLevel()
+    {
+        WRAPPER_NO_CONTRACT;
+        if (LoadLevelLimiter::GetCurrent() == NULL)
+            return FILE_ACTIVE;
+        else
+            return (FileLoadLevel)(LoadLevelLimiter::GetCurrent()->GetLoadLevel()-1);
+    }
+}
+
 Assembly *AppDomain::LoadAssembly(AssemblySpec* pSpec,
                                   PEAssembly * pPEAssembly,
                                   FileLoadLevel targetLevel)
 {
-    CONTRACTL
+    CONTRACT(Assembly *)
     {
         GC_TRIGGERS;
         THROWS;
         MODE_ANY;
         PRECONDITION(CheckPointer(pPEAssembly));
+        POSTCONDITION(CheckPointer(RETVAL));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (pSpec == nullptr)
     {
         // skip caching, since we don't have anything to base it on
-        return LoadAssemblyInternal(pSpec, pPEAssembly, targetLevel);
+        RETURN LoadAssemblyInternal(pSpec, pPEAssembly, targetLevel);
     }
 
     Assembly* pRetVal = NULL;
@@ -2279,14 +2408,12 @@ Assembly *AppDomain::LoadAssembly(AssemblySpec* pSpec,
                 PAL_CPP_THROW(Exception *, pEx);
             }
             else
-            {
                 AddExceptionToCache(pSpec, pEx);
-            }
         }
     }
     EX_END_HOOK;
 
-    return pRetVal;
+    RETURN pRetVal;
 }
 
 
@@ -2294,15 +2421,20 @@ Assembly *AppDomain::LoadAssemblyInternal(AssemblySpec* pIdentity,
                                               PEAssembly * pPEAssembly,
                                               FileLoadLevel targetLevel)
 {
-    CONTRACTL
+    CONTRACT(Assembly *)
     {
         GC_TRIGGERS;
         THROWS;
         MODE_ANY;
         PRECONDITION(CheckPointer(pPEAssembly));
         PRECONDITION(::GetAppDomain()==this);
+        POSTCONDITION(CheckPointer(RETVAL));
+        POSTCONDITION(RETVAL->GetLoadLevel() >= GetCurrentFileLoadLevel()
+                      || RETVAL->GetLoadLevel() >= targetLevel);
+        POSTCONDITION(RETVAL->CheckNoError(targetLevel));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
 
     Assembly * result;
@@ -2315,10 +2447,10 @@ Assembly *AppDomain::LoadAssemblyInternal(AssemblySpec* pIdentity,
 
     if (result == NULL)
     {
-        LoadLockHolder lock = TakeLoadLock();
+        LoadLockHolder lock(this);
 
         // Find the list lock entry
-        FileLoadLock * fileLock = (FileLoadLock *)m_FileLoadLock.FindFileLock(pPEAssembly);
+        FileLoadLock * fileLock = (FileLoadLock *)lock->FindFileLock(pPEAssembly);
         bool registerNewAssembly = false;
         if (fileLock == NULL)
         {
@@ -2328,7 +2460,7 @@ Assembly *AppDomain::LoadAssemblyInternal(AssemblySpec* pIdentity,
             {
                 // We are the first one in - create the FileLoadLock. Creation of the Assembly will happen at FILE_LOAD_ALLOCATE stage
                 registerNewAssembly = true;
-                fileLock = FileLoadLock::Create(&m_FileLoadLock, pPEAssembly);
+                fileLock = FileLoadLock::Create(lock, pPEAssembly);
             }
         }
         else
@@ -2336,7 +2468,7 @@ Assembly *AppDomain::LoadAssemblyInternal(AssemblySpec* pIdentity,
             fileLock->AddRef();
         }
 
-        lock.Free();
+        lock.Release();
 
         if (result == NULL)
         {
@@ -2376,19 +2508,22 @@ Assembly *AppDomain::LoadAssemblyInternal(AssemblySpec* pIdentity,
         GetAppDomain()->AddAssemblyToCache(pIdentity, result);
     }
 
-    return result;
+    RETURN result;
 } // AppDomain::LoadAssembly
 
 Assembly *AppDomain::LoadAssembly(FileLoadLock *pLock, FileLoadLevel targetLevel)
 {
-    CONTRACTL
+    CONTRACT(Assembly *)
     {
         STANDARD_VM_CHECK;
         PRECONDITION(CheckPointer(pLock));
         PRECONDITION(AppDomain::GetCurrentDomain() == this);
         PRECONDITION(targetLevel >= FILE_LOAD_ALLOCATE);
+        POSTCONDITION(RETVAL->GetLoadLevel() >= GetCurrentFileLoadLevel()
+                      || RETVAL->GetLoadLevel() >= targetLevel);
+        POSTCONDITION(RETVAL->CheckNoError(targetLevel));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // Make sure we release the lock on exit
     FileLoadLockRefHolder lockRef(pLock);
@@ -2401,7 +2536,7 @@ Assembly *AppDomain::LoadAssembly(FileLoadLock *pLock, FileLoadLevel targetLevel
 
         pAssembly->ThrowIfError(targetLevel);
 
-        return pAssembly;
+        RETURN pAssembly;
     }
 
     // Initialize a loading queue.  This will hold any loads which are triggered recursively but
@@ -2472,7 +2607,7 @@ Assembly *AppDomain::LoadAssembly(FileLoadLock *pLock, FileLoadLevel targetLevel
     Assembly* pAssembly = pLock->GetAssembly();
     _ASSERTE(pAssembly != nullptr); // We should always be loading to at least FILE_LOAD_ALLOCATE, so the assembly should be created
 
-    // There may have been an error stored on the assembly by another thread, or from a previous load
+    // There may have been an error stored on the domain file by another thread, or from a previous load
     pAssembly->ThrowIfError(targetLevel);
 
     // There are two normal results from the above loop.
@@ -2492,7 +2627,7 @@ Assembly *AppDomain::LoadAssembly(FileLoadLock *pLock, FileLoadLevel targetLevel
     // specify the minimum load level acceptable and throw if not reached.)
 
     pAssembly->RequireLoadLevel((FileLoadLevel)(immediateTargetLevel-1));
-    return pAssembly;
+    RETURN pAssembly;
 }
 
 void AppDomain::TryIncrementalLoad(FileLoadLevel workLevel, FileLoadLockHolder& lockHolder)
@@ -2502,7 +2637,7 @@ void AppDomain::TryIncrementalLoad(FileLoadLevel workLevel, FileLoadLockHolder& 
     // This is factored out so we don't call EX_TRY in a loop (EX_TRY can _alloca)
 
     BOOL released = FALSE;
-    FileLoadLock* pLoadLock = lockHolder;
+    FileLoadLock* pLoadLock = lockHolder.GetValue();
     Assembly* pAssembly = pLoadLock->GetAssembly();
 
     EX_TRY
@@ -2513,7 +2648,7 @@ void AppDomain::TryIncrementalLoad(FileLoadLevel workLevel, FileLoadLockHolder& 
             // FileLoadLock should not have an assembly yet
             _ASSERTE(pAssembly == NULL);
 
-            // Allocate Assembly
+            // Allocate DomainAssembly & Assembly
             PEAssembly *pPEAssembly = pLoadLock->GetPEAssembly();
             AssemblyBinder *pAssemblyBinder = pPEAssembly->GetAssemblyBinder();
             LoaderAllocator *pLoaderAllocator = pAssemblyBinder->GetLoaderAllocator();
@@ -2522,14 +2657,16 @@ void AppDomain::TryIncrementalLoad(FileLoadLevel workLevel, FileLoadLockHolder& 
 
             AllocMemTracker amTracker;
             AllocMemTracker *pamTracker = &amTracker;
-            pAssembly = Assembly::Create(pPEAssembly, pamTracker, pLoaderAllocator);
-            pLoadLock->SetAssembly(pAssembly);
-            pAssembly->SetIsTenured();
-            if (pAssembly->IsCollectible())
+            NewHolder<DomainAssembly> pDomainAssembly = new DomainAssembly(pPEAssembly, pLoaderAllocator, pamTracker);
+            pLoadLock->SetAssembly(pDomainAssembly->GetAssembly());
+            pDomainAssembly->GetAssembly()->SetIsTenured();
+            if (pDomainAssembly->GetAssembly()->IsCollectible())
             {
-                ((AssemblyLoaderAllocator *)pLoaderAllocator)->AddAssembly(pAssembly);
+                ((AssemblyLoaderAllocator *)pLoaderAllocator)->AddDomainAssembly(pDomainAssembly);
             }
+            pDomainAssembly.SuppressRelease();
             pamTracker->SuppressRelease();
+            pAssembly = pLoadLock->GetAssembly();
             success = TRUE;
         }
         else
@@ -2541,7 +2678,7 @@ void AppDomain::TryIncrementalLoad(FileLoadLevel workLevel, FileLoadLockHolder& 
         if (pLoadLock->CompleteLoadLevel(workLevel, success) &&
             pLoadLock->GetLoadLevel()==FILE_LOAD_DELIVER_EVENTS)
         {
-            lockHolder.Free();
+            lockHolder.Release();
             released = TRUE;
             pAssembly->DeliverAsyncEvents();
         };
@@ -2594,7 +2731,7 @@ CHECK AppDomain::CheckValidModule(Module * pModule)
     }
     CONTRACTL_END;
 
-    if (pModule->GetAssembly() != NULL)
+    if (pModule->GetDomainAssembly() != NULL)
         CHECK_OK;
 
     CHECK_OK;
@@ -2607,6 +2744,7 @@ void AppDomain::SetupSharedStatics()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2657,9 +2795,9 @@ Assembly * AppDomain::FindAssembly(PEAssembly * pPEAssembly, FindAssemblyOptions
         kIncludeLoaded |
         (includeFailedToLoad ? kIncludeFailedToLoad : 0) |
         kIncludeExecution));
-    CollectibleAssemblyHolder pAssembly;
+    CollectibleAssemblyHolder<Assembly *> pAssembly;
 
-    while (i.Next(&pAssembly))
+    while (i.Next(pAssembly.This()))
     {
         PEAssembly * pManifestFile = pAssembly->GetPEAssembly();
         if (pManifestFile &&
@@ -2676,8 +2814,9 @@ void AppDomain::SetFriendlyName(LPCWSTR pwzFriendlyName)
     CONTRACTL
     {
         THROWS;
-        GC_TRIGGERS; // for NameChangeEvent
+        if (GetThreadNULLOk()) {GC_TRIGGERS;} else {DISABLED(GC_NOTRIGGER);}
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2709,21 +2848,63 @@ void AppDomain::SetFriendlyName(LPCWSTR pwzFriendlyName)
 
 LPCWSTR AppDomain::GetFriendlyName()
 {
-    CONTRACTL
+    CONTRACT (LPCWSTR)
     {
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
+        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
-    CONTRACTL_END;
+    CONTRACT_END;
+
+    if (m_friendlyName == NULL)
+        RETURN DEFAULT_DOMAIN_FRIENDLY_NAME;
+
+    RETURN (LPCWSTR)m_friendlyName;
+}
+
+#ifndef DACCESS_COMPILE
+
+LPCWSTR AppDomain::GetFriendlyNameForDebugger()
+{
+    CONTRACT (LPCWSTR)
+    {
+        NOTHROW;
+        if (GetThreadNULLOk()) {GC_TRIGGERS;} else {DISABLED(GC_NOTRIGGER);}
+        MODE_ANY;
+        POSTCONDITION(CheckPointer(RETVAL));
+    }
+    CONTRACT_END;
+
 
     if (m_friendlyName == NULL)
     {
-        return DEFAULT_DOMAIN_FRIENDLY_NAME;
+        BOOL fSuccess = FALSE;
+
+        EX_TRY
+        {
+            SetFriendlyName(NULL);
+
+            fSuccess = TRUE;
+        }
+        EX_CATCH
+        {
+            // Gobble all exceptions.
+        }
+        EX_END_CATCH
+
+        if (!fSuccess)
+        {
+            RETURN W("");
+        }
     }
 
-    return (LPCWSTR)m_friendlyName;
+    RETURN m_friendlyName;
 }
+
+
+#endif // !DACCESS_COMPILE
 
 #ifndef DACCESS_COMPILE
 
@@ -2735,6 +2916,7 @@ BOOL AppDomain::AddFileToCache(AssemblySpec* pSpec, PEAssembly * pPEAssembly)
         GC_TRIGGERS;
         MODE_ANY;
         PRECONDITION(CheckPointer(pSpec));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2753,6 +2935,7 @@ BOOL AppDomain::AddAssemblyToCache(AssemblySpec* pSpec, Assembly *pAssembly)
         MODE_ANY;
         PRECONDITION(CheckPointer(pSpec));
         PRECONDITION(CheckPointer(pAssembly));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2772,6 +2955,7 @@ BOOL AppDomain::AddExceptionToCache(AssemblySpec* pSpec, Exception *ex)
         GC_TRIGGERS;
         MODE_ANY;
         PRECONDITION(CheckPointer(pSpec));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2794,6 +2978,7 @@ void AppDomain::AddUnmanagedImageToCache(LPCWSTR libraryName, NATIVE_LIBRARY_HAN
         MODE_ANY;
         PRECONDITION(CheckPointer(libraryName));
         PRECONDITION(CheckPointer(hMod));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2816,22 +3001,24 @@ void AppDomain::AddUnmanagedImageToCache(LPCWSTR libraryName, NATIVE_LIBRARY_HAN
 
 NATIVE_LIBRARY_HANDLE AppDomain::FindUnmanagedImageInCache(LPCWSTR libraryName)
 {
-    CONTRACTL
+    CONTRACT(NATIVE_LIBRARY_HANDLE)
     {
         THROWS;
         GC_NOTRIGGER;
         MODE_ANY;
         PRECONDITION(CheckPointer(libraryName));
+        POSTCONDITION(CheckPointer(RETVAL,NULL_OK));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     DomainCacheCrstHolderForGCPreemp lock(this);
 
     const UnmanagedImageCacheEntry *existingEntry = m_unmanagedCache.LookupPtr(libraryName);
     if (existingEntry == NULL)
-        return NULL;
+        RETURN NULL;
 
-    return existingEntry->Handle;
+    RETURN existingEntry->Handle;
 }
 
 BOOL AppDomain::RemoveFileFromCache(PEAssembly * pPEAssembly)
@@ -2839,18 +3026,17 @@ BOOL AppDomain::RemoveFileFromCache(PEAssembly * pPEAssembly)
     CONTRACTL
     {
         GC_TRIGGERS;
-        MODE_ANY;
         PRECONDITION(CheckPointer(pPEAssembly));
     }
     CONTRACTL_END;
 
-    LoadLockHolder lock = TakeLoadLock();
-    FileLoadLock *fileLock = (FileLoadLock *)m_FileLoadLock.FindFileLock(pPEAssembly);
+    LoadLockHolder lock(this);
+    FileLoadLock *fileLock = (FileLoadLock *)lock->FindFileLock(pPEAssembly);
 
     if (fileLock == NULL)
         return FALSE;
 
-    VERIFY(m_FileLoadLock.Unlink(fileLock));
+    VERIFY(lock->Unlink(fileLock));
 
     fileLock->Release();
 
@@ -2865,6 +3051,7 @@ BOOL AppDomain::RemoveAssemblyFromCache(Assembly* pAssembly)
         GC_TRIGGERS;
         MODE_ANY;
         PRECONDITION(CheckPointer(pAssembly));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2886,58 +3073,33 @@ BOOL AppDomain::IsCached(AssemblySpec *pSpec)
     return m_AssemblyCache.Contains(pSpec);
 }
 
-void AppDomain::GetParentAssemblyChain(Assembly *pStartAssembly, SString &chain, int maxDepth)
+PEAssembly* AppDomain::FindCachedFile(AssemblySpec* pSpec, BOOL fThrow /*=TRUE*/)
 {
-    STANDARD_VM_CONTRACT;
-
-    // Hold the lock for the entire chain build so that all Assembly*
-    // from the cache are safe from collectible ALC unload.
-    GCX_PREEMP();
-    DomainCacheCrstHolderForGCCoop lock(this);
-
-    MapSHash<Assembly*, Assembly*> parentMap;
-    m_AssemblyCache.GetParentAssemblyMap(parentMap);
-
-    Assembly *pWalkAssembly = pStartAssembly;
-    for (int depth = 0; depth < maxDepth && pWalkAssembly != NULL; depth++)
+    CONTRACTL
     {
-        Assembly *pParent;
-        if (!parentMap.Lookup(pWalkAssembly, &pParent))
-            break;
-
-        if (pParent == pWalkAssembly)
-            break;
-
-        StackSString parentName;
-        pParent->GetDisplayName(parentName);
-#ifdef TARGET_UNIX
-        chain.Append(W("\n --> "));
-#else
-        chain.Append(W("\r\n --> "));
-#endif
-        chain.Append(parentName);
-
-        if (pParent->IsSystem())
-            break;
-
-        pWalkAssembly = pParent;
+        if (fThrow) {
+            GC_TRIGGERS;
+            THROWS;
+        }
+        else {
+            GC_NOTRIGGER;
+            NOTHROW;
+        }
+        MODE_ANY;
     }
-}
-
-PEAssembly* AppDomain::FindCachedFile(AssemblySpec* pSpec)
-{
-    STANDARD_VM_CONTRACT;
-    _ASSERTE(pSpec != NULL);
+    CONTRACTL_END;
 
     // Check to see if this fits our rather loose idea of a reference to CoreLib.
     // If so, don't use fusion to bind it - do it ourselves.
-    if (pSpec->IsCoreLib())
+    if (fThrow && pSpec->IsCoreLib())
     {
         CONSISTENCY_CHECK(SystemDomain::System()->SystemAssembly() != NULL);
-        return SystemDomain::System()->SystemPEAssembly();
+        PEAssembly * pPEAssembly = SystemDomain::System()->SystemPEAssembly();
+        pPEAssembly->AddRef();
+        return pPEAssembly;
     }
 
-    return m_AssemblyCache.LookupFile(pSpec, /* fThrow */ TRUE);
+    return m_AssemblyCache.LookupFile(pSpec, fThrow);
 }
 
 
@@ -2993,6 +3155,7 @@ PEAssembly * AppDomain::BindAssemblySpec(
     STATIC_CONTRACT_THROWS;
     STATIC_CONTRACT_GC_TRIGGERS;
     PRECONDITION(CheckPointer(pSpec));
+    PRECONDITION(pSpec->GetAppDomain() == this);
     PRECONDITION(this==::GetAppDomain());
 
     GCX_PREEMP();
@@ -3002,9 +3165,7 @@ PEAssembly * AppDomain::BindAssemblySpec(
     BinderTracing::AssemblyBindOperation bindOperation(pSpec);
 
     HRESULT hrBindResult = S_OK;
-    // Retain the lifetime of the non-cached PEAssembly until the caller has a chance to add it to the cache.
-    PEAssemblyHolder nonCachedLifetime;
-    StackSString bindDiagnosticInfo;
+    PEAssemblyHolder result;
 
     bool isCached = false;
     EX_TRY
@@ -3012,10 +3173,10 @@ PEAssembly * AppDomain::BindAssemblySpec(
         isCached = IsCached(pSpec);
         if (!isCached)
         {
-            PEAssembly* result = NULL;
+
             {
                 ReleaseHolder<BINDER_SPACE::Assembly> boundAssembly;
-                hrBindResult = pSpec->Bind(&boundAssembly, &bindDiagnosticInfo);
+                hrBindResult = pSpec->Bind(this, &boundAssembly);
 
                 if (boundAssembly)
                 {
@@ -3023,12 +3184,12 @@ PEAssembly * AppDomain::BindAssemblySpec(
                     {
                         // Avoid rebinding to another copy of CoreLib
                         result = SystemDomain::SystemPEAssembly();
+                        result.SuppressRelease(); // Didn't get a refcount
                     }
                     else
                     {
                         // IsSystem on the PEAssembly should be false, even for CoreLib satellites
                         result = PEAssembly::Open(boundAssembly);
-                        nonCachedLifetime = result;
                     }
 
                     // Setup the reference to the binder, which performed the bind, into the AssemblySpec
@@ -3050,7 +3211,7 @@ PEAssembly * AppDomain::BindAssemblySpec(
                     if (!pSpec->IsCoreLibSatellite())
                     {
                         // Trigger the resolve event also for non-throw situation.
-                        AssemblySpec NewSpec;
+                        AssemblySpec NewSpec(this);
                         AssemblySpec *pFailedSpec = NULL;
 
                         fForceReThrow = TRUE; // Managed resolve event handler can throw
@@ -3059,7 +3220,7 @@ PEAssembly * AppDomain::BindAssemblySpec(
 
                         if (fFailure && fThrowOnFileNotFound)
                         {
-                            EEFileLoadException::Throw(pFailedSpec, COR_E_FILENOTFOUND, bindDiagnosticInfo, NULL);
+                            EEFileLoadException::Throw(pFailedSpec, COR_E_FILENOTFOUND, NULL);
                         }
                     }
                 }
@@ -3070,7 +3231,7 @@ PEAssembly * AppDomain::BindAssemblySpec(
     {
         Exception *ex = GET_EXCEPTION();
 
-        AssemblySpec NewSpec;
+        AssemblySpec NewSpec(this);
         AssemblySpec *pFailedSpec = NULL;
 
         // Let transient exceptions or managed resolve event handler exceptions propagate
@@ -3154,15 +3315,16 @@ PEAssembly * AppDomain::BindAssemblySpec(
     EX_END_CATCH
 
     // Now, if it's a cacheable bind we need to re-fetch the result from the cache, as we may have been racing with another
-    // thread to store our result. Note that we may throw from here, if there is a cached exception.
-    // Note the non-cached result holder above may be released (if any).
-    // Returned cached files are not AddRef'd, so we call AddRef in order to retain it.
-    PEAssemblyHolder result{ FindCachedFile(pSpec) };
+    // thread to store our result.  Note that we may throw from here, if there is a cached exception.
+    // This will release the refcount of the current result holder (if any), and will replace
+    // it with a non-addref'ed result
+    result = FindCachedFile(pSpec);
+
     if (result != NULL)
         result->AddRef();
 
-    bindOperation.SetResult(result, isCached);
-    return result.Detach();
+    bindOperation.SetResult(result.GetValue(), isCached);
+    return result.Extract();
 } // AppDomain::BindAssemblySpec
 
 
@@ -3223,6 +3385,7 @@ void AppDomain::RaiseLoadingAssemblyEvent(Assembly *pAssembly)
     }
 
     GCX_COOP();
+    FAULT_NOT_FATAL();
     OVERRIDE_TYPE_LOAD_LEVEL_LIMIT(CLASS_LOADED);
 
     EX_TRY
@@ -3234,12 +3397,17 @@ void AppDomain::RaiseLoadingAssemblyEvent(Assembly *pAssembly)
             } gc;
             gc.orThis = NULL;
 
+            ARG_SLOT args[1];
             GCPROTECT_BEGIN(gc);
 
             gc.orThis = pAssembly->GetExposedObject();
 
-            UnmanagedCallersOnlyCaller onAssemblyLoad(METHOD__ASSEMBLYLOADCONTEXT__ON_ASSEMBLY_LOAD);
-            onAssemblyLoad.InvokeThrowing(&gc.orThis);
+            MethodDescCallSite onAssemblyLoad(METHOD__ASSEMBLYLOADCONTEXT__ON_ASSEMBLY_LOAD);
+
+            // GetExposedAssemblyObject may cause a gc, so call this before filling args[0]
+            args[0] = ObjToArgSlot(gc.orThis);
+
+            onAssemblyLoad.Call(args);
 
             GCPROTECT_END();
         }
@@ -3263,8 +3431,12 @@ void AppDomain::OnUnhandledException(OBJECTREF* pThrowable)
 
     EX_TRY
     {
-        UnmanagedCallersOnlyCaller raiseEvent(METHOD__APPCONTEXT__ON_UNHANDLED_EXCEPTION);
-        raiseEvent.InvokeThrowing(pThrowable);
+        MethodDescCallSite raiseEvent(METHOD__APPCONTEXT__ON_UNHANDLED_EXCEPTION);
+        ARG_SLOT args[] =
+        {
+            ObjToArgSlot(*pThrowable)
+        };
+        raiseEvent.Call(args);
     }
     EX_CATCH
     {
@@ -3286,19 +3458,21 @@ void AppDomain::RaiseExitProcessEvent()
 
     _ASSERTE (GetThread()->PreemptiveGCDisabled());
 
-    UnmanagedCallersOnlyCaller onProcessExit(METHOD__APPCONTEXT__ON_PROCESS_EXIT);
-    onProcessExit.InvokeThrowing();
+    MethodDescCallSite onProcessExit(METHOD__APPCONTEXT__ON_PROCESS_EXIT);
+    onProcessExit.Call(NULL);
 }
 
 DefaultAssemblyBinder *AppDomain::CreateDefaultBinder()
 {
-    CONTRACTL
+    CONTRACT(DefaultAssemblyBinder *)
     {
         GC_TRIGGERS;
         THROWS;
         MODE_ANY;
+        POSTCONDITION(CheckPointer(RETVAL));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (!m_pDefaultBinder)
     {
@@ -3310,7 +3484,7 @@ DefaultAssemblyBinder *AppDomain::CreateDefaultBinder()
         IfFailThrow(BINDER_SPACE::AssemblyBinderCommon::CreateDefaultBinder(&m_pDefaultBinder));
     }
 
-    return m_pDefaultBinder;
+    RETURN m_pDefaultBinder;
 }
 
 
@@ -3361,8 +3535,8 @@ BOOL AppDomain::NotifyDebuggerLoad(int flags, BOOL attaching)
     // Attach to our assemblies
     LOG((LF_CORDB, LL_INFO100, "AD::NDA: Iterating assemblies\n"));
     i = IterateAssembliesEx((AssemblyIterationFlags)(kIncludeLoaded | kIncludeLoading | kIncludeExecution));
-    CollectibleAssemblyHolder pAssembly;
-    while (i.Next(&pAssembly))
+    CollectibleAssemblyHolder<Assembly *> pAssembly;
+    while (i.Next(pAssembly.This()))
     {
         result = (pAssembly->NotifyDebuggerLoad(flags, attaching) ||
                   result);
@@ -3377,14 +3551,14 @@ void AppDomain::NotifyDebuggerUnload()
     if (!IsDebuggerAttached())
         return;
 
-    LOG((LF_CORDB, LL_INFO10, "AD::NDD domain %p\n", (void*)this));
+    LOG((LF_CORDB, LL_INFO10, "AD::NDD domain %#08x\n", this));
 
     LOG((LF_CORDB, LL_INFO100, "AD::NDD: Interating domain bound assemblies\n"));
     AssemblyIterator i = IterateAssembliesEx((AssemblyIterationFlags)(kIncludeLoaded |  kIncludeLoading  | kIncludeExecution));
-    CollectibleAssemblyHolder pAssembly;
+    CollectibleAssemblyHolder<Assembly *> pAssembly;
 
     // Detach from our assemblies
-    while (i.Next(&pAssembly))
+    while (i.Next(pAssembly.This()))
     {
         LOG((LF_CORDB, LL_INFO100, "AD::NDD: Iterating assemblies\n"));
         pAssembly->NotifyDebuggerUnload();
@@ -3397,22 +3571,23 @@ void AppDomain::NotifyDebuggerUnload()
 
 RCWRefCache *AppDomain::GetRCWRefCache()
 {
-    CONTRACTL
+    CONTRACT(RCWRefCache*)
     {
         THROWS;
         GC_NOTRIGGER;
         MODE_ANY;
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (!m_pRCWRefCache) {
-        NewHolder<RCWRefCache> pRCWRefCache{ new RCWRefCache(this) };
+        NewHolder<RCWRefCache> pRCWRefCache = new RCWRefCache(this);
         if (InterlockedCompareExchangeT(&m_pRCWRefCache, (RCWRefCache *)pRCWRefCache, NULL) == NULL)
         {
-            pRCWRefCache.Detach();
+            pRCWRefCache.SuppressRelease();
         }
     }
-    return m_pRCWRefCache;
+    RETURN m_pRCWRefCache;
 }
 #endif // FEATURE_COMWRAPPERS
 
@@ -3420,13 +3595,15 @@ RCWRefCache *AppDomain::GetRCWRefCache()
 
 RCWCache *AppDomain::CreateRCWCache()
 {
-    CONTRACTL
+    CONTRACT(RCWCache*)
     {
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // Initialize the global RCW cleanup list here as well. This is so that it
     // it guaranteed to exist if any RCW's are created, but it is not created
@@ -3442,14 +3619,14 @@ RCWCache *AppDomain::CreateRCWCache()
 
     if (!m_pRCWCache)
     {
-        NewHolder<RCWCache> pRCWCache{ new RCWCache(this) };
+        NewHolder<RCWCache> pRCWCache = new RCWCache(this);
         if (InterlockedCompareExchangeT(&m_pRCWCache, (RCWCache *)pRCWCache, NULL) == NULL)
         {
-            pRCWCache.Detach();
+            pRCWCache.SuppressRelease();
         }
     }
 
-    return m_pRCWCache;
+    RETURN m_pRCWCache;
 }
 
 void AppDomain::ReleaseRCWs(LPVOID pCtxCookie)
@@ -3468,6 +3645,23 @@ void AppDomain::DetachRCWs()
 
 #endif // FEATURE_COMINTEROP
 
+void AppDomain::ExceptionUnwind(Frame *pFrame)
+{
+    CONTRACTL
+    {
+        DISABLED(GC_TRIGGERS);  // EEResourceException
+        DISABLED(THROWS);   // EEResourceException
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    LOG((LF_APPDOMAIN, LL_INFO10, "AppDomain::ExceptionUnwind for %8.8x\n", pFrame));
+    Thread *pThread = GetThread();
+
+    LOG((LF_APPDOMAIN, LL_INFO10, "AppDomain::ExceptionUnwind: not first transition or abort\n"));
+}
+
+
 #endif // !DACCESS_COMPILE
 
 #ifndef DACCESS_COMPILE
@@ -3479,6 +3673,7 @@ Assembly* AppDomain::RaiseTypeResolveEventThrowing(Assembly* pAssembly, LPCSTR s
         MODE_ANY;
         GC_TRIGGERS;
         THROWS;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -3491,27 +3686,34 @@ Assembly* AppDomain::RaiseTypeResolveEventThrowing(Assembly* pAssembly, LPCSTR s
 
     struct {
         ASSEMBLYREF AssemblyRef;
-        ASSEMBLYREF ResultRef;
+        STRINGREF str;
     } gc;
     gc.AssemblyRef = NULL;
-    gc.ResultRef = NULL;
+    gc.str = NULL;
 
     GCPROTECT_BEGIN(gc);
 
     if (pAssembly != NULL)
         gc.AssemblyRef = (ASSEMBLYREF)pAssembly->GetExposedObject();
 
-    UnmanagedCallersOnlyCaller onTypeResolve(METHOD__ASSEMBLYLOADCONTEXT__ON_TYPE_RESOLVE);
-    onTypeResolve.InvokeThrowing(&gc.AssemblyRef, szName, &gc.ResultRef);
+    MethodDescCallSite onTypeResolve(METHOD__ASSEMBLYLOADCONTEXT__ON_TYPE_RESOLVE);
 
-    if (gc.ResultRef != NULL)
+    gc.str = StringObject::NewString(szName);
+    ARG_SLOT args[2] =
     {
-        _ASSERTE(CoreLibBinder::IsClass(gc.ResultRef->GetMethodTable(), CLASS__ASSEMBLY));
+        ObjToArgSlot(gc.AssemblyRef),
+        ObjToArgSlot(gc.str)
+    };
+    gc.AssemblyRef = (ASSEMBLYREF) onTypeResolve.Call_RetOBJECTREF(args);
 
-        pResolvedAssembly = gc.ResultRef->GetAssembly();
+    if (gc.AssemblyRef != NULL)
+    {
+        _ASSERTE(CoreLibBinder::IsClass(gc.AssemblyRef->GetMethodTable(), CLASS__ASSEMBLY));
+
+        pResolvedAssembly = gc.AssemblyRef->GetAssembly();
 
         if (pResultingAssemblyRef)
-            *pResultingAssemblyRef = gc.ResultRef;
+            *pResultingAssemblyRef = gc.AssemblyRef;
         else
         {
             if (pResolvedAssembly->IsCollectible())
@@ -3528,13 +3730,15 @@ Assembly* AppDomain::RaiseTypeResolveEventThrowing(Assembly* pAssembly, LPCSTR s
 
 Assembly* AppDomain::RaiseResourceResolveEvent(Assembly* pAssembly, LPCSTR szName)
 {
-    CONTRACTL
+    CONTRACT(Assembly*)
     {
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     Assembly* pResolvedAssembly = NULL;
 
@@ -3542,23 +3746,29 @@ Assembly* AppDomain::RaiseResourceResolveEvent(Assembly* pAssembly, LPCSTR szNam
 
     struct {
         ASSEMBLYREF AssemblyRef;
-        ASSEMBLYREF ResultRef;
+        STRINGREF str;
     } gc;
     gc.AssemblyRef = NULL;
-    gc.ResultRef = NULL;
+    gc.str = NULL;
 
     GCPROTECT_BEGIN(gc);
 
     if (pAssembly != NULL)
         gc.AssemblyRef=(ASSEMBLYREF)pAssembly->GetExposedObject();
 
-    UnmanagedCallersOnlyCaller onResourceResolve(METHOD__ASSEMBLYLOADCONTEXT__ON_RESOURCE_RESOLVE);
-    onResourceResolve.InvokeThrowing(&gc.AssemblyRef, szName, &gc.ResultRef);
-    if (gc.ResultRef != NULL)
+    MethodDescCallSite onResourceResolve(METHOD__ASSEMBLYLOADCONTEXT__ON_RESOURCE_RESOLVE);
+    gc.str = StringObject::NewString(szName);
+    ARG_SLOT args[2] =
     {
-        _ASSERTE(CoreLibBinder::IsClass(gc.ResultRef->GetMethodTable(), CLASS__ASSEMBLY));
+        ObjToArgSlot(gc.AssemblyRef),
+        ObjToArgSlot(gc.str)
+    };
+    gc.AssemblyRef = (ASSEMBLYREF) onResourceResolve.Call_RetOBJECTREF(args);
+    if (gc.AssemblyRef != NULL)
+    {
+        _ASSERTE(CoreLibBinder::IsClass(gc.AssemblyRef->GetMethodTable(), CLASS__ASSEMBLY));
 
-        pResolvedAssembly = gc.ResultRef->GetAssembly();
+        pResolvedAssembly = gc.AssemblyRef->GetAssembly();
         if (pResolvedAssembly->IsCollectible())
         {
             COMPlusThrow(kNotSupportedException, W("NotSupported_CollectibleAssemblyResolve"));
@@ -3566,7 +3776,7 @@ Assembly* AppDomain::RaiseResourceResolveEvent(Assembly* pAssembly, LPCSTR szNam
     }
     GCPROTECT_END();
 
-    return pResolvedAssembly;
+    RETURN pResolvedAssembly;
 }
 
 
@@ -3574,13 +3784,15 @@ Assembly *
 AppDomain::RaiseAssemblyResolveEvent(
     AssemblySpec * pSpec)
 {
-    CONTRACTL
+    CONTRACT(Assembly*)
     {
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     StackSString ssName;
     pSpec->GetDisplayName(0, ssName);
@@ -3598,10 +3810,10 @@ AppDomain::RaiseAssemblyResolveEvent(
 
     struct {
         ASSEMBLYREF AssemblyRef;
-        ASSEMBLYREF ResultRef;
+        STRINGREF str;
     } gc;
     gc.AssemblyRef = NULL;
-    gc.ResultRef = NULL;
+    gc.str = NULL;
 
     GCPROTECT_BEGIN(gc);
     {
@@ -3610,14 +3822,21 @@ AppDomain::RaiseAssemblyResolveEvent(
             gc.AssemblyRef=(ASSEMBLYREF)pSpec->GetParentAssembly()->GetExposedObject();
         }
 
-        UnmanagedCallersOnlyCaller onAssemblyResolve(METHOD__ASSEMBLYLOADCONTEXT__ON_ASSEMBLY_RESOLVE);
-        onAssemblyResolve.InvokeThrowing(&gc.AssemblyRef, ssName.GetUnicode(), &gc.ResultRef);
+        MethodDescCallSite onAssemblyResolve(METHOD__ASSEMBLYLOADCONTEXT__ON_ASSEMBLY_RESOLVE);
 
-        if (gc.ResultRef != NULL)
+        gc.str = StringObject::NewString(ssName);
+        ARG_SLOT args[2] = {
+            ObjToArgSlot(gc.AssemblyRef),
+            ObjToArgSlot(gc.str)
+        };
+
+        gc.AssemblyRef = (ASSEMBLYREF) onAssemblyResolve.Call_RetOBJECTREF(args);
+
+        if (gc.AssemblyRef != NULL)
         {
-            _ASSERTE(CoreLibBinder::IsClass(gc.ResultRef->GetMethodTable(), CLASS__ASSEMBLY));
+            _ASSERTE(CoreLibBinder::IsClass(gc.AssemblyRef->GetMethodTable(), CLASS__ASSEMBLY));
 
-            pAssembly = gc.ResultRef->GetAssembly();
+            pAssembly = gc.AssemblyRef->GetAssembly();
             if (pAssembly->IsCollectible())
             {
                 COMPlusThrow(kNotSupportedException, W("NotSupported_CollectibleAssemblyResolve"));
@@ -3626,7 +3845,7 @@ AppDomain::RaiseAssemblyResolveEvent(
     }
     GCPROTECT_END();
 
-    return pAssembly;
+    RETURN pAssembly;
 } // AppDomain::RaiseAssemblyResolveEvent
 
 void SystemDomain::ProcessDelayedUnloadLoaderAllocators()
@@ -3679,12 +3898,12 @@ void SystemDomain::ProcessDelayedUnloadLoaderAllocators()
 
 void AppDomain::EnumStaticGCRefs(promote_func* fn, ScanContext* sc)
 {
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW;
         GC_NOTRIGGER;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     _ASSERTE(GCHeapUtilities::IsGCInProgress() &&
              GCHeapUtilities::IsServerHeap()   &&
@@ -3694,6 +3913,8 @@ void AppDomain::EnumStaticGCRefs(promote_func* fn, ScanContext* sc)
     {
         m_pPinnedHeapHandleTable->EnumStaticGCRefs(fn, sc);
     }
+
+    RETURN;
 }
 
 #endif // !DACCESS_COMPILE
@@ -3707,13 +3928,10 @@ PTR_LoaderAllocator AppDomain::GetLoaderAllocator()
 
 //------------------------------------------------------------------------
 UINT32 AppDomain::GetTypeID(PTR_MethodTable pMT) {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     return m_typeIDMap.GetTypeID(pMT, true);
 }
@@ -3762,7 +3980,7 @@ void AppDomain::RemoveTypesFromTypeIDMap(LoaderAllocator* pLoaderAllocator)
 //
 BOOL
 AppDomain::AssemblyIterator::Next(
-    CollectibleAssemblyHolder* pAssemblyHolder)
+    CollectibleAssemblyHolder<Assembly *> * pAssemblyHolder)
 {
     CONTRACTL {
         NOTHROW;
@@ -3780,7 +3998,7 @@ AppDomain::AssemblyIterator::Next(
 //
 BOOL
 AppDomain::AssemblyIterator::Next_Unlocked(
-    CollectibleAssemblyHolder* pAssemblyHolder)
+    CollectibleAssemblyHolder<Assembly *> * pAssemblyHolder)
 {
     CONTRACTL {
         NOTHROW;
@@ -3795,12 +4013,13 @@ AppDomain::AssemblyIterator::Next_Unlocked(
     while (m_Iterator.Next())
     {
         // Get element from the list/iterator (without adding reference to the assembly)
-        Assembly * pAssembly = dac_cast<PTR_Assembly>(m_Iterator.GetElement());
-        if (pAssembly == NULL)
+        DomainAssembly * pDomainAssembly = dac_cast<PTR_DomainAssembly>(m_Iterator.GetElement());
+        if (pDomainAssembly == NULL)
         {
             continue;
         }
 
+        Assembly* pAssembly = pDomainAssembly->GetAssembly();
         if (pAssembly->IsError())
         {
             if (m_assemblyIterationFlags & kIncludeFailedToLoad)
@@ -3861,7 +4080,7 @@ AppDomain::AssemblyIterator::Next_Unlocked(
 
             // Un-tenured collectible assemblies should not be returned. (This can only happen in a brief
             // window during collectible assembly creation. No thread should need to have a pointer
-            // to the just allocated Assembly at this stage.)
+            // to the just allocated DomainAssembly at this stage.)
             if (!pAssembly->GetModule()->IsTenured())
             {
                 continue; // reject
@@ -3886,7 +4105,7 @@ AppDomain::AssemblyIterator::Next_Unlocked(
             }
             // Set the holder value to assembly with 0 ref-count without increasing the ref-count (won't
             // call Release either)
-            pAssemblyHolder->AssignBorrowed(pAssembly);
+            pAssemblyHolder->Assign(pAssembly, FALSE);
             return TRUE;
         }
 
@@ -3933,6 +4152,9 @@ HRESULT RuntimeInvokeHostAssemblyResolver(INT_PTR pAssemblyLoadContextToBindWith
     bool fResolvedAssembly = false;
     BinderTracing::ResolutionAttemptedOperation tracer{pAssemblyName, 0 /*binderID*/, pAssemblyLoadContextToBindWithin, hr};
 
+    // Allocate an AssemblyName managed object
+    _gcRefs.oRefAssemblyName = (ASSEMBLYNAMEREF) AllocateObject(CoreLibBinder::GetClass(CLASS__ASSEMBLY_NAME));
+
     // Initialize the AssemblyName object
     AssemblySpec::InitializeAssemblyNameRef(pAssemblyName, &_gcRefs.oRefAssemblyName);
 
@@ -3946,8 +4168,18 @@ HRESULT RuntimeInvokeHostAssemblyResolver(INT_PTR pAssemblyLoadContextToBindWith
             // This is not invoked for TPA Binder since it always returns NULL.
             tracer.GoToStage(BinderTracing::ResolutionAttemptedOperation::Stage::AssemblyLoadContextLoad);
 
-            UnmanagedCallersOnlyCaller methLoadAssembly(METHOD__ASSEMBLYLOADCONTEXT__RESOLVE);
-            methLoadAssembly.InvokeThrowing(pAssemblyLoadContextToBindWithin, &_gcRefs.oRefAssemblyName, &_gcRefs.oRefLoadedAssembly);
+            // Finally, setup arguments for invocation
+            MethodDescCallSite methLoadAssembly(METHOD__ASSEMBLYLOADCONTEXT__RESOLVE);
+
+            // Setup the arguments for the call
+            ARG_SLOT args[2] =
+            {
+                PtrToArgSlot(pAssemblyLoadContextToBindWithin), // IntPtr for managed assembly load context instance
+                ObjToArgSlot(_gcRefs.oRefAssemblyName), // AssemblyName instance
+            };
+
+            // Make the call
+            _gcRefs.oRefLoadedAssembly = (ASSEMBLYREF) methLoadAssembly.Call_RetOBJECTREF(args);
             if (_gcRefs.oRefLoadedAssembly != NULL)
             {
                 fResolvedAssembly = true;
@@ -3984,8 +4216,17 @@ HRESULT RuntimeInvokeHostAssemblyResolver(INT_PTR pAssemblyLoadContextToBindWith
             // Finally, setup arguments for invocation
             tracer.GoToStage(BinderTracing::ResolutionAttemptedOperation::Stage::ResolveSatelliteAssembly);
 
-            UnmanagedCallersOnlyCaller methResolveSateliteAssembly(METHOD__ASSEMBLYLOADCONTEXT__RESOLVESATELLITEASSEMBLY);
-            methResolveSateliteAssembly.InvokeThrowing(pAssemblyLoadContextToBindWithin, &_gcRefs.oRefAssemblyName, &_gcRefs.oRefLoadedAssembly);
+            MethodDescCallSite methResolveSateliteAssembly(METHOD__ASSEMBLYLOADCONTEXT__RESOLVESATELLITEASSEMBLY);
+
+            // Setup the arguments for the call
+            ARG_SLOT args[2] =
+            {
+                PtrToArgSlot(pAssemblyLoadContextToBindWithin), // IntPtr for managed assembly load context instance
+                ObjToArgSlot(_gcRefs.oRefAssemblyName), // AssemblyName instance
+            };
+
+            // Make the call
+            _gcRefs.oRefLoadedAssembly = (ASSEMBLYREF) methResolveSateliteAssembly.Call_RetOBJECTREF(args);
             if (_gcRefs.oRefLoadedAssembly != NULL)
             {
                 // Set the flag indicating we found the assembly
@@ -4004,8 +4245,17 @@ HRESULT RuntimeInvokeHostAssemblyResolver(INT_PTR pAssemblyLoadContextToBindWith
             // Finally, setup arguments for invocation
             tracer.GoToStage(BinderTracing::ResolutionAttemptedOperation::Stage::AssemblyLoadContextResolvingEvent);
 
-            UnmanagedCallersOnlyCaller methResolveUsingEvent(METHOD__ASSEMBLYLOADCONTEXT__RESOLVEUSINGEVENT);
-            methResolveUsingEvent.InvokeThrowing(pAssemblyLoadContextToBindWithin, &_gcRefs.oRefAssemblyName, &_gcRefs.oRefLoadedAssembly);
+            MethodDescCallSite methResolveUsingEvent(METHOD__ASSEMBLYLOADCONTEXT__RESOLVEUSINGEVENT);
+
+            // Setup the arguments for the call
+            ARG_SLOT args[2] =
+            {
+                PtrToArgSlot(pAssemblyLoadContextToBindWithin), // IntPtr for managed assembly load context instance
+                ObjToArgSlot(_gcRefs.oRefAssemblyName), // AssemblyName instance
+            };
+
+            // Make the call
+            _gcRefs.oRefLoadedAssembly = (ASSEMBLYREF) methResolveUsingEvent.Call_RetOBJECTREF(args);
             if (_gcRefs.oRefLoadedAssembly != NULL)
             {
                 // Set the flag indicating we found the assembly
@@ -4109,9 +4359,9 @@ AppDomain::EnumMemoryRegions(CLRDataEnumMemoryFlags flags, bool enumThis)
 
     m_Assemblies.EnumMemoryRegions(flags);
     AssemblyIterator assem = IterateAssembliesEx((AssemblyIterationFlags)(kIncludeLoaded | kIncludeExecution));
-    CollectibleAssemblyHolder pAssembly;
+    CollectibleAssemblyHolder<Assembly *> pAssembly;
 
-    while (assem.Next(&pAssembly))
+    while (assem.Next(pAssembly.This()))
     {
         pAssembly->EnumMemoryRegions(flags);
     }
@@ -4162,6 +4412,7 @@ TypeEquivalenceHashTable * AppDomain::GetTypeEquivalenceCache()
     {
         THROWS;
         GC_TRIGGERS;
+        INJECT_FAULT(COMPlusThrowOM());
         MODE_ANY;
     }
     CONTRACTL_END;

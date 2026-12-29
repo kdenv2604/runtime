@@ -10,6 +10,7 @@ namespace System.Runtime.InteropServices.Tests
     public class StructureToPtrTests
     {
         [Fact]
+        [ActiveIssue("https://github.com/mono/mono/issues/15102", TestRuntimes.Mono)]
         public void StructureToPtr_ByValBoolArray_Success()
         {
             var structure1 = new StructWithBoolArray()
@@ -168,6 +169,7 @@ namespace System.Runtime.InteropServices.Tests
 
         [Fact]
         [ActiveIssue("https://github.com/dotnet/runtime/issues/75666", typeof(PlatformDetection), nameof(PlatformDetection.IsNativeAot))]
+        [ActiveIssue("https://github.com/mono/mono/issues/15104", TestRuntimes.Mono)]
         public void StructureToPtr_InvalidLengthByValArrayInStruct_ThrowsArgumentException()
         {
             var structure = new StructWithByValArray
@@ -360,6 +362,60 @@ namespace System.Runtime.InteropServices.Tests
 
             public InnerStruct s;
             public byte b;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+        public struct StructWithByValString
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 4)]
+            public string? Name;
+        }
+
+        [Fact]
+        [PlatformSpecific(TestPlatforms.AnyUnix)]
+        [ActiveIssue("https://github.com/dotnet/runtime/issues/129228")]
+        public void StructureToPtr_ByValTStr_MultiByte_Overflow()
+        {
+            // ByValTStr uses UTF-8 on Unix. € is 3 bytes, so the string exceeds the specified SizeConst
+            var payload = new StructWithByValString { Name = "€€€" };
+
+            int size = Marshal.SizeOf<StructWithByValString>();
+            IntPtr buffer = Marshal.AllocHGlobal(size + 1);
+            byte sentinelValue = 0xFF;
+            try
+            {
+                Marshal.WriteByte(buffer, size, sentinelValue);
+                Assert.Throws<ArgumentException>(() => Marshal.StructureToPtr(payload, buffer, false));
+                Assert.Equal(sentinelValue, Marshal.ReadByte(buffer, size));
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        [Fact]
+        public void StructureToPtr_ByValTStr_Ascii_TruncatesLongString()
+        {
+            var payload = new StructWithByValString { Name = "abcdef" };
+
+            int size = Marshal.SizeOf<StructWithByValString>();
+            IntPtr buffer = Marshal.AllocHGlobal(size + 1);
+            byte sentinelValue = 0xFF;
+            try
+            {
+                Marshal.WriteByte(buffer, size, sentinelValue);
+                Marshal.StructureToPtr(payload, buffer, false);
+                Assert.Equal((byte)'a', Marshal.ReadByte(buffer, 0));
+                Assert.Equal((byte)'b', Marshal.ReadByte(buffer, 1));
+                Assert.Equal((byte)'c', Marshal.ReadByte(buffer, 2));
+                Assert.Equal((byte)0, Marshal.ReadByte(buffer, 3));
+                Assert.Equal(sentinelValue, Marshal.ReadByte(buffer, size));
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
         }
     }
 }

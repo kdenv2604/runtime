@@ -12,9 +12,9 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using WasiHttpWorld;
-using WasiHttpWorld.wit.Imports.wasi.http.v0_2_8;
-using WasiHttpWorld.wit.Imports.wasi.io.v0_2_8;
-using static WasiHttpWorld.wit.Imports.wasi.http.v0_2_8.ITypesImports;
+using WasiHttpWorld.wit.imports.wasi.http.v0_2_0;
+using WasiHttpWorld.wit.imports.wasi.io.v0_2_0;
+using static WasiHttpWorld.wit.imports.wasi.http.v0_2_0.ITypes;
 
 namespace System.Net.Http
 {
@@ -28,14 +28,9 @@ namespace System.Net.Http
 
         public async Task<HttpResponseMessage> SendRequestAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            if (request.RequestUri is not { IsAbsoluteUri: true } requestUri)
+            if (request.RequestUri is null)
             {
-                throw new InvalidOperationException(SR.net_http_client_invalid_requesturi);
-            }
-
-            if (!string.Equals(requestUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && !string.Equals(requestUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new NotSupportedException(SR.Format(SR.net_http_unsupported_requesturi_scheme, requestUri.Scheme));
+                throw new ArgumentException();
             }
 
             try
@@ -47,18 +42,15 @@ namespace System.Net.Http
                 outgoingRequest.SetAuthority(WasiHttpInterop.ConvertAuthority(request.RequestUri));
                 outgoingRequest.SetPathWithQuery(request.RequestUri.PathAndQuery);
 
-                // The request body is streamed concurrently with waiting for the response,
-                // which may arrive before the body has been fully sent.
+#pragma warning disable CS4014 // intentionaly not awaited
 #pragma warning disable CA2025
-                Task sendContentTask = SendContent(request.Content, outgoingRequest, cancellationToken);
+                SendContent(request.Content, outgoingRequest, cancellationToken);
 #pragma warning restore CA2025
+#pragma warning restore CS4014
 
-                future = IOutgoingHandlerImports.Handle(outgoingRequest, null);
+                future = OutgoingHandlerInterop.Handle(outgoingRequest, null);
 
-                using var incomingResponse = await SendRequest(sendContentTask, cancellationToken).ConfigureAwait(false);
-
-                // Observe failures that happen after the response has started arriving.
-                _ = sendContentTask.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                using var incomingResponse = await SendRequest(cancellationToken).ConfigureAwait(false);
 
                 ObjectDisposedException.ThrowIf(isDisposed, this);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -86,9 +78,8 @@ namespace System.Net.Http
             }
         }
 
-        private async Task<IncomingResponse> SendRequest(Task sendContentTask, CancellationToken cancellationToken)
+        private async Task<IncomingResponse> SendRequest(CancellationToken cancellationToken)
         {
-            using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             try
             {
                 while (true)
@@ -109,21 +100,7 @@ namespace System.Net.Http
                     }
                     else
                     {
-                        Task pollTask = WasiHttpInterop.RegisterWasiPollable(future.Subscribe(), pollCts.Token);
-                        if (!sendContentTask.IsCompleted)
-                        {
-                            await Task.WhenAny(pollTask, sendContentTask).ConfigureAwait(false);
-                        }
-
-                        if (!sendContentTask.IsCompletedSuccessfully && sendContentTask.IsCompleted)
-                        {
-                            // Sending the request content failed, so no response will arrive; fail the request with the content's exception.
-                            pollCts.Cancel();
-                            await pollTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                            await sendContentTask.ConfigureAwait(false);
-                        }
-
-                        await pollTask.ConfigureAwait(false);
+                        await WasiHttpInterop.RegisterWasiPollable(future.Subscribe(), cancellationToken).ConfigureAwait(false);
                     }
                 }
             }
@@ -142,17 +119,8 @@ namespace System.Net.Http
             if (content is not null)
             {
                 wasiOutputStream = new WasiOutputStream(outgoingRequest.Body()); // passing body ownership
-                try
-                {
-                    await content.CopyToAsync(wasiOutputStream, cancellationToken).ConfigureAwait(false);
-                }
-                catch (WitException)
-                {
-                    // The host stopped accepting the request body, for example because the server already responded.
-                    // The outcome of the request is reported through the response future.
-                    return;
-                }
-                wasiOutputStream.Finish();
+                await content.CopyToAsync(wasiOutputStream, cancellationToken).ConfigureAwait(false);
+                wasiOutputStream.Close();
             }
         }
 

@@ -106,12 +106,9 @@ namespace System.IO.Pipelines
 
             long consumedBytes = BufferSegment.GetLength(returnStart, _readIndex, consumedSegment, consumedIndex);
 
-            if (consumedBytes < 0 || consumedBytes > _bufferedBytes)
-            {
-                ThrowHelper.ThrowInvalidOperationException_AdvanceToInvalidCursor();
-            }
-
             _bufferedBytes -= consumedBytes;
+
+            Debug.Assert(_bufferedBytes >= 0);
 
             _examinedEverything = false;
 
@@ -237,7 +234,6 @@ namespace System.IO.Pipelines
 
 #if NET
             [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-            [RuntimeAsyncMethodGeneration(false)]
 #endif
             static async ValueTask<ReadResult> Core(StreamPipeReader reader, int? minimumSize, CancellationTokenSource tokenSource, CancellationToken cancellationToken)
             {
@@ -358,11 +354,6 @@ namespace System.IO.Pipelines
                         {
                             AdvanceTo(segment, segment.End, segment, segment.End);
                         }
-                        else if (_readTail != null)
-                        {
-                            // All buffered segments were successfully written - advance past them
-                            AdvanceTo(_readTail, _readTail.End, _readTail, _readTail.End);
-                        }
                     }
 
                     await InnerStream.CopyToAsync(destination, tokenSource.Token).ConfigureAwait(false);
@@ -418,11 +409,6 @@ namespace System.IO.Pipelines
                         if (segment != null)
                         {
                             AdvanceTo(segment, segment.End, segment, segment.End);
-                        }
-                        else if (_readTail != null)
-                        {
-                            // All buffered segments were successfully written - advance past them
-                            AdvanceTo(_readTail, _readTail.End, _readTail, _readTail.End);
                         }
                     }
 

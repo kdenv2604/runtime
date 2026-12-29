@@ -9,7 +9,10 @@ using Xunit;
 public class Async2Small
 {
     [Fact]
-    public static Task TestEntryPoint() => SmallType(123);
+    public static void TestEntryPoint()
+    {
+        SmallType(123).Wait();
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task SmallType(byte arg)

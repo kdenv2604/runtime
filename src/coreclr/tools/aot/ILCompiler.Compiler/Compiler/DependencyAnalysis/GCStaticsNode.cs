@@ -8,11 +8,10 @@ using Internal.TypeSystem;
 
 using Debug = System.Diagnostics.Debug;
 using GCStaticRegionConstants = Internal.Runtime.GCStaticRegionConstants;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
-    public class GCStaticsNode : ObjectNode, ISymbolDefinitionNode, ISortableSymbolNode, IObjectNodeWithAlignment
+    public class GCStaticsNode : ObjectNode, ISymbolDefinitionNode, ISortableSymbolNode
     {
         private readonly MetadataType _type;
         private readonly GCStaticsPreInitDataNode _preinitializationInfo;
@@ -40,7 +39,7 @@ namespace ILCompiler.DependencyAnalysis
         public int Offset => 0;
         public MetadataType Type => _type;
 
-        public static Utf8String GetMangledName(TypeDesc type, NameMangler nameMangler)
+        public static string GetMangledName(TypeDesc type, NameMangler nameMangler)
         {
             return nameMangler.NodeMangler.GCStatics(type);
         }
@@ -52,29 +51,36 @@ namespace ILCompiler.DependencyAnalysis
             return factory.GCStaticEEType(map, requiresAlign8);
         }
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
+            DependencyList dependencyList = new DependencyList();
+
             if (factory.PreinitializationManager.HasEagerStaticConstructor(_type))
             {
-                sink.Add(factory.EagerCctorIndirection(_type.GetStaticConstructor()), "Eager .cctor");
+                dependencyList.Add(factory.EagerCctorIndirection(_type.GetStaticConstructor()), "Eager .cctor");
             }
 
-            ModuleUseBasedDependencyAlgorithm.AddDependenciesDueToModuleUse(sink, factory, _type.Module);
+            ModuleUseBasedDependencyAlgorithm.AddDependenciesDueToModuleUse(ref dependencyList, factory, _type.Module);
 
-            sink.Add(factory.GCStaticsRegion, "GCStatics Region");
-            sink.Add(factory.GCStaticIndirection(_type), "GC statics indirection");
+            dependencyList.Add(factory.GCStaticsRegion, "GCStatics Region");
+
+            dependencyList.Add(factory.GCStaticIndirection(_type), "GC statics indirection");
+
+            return dependencyList;
         }
 
         public override bool HasConditionalStaticDependencies => _type.ConvertToCanonForm(CanonicalFormKind.Specific) != _type;
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
             // If we have a type loader template for this type, we need to keep track of the generated
             // bases in the type info hashtable. The type symbol node does such accounting.
-            sink.Add(
+            return new CombinedDependencyListEntry[]
+            {
                 new CombinedDependencyListEntry(factory.NecessaryTypeSymbol(_type),
                     factory.NativeLayout.TemplateTypeLayout(_type.ConvertToCanonForm(CanonicalFormKind.Specific)),
-                    "Keeping track of template-constructable type static bases"));
+                    "Keeping track of template-constructable type static bases"),
+            };
         }
 
         public override bool StaticDependenciesAreComputed => true;
@@ -82,17 +88,13 @@ namespace ILCompiler.DependencyAnalysis
         public override ObjectNodeSection GetSection(NodeFactory factory) => ObjectNodeSection.DataSection;
         public override bool IsShareable => EETypeNode.IsTypeNodeShareable(_type);
 
-        // The blob holds a pointer that is written at runtime, so it is aligned at a pointer
-        // boundary. Keep this in sync with the alignment applied in GetData.
-        public int GetAlignment(NodeFactory factory) => factory.Target.PointerSize;
-
         public override ObjectData GetData(NodeFactory factory, bool relocsOnly = false)
         {
             ObjectDataBuilder builder = new ObjectDataBuilder(factory, relocsOnly);
 
             // Even though we're only generating 32-bit relocs here (if SupportsRelativePointers),
             // align the blob at pointer boundary since at runtime we're going to write a pointer in here.
-            builder.RequireInitialAlignment(GetAlignment(factory));
+            builder.RequireInitialPointerAlignment();
 
             int delta = GCStaticRegionConstants.Uninitialized;
 

@@ -1,0 +1,6 @@
+380fbeeb3528afb44d729beccd4bbf09d7bbf87a1cab0f6d16ad9c4553346712  base-openssl.patch
+fe48f12ba5bb01c4c55926d6df38284590deb88ef9e84f179967be09e0ab89bf  openssl-shim.patch
+96382b54ce0ef31f3cc57ae3335d15c099bffbeb4e87917228d5ceb6a3efb087  freebsd-ports-dotnet-10.0.16-v10.0.116.patch
+5faa412d68c56c86a480be32e625bcf95aa89ef1194b5d19e59fc24796dd7333  runtime-process-query-139163.patch
+c10484fc316d8880625b9817391fe134480c4f6086153806ace84acf72cf5edf  runtime-native-inotify-configure.patch
+40ada2b810714a91a2fc954926310bcc73a672a92ae9ed23a05da024f29ae063  runtime-native-inotify-system-native.patch

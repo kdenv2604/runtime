@@ -16,9 +16,9 @@ using Xunit;
 
 public class Async2MinCallCostMicrobench
 {
-    public static async Task<int> Main()
+    public static int Main()
     {
-        await Task.Run(AsyncEntry);
+        Task.Run(AsyncEntry).Wait();
 
         Console.WriteLine("Test Passed");
         return 100;

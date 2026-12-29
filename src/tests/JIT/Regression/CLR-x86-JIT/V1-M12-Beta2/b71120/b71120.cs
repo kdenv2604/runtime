@@ -3,7 +3,7 @@
 //
 
 using Xunit;
-namespace b71120
+namespace Test
 {
     using System;
 
@@ -35,8 +35,7 @@ namespace b71120
             }
             return new double[] { 42.0 };
         }
-
-        [ConditionalFact(typeof(TestLibrary.PlatformDetection), nameof(TestLibrary.PlatformDetection.IsVarArgSupported))]
+        [Fact]
         public static int TestEntryPoint()
         {
             try

@@ -70,7 +70,7 @@ namespace System.Text.Json.Serialization.Metadata
 
             if (UsesTypeDiscriminators)
             {
-                Debug.Assert(_discriminatorIdtoType is not null, "Discriminator index must have been populated.");
+                Debug.Assert(_discriminatorIdtoType != null, "Discriminator index must have been populated.");
 
                 if (!converterCanHaveMetadata)
                 {
@@ -115,28 +115,6 @@ namespace System.Text.Json.Serialization.Metadata
         public bool IgnoreUnrecognizedTypeDiscriminators { get; }
         public byte[]? CustomTypeDiscriminatorPropertyNameUtf8 { get; }
         public JsonEncodedText? CustomTypeDiscriminatorPropertyNameJsonEncoded { get; }
-
-        /// <summary>
-        /// Resolves a classifier-returned <see cref="Type"/> to its <see cref="JsonTypeInfo"/> using the registered derived types.
-        /// </summary>
-        public bool TryResolveDerivedJsonTypeInfo(Type resolvedType, [NotNullWhen(true)] out JsonTypeInfo? jsonTypeInfo)
-        {
-            if (_typeToDiscriminatorId.TryGetValue(resolvedType, out DerivedJsonTypeInfo? result) && result is not null)
-            {
-                jsonTypeInfo = result.JsonTypeInfo;
-                return true;
-            }
-
-            if (IgnoreUnrecognizedTypeDiscriminators)
-            {
-                jsonTypeInfo = null;
-                return false;
-            }
-
-            ThrowHelper.ThrowNotSupportedException_RuntimeTypeNotSupported(BaseType, resolvedType);
-            jsonTypeInfo = null;
-            return false;
-        }
 
         public bool TryGetDerivedJsonTypeInfo(Type runtimeType, [NotNullWhen(true)] out JsonTypeInfo? jsonTypeInfo, out object? typeDiscriminator)
         {
@@ -186,7 +164,7 @@ namespace System.Text.Json.Serialization.Metadata
         {
             Debug.Assert(typeDiscriminator is int or string);
             Debug.Assert(UsesTypeDiscriminators);
-            Debug.Assert(_discriminatorIdtoType is not null);
+            Debug.Assert(_discriminatorIdtoType != null);
 
             if (_discriminatorIdtoType.TryGetValue(typeDiscriminator, out DerivedJsonTypeInfo? result))
             {
@@ -210,7 +188,7 @@ namespace System.Text.Json.Serialization.Metadata
             !type.IsSealed &&
             !type.IsGenericTypeDefinition &&
             !type.IsPointer &&
-            type != typeof(object);
+            type != JsonTypeInfo.ObjectType;
 
         public static bool IsSupportedDerivedType(Type baseType, Type? derivedType) =>
             baseType.IsAssignableFrom(derivedType) && !derivedType.IsGenericTypeDefinition;
@@ -277,7 +255,7 @@ namespace System.Text.Json.Serialization.Metadata
         {
             Debug.Assert(typeInfo.IsConfigured);
 
-            if (typeInfo.PolymorphismOptions is not null)
+            if (typeInfo.PolymorphismOptions != null)
             {
                 // Type defines its own polymorphic configuration.
                 return null;
@@ -289,7 +267,7 @@ namespace System.Text.Json.Serialization.Metadata
             for (Type? candidate = typeInfo.Type.BaseType; candidate != null; candidate = candidate.BaseType)
             {
                 JsonTypeInfo? candidateInfo = ResolveAncestorTypeInfo(candidate, typeInfo.Options);
-                if (candidateInfo?.PolymorphismOptions is not null)
+                if (candidateInfo?.PolymorphismOptions != null)
                 {
                     // stop on the first ancestor that has a match
                     matchingResult = candidateInfo;
@@ -301,9 +279,9 @@ namespace System.Text.Json.Serialization.Metadata
             foreach (Type interfaceType in typeInfo.Type.GetInterfaces())
             {
                 JsonTypeInfo? candidateInfo = ResolveAncestorTypeInfo(interfaceType, typeInfo.Options);
-                if (candidateInfo?.PolymorphismOptions is not null)
+                if (candidateInfo?.PolymorphismOptions != null)
                 {
-                    if (matchingResult is not null)
+                    if (matchingResult != null)
                     {
                         // Resolve any conflicting matches.
                         if (matchingResult.Type.IsAssignableFrom(interfaceType))

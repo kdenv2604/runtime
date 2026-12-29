@@ -65,16 +65,16 @@ class OptBoolsDsc
 public:
     OptBoolsDsc(BasicBlock* b1, BasicBlock* b2, Compiler* comp)
     {
-        m_b1       = b1;
-        m_b2       = b2;
-        m_compiler = comp;
+        m_b1   = b1;
+        m_b2   = b2;
+        m_comp = comp;
     }
 
 private:
     BasicBlock* m_b1; // The first basic block with the BBJ_COND conditional jump type
     BasicBlock* m_b2; // The next basic block of m_b1. BBJ_COND type
 
-    Compiler* m_compiler; // The pointer to the Compiler instance
+    Compiler* m_comp; // The pointer to the Compiler instance
 
     OptTestInfo m_testInfo1; // The first test info
     OptTestInfo m_testInfo2; // The second test info
@@ -361,11 +361,11 @@ bool OptBoolsDsc::optOptimizeBoolsCondBlock()
     optOptimizeBoolsUpdateTrees();
 
 #ifdef DEBUG
-    if (m_compiler->verbose)
+    if (m_comp->verbose)
     {
         printf("Folded %sboolean conditions of " FMT_BB " and " FMT_BB " to :\n", m_c2->OperIsLeaf() ? "" : "non-leaf ",
                m_b1->bbNum, m_b2->bbNum);
-        m_compiler->gtDispStmt(s1);
+        m_comp->gtDispStmt(s1);
         printf("\n");
     }
 #endif
@@ -462,30 +462,23 @@ static bool GetIntersection(var_types  type,
     }
 
     // Convert to a canonical form with GT_GE or GT_LE (inclusive).
-    auto normalize = [](genTreeOps* cmp, ssize_t* cns) -> bool {
+    auto normalize = [](genTreeOps* cmp, ssize_t* cns) {
         if (*cmp == GT_GT)
         {
             // "X > cns" -> "X >= cns + 1"
-            if (*cns == SSIZE_T_MAX)
-            {
-                return false;
-            }
             *cns = *cns + 1;
             *cmp = GT_GE;
         }
         if (*cmp == GT_LT)
         {
             // "X < cns" -> "X <= cns - 1"
-            // cns is non-negative (checked above), so cns - 1 >= -1 and cannot underflow.
             *cns = *cns - 1;
             *cmp = GT_LE;
         }
-        return true;
+        // whether these overflow or not is checked below.
     };
-    if (!normalize(&cmp1, &cns1) || !normalize(&cmp2, &cns2))
-    {
-        return false;
-    }
+    normalize(&cmp1, &cns1);
+    normalize(&cmp2, &cns2);
 
     if (cmp1 == cmp2)
     {
@@ -533,7 +526,7 @@ static bool GetIntersection(var_types  type,
 //
 bool IsConstantRangeTest(GenTreeOp* tree, GenTree** varNode, GenTreeIntCon** cnsNode, genTreeOps* cmp)
 {
-    if (tree->OperIs(GT_LE, GT_LT, GT_GE, GT_GT))
+    if (tree->OperIs(GT_LE, GT_LT, GT_GE, GT_GT) && !tree->IsUnsigned())
     {
         GenTree* op1 = tree->gtGetOp1();
         GenTree* op2 = tree->gtGetOp2();
@@ -584,10 +577,10 @@ bool FoldNeverNegativeRangeTest(
     GenTreeIntCon* cns1Node;
     genTreeOps     cmp1Op;
 
-    // First cmp has to be signed "X >= 0" (or "0 <= X")
+    // First cmp has to be "X >= 0" (or "0 <= X")
     // TODO: handle "X < NN && X >= 0" (where the 2nd comparison is the lower bound)
     // It seems to be a rare case, so we don't handle it for now.
-    if (cmp1->IsUnsigned() || !IsConstantRangeTest(cmp1, &var1Node, &cns1Node, &cmp1Op))
+    if (!IsConstantRangeTest(cmp1, &var1Node, &cns1Node, &cmp1Op))
     {
         return false;
     }
@@ -633,10 +626,9 @@ bool FoldNeverNegativeRangeTest(
         return false;
     }
 
-    if ((upperBound->gtFlags & (GTF_SIDE_EFFECT | GTF_ORDER_SIDEEFF)) != 0)
+    if ((upperBound->gtFlags & GTF_SIDE_EFFECT) != 0)
     {
-        // The fold makes NN evaluate unconditionally, so it must be safe to speculate.
-        // GTF_ORDER_SIDEEFF covers e.g. "a[X]" whose bounds check was removed via "X >= 0".
+        // We can't fold "X >= 0 && X < NN" to "X u< NN" if NN has side effects.
         return false;
     }
 
@@ -680,11 +672,11 @@ bool FoldRangeTests(Compiler* comp, GenTreeOp* cmp1, bool cmp1IsReversed, GenTre
     genTreeOps     cmp1Op;
     genTreeOps     cmp2Op;
 
-    // Make sure both conditions are constant range checks with matching signedness, e.g. "X > CNS".
-    if ((cmp1->IsUnsigned() != cmp2->IsUnsigned()) || !IsConstantRangeTest(cmp1, &var1Node, &cns1Node, &cmp1Op) ||
+    // Make sure both conditions are constant range checks, e.g. "X > CNS"
+    if (!IsConstantRangeTest(cmp1, &var1Node, &cns1Node, &cmp1Op) ||
         !IsConstantRangeTest(cmp2, &var2Node, &cns2Node, &cmp2Op))
     {
-        // Give FoldNeverNegativeRangeTest a try when the constant range fold does not apply.
+        // Give FoldNeverNegativeRangeTest a try if both conditions are not constant range checks.
         return FoldNeverNegativeRangeTest(comp, cmp1, cmp1IsReversed, cmp2, cmp2IsReversed);
     }
 
@@ -820,7 +812,7 @@ bool OptBoolsDsc::optOptimizeRangeTests()
         return false;
     }
 
-    if (!m_b2->hasSingleStmt() || (m_b2->GetUniquePred(m_compiler) != m_b1))
+    if (!m_b2->hasSingleStmt() || (m_b2->GetUniquePred(m_comp) != m_b1))
     {
         // The 2nd block has to be single-statement to avoid side-effects between the two conditions.
         // Also, make sure m_b2 has no other predecessors.
@@ -837,13 +829,13 @@ bool OptBoolsDsc::optOptimizeRangeTests()
     // cmp2 can be either reversed or not
     const bool cmp2IsReversed = m_b2->TrueTargetIs(notInRangeBb);
 
-    if (!FoldRangeTests(m_compiler, cmp1, cmp1IsReversed, cmp2, cmp2IsReversed))
+    if (!FoldRangeTests(m_comp, cmp1, cmp1IsReversed, cmp2, cmp2IsReversed))
     {
         return false;
     }
 
     // Re-direct firstBlock to jump to inRangeBb
-    FlowEdge* const newEdge      = m_compiler->fgAddRefPred(inRangeBb, m_b1);
+    FlowEdge* const newEdge      = m_comp->fgAddRefPred(inRangeBb, m_b1);
     FlowEdge* const oldFalseEdge = m_b1->GetFalseEdge();
     FlowEdge* const oldTrueEdge  = m_b1->GetTrueEdge();
     newEdge->setHeuristicBased(oldTrueEdge->isHeuristicBased());
@@ -865,8 +857,8 @@ bool OptBoolsDsc::optOptimizeRangeTests()
     }
 
     // Remove the 2nd condition block as we no longer need it
-    m_compiler->fgRemoveRefPred(oldFalseEdge);
-    m_compiler->fgRemoveBlock(m_b2, true);
+    m_comp->fgRemoveRefPred(oldFalseEdge);
+    m_comp->fgRemoveBlock(m_b2, true);
 
     // Update profile
     if (m_b1->hasProfileWeight())
@@ -880,15 +872,15 @@ bool OptBoolsDsc::optOptimizeRangeTests()
         {
             JITDUMP("optOptimizeRangeTests: Profile needs to be propagated through " FMT_BB
                     "'s successors. Data %s inconsistent.\n",
-                    m_b1->bbNum, m_compiler->fgPgoConsistent ? "is now" : "was already");
-            m_compiler->fgPgoConsistent = false;
+                    m_b1->bbNum, m_comp->fgPgoConsistent ? "is now" : "was already");
+            m_comp->fgPgoConsistent = false;
         }
     }
 
     Statement* const stmt = m_b1->lastStmt();
-    m_compiler->gtSetStmtInfo(stmt);
-    m_compiler->fgSetStmtSeq(stmt);
-    m_compiler->gtUpdateStmtSideEffects(stmt);
+    m_comp->gtSetStmtInfo(stmt);
+    m_comp->fgSetStmtSeq(stmt);
+    m_comp->gtUpdateStmtSideEffects(stmt);
     return true;
 }
 
@@ -1001,7 +993,8 @@ bool OptBoolsDsc::optOptimizeCompareChainCondBlock()
     }
 
     // Ensure there are no additional side effects.
-    if ((cond1->gtFlags & GTF_OBS_EFFECT) != 0 || (cond2->gtFlags & GTF_OBS_EFFECT) != 0)
+    if ((cond1->gtFlags & (GTF_SIDE_EFFECT | GTF_ORDER_SIDEEFF)) != 0 ||
+        (cond2->gtFlags & (GTF_SIDE_EFFECT | GTF_ORDER_SIDEEFF)) != 0)
     {
         return false;
     }
@@ -1026,7 +1019,7 @@ bool OptBoolsDsc::optOptimizeCompareChainCondBlock()
 
     // Combining conditions means that all conditions are always fully evaluated.
     // Put a limit on the max size that can be combined.
-    if (!m_compiler->compStressCompile(Compiler::STRESS_OPT_BOOLS_COMPARE_CHAIN_COST, 25))
+    if (!m_comp->compStressCompile(Compiler::STRESS_OPT_BOOLS_COMPARE_CHAIN_COST, 25))
     {
         int op1Cost = cond1->GetCostEx();
         int op2Cost = cond2->GetCostEx();
@@ -1045,79 +1038,56 @@ bool OptBoolsDsc::optOptimizeCompareChainCondBlock()
 
     // Remove the first JTRUE statement.
     constexpr bool isUnlink = true;
-    m_compiler->fgRemoveStmt(m_b1, s1 DEBUGARG(isUnlink));
+    m_comp->fgRemoveStmt(m_b1, s1 DEBUGARG(isUnlink));
 
     // Invert the condition.
     if (foundEndOfOrConditions)
     {
-        GenTree* revCond = m_compiler->gtReverseCond(cond1);
+        GenTree* revCond = m_comp->gtReverseCond(cond1);
         assert(cond1 == revCond); // Ensure `gtReverseCond` did not create a new node.
     }
 
     // Join the two conditions together
     genTreeOps chainedOper       = foundEndOfOrConditions ? GT_AND : GT_OR;
-    GenTree*   chainedConditions = m_compiler->gtNewOperNode(chainedOper, TYP_INT, cond1, cond2);
+    GenTree*   chainedConditions = m_comp->gtNewOperNode(chainedOper, TYP_INT, cond1, cond2);
     cond1->gtFlags &= ~GTF_RELOP_JMP_USED;
     cond2->gtFlags &= ~GTF_RELOP_JMP_USED;
     chainedConditions->gtFlags |= (GTF_RELOP_JMP_USED | GTF_DONT_CSE);
 
     // Add a test condition onto the front of the chain
     GenTree* testcondition =
-        m_compiler->gtNewOperNode(GT_NE, TYP_INT, chainedConditions, m_compiler->gtNewZeroConNode(TYP_INT));
+        m_comp->gtNewOperNode(GT_NE, TYP_INT, chainedConditions, m_comp->gtNewZeroConNode(TYP_INT));
 
     // Wire the chain into the second block
     m_testInfo2.SetTestOp(testcondition);
     m_testInfo2.testTree->AsOp()->gtFlags |= (testcondition->gtFlags & GTF_ALL_EFFECT);
-    m_compiler->gtSetEvalOrder(m_testInfo2.testTree);
-    m_compiler->fgSetStmtSeq(s2);
+    m_comp->gtSetEvalOrder(m_testInfo2.testTree);
+    m_comp->fgSetStmtSeq(s2);
 
     // Update the flow.
     FlowEdge* const removedEdge  = m_b1->GetTrueEdge();
     FlowEdge* const retainedEdge = m_b1->GetFalseEdge();
-
-    // Will need to re-adjust the likelihoods of the outgoing edges of the combined b1+b2 block
-    const weight_t    removedEdgeLikelihood = removedEdge->getLikelihood();
-    const weight_t    fallthroughLikelihood = retainedEdge->getLikelihood();
-    BasicBlock* const b1RemovedTarget       = removedEdge->getDestinationBlock();
-
-    // b1 is b2's only predecessor and b1->b2 becomes unconditional, so the combined block, which
-    // "fgCompactBlock" gives b2's weight, runs as often as b1. Don't decrement the removed-edge-target's
-    // weight because the same control flow still reaches that block.
-    m_b2->inheritWeight(m_b1);
-
-    m_compiler->fgRemoveRefPred(removedEdge);
+    m_comp->fgRemoveRefPred(removedEdge);
     m_b1->SetKindAndTargetEdge(BBJ_ALWAYS, retainedEdge);
 
-    // The combined b1+b2 block reuses b2's edges, and their likelihoods must be prorated
-    // based on likelihood of b1->b2 (fallthrough) control flow.
-    // The edge to shared target (b1RemovedTarget) must also take into account b1->shared
-    // edge likelihood
-    FlowEdge* const b2Edges[] = {m_b2->GetTrueEdge(), m_b2->GetFalseEdge()};
-    for (FlowEdge* const b2Edge : b2Edges)
-    {
-        weight_t combined = fallthroughLikelihood * b2Edge->getLikelihood();
-        if (b2Edge->getDestinationBlock() == b1RemovedTarget)
-        {
-            combined += removedEdgeLikelihood;
-        }
-        b2Edge->setLikelihood(min(1.0, combined));
-    }
+    // Repair profile.
+    m_comp->fgRepairProfileCondToUncond(m_b1, retainedEdge, removedEdge);
 
     // Fixup flags.
     m_b2->CopyFlags(m_b1, BBF_COPY_PROPAGATE);
 
     // Join the two blocks. This is done now to ensure that additional conditions can be chained.
-    if (m_compiler->fgCanCompactBlock(m_b1))
+    if (m_comp->fgCanCompactBlock(m_b1))
     {
-        m_compiler->fgCompactBlock(m_b1);
+        m_comp->fgCompactBlock(m_b1);
     }
 
 #ifdef DEBUG
-    if (m_compiler->verbose)
+    if (m_comp->verbose)
     {
         JITDUMP("\nCombined conditions " FMT_BB " and " FMT_BB " into %s chain :\n", m_b1->bbNum, m_b2->bbNum,
                 GenTree::OpName(chainedOper));
-        m_compiler->fgDumpBlock(m_b1);
+        m_comp->fgDumpBlock(m_b1);
         JITDUMP("\n");
     }
 #endif
@@ -1214,10 +1184,9 @@ bool OptBoolsDsc::optOptimizeBoolsChkTypeCostCond()
     if (varTypeIsSmall(m_c1->TypeGet()))
         return false;
 #endif
-    // The second condition must not contain side effects, and must not
-    // depend on the first condition to be safe to evaluate.
+    // The second condition must not contain side effects
     //
-    if ((m_c2->gtFlags & GTF_ALL_EFFECT) != 0)
+    if (m_c2->gtFlags & GTF_GLOB_EFFECT)
     {
         return false;
     }
@@ -1241,7 +1210,7 @@ void OptBoolsDsc::optOptimizeBoolsUpdateTrees()
     assert(m_b1 != nullptr && m_b2 != nullptr);
     assert(m_cmpOp != GT_NONE && m_c1 != nullptr && m_c2 != nullptr);
 
-    GenTree* cmpOp1 = m_foldOp == GT_NONE ? m_c1 : m_compiler->gtNewOperNode(m_foldOp, m_foldType, m_c1, m_c2);
+    GenTree* cmpOp1 = m_foldOp == GT_NONE ? m_c1 : m_comp->gtNewOperNode(m_foldOp, m_foldType, m_c1, m_c2);
 
     GenTree* t1Comp = m_testInfo1.compTree;
     t1Comp->SetOper(m_cmpOp);
@@ -1250,11 +1219,10 @@ void OptBoolsDsc::optOptimizeBoolsUpdateTrees()
 
     // Recost/rethread the tree if necessary
     //
-    if (m_compiler->fgNodeThreading != NodeThreading::None)
+    if (m_comp->fgNodeThreading != NodeThreading::None)
     {
-        m_compiler->gtSetStmtInfo(m_testInfo1.testStmt);
-        m_compiler->fgSetStmtSeq(m_testInfo1.testStmt);
-        m_compiler->gtUpdateStmtSideEffects(m_testInfo1.testStmt);
+        m_comp->gtSetStmtInfo(m_testInfo1.testStmt);
+        m_comp->fgSetStmtSeq(m_testInfo1.testStmt);
     }
 
     /* Modify the target of the conditional jump and update bbRefs and bbPreds */
@@ -1279,16 +1247,17 @@ void OptBoolsDsc::optOptimizeBoolsUpdateTrees()
         }
         else
         {
-            // We originally reached B2's true target only via
-            // B1 false, then B2 true.
+            // We originally reached B2's true target via
+            // B1 false OR B1 true B2 false.
             //
             // We will now reach via B1 true.
             // Modify flow for true side of B1
             //
-            m_compiler->fgRedirectEdge(m_b1->TrueEdgeRef(), m_b2->GetTrueTarget());
+            m_comp->fgRedirectEdge(m_b1->TrueEdgeRef(), m_b2->GetTrueTarget());
             origB1TrueEdge->setHeuristicBased(origB2TrueEdge->isHeuristicBased());
 
-            newB1TrueLikelihood = (1.0 - origB1TrueLikelihood) * origB2TrueEdge->getLikelihood();
+            newB1TrueLikelihood =
+                (1.0 - origB1TrueLikelihood) + origB1TrueLikelihood * origB2FalseEdge->getLikelihood();
         }
 
         // Fix B1 true edge likelihood
@@ -1302,8 +1271,8 @@ void OptBoolsDsc::optOptimizeBoolsUpdateTrees()
 
         // We now reach B2's false target via B1 false.
         //
-        m_compiler->fgReplacePred(origB2FalseEdge, m_b1);
-        m_compiler->fgRemoveRefPred(origB2TrueEdge);
+        m_comp->fgReplacePred(origB2FalseEdge, m_b1);
+        m_comp->fgRemoveRefPred(origB2TrueEdge);
         FlowEdge* const newB1FalseEdge = origB2FalseEdge;
         m_b1->SetFalseEdge(newB1FalseEdge);
 
@@ -1324,18 +1293,18 @@ void OptBoolsDsc::optOptimizeBoolsUpdateTrees()
             {
                 JITDUMP("optOptimizeRangeTests: Profile needs to be propagated through " FMT_BB
                         "'s successors. Data %s inconsistent.\n",
-                        m_b1->bbNum, m_compiler->fgPgoConsistent ? "is now" : "was already");
-                m_compiler->fgPgoConsistent = false;
+                        m_b1->bbNum, m_comp->fgPgoConsistent ? "is now" : "was already");
+                m_comp->fgPgoConsistent = false;
             }
         }
     }
 
     // Get rid of the second block
 
-    m_compiler->fgUnlinkBlockForRemoval(m_b2);
+    m_comp->fgUnlinkBlockForRemoval(m_b2);
     m_b2->SetFlags(BBF_REMOVED);
     // If m_b2 was the last block of a try or handler, update the EH table.
-    m_compiler->ehUpdateForDeletedBlock(m_b2);
+    m_comp->ehUpdateForDeletedBlock(m_b2);
 
     // Update IL range of first block
     m_b1->bbCodeOffsEnd = m_b2->bbCodeOffsEnd;
@@ -1349,7 +1318,7 @@ void OptBoolsDsc::optOptimizeBoolsUpdateTrees()
 
 void OptBoolsDsc::optOptimizeBoolsGcStress()
 {
-    if (!m_compiler->compStressCompile(m_compiler->STRESS_OPT_BOOLS_GC, 20))
+    if (!m_comp->compStressCompile(m_comp->STRESS_OPT_BOOLS_GC, 20))
     {
         return;
     }
@@ -1378,11 +1347,11 @@ void OptBoolsDsc::optOptimizeBoolsGcStress()
         return;
     }
 
-    GenTree* comparandClone = m_compiler->gtCloneExpr(comparand);
+    GenTree* comparandClone = m_comp->gtCloneExpr(comparand);
 
     noway_assert(relop->AsOp()->gtOp1 == comparand);
-    genTreeOps oper      = m_compiler->compStressCompile(m_compiler->STRESS_OPT_BOOLS_GC, 50) ? GT_OR : GT_AND;
-    relop->AsOp()->gtOp1 = m_compiler->gtNewOperNode(oper, TYP_I_IMPL, comparand, comparandClone);
+    genTreeOps oper      = m_comp->compStressCompile(m_comp->STRESS_OPT_BOOLS_GC, 50) ? GT_OR : GT_AND;
+    relop->AsOp()->gtOp1 = m_comp->gtNewOperNode(oper, TYP_I_IMPL, comparand, comparandClone);
 
     // Comparand type is already checked, and we have const int, there is no harm
     // morphing it into a TYP_I_IMPL.
@@ -1391,10 +1360,10 @@ void OptBoolsDsc::optOptimizeBoolsGcStress()
 
     // Recost/rethread the tree if necessary
     //
-    if (m_compiler->fgNodeThreading != NodeThreading::None)
+    if (m_comp->fgNodeThreading != NodeThreading::None)
     {
-        m_compiler->gtSetStmtInfo(test.testStmt);
-        m_compiler->fgSetStmtSeq(test.testStmt);
+        m_comp->gtSetStmtInfo(test.testStmt);
+        m_comp->fgSetStmtSeq(test.testStmt);
     }
 }
 
@@ -1453,12 +1422,12 @@ GenTree* OptBoolsDsc::optIsBoolComp(OptTestInfo* pOptTest)
         return nullptr;
     }
 
-    ssize_t ival2 = opr2->AsIntCon()->IconValue();
+    ssize_t ival2 = opr2->AsIntCon()->gtIconVal;
 
     // Is the value a boolean?
-    // Currently we only recognize constant 0/1.
+    // We can either have a boolean expression (marked GTF_BOOLEAN) or a constant 0/1.
 
-    if (opr1->IsIntegralConst(0) || opr1->IsIntegralConst(1))
+    if (opr1->OperIs(GT_CNS_INT) && (opr1->IsIntegralConst(0) || opr1->IsIntegralConst(1)))
     {
         pOptTest->isBool = true;
     }
@@ -1470,8 +1439,8 @@ GenTree* OptBoolsDsc::optIsBoolComp(OptTestInfo* pOptTest)
         // and change the true to false.
         if (pOptTest->isBool)
         {
-            m_compiler->gtReverseCond(cond);
-            opr2->AsIntCon()->SetIconValue(0);
+            m_comp->gtReverseCond(cond);
+            opr2->AsIntCon()->gtIconVal = 0;
         }
         else
         {
@@ -1703,8 +1672,7 @@ PhaseStatus Compiler::optOptimizeBools()
                 // trigger or not
                 // else if ((compOpportunisticallyDependsOn(InstructionSet_APX) || JitConfig.JitEnableApxIfConv()) &&
                 // optBoolsDsc.optOptimizeCompareChainCondBlock())
-                else if (canUseApxEvexEncoding() && JitConfig.EnableApxConditionalChaining() &&
-                         !optSwitchDetectAndConvert(b1, true, &ccmpVec) &&
+                else if (JitConfig.EnableApxConditionalChaining() && !optSwitchDetectAndConvert(b1, true, &ccmpVec) &&
                          optBoolsDsc.optOptimizeCompareChainCondBlock())
                 {
                     // The optimization will have merged b1 and b2. Retry the loop so that
@@ -1812,25 +1780,12 @@ bool Compiler::fgFoldCondToReturnBlock(BasicBlock* block)
         return modified;
     }
 
-    // Is block a BBJ_RETURN(1/0) ?
+    // Is block a BBJ_RETURN(1/0) ? (single statement)
     auto isReturnBool = [](const BasicBlock* block, bool value) {
-        if (block->KindIs(BBJ_RETURN) && (block->lastStmt() != nullptr))
+        if (block->KindIs(BBJ_RETURN) && block->hasSingleStmt() && (block->lastStmt() != nullptr))
         {
             GenTree* node = block->lastStmt()->GetRootNode();
-            if (!(node->OperIs(GT_RETURN) && node->gtGetOp1()->IsIntegralConst(value ? 1 : 0)))
-            {
-                return false;
-            }
-            // Allow preceding statements if they have no globally visible side effects
-            // (e.g., dead local stores left over from inlining).
-            for (Statement* const stmt : block->Statements())
-            {
-                if (GTF_GLOBALLY_VISIBLE_SIDE_EFFECTS(stmt->GetRootNode()->gtFlags))
-                {
-                    return false;
-                }
-            }
-            return true;
+            return node->OperIs(GT_RETURN) && node->gtGetOp1()->IsIntegralConst(value ? 1 : 0);
         }
         return false;
     };

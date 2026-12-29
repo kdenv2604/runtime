@@ -38,7 +38,7 @@ namespace System.Net.Http.Functional.Tests
             string requestBody)
         {
             // [ActiveIssue("https://github.com/dotnet/runtime/issues/37669", TestPlatforms.Browser)]
-            if (!PlatformDetection.IsBrowser && PlatformDetection.IsMD5Supported)
+            if (!PlatformDetection.IsBrowser)
             {
                 // Verify that response body from the server was corrected received by comparing MD5 hash.
                 byte[] actualMD5Hash = ComputeMD5Hash(responseContent);
@@ -170,7 +170,8 @@ namespace System.Net.Http.Functional.Tests
         {
             var handler = new SocketsHttpHandler();
 
-            if (allowAllCertificates && PlatformDetection.IsTlsSupported)
+            // Browser doesn't support ServerCertificateCustomValidationCallback
+            if (allowAllCertificates && PlatformDetection.IsNotBrowser)
             {
                 handler.SslOptions.RemoteCertificateValidationCallback = delegate { return true; };
             }

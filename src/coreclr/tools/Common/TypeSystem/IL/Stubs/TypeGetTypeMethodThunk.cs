@@ -1,9 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
-
-using Internal.Text;
 using Internal.TypeSystem;
 
 using Debug = System.Diagnostics.Debug;
@@ -36,11 +33,11 @@ namespace Internal.IL.Stubs
             }
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return System.Text.Encoding.UTF8.GetBytes($"{_helperMethod.GetName()}_{Signature.Length}_{DefaultAssemblyName}");
+                return $"{_helperMethod.Name}_{Signature.Length}_{DefaultAssemblyName}";
             }
         }
 
@@ -172,14 +169,14 @@ namespace Internal.IL.Stubs
 
                 // We only need 2 helpers to support this. Use the second parameter to pick the right one.
 
-                ReadOnlySpan<byte> helperName;
+                string helperName;
                 MethodSignature signature = key.GetTypeOverload.Signature;
                 if (signature.Length > 1 && signature[1].HasInstantiation)
-                    helperName = "ExtensibleGetType"u8;
+                    helperName = "ExtensibleGetType";
                 else
-                    helperName = "GetType"u8;
+                    helperName = "GetType";
 
-                MethodDesc helper = context.GetHelperEntryPoint("ReflectionHelpers"u8, helperName);
+                MethodDesc helper = context.GetHelperEntryPoint("ReflectionHelpers", helperName);
 
                 return new TypeGetTypeMethodThunk(_parent._owningTypeForThunks, signature, helper, key.DefaultAssemblyName);
             }

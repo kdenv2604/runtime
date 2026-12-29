@@ -1,8 +1,11 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+// ===========================================================================
+// File: JITinterface.CPP
+// ===========================================================================
+
 #include "common.h"
-#include <inttypes.h>
 #include "jitinterface.h"
 #include "codeman.h"
 #include "method.hpp"
@@ -43,36 +46,25 @@
 #include "sigbuilder.h"
 #include "openum.h"
 #include "fieldmarshaler.h"
-#include "pregeneratedstringthunks.h"
 #ifdef HAVE_GCCOVER
 #include "gccover.h"
 #endif // HAVE_GCCOVER
 #include "debugdebugger.h"
 
+#ifdef FEATURE_PERFMAP
 #include "perfmap.h"
+#endif
 
 #ifdef FEATURE_PGO
 #include "pgo.h"
 #endif
 
+#ifdef FEATURE_INTERPRETER
+#include "callstubgenerator.h"
+#endif
+
 #include "tailcallhelp.h"
 #include "patchpointinfo.h"
-
-#ifdef FEATURE_INTERPRETER_DIRECT_CALLS
-using RuntimeCodeGenInfo = CInterpreterJitInfo;
-static_assert(!std::is_polymorphic<ICorStaticInfo>::value);
-static_assert(!std::is_polymorphic<ICorDynamicInfo>::value);
-static_assert(!std::is_polymorphic<ICorJitInfo>::value);
-static_assert(!std::is_polymorphic<CInterpreterJitInfo>::value);
-#else
-using RuntimeCodeGenInfo = CEECodeGenInfo;
-static_assert(std::is_polymorphic<ICorJitInfo>::value);
-static_assert(std::is_polymorphic<CEECodeGenInfo>::value);
-#endif
-
-#if defined(FEATURE_INTERPRETER) && defined(FEATURE_PORTABLE_ENTRYPOINTS)
-void ExecuteInterpretedMethodWithArgs_PortableEntryPoint(PCODE portableEntrypoint, TransitionBlock* block, size_t argsSize, int8_t* retBuff);
-#endif
 
 // The Stack Overflow probe takes place in the COOPERATIVE_TRANSITION_BEGIN() macro
 //
@@ -93,8 +85,6 @@ void ExecuteInterpretedMethodWithArgs_PortableEntryPoint(PCODE portableEntrypoin
 // Hence, we add them here.
 GARY_IMPL(VMHELPDEF, hlpFuncTable, CORINFO_HELP_COUNT);
 GARY_IMPL(VMHELPDEF, hlpDynamicFuncTable, DYNAMIC_CORINFO_HELP_COUNT);
-GARY_IMPL(VMAUXILIARYSYMBOLDEF, hlpAuxiliarySymbolTable, MAX_AUXILIARY_SYMBOLS);
-GVAL_IMPL_INIT(DWORD, g_auxiliarySymbolCount, 0);
 
 #else // DACCESS_COMPILE
 
@@ -117,7 +107,7 @@ int64_t AtomicLoad64WithoutTearing(int64_t volatile *valueRef)
 #endif // TARGET_64BIT
 }
 
-FCIMPL1(INT64, JitInfo_GetCompiledILBytes, FC_BOOL_ARG currentThread)
+FCIMPL1(INT64, GetCompiledILBytes, FC_BOOL_ARG currentThread)
 {
     FCALL_CONTRACT;
 
@@ -125,7 +115,7 @@ FCIMPL1(INT64, JitInfo_GetCompiledILBytes, FC_BOOL_ARG currentThread)
 }
 FCIMPLEND
 
-FCIMPL1(INT64, JitInfo_GetCompiledMethodCount, FC_BOOL_ARG currentThread)
+FCIMPL1(INT64, GetCompiledMethodCount, FC_BOOL_ARG currentThread)
 {
     FCALL_CONTRACT;
 
@@ -133,7 +123,7 @@ FCIMPL1(INT64, JitInfo_GetCompiledMethodCount, FC_BOOL_ARG currentThread)
 }
 FCIMPLEND
 
-FCIMPL1(INT64, JitInfo_GetCompilationTimeInTicks, FC_BOOL_ARG currentThread)
+FCIMPL1(INT64, GetCompilationTimeInTicks, FC_BOOL_ARG currentThread)
 {
     FCALL_CONTRACT;
 
@@ -325,13 +315,13 @@ void CEEInfo::GetTypeContext(CORINFO_CONTEXT_HANDLE context, SigTypeContext *pTy
 CorInfoType CEEInfo::asCorInfoType(CorElementType eeType,
                                    TypeHandle typeHnd, /* optional in */
                                    CORINFO_CLASS_HANDLE *clsRet/* optional out */ ) {
-    CONTRACTL {
+    CONTRACT(CorInfoType) {
         THROWS;
         GC_TRIGGERS;
         PRECONDITION((CorTypeInfo::IsGenericVariable(eeType)) ==
                      (!typeHnd.IsNull() && typeHnd.IsGenericVariable()));
         PRECONDITION(eeType != ELEMENT_TYPE_GENERICINST);
-    } CONTRACTL_END;
+    } CONTRACT_END;
 
     TypeHandle typeHndUpdated = typeHnd;
 
@@ -350,7 +340,14 @@ CorInfoType CEEInfo::asCorInfoType(CorElementType eeType,
         // Enums are exactly like primitives, even from a verification standpoint,
         // so we zap the type handle in this case.
         //
-        if (!typeHnd.IsTypeDesc() && typeHnd.AsMethodTable()->IsPrimitive())
+        // However RuntimeTypeHandle etc. are reported as E_T_INT (or something like that)
+        // but don't count as primitives as far as verification is concerned...
+        //
+        // To make things stranger, TypedReference returns true for "IsTruePrimitive".
+        // However the JIT likes us to report the type handle in that case.
+        if (!typeHnd.IsTypeDesc() && (
+                (typeHnd.AsMethodTable()->IsTruePrimitive() && typeHnd != TypeHandle(g_TypedReferenceMT))
+                    || typeHnd.AsMethodTable()->IsEnum()) )
         {
             typeHndUpdated = TypeHandle();
         }
@@ -372,15 +369,15 @@ CorInfoType CEEInfo::asCorInfoType(CorElementType eeType,
         CORINFO_TYPE_ULONG,
         CORINFO_TYPE_FLOAT,
         CORINFO_TYPE_DOUBLE,
-        CORINFO_TYPE_CLASS,
+        CORINFO_TYPE_STRING,
         CORINFO_TYPE_PTR,            // PTR
         CORINFO_TYPE_BYREF,
         CORINFO_TYPE_VALUECLASS,
         CORINFO_TYPE_CLASS,
-        CORINFO_TYPE_UNDEF,          // VAR (type variable)
+        CORINFO_TYPE_VAR,            // VAR (type variable)
         CORINFO_TYPE_CLASS,          // ARRAY
-        CORINFO_TYPE_UNDEF,          // GENERICINST
-        CORINFO_TYPE_VALUECLASS,     // TYPEDBYREF
+        CORINFO_TYPE_CLASS,          // WITH
+        CORINFO_TYPE_REFANY,
         CORINFO_TYPE_UNDEF,          // VALUEARRAY_UNSUPPORTED
         CORINFO_TYPE_NATIVEINT,      // I
         CORINFO_TYPE_NATIVEUINT,     // U
@@ -390,7 +387,7 @@ CorInfoType CEEInfo::asCorInfoType(CorElementType eeType,
         CORINFO_TYPE_PTR,            // FNPTR
         CORINFO_TYPE_CLASS,          // OBJECT
         CORINFO_TYPE_CLASS,          // SZARRAY
-        CORINFO_TYPE_UNDEF,          // MVAR
+        CORINFO_TYPE_VAR,            // MVAR
 
         CORINFO_TYPE_UNDEF,          // CMOD_REQD
         CORINFO_TYPE_UNDEF,          // CMOD_OPT
@@ -403,14 +400,21 @@ CorInfoType CEEInfo::asCorInfoType(CorElementType eeType,
         // spot check of the map
     _ASSERTE((CorInfoType) map[ELEMENT_TYPE_I4] == CORINFO_TYPE_INT);
     _ASSERTE((CorInfoType) map[ELEMENT_TYPE_PTR] == CORINFO_TYPE_PTR);
-    _ASSERTE((CorInfoType) map[ELEMENT_TYPE_TYPEDBYREF] == CORINFO_TYPE_VALUECLASS);
+    _ASSERTE((CorInfoType) map[ELEMENT_TYPE_TYPEDBYREF] == CORINFO_TYPE_REFANY);
 
     CorInfoType res = ((unsigned)eeType < ELEMENT_TYPE_MAX) ? ((CorInfoType) map[(unsigned)eeType]) : CORINFO_TYPE_UNDEF;
 
     if (clsRet)
         *clsRet = CORINFO_CLASS_HANDLE(typeHndUpdated.AsPtr());
 
-    return res;
+    RETURN res;
+}
+
+
+inline static CorInfoType toJitType(TypeHandle typeHnd, CORINFO_CLASS_HANDLE *clsRet = NULL)
+{
+    WRAPPER_NO_CONTRACT;
+    return CEEInfo::asCorInfoType(typeHnd.GetInternalCorElementType(), typeHnd, clsRet);
 }
 
 enum ConvToJitSigFlags : int
@@ -441,20 +445,17 @@ static void ConvToJitSig(
     ConvToJitSigFlags     flags,
     CORINFO_SIG_INFO *    sigRet)
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     uint32_t sigRetFlags = 0;
 
-    static_assert(CORINFO_CALLCONV_DEFAULT == (CorInfoCallConv) IMAGE_CEE_CS_CALLCONV_DEFAULT);
-    static_assert(CORINFO_CALLCONV_VARARG == (CorInfoCallConv) IMAGE_CEE_CS_CALLCONV_VARARG);
-    static_assert(CORINFO_CALLCONV_MASK == (CorInfoCallConv) IMAGE_CEE_CS_CALLCONV_MASK);
-    static_assert(CORINFO_CALLCONV_HASTHIS == (CorInfoCallConv) IMAGE_CEE_CS_CALLCONV_HASTHIS);
+    static_assert_no_msg(CORINFO_CALLCONV_DEFAULT == (CorInfoCallConv) IMAGE_CEE_CS_CALLCONV_DEFAULT);
+    static_assert_no_msg(CORINFO_CALLCONV_VARARG == (CorInfoCallConv) IMAGE_CEE_CS_CALLCONV_VARARG);
+    static_assert_no_msg(CORINFO_CALLCONV_MASK == (CorInfoCallConv) IMAGE_CEE_CS_CALLCONV_MASK);
+    static_assert_no_msg(CORINFO_CALLCONV_HASTHIS == (CorInfoCallConv) IMAGE_CEE_CS_CALLCONV_HASTHIS);
 
     sig.GetSignature(&sigRet->pSig, &sigRet->cbSig);
     sigRet->methodSignature = 0;
@@ -478,14 +479,14 @@ static void ConvToJitSig(
         uint32_t data;
         IfFailThrow(sig.GetCallingConvInfo(&data));
 
-#ifndef FEATURE_VARARGS
+#if defined(TARGET_UNIX) || defined(TARGET_ARM)
         if ((isCallConv(data, IMAGE_CEE_CS_CALLCONV_VARARG)) ||
             (isCallConv(data, IMAGE_CEE_CS_CALLCONV_NATIVEVARARG)))
         {
             // This signature corresponds to a method that uses varargs, which are not supported.
              COMPlusThrow(kInvalidProgramException, IDS_EE_VARARG_NOT_SUPPORTED);
         }
-#endif // !FEATURE_VARARGS
+#endif // defined(TARGET_UNIX) || defined(TARGET_ARM)
 
         // We have an internal calling convention for async used for signatures
         // in IL stubs. Translate that to the flag representation in
@@ -566,7 +567,11 @@ static void ConvToJitSig(
 //
 CORINFO_CLASS_HANDLE CEEInfo::getTokenTypeAsHandle (CORINFO_RESOLVED_TOKEN * pResolvedToken)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_CLASS_HANDLE tokenType = NULL;
 
@@ -601,7 +606,11 @@ int CEEInfo::getStringLiteral (
         int                         bufferSize,
         int                         startIndex)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL{
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     Module* module = GetModule(moduleHnd);
 
@@ -631,7 +640,7 @@ int CEEInfo::getStringLiteral (
     {
         ULONG dwCharCount;
         LPCWSTR pString;
-        if (!FAILED((module)->GetMDImport()->GetUserString(metaTOK, &dwCharCount, &pString)))
+        if (!FAILED((module)->GetMDImport()->GetUserString(metaTOK, &dwCharCount, NULL, &pString)))
         {
             _ASSERTE(dwCharCount >= 0 && dwCharCount <= INT_MAX);
             int length = (int)dwCharCount;
@@ -654,7 +663,11 @@ size_t CEEInfo::printObjectDescription (
         size_t                 bufferSize,
         size_t*                pRequiredBufferSize)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL{
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     size_t bytesWritten = 0;
 
@@ -781,6 +794,25 @@ size_t CEEInfo::findNameOfToken (Module* module,
     return strlen (szFQName);
 }
 
+CorInfoHelpFunc CEEInfo::getLazyStringLiteralHelper(CORINFO_MODULE_HANDLE handle)
+{
+    CONTRACTL {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
+
+    CorInfoHelpFunc result = CORINFO_HELP_UNDEF;
+
+    JIT_TO_EE_TRANSITION_LEAF();
+
+    result = IsDynamicScope(handle) ? CORINFO_HELP_UNDEF : CORINFO_HELP_STRCNS;
+
+    EE_TO_JIT_TRANSITION_LEAF();
+
+    return result;
+}
+
 
 CHECK CheckContext(CORINFO_MODULE_HANDLE scopeHnd, CORINFO_CONTEXT_HANDLE context)
 {
@@ -822,7 +854,11 @@ static DECLSPEC_NORETURN void ThrowBadTokenException(CORINFO_RESOLVED_TOKEN * pR
 /*********************************************************************/
 void CEEInfo::resolveToken(/* IN, OUT */ CORINFO_RESOLVED_TOKEN * pResolvedToken)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -1075,18 +1111,13 @@ void CEEInfo::resolveToken(/* IN, OUT */ CORINFO_RESOLVED_TOKEN * pResolvedToken
             break;
 
         case CORINFO_TOKENKIND_Await:
-            {
-                // in rare cases a method that returns Task is not actually TaskReturning (i.e. returns T).
-                // we cannot resolve to an Async variant in such case.
-                // return NULL, so that caller would re-resolve as a regular method call
-                pMD = pMD->ReturnsTaskOrValueTask() ? pMD->GetAsyncVariant(/*allowInstParam*/FALSE) : NULL;
-                if (pMD != NULL && pMD->IsCovariantForwardingThunk())
-                {
-                    // This variant preserves the base slot's return type and dispatches virtually.
-                    // It cannot replace a direct await or a nonvirtual call to the ordinary variant.
-                    pMD = NULL;
-                }
-            }
+            // in rare cases a method that returns Task is not actually TaskReturning (i.e. returns T).
+            // we cannot resolve to an Async variant in such case.
+            // return NULL, so that caller would re-resolve as a regular method call
+            pMD = pMD->IsTaskReturningMethod() ?
+                pMD->GetAsyncOtherVariant(/*allowInstParam*/FALSE):
+                NULL;
+
             break;
 
         default:
@@ -1157,7 +1188,7 @@ static CorInfoHelpFunc getGenericStaticsHelper(FieldDesc * pField)
     return (CorInfoHelpFunc)helper;
 }
 
-void* CEEInfo::getClassThreadStaticDynamicInfo(CORINFO_CLASS_HANDLE cls)
+size_t CEEInfo::getClassThreadStaticDynamicInfo(CORINFO_CLASS_HANDLE cls)
 {
     CONTRACTL {
         NOTHROW;
@@ -1165,26 +1196,20 @@ void* CEEInfo::getClassThreadStaticDynamicInfo(CORINFO_CLASS_HANDLE cls)
         MODE_PREEMPTIVE;
     } CONTRACTL_END;
 
-    void* result;
+    size_t result;
 
     JIT_TO_EE_TRANSITION_LEAF();
 
-#ifdef FEATURE_MULTITHREADING
     TypeHandle clsTypeHandle(cls);
     PTR_MethodTable pMT = clsTypeHandle.AsMethodTable();
-    result = pMT->GetThreadStaticsInfo();
-#else
-    // Without multithreading, thread statics are laid out as regular statics, so the JIT never asks for TLS info.
-    result = NULL;
-    UNREACHABLE();
-#endif // FEATURE_MULTITHREADING
+    result = (size_t)pMT->GetThreadStaticsInfo();
 
     EE_TO_JIT_TRANSITION_LEAF();
 
     return result;
 }
 
-void* CEEInfo::getClassStaticDynamicInfo(CORINFO_CLASS_HANDLE cls)
+size_t CEEInfo::getClassStaticDynamicInfo(CORINFO_CLASS_HANDLE cls)
 {
     CONTRACTL {
         NOTHROW;
@@ -1192,13 +1217,13 @@ void* CEEInfo::getClassStaticDynamicInfo(CORINFO_CLASS_HANDLE cls)
         MODE_PREEMPTIVE;
     } CONTRACTL_END;
 
-    void* result;
+    size_t result;
 
     JIT_TO_EE_TRANSITION_LEAF();
 
     TypeHandle clsTypeHandle(cls);
     PTR_MethodTable pMT = clsTypeHandle.AsMethodTable();
-    result = pMT->GetDynamicStaticsInfo();
+    result = (size_t)pMT->GetDynamicStaticsInfo();
 
     EE_TO_JIT_TRANSITION_LEAF();
 
@@ -1231,11 +1256,9 @@ CorInfoHelpFunc CEEInfo::getSharedStaticsHelper(FieldDesc * pField, MethodTable 
         {
             if (noCtor)
             {
-#ifdef FEATURE_MULTITHREADING
                 if (pFieldMT == CoreLibBinder::GetExistingClass(CLASS__DIRECTONTHREADLOCALDATA))
                     helper = CanJITOptimizeTLSAccess() ? CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED2 : CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED2_NOJITOPT; // ALWAYS use this helper, as its needed to ensure basic thread static access works
                 else
-#endif // FEATURE_MULTITHREADING
                     helper = CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR;
             }
             else
@@ -1294,13 +1317,16 @@ void CEEInfo::getThreadLocalStaticInfo_NativeAOT(CORINFO_THREAD_STATIC_INFO_NATI
 
 uint32_t CEEInfo::getThreadLocalFieldInfo (CORINFO_FIELD_HANDLE  field, bool isGCType)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     UINT32 typeIndex = 0;
 
     JIT_TO_EE_TRANSITION();
 
-#ifdef FEATURE_MULTITHREADING
     FieldDesc* fieldDesc = (FieldDesc*)field;
     _ASSERTE(fieldDesc->IsThreadStatic());
     MethodTable *pMT = fieldDesc->GetEnclosingMethodTable();
@@ -1315,11 +1341,7 @@ uint32_t CEEInfo::getThreadLocalFieldInfo (CORINFO_FIELD_HANDLE  field, bool isG
         typeIndex = MethodTableAuxiliaryData::GetThreadStaticsInfo(pMT->GetAuxiliaryData())->NonGCTlsIndex.GetIndexOffset();
     }
 
-    _ASSERTE(typeIndex != TypeIDProvider::INVALID_TYPE_ID);
-#else
-    // Without multithreading, thread statics are laid out as regular statics, so the JIT never asks for TLS info.
-    UNREACHABLE();
-#endif // FEATURE_MULTITHREADING
+    assert(typeIndex != TypeIDProvider::INVALID_TYPE_ID);
 
     EE_TO_JIT_TRANSITION();
     return typeIndex;
@@ -1327,15 +1349,14 @@ uint32_t CEEInfo::getThreadLocalFieldInfo (CORINFO_FIELD_HANDLE  field, bool isG
 
 void CEEInfo::getThreadLocalStaticBlocksInfo (CORINFO_THREAD_STATIC_BLOCKS_INFO* pInfo)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
-#ifdef FEATURE_MULTITHREADING
     GetThreadLocalStaticBlocksInfo(pInfo);
-#else
-    // Without multithreading, thread statics are laid out as regular statics, so the JIT never asks for TLS info.
-    UNREACHABLE();
-#endif // FEATURE_MULTITHREADING
     EE_TO_JIT_TRANSITION();
 }
 
@@ -1346,7 +1367,11 @@ void CEEInfo::getFieldInfo (CORINFO_RESOLVED_TOKEN * pResolvedToken,
                             CORINFO_FIELD_INFO    *pResult
                            )
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -1433,7 +1458,6 @@ void CEEInfo::getFieldInfo (CORINFO_RESOLVED_TOKEN * pResolvedToken,
 
                 pResult->helper = getSharedStaticsHelper(pField, pFieldMT);
             }
-#ifdef FEATURE_MULTITHREADING
             else if (pField->IsThreadStatic())
             {
                  // We always treat accessing thread statics as if we are in domain neutral code.
@@ -1452,10 +1476,10 @@ void CEEInfo::getFieldInfo (CORINFO_RESOLVED_TOKEN * pResolvedToken,
                     // For windows x64/x86/arm64, linux x64/arm64/loongarch64/riscv64:
                     // We convert the TLS access to the optimized helper where we will store
                     // the static blocks in TLS directly and access them via inline code.
-                    // The _OPTIMIZED helpers share their implementation with the _NOCTOR_OPTIMIZED ones;
-                    // only the JIT's model differs, since they may run the class constructor.
                     if ((pResult->helper == CORINFO_HELP_GET_NONGCTHREADSTATIC_BASE_NOCTOR) ||
-                        (pResult->helper == CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR))
+                        (pResult->helper == CORINFO_HELP_GET_NONGCTHREADSTATIC_BASE) ||
+                        (pResult->helper == CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR) ||
+                        (pResult->helper == CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE))
                     {
                         fieldAccessor = CORINFO_FIELD_STATIC_TLS_MANAGED;
                         pResult->helper = CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED;
@@ -1467,23 +1491,13 @@ void CEEInfo::getFieldInfo (CORINFO_RESOLVED_TOKEN * pResolvedToken,
                             pResult->helper = CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED2;
                         }
                     }
-                    else if ((pResult->helper == CORINFO_HELP_GET_NONGCTHREADSTATIC_BASE) ||
-                             (pResult->helper == CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE))
-                    {
-                        fieldAccessor = CORINFO_FIELD_STATIC_TLS_MANAGED;
-                        pResult->helper = CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_OPTIMIZED;
-                    }
                     else if ((pResult->helper == CORINFO_HELP_GET_GCTHREADSTATIC_BASE_NOCTOR) ||
-                             (pResult->helper == CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE_NOCTOR))
+                            (pResult->helper == CORINFO_HELP_GET_GCTHREADSTATIC_BASE) ||
+                            (pResult->helper == CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE_NOCTOR) ||
+                            (pResult->helper == CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE))
                     {
                         fieldAccessor = CORINFO_FIELD_STATIC_TLS_MANAGED;
                         pResult->helper = CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED;
-                    }
-                    else if ((pResult->helper == CORINFO_HELP_GET_GCTHREADSTATIC_BASE) ||
-                             (pResult->helper == CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE))
-                    {
-                        fieldAccessor = CORINFO_FIELD_STATIC_TLS_MANAGED;
-                        pResult->helper = CORINFO_HELP_GETDYNAMIC_GCTHREADSTATIC_BASE_OPTIMIZED;
                     }
                     else if (pResult->helper == CORINFO_HELP_GETDYNAMIC_NONGCTHREADSTATIC_BASE_NOCTOR_OPTIMIZED2_NOJITOPT)
                     {
@@ -1491,7 +1505,6 @@ void CEEInfo::getFieldInfo (CORINFO_RESOLVED_TOKEN * pResolvedToken,
                     }
                 }
             }
-#endif // FEATURE_MULTITHREADING
             else
             {
                 fieldAccessor = CORINFO_FIELD_STATIC_ADDRESS;
@@ -1622,6 +1635,7 @@ void CEEInfo::getFieldInfo (CORINFO_RESOLVED_TOKEN * pResolvedToken,
                 fieldTypeForSecurity.GetAssembly(),
                 fieldAttribs,
                 NULL,
+                (flags & CORINFO_ACCESS_INIT_ARRAY) ? NULL : pField, // For InitializeArray, we don't need tocheck the type of the field.
                 accessCheckOptions);
 
             if (!canAccess)
@@ -1645,7 +1659,11 @@ void CEEInfo::getFieldInfo (CORINFO_RESOLVED_TOKEN * pResolvedToken,
 //
 bool CEEInfo::isFieldStatic(CORINFO_FIELD_HANDLE fldHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool res = false;
     JIT_TO_EE_TRANSITION_LEAF();
@@ -1657,7 +1675,11 @@ bool CEEInfo::isFieldStatic(CORINFO_FIELD_HANDLE fldHnd)
 
 int CEEInfo::getArrayOrStringLength(CORINFO_OBJECT_HANDLE objHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     int arrLen = -1;
     JIT_TO_EE_TRANSITION();
@@ -1690,7 +1712,11 @@ CEEInfo::findCallSiteSig(
     CORINFO_CONTEXT_HANDLE context,
     CORINFO_SIG_INFO *     sigRet)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -1765,7 +1791,11 @@ CEEInfo::findSig(
     CORINFO_CONTEXT_HANDLE context,
     CORINFO_SIG_INFO *     sigRet)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -1808,7 +1838,11 @@ unsigned
 CEEInfo::getClassSize(
     CORINFO_CLASS_HANDLE clsHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     unsigned result = 0;
 
@@ -1885,12 +1919,16 @@ bool CEEInfo::canAllocateOnStack(CORINFO_CLASS_HANDLE clsHnd)
 
 unsigned CEEInfo::getClassAlignmentRequirement(CORINFO_CLASS_HANDLE type, bool fDoubleAlignHint)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     // Default alignment is sizeof(void*)
     unsigned result = TARGET_POINTER_SIZE;
 
-    JIT_TO_EE_TRANSITION();
+    JIT_TO_EE_TRANSITION_LEAF();
 
     TypeHandle clsHnd(type);
 
@@ -1912,14 +1950,14 @@ unsigned CEEInfo::getClassAlignmentRequirement(CORINFO_CLASS_HANDLE type, bool f
         result = getClassAlignmentRequirementStatic(clsHnd);
     }
 
-    EE_TO_JIT_TRANSITION();
+    EE_TO_JIT_TRANSITION_LEAF();
 
     return result;
 }
 
 unsigned CEEInfo::getClassAlignmentRequirementStatic(TypeHandle clsHnd)
 {
-    STANDARD_VM_CONTRACT;
+    LIMITED_METHOD_CONTRACT;
 
     // Default alignment is sizeof(void*)
     unsigned result = TARGET_POINTER_SIZE;
@@ -1945,6 +1983,7 @@ unsigned CEEInfo::getClassAlignmentRequirementStatic(TypeHandle clsHnd)
             result = pInfo->GetAlignmentRequirement();
         }
     }
+
 #ifdef FEATURE_64BIT_ALIGNMENT
     if (result < 8 && pMT->RequiresAlign8())
     {
@@ -1986,61 +2025,6 @@ CEEInfo::getFieldInClass(CORINFO_CLASS_HANDLE clsHnd, INT num)
     return result;
 }
 
-//------------------------------------------------------------------------
-// IsSimdIntrinsicType: Check whether a type is one of the SIMD types that the
-// JIT considers to be a primitive.
-//
-// Arguments:
-//   pMT - The type to check.
-//
-// Return Value:
-//   True if the type is a SIMD type; otherwise false.
-//
-// Remarks:
-//   This is an explicit allow list mirroring the types recognized by
-//   Compiler::getBaseTypeAndSizeOfSIMDType. The other intrinsic types in these
-//   namespaces (Decimal32/Decimal64/Decimal128, Matrix3x2/Matrix4x4) are laid
-//   out like any other struct, so the JIT needs their fields reported.
-//
-static bool IsSimdIntrinsicType(MethodTable* pMT)
-{
-    CONTRACTL
-    {
-        NOTHROW;
-        GC_NOTRIGGER;
-    }
-    CONTRACTL_END;
-
-    if (!pMT->IsIntrinsicType())
-    {
-        return false;
-    }
-
-    LPCUTF8 nsName;
-    LPCUTF8 className = pMT->GetFullyQualifiedNameInfo(&nsName);
-
-    // GetFullyQualifiedNameInfo returns NULL on failure and can legitimately report a NULL namespace.
-    if ((className == NULL) || (nsName == NULL))
-    {
-        return false;
-    }
-
-    if (strcmp(nsName, "System.Runtime.Intrinsics") == 0)
-    {
-        return (strcmp(className, "Vector128`1") == 0) || (strcmp(className, "Vector64`1") == 0) ||
-               (strcmp(className, "Vector256`1") == 0) || (strcmp(className, "Vector512`1") == 0);
-    }
-
-    if (strcmp(nsName, "System.Numerics") == 0)
-    {
-        return (strcmp(className, "Vector`1") == 0) || (strcmp(className, "Vector2") == 0) ||
-               (strcmp(className, "Vector3") == 0) || (strcmp(className, "Vector4") == 0) ||
-               (strcmp(className, "Quaternion") == 0) || (strcmp(className, "Plane") == 0);
-    }
-
-    return false;
-}
-
 static GetTypeLayoutResult GetTypeLayoutHelper(
     MethodTable* pMT,
     unsigned parentIndex,
@@ -2072,12 +2056,19 @@ static GetTypeLayoutResult GetTypeLayoutHelper(
 
     // The intrinsic SIMD/HW SIMD types have a lot of fields that the JIT does
     // not care about since they are considered primitives by the JIT.
-    if (IsSimdIntrinsicType(pMT))
+    if (pMT->IsIntrinsicType())
     {
-        parNode.simdTypeHnd = CORINFO_CLASS_HANDLE(pMT);
-        if (parentIndex != UINT32_MAX)
+        const char* nsName;
+        pMT->GetFullyQualifiedNameInfo(&nsName);
+
+        if ((strcmp(nsName, "System.Runtime.Intrinsics") == 0) ||
+            (strcmp(nsName, "System.Numerics") == 0))
         {
-            return GetTypeLayoutResult::Success;
+            parNode.simdTypeHnd = CORINFO_CLASS_HANDLE(pMT);
+            if (parentIndex != UINT32_MAX)
+            {
+                return GetTypeLayoutResult::Success;
+            }
         }
     }
 
@@ -2251,7 +2242,11 @@ bool CEEInfo::checkMethodModifier(CORINFO_METHOD_HANDLE hMethod,
                                   LPCSTR modifier,
                                   bool fOptional)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
 
@@ -2340,7 +2335,11 @@ static unsigned ComputeGCLayout(MethodTable* pMT, BYTE* gcPtrs)
 
 unsigned CEEInfo::getClassGClayout (CORINFO_CLASS_HANDLE clsHnd, BYTE* gcPtrs)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     unsigned result = 0;
 
@@ -2415,34 +2414,16 @@ unsigned CEEInfo::getClassGClayoutStatic(TypeHandle VMClsHnd, BYTE* gcPtrs)
     return result;
 }
 
-#if defined(UNIX_AMD64_ABI_ITF)
-SYSTEMV_AMD64_CORINFO_STRUCT_REG_PASSING_DESCRIPTOR SystemVRegDescriptorFromSystemVEightByteRegistersInfo(const SystemVEightByteRegistersInfo& info)
-{
-    LIMITED_METHOD_CONTRACT;
-
-    SYSTEMV_AMD64_CORINFO_STRUCT_REG_PASSING_DESCRIPTOR desc = {};
-
-    desc.passedInRegisters = true;
-    desc.eightByteCount = info.GetNumEightBytes();
-    _ASSERTE(desc.eightByteCount <= CLR_SYSTEMV_MAX_EIGHTBYTES_COUNT_TO_PASS_IN_REGISTERS);
-    _ASSERTE(desc.eightByteCount > 0);
-    for (unsigned int i = 0; i < info.GetNumEightBytes(); i++)
-    {
-        desc.eightByteClassifications[i] = info.GetEightByteClassification(i);
-        desc.eightByteSizes[i] = (uint8_t)info.GetEightByteSize(i);
-        desc.eightByteOffsets[i] = (uint8_t)i * SYSTEMV_EIGHT_BYTE_SIZE_IN_BYTES;
-    }
-
-    return desc;
-}
-#endif // defined(UNIX_AMD64_ABI_ITF)
-
 // returns the enregister info for a struct based on type of fields, alignment, etc.
 bool CEEInfo::getSystemVAmd64PassStructInRegisterDescriptor(
                                                 /*IN*/  CORINFO_CLASS_HANDLE structHnd,
                                                 /*OUT*/ SYSTEMV_AMD64_CORINFO_STRUCT_REG_PASSING_DESCRIPTOR* structPassInRegDescPtr)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
 #if defined(UNIX_AMD64_ABI_ITF)
     JIT_TO_EE_TRANSITION();
@@ -2490,42 +2471,30 @@ bool CEEInfo::getSystemVAmd64PassStructInRegisterDescriptor(
         SystemVStructRegisterPassingHelper helper((unsigned int)th.GetSize());
         if (th.GetSize() <= CLR_SYSTEMV_MAX_STRUCT_BYTES_TO_PASS_IN_REGISTERS)
         {
-            canPassInRegisters = methodTablePtr->ClassifyEightBytes(&helper, useNativeLayout);
+            canPassInRegisters = methodTablePtr->ClassifyEightBytes(&helper, 0, 0, useNativeLayout);
         }
 #endif // !defined(UNIX_AMD64_ABI)
 
         if (canPassInRegisters)
         {
 #if defined(UNIX_AMD64_ABI)
-            if (!useNativeLayout)
-            {
-                // For managed layout structs, we have already computed
-                // and cached the classification in the MethodTable.
-                SystemVEightByteRegistersInfo eightByteInfo = methodTablePtr->GetClass()->GetEightByteRegistersInfo();
-                *structPassInRegDescPtr = SystemVRegDescriptorFromSystemVEightByteRegistersInfo(eightByteInfo);
-            }
-            else
-#endif // UNIX_AMD64_ABI
-            {
-#if defined(UNIX_AMD64_ABI)
-                SystemVStructRegisterPassingHelper helper((unsigned int)th.GetSize());
-                bool result = methodTablePtr->ClassifyEightBytes(&helper, useNativeLayout);
+            SystemVStructRegisterPassingHelper helper((unsigned int)th.GetSize());
+            bool result = methodTablePtr->ClassifyEightBytes(&helper, 0, 0, useNativeLayout);
 
-                // The answer must be true at this point.
-                _ASSERTE(result);
+            // The answer must be true at this point.
+            _ASSERTE(result);
 #endif // UNIX_AMD64_ABI
 
-                structPassInRegDescPtr->passedInRegisters = true;
+            structPassInRegDescPtr->passedInRegisters = true;
 
-                structPassInRegDescPtr->eightByteCount = (uint8_t)helper.eightByteCount;
-                _ASSERTE(structPassInRegDescPtr->eightByteCount <= CLR_SYSTEMV_MAX_EIGHTBYTES_COUNT_TO_PASS_IN_REGISTERS);
+            structPassInRegDescPtr->eightByteCount = (uint8_t)helper.eightByteCount;
+            _ASSERTE(structPassInRegDescPtr->eightByteCount <= CLR_SYSTEMV_MAX_EIGHTBYTES_COUNT_TO_PASS_IN_REGISTERS);
 
-                for (unsigned int i = 0; i < CLR_SYSTEMV_MAX_EIGHTBYTES_COUNT_TO_PASS_IN_REGISTERS; i++)
-                {
-                    structPassInRegDescPtr->eightByteClassifications[i] = helper.eightByteClassifications[i];
-                    structPassInRegDescPtr->eightByteSizes[i] = (uint8_t)helper.eightByteSizes[i];
-                    structPassInRegDescPtr->eightByteOffsets[i] = (uint8_t)helper.eightByteOffsets[i];
-                }
+            for (unsigned int i = 0; i < CLR_SYSTEMV_MAX_EIGHTBYTES_COUNT_TO_PASS_IN_REGISTERS; i++)
+            {
+                structPassInRegDescPtr->eightByteClassifications[i] = helper.eightByteClassifications[i];
+                structPassInRegDescPtr->eightByteSizes[i] = (uint8_t)helper.eightByteSizes[i];
+                structPassInRegDescPtr->eightByteOffsets[i] = (uint8_t)helper.eightByteOffsets[i];
             }
         }
 
@@ -2542,7 +2511,11 @@ bool CEEInfo::getSystemVAmd64PassStructInRegisterDescriptor(
 
 void CEEInfo::getSwiftLowering(CORINFO_CLASS_HANDLE structHnd, CORINFO_SWIFT_LOWERING* pLowering)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL{
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -2565,14 +2538,6 @@ void CEEInfo::getSwiftLowering(CORINFO_CLASS_HANDLE structHnd, CORINFO_SWIFT_LOW
     methodTablePtr->GetNativeSwiftPhysicalLowering(pLowering, useNativeLayout);
 
     EE_TO_JIT_TRANSITION();
-}
-
-CorInfoWasmType CEEInfo::getWasmLowering(CORINFO_CLASS_HANDLE structHnd)
-{
-    LIMITED_METHOD_CONTRACT;
-    // Only needed for a Wasm Jit.
-    UNREACHABLE();
-    return CORINFO_WASM_TYPE_VOID;
 }
 
 /*********************************************************************/
@@ -2608,14 +2573,18 @@ unsigned CEEInfo::getClassNumInstanceFields (CORINFO_CLASS_HANDLE clsHnd)
 
 CorInfoType CEEInfo::asCorInfoType (CORINFO_CLASS_HANDLE clsHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoType result = CORINFO_TYPE_UNDEF;
 
     JIT_TO_EE_TRANSITION();
 
     TypeHandle VMClsHnd(clsHnd);
-    result = asCorInfoType(VMClsHnd.GetInternalCorElementType(), VMClsHnd);
+    result = toJitType(VMClsHnd);
 
     EE_TO_JIT_TRANSITION();
 
@@ -2625,7 +2594,11 @@ CorInfoType CEEInfo::asCorInfoType (CORINFO_CLASS_HANDLE clsHnd)
 
 void CEEInfo::getLocationOfThisType(CORINFO_METHOD_HANDLE context, CORINFO_LOOKUP_KIND* pLookupKind)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     /* Initialize fields of result for debug build warning */
     pLookupKind->needsRuntimeLookup = false;
@@ -2671,7 +2644,11 @@ CORINFO_METHOD_HANDLE CEEInfo::GetDelegateCtor(
                                         CORINFO_METHOD_HANDLE targetMethodHnd,
                                         DelegateCtorArgs *pCtorData)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_METHOD_HANDLE result = NULL;
 
@@ -2700,7 +2677,11 @@ CORINFO_METHOD_HANDLE CEEInfo::GetDelegateCtor(
 
 void CEEInfo::MethodCompileComplete(CORINFO_METHOD_HANDLE methHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -2727,7 +2708,11 @@ void CEEInfo::embedGenericHandle(
             CORINFO_METHOD_HANDLE    callerHandle,
             CORINFO_GENERICHANDLE_RESULT *pResult)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     INDEBUG(memset(pResult, 0xCC, sizeof(*pResult)));
 
@@ -2882,12 +2867,13 @@ CORINFO_OBJECT_HANDLE CEEInfo::getJitHandleForObject(OBJECTREF objref, bool know
         m_pJitHandles = new SArray<OBJECTHANDLE>();
     }
 
-    OBJECTHANDLEHolder handle(AppDomain::GetCurrentDomain()->CreateHandle(objref));
+    OBJECTHANDLEHolder handle = AppDomain::GetCurrentDomain()->CreateHandle(objref);
     m_pJitHandles->Append(handle);
+    handle.SuppressRelease();
 
     // We know that handle is aligned so we use the lowest bit as a marker
     // "this is a handle, not a frozen object".
-    return (CORINFO_OBJECT_HANDLE)((size_t)handle.Detach() | 1);
+    return (CORINFO_OBJECT_HANDLE)((size_t)handle.GetValue() | 1);
 }
 
 OBJECTREF CEEInfo::getObjectFromJitHandle(CORINFO_OBJECT_HANDLE handle)
@@ -3004,6 +2990,7 @@ void CEEInfo::ComputeRuntimeLookupForSharedGenericToken(DictionaryEntryKind entr
     _ASSERT(pCallerMD != nullptr);
 
     pResultLookup->lookupKind.needsRuntimeLookup = true;
+    pResultLookup->lookupKind.runtimeLookupFlags = 0;
 
     CORINFO_RUNTIME_LOOKUP *pResult = &pResultLookup->runtimeLookup;
     pResult->signature = NULL;
@@ -3020,7 +3007,7 @@ void CEEInfo::ComputeRuntimeLookupForSharedGenericToken(DictionaryEntryKind entr
     MethodDesc* pContextMD = pCallerMD;
     MethodTable* pContextMT = pContextMD->GetMethodTable();
 
-    // There is a pathological case where invalid IL references __Canon type directly, but there is no dictionary available to store the lookup.
+    // There is a pathological case where invalid IL refereces __Canon type directly, but there is no dictionary availabled to store the lookup.
     if (!pContextMD->IsSharedByGenericInstantiations())
         COMPlusThrow(kInvalidProgramException);
 
@@ -3329,21 +3316,9 @@ NoSpecialCase:
         _ASSERTE(false);
     }
 
-    FinishComputeRuntimeLookup(sigBuilder, pCallerMD, pResultLookup);
-}
-
-void CEEInfo::FinishComputeRuntimeLookup(
-    SigBuilder& sigBuilder,
-    MethodDesc* pCallerMD,
-    CORINFO_LOOKUP* pResultLookup)
-{
-    CORINFO_RUNTIME_LOOKUP* pResult = &pResultLookup->runtimeLookup;
     DictionaryEntrySignatureSource signatureSource = FromJIT;
 
     WORD slot;
-
-    MethodDesc* pContextMD = pCallerMD;
-    MethodTable* pContextMT = pCallerMD->GetMethodTable();
 
     // It's a method dictionary lookup
     if (pResultLookup->lookupKind.runtimeLookupKind == CORINFO_LOOKUP_METHODPARAM)
@@ -3398,6 +3373,23 @@ void CEEInfo::AddTransientMethodDetails(TransientMethodDetails details)
     m_transientDetails->Append(std::move(details));
 }
 
+TransientMethodDetails CEEInfo::RemoveTransientMethodDetails(MethodDesc* pMD)
+{
+    STANDARD_VM_CONTRACT;
+    _ASSERTE(pMD != NULL);
+
+    TransientMethodDetails local{};
+    TransientMethodDetails* details;
+    if (FindTransientMethodDetails(pMD, &details))
+    {
+        // Details found, move contents to return
+        // and default initialize the found instance.
+        local = std::move(*details);
+        *details = {};
+    }
+    return local;
+}
+
 bool CEEInfo::FindTransientMethodDetails(MethodDesc* pMD, TransientMethodDetails** details)
 {
     STANDARD_VM_CONTRACT;
@@ -3423,7 +3415,11 @@ bool CEEInfo::FindTransientMethodDetails(MethodDesc* pMD, TransientMethodDetails
 /*********************************************************************/
 size_t CEEInfo::printClassName(CORINFO_CLASS_HANDLE cls, char* buffer, size_t bufferSize, size_t* pRequiredBufferSize)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        MODE_PREEMPTIVE;
+        THROWS;
+        GC_TRIGGERS;
+    } CONTRACTL_END;
 
     size_t bytesWritten = 0;
 
@@ -3432,6 +3428,7 @@ size_t CEEInfo::printClassName(CORINFO_CLASS_HANDLE cls, char* buffer, size_t bu
     size_t requiredBufferSize = 0;
 
     TypeHandle th(cls);
+    IMDInternalImport* pImport = th.GetMethodTable()->GetMDImport();
 
     auto append = [buffer, bufferSize, &bytesWritten, &requiredBufferSize](const char* str)
     {
@@ -3454,13 +3451,6 @@ size_t CEEInfo::printClassName(CORINFO_CLASS_HANDLE cls, char* buffer, size_t bu
         requiredBufferSize += strLen;
     };
 
-    auto appendNum = [&](unsigned num)
-    {
-        char str[16];
-        sprintf_s(str, ARRAY_SIZE(str), "%u", num);
-        append(str);
-    };
-
     // Subset of TypeString that does just what we need while staying in UTF8
     // and avoiding expensive copies. This function is called a lot in checked
     // builds.
@@ -3472,22 +3462,10 @@ size_t CEEInfo::printClassName(CORINFO_CLASS_HANDLE cls, char* buffer, size_t bu
     mdTypeDef td = th.GetCl();
     if (IsNilToken(td))
     {
-        if (th.IsContinuationWithoutMetadata())
-        {
-            AsyncContinuationsManager::PrintContinuationName(
-                th.AsMethodTable(),
-                [&](LPCSTR str, LPCWSTR wstr) { append(str); },
-                appendNum);
-        }
-        else
-        {
-            append("(dynamicClass)");
-        }
+        append("(dynamicClass)");
     }
     else
     {
-        IMDInternalImport* pImport = th.GetMethodTable()->GetMDImport();
-
         DWORD attr;
         IfFailThrow(pImport->GetTypeDefProps(td, &attr, NULL));
 
@@ -3540,7 +3518,11 @@ size_t CEEInfo::printClassName(CORINFO_CLASS_HANDLE cls, char* buffer, size_t bu
 /*********************************************************************/
 const char* CEEInfo::getClassAssemblyName(CORINFO_CLASS_HANDLE clsHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     const char* result = NULL;
 
@@ -3622,7 +3604,11 @@ bool CEEInfo::getIsClassInitedFlagAddress(CORINFO_CLASS_HANDLE cls, CORINFO_CONS
 /*********************************************************************/
 bool CEEInfo::getStaticBaseAddress(CORINFO_CLASS_HANDLE cls, bool isGc, CORINFO_CONST_LOOKUP* addr)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
 
@@ -3673,51 +3659,13 @@ bool CEEInfo::isValueClass(CORINFO_CLASS_HANDLE clsHnd)
 }
 
 /*********************************************************************/
-bool CEEInfo::isByRefLike(CORINFO_CLASS_HANDLE clsHnd)
-{
-    CONTRACTL {
-        NOTHROW;
-        GC_NOTRIGGER;
-        MODE_PREEMPTIVE;
-    } CONTRACTL_END;
-
-    bool result;
-
-    JIT_TO_EE_TRANSITION_LEAF();
-
-    _ASSERTE(clsHnd);
-    result = TypeHandle(clsHnd).IsByRefLike();
-
-    EE_TO_JIT_TRANSITION_LEAF();
-
-    return result;
-}
-
-/*********************************************************************/
-bool CEEInfo::isSharedInst(CORINFO_CLASS_HANDLE clsHnd)
-{
-    CONTRACTL {
-        NOTHROW;
-        GC_NOTRIGGER;
-        MODE_PREEMPTIVE;
-    } CONTRACTL_END;
-
-    bool result;
-
-    JIT_TO_EE_TRANSITION_LEAF();
-
-    _ASSERTE(clsHnd);
-    result = TypeHandle(clsHnd).IsCanonicalSubtype();
-
-    EE_TO_JIT_TRANSITION_LEAF();
-
-    return result;
-}
-
-/*********************************************************************/
 uint32_t CEEInfo::getClassAttribs (CORINFO_CLASS_HANDLE clsHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     // <REVISIT_TODO>@todo FIX need to really fetch the class attributes.  at present
     // we don't need to because the JIT only cares in the case of COM classes</REVISIT_TODO>
@@ -3789,9 +3737,6 @@ uint32_t CEEInfo::getClassAttribsInternal (CORINFO_CLASS_HANDLE clsHnd)
 
             if (pClass->IsUnsafeValueClass())
                 ret |= CORINFO_FLG_UNSAFE_VALUECLASS;
-
-            if (pClass->HasLayout() && pClass->GetLayoutInfo()->GetLayoutType() == EEClassLayoutInfo::LayoutType::CUnion)
-                ret |= CORINFO_FLG_OVERLAPPING_FIELDS;
         }
         if (pClass->HasExplicitFieldOffsetLayout() && pClass->HasOverlaidField())
             ret |= CORINFO_FLG_OVERLAPPING_FIELDS;
@@ -3833,7 +3778,11 @@ CorInfoInitClassResult CEEInfo::initClass(
             CORINFO_METHOD_HANDLE   method,
             CORINFO_CONTEXT_HANDLE  context)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     DWORD result = CORINFO_INITCLASS_NOT_REQUIRED;
 
@@ -3980,10 +3929,53 @@ exit: ;
     return (CorInfoInitClassResult)result;
 }
 
+
+
+void CEEInfo::classMustBeLoadedBeforeCodeIsRun (CORINFO_CLASS_HANDLE typeToLoadHnd)
+{
+    CONTRACTL {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
+
+    JIT_TO_EE_TRANSITION_LEAF();
+
+    TypeHandle th = TypeHandle(typeToLoadHnd);
+
+    // Type handles returned to JIT at runtime are always fully loaded. Verify that it is the case.
+    _ASSERTE(th.IsFullyLoaded());
+
+    EE_TO_JIT_TRANSITION_LEAF();
+}
+
+/*********************************************************************/
+void CEEInfo::methodMustBeLoadedBeforeCodeIsRun (CORINFO_METHOD_HANDLE methHnd)
+{
+    CONTRACTL {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
+
+    JIT_TO_EE_TRANSITION_LEAF();
+
+    MethodDesc *pMD = (MethodDesc*) methHnd;
+
+    // MethodDescs returned to JIT at runtime are always fully loaded. Verify that it is the case.
+    _ASSERTE(pMD->GetMethodTable()->IsFullyLoaded());
+
+    EE_TO_JIT_TRANSITION_LEAF();
+}
+
 /*********************************************************************/
 CORINFO_CLASS_HANDLE CEEInfo::getBuiltinClass(CorInfoClassId classId)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_CLASS_HANDLE result = (CORINFO_CLASS_HANDLE) 0;
 
@@ -4007,20 +3999,13 @@ CORINFO_CLASS_HANDLE CEEInfo::getBuiltinClass(CorInfoClassId classId)
         result = CORINFO_CLASS_HANDLE(CoreLibBinder::GetClass(CLASS__METHOD_HANDLE));
         break;
     case CLASSID_ARGUMENT_HANDLE:
-#ifdef FEATURE_VARARGS
         result = CORINFO_CLASS_HANDLE(CoreLibBinder::GetClass(CLASS__ARGUMENT_HANDLE));
-#else // !FEATURE_VARARGS
-        _ASSERTE(!"CLASSID_ARGUMENT_HANDLE is unsupported when varargs is unsupported.");
-#endif // FEATURE_VARARGS
         break;
     case CLASSID_STRING:
         result = CORINFO_CLASS_HANDLE(g_pStringClass);
         break;
     case CLASSID_RUNTIME_TYPE:
         result = CORINFO_CLASS_HANDLE(g_pRuntimeTypeClass);
-        break;
-    case CLASSID_NUMERICS_VECTORT:
-        result = CORINFO_CLASS_HANDLE(CoreLibBinder::GetClass(CLASS__VECTORT));
         break;
     default:
         _ASSERTE(!"NYI: unknown classId");
@@ -4038,7 +4023,11 @@ CORINFO_CLASS_HANDLE CEEInfo::getBuiltinClass(CorInfoClassId classId)
 CorInfoType CEEInfo::getTypeForPrimitiveValueClass(
         CORINFO_CLASS_HANDLE clsHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoType result = CORINFO_TYPE_UNDEF;
 
@@ -4047,7 +4036,7 @@ CorInfoType CEEInfo::getTypeForPrimitiveValueClass(
     TypeHandle th(clsHnd);
     _ASSERTE (!th.IsGenericVariable());
 
-    CorElementType elementType = th.GetInternalCorElementType();
+    CorElementType elementType = th.GetVerifierCorElementType();
     if (CorIsPrimitiveType(elementType))
     {
         result = asCorInfoType(elementType);
@@ -4127,7 +4116,11 @@ CorInfoType CEEInfo::getTypeForPrimitiveNumericClass(
 
 void CEEInfo::getGSCookie(GSCookie * pCookieVal, GSCookie ** ppCookieVal)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -4152,7 +4145,11 @@ bool CEEInfo::canCast(
         CORINFO_CLASS_HANDLE        child,
         CORINFO_CLASS_HANDLE        parent)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
 
@@ -4172,7 +4169,11 @@ TypeCompareState CEEInfo::compareTypesForCast(
         CORINFO_CLASS_HANDLE        fromClass,
         CORINFO_CLASS_HANDLE        toClass)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     TypeCompareState result = TypeCompareState::May;
 
@@ -4316,7 +4317,11 @@ TypeCompareState CEEInfo::compareTypesForEquality(
         CORINFO_CLASS_HANDLE        cls1,
         CORINFO_CLASS_HANDLE        cls2)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     TypeCompareState result = TypeCompareState::May;
 
@@ -4378,7 +4383,11 @@ bool CEEInfo::isMoreSpecificType(
         CORINFO_CLASS_HANDLE        cls1,
         CORINFO_CLASS_HANDLE        cls2)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
 
@@ -4405,7 +4414,7 @@ static bool isExactTypeHelper(TypeHandle th)
         th = pMT->GetArrayElementTypeHandle();
 
         // Arrays of primitives are interchangeable with arrays of enums of the same underlying type.
-        if (CorTypeInfo::IsPrimitiveType(th.GetInternalCorElementType()))
+        if (CorTypeInfo::IsPrimitiveType(th.GetVerifierCorElementType()))
             return false;
     }
 
@@ -4419,23 +4428,17 @@ static bool isExactTypeHelper(TypeHandle th)
     if (pMT->HasTypeEquivalence() || pMT->HasVariance())
         return false;
 
-    // SZArrayHelper is a phantom dispatch target: the VM maps generic
-    // array interface methods (IList<T>.set_Item, etc.) to sealed
-    // SZArrayHelper methods, but no runtime object ever has
-    // SZArrayHelper as its MethodTable - `this` inside those methods
-    // is always a T[]. Reporting it as exact would allow the JIT (e.g.
-    // VN-based invariant-load folding of GetMethodTable) to embed
-    // SZArrayHelper's MT as a constant and mis-read fields off it.
-    if (pMT == g_pSZArrayHelperClass)
-        return false;
-
     return pMT->IsSealed();
 }
 
 // Returns true if a class handle can only describe values of exactly one type.
 bool CEEInfo::isExactType(CORINFO_CLASS_HANDLE cls)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
 
@@ -4502,7 +4505,11 @@ TypeCompareState CEEInfo::isEnum(
         CORINFO_CLASS_HANDLE        cls,
         CORINFO_CLASS_HANDLE*       underlyingType)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     TypeCompareState result = TypeCompareState::May;
 
@@ -4546,7 +4553,11 @@ TypeCompareState CEEInfo::isEnum(
 CORINFO_CLASS_HANDLE CEEInfo::getParentType(
             CORINFO_CLASS_HANDLE    cls)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_CLASS_HANDLE result = NULL;
 
@@ -4589,7 +4600,11 @@ CorInfoType CEEInfo::getChildType (
         CORINFO_CLASS_HANDLE       *clsRet
         )
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoType ret = CORINFO_TYPE_UNDEF;
     *clsRet = 0;
@@ -4623,7 +4638,11 @@ CorInfoType CEEInfo::getChildType (
 // Check if this is a single dimensional, zero based array type
 bool CEEInfo::isSDArray(CORINFO_CLASS_HANDLE  cls)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
 
@@ -4650,7 +4669,11 @@ bool CEEInfo::isSDArray(CORINFO_CLASS_HANDLE  cls)
 // Get the number of dimensions in an array
 unsigned CEEInfo::getArrayRank(CORINFO_CLASS_HANDLE  cls)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     unsigned result = 0;
 
@@ -4677,7 +4700,11 @@ unsigned CEEInfo::getArrayRank(CORINFO_CLASS_HANDLE  cls)
 // Get the index of runtime provided array method
 CorInfoArrayIntrinsic CEEInfo::getArrayIntrinsicID(CORINFO_METHOD_HANDLE ftn)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoArrayIntrinsic result = CorInfoArrayIntrinsic::ILLEGAL;
 
@@ -4717,7 +4744,11 @@ void * CEEInfo::getArrayInitializationData(
             uint32_t                    size
             )
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     void * result = NULL;
 
@@ -4747,7 +4778,11 @@ CorInfoIsAccessAllowedResult CEEInfo::canAccessClass(
             CORINFO_HELPER_DESC    *pAccessHelper
             )
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoIsAccessAllowedResult isAccessAllowed = CORINFO_ACCESS_ALLOWED;
 
@@ -4825,16 +4860,10 @@ CorInfoIsAccessAllowedResult CEEInfo::canAccessClass(
     return isAccessAllowed;
 }
 
-static void setILStubSigFlag(MethodDesc* method, CORINFO_SIG_INFO* sig)
-{
-    LIMITED_METHOD_CONTRACT;
-
-    if (method->IsILStub())
-    {
-        sig->flags |= CORINFO_SIGFLAG_IL_STUB;
-    }
-}
-
+//---------------------------------------------------------------------------------------
+// Given a method descriptor ftnHnd, extract signature information into sigInfo
+// Obtain (representative) instantiation information from ftnHnd's owner class
+//@GENERICSVER: added explicit owner parameter
 // Internal version without JIT-EE transition
 static void getMethodSigInternal(
     CORINFO_METHOD_HANDLE ftnHnd,
@@ -4857,8 +4886,6 @@ static void getMethodSigInternal(
         &context,
         CONV_TO_JITSIG_FLAGS_NONE,
         sigRet);
-
-    setILStubSigFlag(ftn, sigRet);
 
     //@GENERICS:
     // Shared generic methods and shared methods on generic structs take an extra argument representing their instantiation
@@ -4896,7 +4923,11 @@ void CEEInfo::getCallInfo(
             CORINFO_CALLINFO_FLAGS  flags,
             CORINFO_CALL_INFO      *pResult /*out */)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -4980,7 +5011,7 @@ void CEEInfo::getCallInfo(
             if (pMD->GetSlot() == CoreLibBinder::GetMethod(METHOD__OBJECT__GET_HASH_CODE)->GetSlot())
             {
                 // Pretend this was a "constrained. UnderlyingType" instruction prefix
-                constrainedType = TypeHandle(CoreLibBinder::GetElementType(constrainedType.GetInternalCorElementType()));
+                constrainedType = TypeHandle(CoreLibBinder::GetElementType(constrainedType.GetVerifierCorElementType()));
 
                 constrainedResolvedTokenCopy = *pConstrainedResolvedToken;
                 pConstrainedResolvedToken = &constrainedResolvedTokenCopy;
@@ -5430,6 +5461,7 @@ void CEEInfo::getCallInfo(
                                                      calleeTypeForSecurity.GetAssembly(),
                                                      pCalleeForSecurity->GetAttrs(),
                                                      pCalleeForSecurity,
+                                                     NULL,
                                                      accessCheckOptions
                                                     );
 
@@ -5521,6 +5553,17 @@ void CEEInfo::getCallInfo(
         }
     }
 
+    pResult->wrapperDelegateInvoke = FALSE;
+
+    if (m_pMethodBeingCompiled->IsDynamicMethod())
+    {
+        auto pMD = m_pMethodBeingCompiled->AsDynamicMethodDesc();
+        if (pMD->IsILStub() && pMD->IsWrapperDelegateStub())
+        {
+            pResult->wrapperDelegateInvoke = TRUE;
+        }
+    }
+
     EE_TO_JIT_TRANSITION();
 }
 
@@ -5567,7 +5610,11 @@ bool __stdcall TrackAllocationsEnabled()
 /***********************************************************************/
 CorInfoHelpFunc CEEInfo::getNewHelper(CORINFO_CLASS_HANDLE classHandle, bool* pHasSideEffects)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoHelpFunc result = CORINFO_HELP_UNDEF;
 
@@ -5681,7 +5728,11 @@ CorInfoHelpFunc CEEInfo::getNewHelperStatic(MethodTable * pMT, bool * pHasSideEf
 // and one without) </REVIEW>
 CorInfoHelpFunc CEEInfo::getNewArrHelper (CORINFO_CLASS_HANDLE arrayClsHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoHelpFunc result = CORINFO_HELP_UNDEF;
 
@@ -5758,7 +5809,11 @@ CorInfoHelpFunc CEEInfo::getNewArrHelperStatic(TypeHandle clsHnd)
 /***********************************************************************/
 CorInfoHelpFunc CEEInfo::getCastingHelper(CORINFO_RESOLVED_TOKEN * pResolvedToken, bool fThrowing)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoHelpFunc result = CORINFO_HELP_UNDEF;
 
@@ -5829,11 +5884,11 @@ CorInfoHelpFunc CEEInfo::getCastingHelperStatic(TypeHandle clsHnd, bool fThrowin
     {
         const int delta = CORINFO_HELP_CHKCASTANY - CORINFO_HELP_ISINSTANCEOFANY;
 
-        static_assert(CORINFO_HELP_CHKCASTINTERFACE
+        static_assert_no_msg(CORINFO_HELP_CHKCASTINTERFACE
             == CORINFO_HELP_ISINSTANCEOFINTERFACE + delta);
-        static_assert(CORINFO_HELP_CHKCASTARRAY
+        static_assert_no_msg(CORINFO_HELP_CHKCASTARRAY
             == CORINFO_HELP_ISINSTANCEOFARRAY + delta);
-        static_assert(CORINFO_HELP_CHKCASTCLASS
+        static_assert_no_msg(CORINFO_HELP_CHKCASTCLASS
             == CORINFO_HELP_ISINSTANCEOFCLASS + delta);
 
         helper += delta;
@@ -5874,6 +5929,8 @@ CorInfoHelpFunc CEEInfo::getUnBoxHelper(CORINFO_CLASS_HANDLE clsHnd)
 {
     LIMITED_METHOD_CONTRACT;
 
+    classMustBeLoadedBeforeCodeIsRun(clsHnd);
+
     TypeHandle VMClsHnd(clsHnd);
     if (Nullable::IsNullableType(VMClsHnd))
         return CORINFO_HELP_UNBOX_NULLABLE;
@@ -5884,7 +5941,11 @@ CorInfoHelpFunc CEEInfo::getUnBoxHelper(CORINFO_CLASS_HANDLE clsHnd)
 /***********************************************************************/
 CORINFO_OBJECT_HANDLE CEEInfo::getRuntimeTypePointer(CORINFO_CLASS_HANDLE clsHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL{
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_OBJECT_HANDLE pointer = NULL;
 
@@ -5908,7 +5969,11 @@ CORINFO_OBJECT_HANDLE CEEInfo::getRuntimeTypePointer(CORINFO_CLASS_HANDLE clsHnd
 /***********************************************************************/
 bool CEEInfo::isObjectImmutable(CORINFO_OBJECT_HANDLE objHandle)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL{
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     _ASSERT(objHandle != NULL);
 
@@ -5944,7 +6009,11 @@ bool CEEInfo::isObjectImmutable(CORINFO_OBJECT_HANDLE objHandle)
 /***********************************************************************/
 bool CEEInfo::getStringChar(CORINFO_OBJECT_HANDLE obj, int index, uint16_t* value)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL{
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     _ASSERT(obj != NULL);
 
@@ -5973,7 +6042,11 @@ bool CEEInfo::getStringChar(CORINFO_OBJECT_HANDLE obj, int index, uint16_t* valu
 /***********************************************************************/
 CORINFO_CLASS_HANDLE CEEInfo::getObjectType(CORINFO_OBJECT_HANDLE objHandle)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL{
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     _ASSERT(objHandle != NULL);
 
@@ -5993,6 +6066,7 @@ CORINFO_CLASS_HANDLE CEEInfo::getObjectType(CORINFO_OBJECT_HANDLE objHandle)
 /***********************************************************************/
 bool CEEInfo::getReadyToRunHelper(
         CORINFO_RESOLVED_TOKEN *        pResolvedToken,
+        CORINFO_LOOKUP_KIND *           pGenericLookupKind,
         CorInfoHelpFunc                 id,
         CORINFO_METHOD_HANDLE           callerHandle,
         CORINFO_CONST_LOOKUP *          pLookup
@@ -6033,7 +6107,11 @@ CORINFO_CLASS_HANDLE  CEEInfo::getTypeForBox(CORINFO_CLASS_HANDLE  cls)
 // see code:Nullable#NullableVerification
 CorInfoHelpFunc CEEInfo::getBoxHelper(CORINFO_CLASS_HANDLE clsHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoHelpFunc result = CORINFO_HELP_UNDEF;
 
@@ -6069,7 +6147,11 @@ CORINFO_VARARGS_HANDLE CEEInfo::getVarArgsHandle(CORINFO_SIG_INFO *sig,
                                                  CORINFO_METHOD_HANDLE methHnd,
                                                  void **ppIndirection)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_VARARGS_HANDLE result = NULL;
 
@@ -6078,7 +6160,6 @@ CORINFO_VARARGS_HANDLE CEEInfo::getVarArgsHandle(CORINFO_SIG_INFO *sig,
 
     JIT_TO_EE_TRANSITION();
 
-#ifdef FEATURE_VARARGS
     Module* module = GetModule(sig->scope);
 
     Instantiation classInst = Instantiation((TypeHandle*) sig->sigInst.classInst, sig->sigInst.classInstCount);
@@ -6086,9 +6167,6 @@ CORINFO_VARARGS_HANDLE CEEInfo::getVarArgsHandle(CORINFO_SIG_INFO *sig,
     SigTypeContext typeContext = SigTypeContext(classInst, methodInst);
 
     result = CORINFO_VARARGS_HANDLE(module->GetVASigCookie(Signature(sig->pSig, sig->cbSig), &typeContext));
-#else // !FEATURE_VARARGS
-    _ASSERTE(!"getVarArgsHandle is unreachable without FEATURE_VARARGS");
-#endif // FEATURE_VARARGS
 
     EE_TO_JIT_TRANSITION();
 
@@ -6098,7 +6176,11 @@ CORINFO_VARARGS_HANDLE CEEInfo::getVarArgsHandle(CORINFO_SIG_INFO *sig,
 /***********************************************************************/
 unsigned CEEInfo::getMethodHash (CORINFO_METHOD_HANDLE ftnHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     unsigned result = 0;
 
@@ -6149,7 +6231,11 @@ size_t CEEInfo::printMethodName(CORINFO_METHOD_HANDLE ftnHnd, char* buffer, size
 
 const char* CEEInfo::getMethodNameFromMetadata(CORINFO_METHOD_HANDLE ftnHnd, const char** className, const char** namespaceName, const char** enclosingClassNames, size_t maxEnclosingClassNames)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     const char* result = NULL;
 
@@ -6210,7 +6296,11 @@ const char* CEEInfo::getMethodNameFromMetadata(CORINFO_METHOD_HANDLE ftnHnd, con
 /*********************************************************************/
 const char* CEEInfo::getClassNameFromMetadata(CORINFO_CLASS_HANDLE cls, const char** namespaceName)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     const char* result = NULL;
     const char* namespaceResult = NULL;
@@ -6303,44 +6393,13 @@ bool CEEInfo::isIntrinsic(CORINFO_METHOD_HANDLE ftn)
     return ret;
 }
 
-bool CEEInfo::canValueClassInstancePointerEscape(CORINFO_METHOD_HANDLE ftn)
-{
-    STANDARD_VM_CONTRACT;
-
-    bool result = true;
-
-    JIT_TO_EE_TRANSITION();
-
-    _ASSERTE(ftn != NULL);
-
-    MethodDesc* pMD = GetMethod(ftn);
-    _ASSERTE(!pMD->IsStatic());
-
-    // ECMA augment III.1.7.7 allows making this escaping assumption based on
-    // RefSafetyRules and UnscopedRef attributes.
-    Module* pModule = pMD->GetModule();
-    if (pModule->OptsIntoRefSafetyRulesV11())
-    {
-        mdMethodDef md = pMD->GetMemberDef();
-        result = (pModule->GetCustomAttribute(md, WellKnownAttribute::UnscopedRef, NULL, NULL) == S_OK);
-
-        // C# emits [UnscopedRef] for properties on the property rather than on its accessors.
-        mdProperty pd;
-        if (!result && IsMdSpecialName(pMD->GetAttrs()) &&
-            (pModule->GetMDImport()->GetPropertyInfoForMethodDef(md, &pd, NULL, NULL) == S_OK))
-        {
-            result = (pModule->GetCustomAttribute(pd, WellKnownAttribute::UnscopedRef, NULL, NULL) == S_OK);
-        }
-    }
-
-    EE_TO_JIT_TRANSITION();
-
-    return result;
-}
-
 bool CEEInfo::notifyMethodInfoUsage(CORINFO_METHOD_HANDLE ftn)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -6360,7 +6419,11 @@ bool CEEInfo::notifyMethodInfoUsage(CORINFO_METHOD_HANDLE ftn)
 /*********************************************************************/
 uint32_t CEEInfo::getMethodAttribs (CORINFO_METHOD_HANDLE ftn)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     DWORD result = 0;
 
@@ -6470,13 +6533,6 @@ DWORD CEEInfo::getMethodAttribsInternal (CORINFO_METHOD_HANDLE ftn)
         /* Function marked as not inlineable */
         result |= CORINFO_FLG_DONT_INLINE;
     }
-    else if (pMD->IsILStub())
-    {
-        // IL stubs have no metadata and their IL is only materialized while the stub itself is
-        // being compiled, so they can never be inlined into their callers. Reporting this here
-        // keeps the JIT from asking for the stub's IL (see code:CEEInfo::canInline).
-        result |= CORINFO_FLG_DONT_INLINE;
-    }
     // AggressiveInlining only makes sense for IL methods.
     else if (pMD->IsIL() && IsMiAggressiveInlining(ilMethodImplAttribs))
     {
@@ -6490,12 +6546,10 @@ DWORD CEEInfo::getMethodAttribsInternal (CORINFO_METHOD_HANDLE ftn)
         result |= CORINFO_FLG_DELEGATE_INVOKE;
     }
 
-#ifdef FEATURE_TIERED_COMPILATION
     if (!g_pConfig->TieredCompilation_QuickJitForLoops())
     {
         result |= CORINFO_FLG_DISABLE_TIER0_FOR_LOOPS;
     }
-#endif // FEATURE_TIERED_COMPILATION
 
     return result;
 }
@@ -6505,7 +6559,11 @@ void CEEInfo::setMethodAttribs (
         CORINFO_METHOD_HANDLE ftnHnd,
         CorInfoMethodRuntimeFlags attribs)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -6518,21 +6576,22 @@ void CEEInfo::setMethodAttribs (
 
     if (attribs & (CORINFO_FLG_SWITCHED_TO_OPTIMIZED | CORINFO_FLG_SWITCHED_TO_MIN_OPT))
     {
-        PrepareCodeConfig *config = m_pPrepareCodeConfig;
-        _ASSERTE(config != nullptr);
-
-        if (attribs & CORINFO_FLG_SWITCHED_TO_MIN_OPT)
+        PrepareCodeConfig *config = GetThread()->GetCurrentPrepareCodeConfig();
+        if (config != nullptr)
         {
-            _ASSERTE(!ftn->IsJitOptimizationDisabled());
-            config->SetJitSwitchedToMinOpt();
-        }
+            if (attribs & CORINFO_FLG_SWITCHED_TO_MIN_OPT)
+            {
+                _ASSERTE(!ftn->IsJitOptimizationDisabled());
+                config->SetJitSwitchedToMinOpt();
+            }
 #ifdef FEATURE_TIERED_COMPILATION
-        else if (attribs & CORINFO_FLG_SWITCHED_TO_OPTIMIZED)
-        {
-            _ASSERTE(ftn->IsEligibleForTieredCompilation());
-            config->SetJitSwitchedToOptimized();
-        }
+            else if (attribs & CORINFO_FLG_SWITCHED_TO_OPTIMIZED)
+            {
+                _ASSERTE(ftn->IsEligibleForTieredCompilation());
+                config->SetJitSwitchedToOptimized();
+            }
 #endif
+        }
     }
 
     EE_TO_JIT_TRANSITION();
@@ -7132,7 +7191,7 @@ static bool getILIntrinsicImplementationForInterlocked(MethodDesc * ftn,
     }
     else
     {
-        CorElementType elementType = typeHandle.GetInternalCorElementType();
+        CorElementType elementType = typeHandle.GetVerifierCorElementType();
         if (!CorTypeInfo::IsPrimitiveType(elementType) ||
             elementType == ELEMENT_TYPE_R4 ||
             elementType == ELEMENT_TYPE_R8)
@@ -7246,11 +7305,8 @@ static bool getILIntrinsicImplementationForRuntimeHelpers(
             || methodTable == CoreLibBinder::GetClass(CLASS__UINT32)
             || methodTable == CoreLibBinder::GetClass(CLASS__INT64)
             || methodTable == CoreLibBinder::GetClass(CLASS__UINT64)
-            || methodTable == CoreLibBinder::GetClass(CLASS__INT128)
-            || methodTable == CoreLibBinder::GetClass(CLASS__UINT128)
             || methodTable == CoreLibBinder::GetClass(CLASS__INTPTR)
             || methodTable == CoreLibBinder::GetClass(CLASS__UINTPTR)
-            || methodTable == CoreLibBinder::GetClass(CLASS__GUID)
             || methodTable == CoreLibBinder::GetClass(CLASS__RUNE)
             || methodTable->IsEnum()
             || IsBitwiseEquatable(typeHandle, methodTable))
@@ -7304,7 +7360,7 @@ static bool getILIntrinsicImplementationForRuntimeHelpers(
         Instantiation inst = ftn->GetMethodInstantiation();
 
         _ASSERTE(inst.GetNumArgs() == 1);
-        CorElementType et = inst[0].GetInternalCorElementType();
+        CorElementType et = inst[0].GetVerifierCorElementType();
         if (et == ELEMENT_TYPE_I4 ||
             et == ELEMENT_TYPE_U4 ||
             et == ELEMENT_TYPE_I2 ||
@@ -7333,7 +7389,7 @@ static bool getILIntrinsicImplementationForRuntimeHelpers(
         Instantiation inst = ftn->GetMethodInstantiation();
 
         _ASSERTE(inst.GetNumArgs() == 1);
-        CorElementType et = inst[0].GetInternalCorElementType();
+        CorElementType et = inst[0].GetVerifierCorElementType();
         if (et == ELEMENT_TYPE_I4 ||
             et == ELEMENT_TYPE_U4 ||
             et == ELEMENT_TYPE_I2 ||
@@ -7416,7 +7472,6 @@ static bool getILIntrinsicImplementationForActivator(MethodDesc* ftn,
 //
 COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
     MethodDesc* ftn,
-    MethodDesc* ilFtn,
     COR_ILMETHOD_DECODER* header,
     CORINFO_METHOD_INFO* methInfo,
     CORINFO_CONTEXT_HANDLE exactContext)
@@ -7436,7 +7491,7 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
     MethodInfoWorkerContext cxt{ ftn, header };
 
     TransientMethodDetails* detailsMaybe = NULL;
-    if (FindTransientMethodDetails(ilFtn, &detailsMaybe))
+    if (FindTransientMethodDetails(ftn, &detailsMaybe))
     {
         cxt.UpdateWith(*detailsMaybe);
         scopeHnd = cxt.CreateScopeHandle();
@@ -7473,16 +7528,6 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
 
                 ftn->GenerateFunctionPointerCall(&cxt.TransientResolver, &cxt.Header);
             }
-            else if (CoreLibBinder::IsClass(pMT->GetTypicalMethodTable(), CLASS__STRUCTURE_MARSHALER))
-            {
-                DynamicResolver* newResolver;
-                COR_ILMETHOD_DECODER* newHeader;
-                if (StructMarshalStubs::TryGenerateStructMarshallingMethod(ftn, &newResolver, &newHeader))
-                {
-                    cxt.TransientResolver = newResolver;
-                    cxt.Header = newHeader;
-                }
-            }
         }
 
         scopeHnd = cxt.HasTransientMethodDetails()
@@ -7495,9 +7540,9 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
             localSig = SigPointer{ cxt.Header->LocalVarSig, cxt.Header->cbLocalVarSig };
         }
     }
-    else if (ilFtn->IsDynamicMethod())
+    else if (ftn->IsDynamicMethod())
     {
-        DynamicResolver* pResolver = ilFtn->AsDynamicMethodDesc()->GetResolver();
+        DynamicResolver* pResolver = ftn->AsDynamicMethodDesc()->GetResolver();
         scopeHnd = MakeDynamicScope(pResolver);
 
         unsigned int EHCount;
@@ -7508,7 +7553,7 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
         methInfo->EHcount = (unsigned short)EHCount;
         localSig = pResolver->GetLocalSig();
     }
-    else if (ilFtn->TryGenerateTransientILImplementation(&cxt.TransientResolver, &cxt.Header))
+    else if (ftn->TryGenerateTransientILImplementation(&cxt.TransientResolver, &cxt.Header))
     {
         scopeHnd = cxt.CreateScopeHandle();
 
@@ -7518,19 +7563,16 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
     }
     else
     {
-        _ASSERTE(!ilFtn->IsIntrinsic() && "Non-implementable intrinsic methods should have a throwing body");
+        _ASSERTE(!ftn->IsIntrinsic() && "Non-implementable intrinsic methods should have a throwing body");
         ThrowHR(COR_E_BADIMAGEFORMAT);
     }
 
     _ASSERTE(scopeHnd != NULL);
     methInfo->scope = scopeHnd;
     methInfo->options = (CorInfoOptions)(((UINT32)methInfo->options) |
-                    ((ftn->AcquiresInstMethodTableFromThis() ? CORINFO_GENERICS_CTXT_FROM_THIS : 0) |
-                        (ftn->RequiresInstMethodTableArg() ? CORINFO_GENERICS_CTXT_FROM_METHODTABLE : 0) |
-                        (ftn->RequiresInstMethodDescArg() ? CORINFO_GENERICS_CTXT_FROM_METHODDESC : 0) |
-                        (ftn->RequiresAsyncContextSaveAndRestore() ? CORINFO_ASYNC_SAVE_CONTEXTS : 0) |
-                        (ilFtn != ftn ? CORINFO_ASYNC_VERSION : 0)));
-
+                            ((ftn->AcquiresInstMethodTableFromThis() ? CORINFO_GENERICS_CTXT_FROM_THIS : 0) |
+                             (ftn->RequiresInstMethodTableArg() ? CORINFO_GENERICS_CTXT_FROM_METHODTABLE : 0) |
+                             (ftn->RequiresInstMethodDescArg() ? CORINFO_GENERICS_CTXT_FROM_METHODDESC : 0)));
 
     if (methInfo->options & CORINFO_GENERICS_CTXT_MASK)
     {
@@ -7580,8 +7622,6 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
         CONV_TO_JITSIG_FLAGS_NONE,
         &methInfo->args);
 
-    setILStubSigFlag(ftn, &methInfo->args);
-
     // Shared generic or static per-inst methods and shared methods on generic structs
     // take an extra argument representing their instantiation
     if (ftn->RequiresInstArg())
@@ -7603,7 +7643,7 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
         CONV_TO_JITSIG_FLAGS_LOCALSIG,
         &methInfo->locals);
 
-    COR_ILMETHOD_DECODER* pILHeader = cxt.Header;
+    COR_ILMETHOD_DECODER* ilHeader = cxt.Header;
 
     // If we have transient method details we need to handle
     // the lifetime of the details.
@@ -7619,7 +7659,7 @@ COR_ILMETHOD_DECODER* CEEInfo::getMethodInfoWorker(
         cxt.UpdateWith({});
     }
 
-    return pILHeader;
+    return ilHeader;
 } // getMethodInfoWorker
 
 //---------------------------------------------------------------------------------------
@@ -7630,31 +7670,29 @@ CEEInfo::getMethodInfo(
     CORINFO_METHOD_INFO * methInfo,
     CORINFO_CONTEXT_HANDLE context)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
 
     JIT_TO_EE_TRANSITION();
 
     MethodDesc* ftn = GetMethod(ftnHnd);
-    MethodDesc* ilFtn = ftn->GetOrdinaryVariantIfAsyncVersion();
-
     COR_ILMETHOD* pILHeader;
-    if (ilFtn->MayHaveILHeader() && (pILHeader = ilFtn->GetILHeader()) != NULL)
+    if (ftn->MayHaveILHeader() && (pILHeader = ftn->GetILHeader()) != NULL)
     {
         // Get the IL header and set it.
-        COR_ILMETHOD_DECODER header(pILHeader, ilFtn->GetMDImport(), NULL);
-        getMethodInfoWorker(ftn, ilFtn, &header, methInfo, context);
+        COR_ILMETHOD_DECODER header(pILHeader, ftn->GetMDImport(), NULL);
+        getMethodInfoWorker(ftn, &header, methInfo, context);
         result = true;
     }
-    else if (ilFtn->IsIL() || ilFtn->IsDynamicMethod())
+    else if (ftn->IsIL() || ftn->IsDynamicMethod())
     {
         // IL methods with no IL header indicate there is no implementation defined in metadata.
-        // NOTE: P/Invoke methods have marshalling IL but it is generally not
-        // profitable to inline it. The IsIL check above returns false for them
-        // and thus we will not inline them.
-        // P/Invokes that don't require marshalling can still be inlined directly by the JIT.
-        getMethodInfoWorker(ftn, ilFtn, NULL, methInfo, context);
+        getMethodInfoWorker(ftn, NULL, methInfo, context);
         result = true;
     }
 
@@ -7694,7 +7732,11 @@ bool CEEInfo::haveSameMethodDefinition(
 
 CORINFO_CLASS_HANDLE CEEInfo::getTypeDefinition(CORINFO_CLASS_HANDLE type)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_CLASS_HANDLE result = NULL;
 
@@ -7730,7 +7772,11 @@ CORINFO_CLASS_HANDLE CEEInfo::getTypeDefinition(CORINFO_CLASS_HANDLE type)
 CorInfoInline CEEInfo::canInline (CORINFO_METHOD_HANDLE hCaller,
                                   CORINFO_METHOD_HANDLE hCallee)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoInline result = INLINE_PASS;  // By default we pass.
                                          // Do not set pass in the rest of the method.
@@ -7831,7 +7877,7 @@ CorInfoInline CEEInfo::canInline (CORINFO_METHOD_HANDLE hCaller,
             else if (pCallee->IsIL())
             {
                 CORINFO_METHOD_INFO methodInfo;
-                getMethodInfoWorker(pCallee, pCallee->GetOrdinaryVariantIfAsyncVersion(), NULL, &methodInfo);
+                getMethodInfoWorker(pCallee, NULL, &methodInfo);
                 if (methodInfo.EHcount > 0)
                 {
                     result = INLINE_FAIL;
@@ -7885,7 +7931,7 @@ CorInfoInline CEEInfo::canInline (CORINFO_METHOD_HANDLE hCaller,
         // chance to prevent it.
         {
             BEGIN_PROFILER_CALLBACK(CORProfilerTrackJITInfo());
-            if (pCaller->IsDiagnosticsHidden() || pCallee->IsDiagnosticsHidden())
+            if (pCaller->IsILStub() || pCallee->IsILStub())
             {
                 // do nothing
             }
@@ -8059,7 +8105,6 @@ void CEEInfo::reportInliningDecision (CORINFO_METHOD_HANDLE inlinerHnd,
         MethodDesc *pCaller = m_pMethodBeingCompiled;
         pCallee->GetModule()->AddInlining(pCaller, pCallee);
 
-#ifdef PROFILING_SUPPORTED
         if (CORProfilerEnableRejit())
         {
             ModuleID modId = 0;
@@ -8091,7 +8136,6 @@ void CEEInfo::reportInliningDecision (CORINFO_METHOD_HANDLE inlinerHnd,
                 ReJitManager::RequestReJIT(1, &modId, &methodDef, static_cast<COR_PRF_REJIT_FLAGS>(0));
             }
         }
-#endif // PROFILING_SUPPORTED
     }
 #endif // defined FEATURE_REJIT && !defined(DACCESS_COMPILE)
 
@@ -8110,7 +8154,11 @@ bool CEEInfo::canTailCall (CORINFO_METHOD_HANDLE hCaller,
                            CORINFO_METHOD_HANDLE hExactCallee,
                            bool fIsTailPrefix)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
     const char * szFailReason = NULL;
@@ -8319,6 +8367,7 @@ void CEEInfo::reportTailCallDecision (CORINFO_METHOD_HANDLE callerHnd,
 }
 
 static void getEHinfoHelper(
+    CORINFO_METHOD_HANDLE   ftnHnd,
     unsigned                EHnumber,
     CORINFO_EH_CLAUSE*      clause,
     COR_ILMETHOD_DECODER*   pILHeader)
@@ -8350,7 +8399,11 @@ void CEEInfo::getEHinfo(
             unsigned      EHnumber,
             CORINFO_EH_CLAUSE* clause)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -8363,7 +8416,7 @@ void CEEInfo::getEHinfo(
     else
     {
         COR_ILMETHOD_DECODER header(ftn->GetILHeader(), ftn->GetMDImport(), NULL);
-        getEHinfoHelper(EHnumber, clause, &header);
+        getEHinfoHelper(ftnHnd, EHnumber, clause, &header);
     }
 
     EE_TO_JIT_TRANSITION();
@@ -8377,7 +8430,11 @@ CEEInfo::getMethodSig(
     CORINFO_SIG_INFO *    sigRet,
     CORINFO_CLASS_HANDLE  owner)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -8397,7 +8454,11 @@ CORINFO_CLASS_HANDLE
 CEEInfo::getMethodClass(
     CORINFO_METHOD_HANDLE methodHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_CLASS_HANDLE result = NULL;
 
@@ -8457,7 +8518,11 @@ void CEEInfo::getMethodVTableOffset (CORINFO_METHOD_HANDLE methodHnd,
                                      unsigned * pOffsetAfterIndirection,
                                      bool * isRelative)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -8482,24 +8547,29 @@ void CEEInfo::getMethodVTableOffset (CORINFO_METHOD_HANDLE methodHnd,
 /*********************************************************************/
 bool CEEInfo::resolveVirtualMethodHelper(CORINFO_DEVIRTUALIZATION_INFO * info)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     // Initialize OUT fields
     info->devirtualizedMethod = NULL;
-    info->tokenLookupContext = NULL;
+    info->exactContext = NULL;
     info->detail = CORINFO_DEVIRTUALIZATION_UNKNOWN;
     memset(&info->resolvedTokenDevirtualizedMethod, 0, sizeof(info->resolvedTokenDevirtualizedMethod));
     memset(&info->resolvedTokenDevirtualizedUnboxedMethod, 0, sizeof(info->resolvedTokenDevirtualizedUnboxedMethod));
-    memset(&info->instParamLookup, 0, sizeof(info->instParamLookup));
-    info->instParamLookup.lookupKind.needsRuntimeLookup = false;
-    info->instParamLookup.constLookup.accessType = IAT_VALUE;
-    info->instParamLookup.constLookup.handle = NULL;
+    info->isInstantiatingStub = false;
+    info->wasArrayInterfaceDevirt = false;
 
     MethodDesc* pBaseMD = GetMethod(info->virtualMethod);
     MethodTable* pBaseMT = pBaseMD->GetMethodTable();
 
     // Method better be from a fully loaded class
     _ASSERTE(pBaseMT->IsFullyLoaded());
+
+    //@GENERICS: shouldn't be doing this for instantiated methods as they live elsewhere
+    _ASSERTE(!pBaseMD->HasMethodInstantiation());
 
     // Method better be virtual
     _ASSERTE(pBaseMD->IsVirtual());
@@ -8639,6 +8709,15 @@ bool CEEInfo::resolveVirtualMethodHelper(CORINFO_DEVIRTUALIZATION_INFO * info)
             info->detail = CORINFO_DEVIRTUALIZATION_FAILED_LOOKUP;
             return false;
         }
+
+        // If we devirtualized into a default interface method on a generic type, we should actually return an
+        // instantiating stub but this is not happening.
+        // Making this work is tracked by https://github.com/dotnet/runtime/issues/9588
+        if (pDevirtMD->GetMethodTable()->IsInterface() && pDevirtMD->HasClassInstantiation())
+        {
+            info->detail = CORINFO_DEVIRTUALIZATION_FAILED_DIM;
+            return false;
+        }
     }
     else
     {
@@ -8699,118 +8778,41 @@ bool CEEInfo::resolveVirtualMethodHelper(CORINFO_DEVIRTUALIZATION_INFO * info)
     MethodTable* pApproxMT = pDevirtMD->GetMethodTable();
     MethodTable* pExactMT = pApproxMT;
     bool isArray = false;
-    bool isGenericVirtual = false;
 
-    if (pBaseMT->IsInterface() && pObjMT->IsArray())
+    if (pApproxMT->IsInterface())
+    {
+        // As noted above, we can't yet handle generic interfaces
+        // with default methods.
+        _ASSERTE(!pDevirtMD->HasClassInstantiation());
+
+    }
+    else if (pBaseMT->IsInterface() && pObjMT->IsArray())
     {
         isArray = true;
     }
-    else if (!pApproxMT->IsInterface())
+    else
     {
         pExactMT = pDevirtMD->GetExactDeclaringType(pObjMT);
     }
 
-    MethodDesc* pInstantiatedMD = pDevirtMD;
-
-    // This is generic virtual method devirtualization.
-    if (!isArray && pBaseMD->HasMethodInstantiation())
-    {
-        MethodDesc* pPrimaryMD = pDevirtMD->IsInstantiatingStub() ? pDevirtMD->GetWrappedMethodDesc() : pDevirtMD;
-
-        pDevirtMD = MethodDesc::FindOrCreateAssociatedMethodDesc(
-            pPrimaryMD, pExactMT, pExactMT->IsValueType() && !pPrimaryMD->IsStatic(), pBaseMD->GetMethodInstantiation(), true);
-
-        pInstantiatedMD = MethodDesc::FindOrCreateAssociatedMethodDesc(
-            pPrimaryMD, pExactMT, pExactMT->IsValueType() && !pPrimaryMD->IsStatic(), pBaseMD->GetMethodInstantiation(), false);
-
-        isGenericVirtual = true;
-    }
-
-    MethodDesc* pInstArgMD = pDevirtMD;
-    bool isUnboxingStubOfInstantiatingStub = false;
-
-    if (pDevirtMD->IsUnboxingStub())
-    {
-        // RequiresInstMethodDescArg and RequiresInstMethodTableArg are only valid for canonical instantiatins,
-        // use pDevirtMD instead of pInstantiatedMD for pInstArgMD.
-        //
-        pInstArgMD = pDevirtMD->GetWrappedMethodDesc();
-        if (pInstArgMD->IsInstantiatingStub())
-        {
-            isUnboxingStubOfInstantiatingStub = true;
-        }
-    }
-    else if (pDevirtMD->IsInstantiatingStub())
-    {
-        pInstArgMD = pDevirtMD->GetWrappedMethodDesc();
-    }
-
-    if (pInstArgMD->RequiresInstMethodDescArg())
-    {
-        if (TypeHandle::IsCanonicalSubtypeInstantiation(pInstantiatedMD->GetClassInstantiation()))
-        {
-            // If we end up with a shared MethodTable that is not exact,
-            // we can't devirtualize since it's not possible to compute the instantiation argument even as a runtime lookup.
-            info->detail = CORINFO_DEVIRTUALIZATION_FAILED_CANON;
-            return false;
-        }
-
-        if (TypeHandle::IsCanonicalSubtypeInstantiation(pInstantiatedMD->GetMethodInstantiation()))
-        {
-            // TODO: Support for runtime lookup
-            info->detail = CORINFO_DEVIRTUALIZATION_FAILED_CANON;
-            return false;
-        }
-
-        info->instParamLookup.constLookup.handle = (CORINFO_GENERIC_HANDLE) pInstantiatedMD;
-        info->instParamLookup.constLookup.accessType = IAT_VALUE;
-    }
-    else if (pInstArgMD->RequiresInstMethodTableArg())
-    {
-        if (!pDevirtMD->IsUnboxingStub() && TypeHandle::IsCanonicalSubtypeInstantiation(pExactMT->GetInstantiation()))
-        {
-            // If we end up with a shared MethodTable that is not exact,
-            // we can't devirtualize since it's not possible to compute the instantiation argument even as a runtime lookup.
-            info->detail = CORINFO_DEVIRTUALIZATION_FAILED_CANON;
-            return false;
-        }
-
-        info->instParamLookup.constLookup.handle = (CORINFO_GENERIC_HANDLE) pExactMT;
-        info->instParamLookup.constLookup.accessType = IAT_VALUE;
-    }
-    else if (isUnboxingStubOfInstantiatingStub)
-    {
-        if (TypeHandle::IsCanonicalSubtypeInstantiation(pInstantiatedMD->GetClassInstantiation()) ||
-            TypeHandle::IsCanonicalSubtypeInstantiation(pInstantiatedMD->GetMethodInstantiation()))
-        {
-            // This is an unboxing stub that points to an instantiating stub that requires a runtime lookup.
-            // Bail out.
-            info->detail = CORINFO_DEVIRTUALIZATION_FAILED_CANON;
-            return false;
-        }
-
-        // pInstArgMD is the wrapped instantiating stub in the unboxing stub.
-        //
-        info->instParamLookup.constLookup.handle = (CORINFO_GENERIC_HANDLE) pInstArgMD;
-        info->instParamLookup.constLookup.accessType = IAT_VALUE;
-    }
-
-    pDevirtMD = pDevirtMD->IsInstantiatingStub() ? pDevirtMD->GetWrappedMethodDesc() : pDevirtMD;
-    info->tokenLookupContext = (isArray || isGenericVirtual)
-        ? MAKE_METHODCONTEXT((CORINFO_METHOD_HANDLE) pInstantiatedMD)
-        : MAKE_CLASSCONTEXT((CORINFO_CLASS_HANDLE) pExactMT);
-
-    // If we devirtualized into an unboxing stub, also hand back the unboxed entry
-    // so the jit can perform the unboxing transformation.
-    //
-    if (pDevirtMD->IsUnboxingStub())
-    {
-        MethodDesc* pUnboxedMD = pDevirtMD->GetMethodTable()->GetUnboxedEntryPointMD(pDevirtMD);
-        info->resolvedTokenDevirtualizedUnboxedMethod.hMethod = (CORINFO_METHOD_HANDLE) pUnboxedMD;
-    }
-
     // Success! Pass back the results.
     //
+    if (isArray)
+    {
+        // Note if array devirtualization produced an instantiation stub
+        // so jit can try and inline it.
+        //
+        info->isInstantiatingStub = pDevirtMD->IsInstantiatingStub();
+        info->exactContext = MAKE_METHODCONTEXT((CORINFO_METHOD_HANDLE) pDevirtMD);
+        info->wasArrayInterfaceDevirt = true;
+    }
+    else
+    {
+        info->exactContext = MAKE_CLASSCONTEXT((CORINFO_CLASS_HANDLE) pExactMT);
+        info->isInstantiatingStub = false;
+        info->wasArrayInterfaceDevirt = false;
+    }
+
     info->devirtualizedMethod = (CORINFO_METHOD_HANDLE) pDevirtMD;
     info->detail = CORINFO_DEVIRTUALIZATION_SUCCESS;
 
@@ -8819,7 +8821,11 @@ bool CEEInfo::resolveVirtualMethodHelper(CORINFO_DEVIRTUALIZATION_INFO * info)
 
 bool CEEInfo::resolveVirtualMethod(CORINFO_DEVIRTUALIZATION_INFO * info)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
 
@@ -8832,30 +8838,75 @@ bool CEEInfo::resolveVirtualMethod(CORINFO_DEVIRTUALIZATION_INFO * info)
     return result;
 }
 
-CORINFO_METHOD_HANDLE CEEInfo::getAsyncOtherVariant(
+/*********************************************************************/
+CORINFO_METHOD_HANDLE CEEInfo::getUnboxedEntry(
     CORINFO_METHOD_HANDLE ftn,
-    bool* variantIsThunk)
+    bool* requiresInstMethodTableArg)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_METHOD_HANDLE result = NULL;
 
     JIT_TO_EE_TRANSITION();
 
     MethodDesc* pMD = GetMethod(ftn);
-    MethodDesc* pAsyncOtherVariant = NULL;
+    bool requiresInstMTArg = false;
 
-    if (pMD->ReturnsTaskOrValueTask())
+    if (pMD->IsUnboxingStub())
     {
-         pAsyncOtherVariant = pMD->GetAsyncVariant();
-    }
-    else if (pMD->IsAsyncVariantMethod())
-    {
-        pAsyncOtherVariant = pMD->GetOrdinaryVariant();
+        MethodTable* pMT = pMD->GetMethodTable();
+        MethodDesc* pUnboxedMD = pMT->GetUnboxedEntryPointMD(pMD);
+
+        result = (CORINFO_METHOD_HANDLE)pUnboxedMD;
+        requiresInstMTArg = !!pUnboxedMD->RequiresInstMethodTableArg();
     }
 
-    result = (CORINFO_METHOD_HANDLE)pAsyncOtherVariant;
-    *variantIsThunk = pAsyncOtherVariant != NULL && pAsyncOtherVariant->IsAsyncThunkMethod();
+    *requiresInstMethodTableArg = requiresInstMTArg;
+
+    EE_TO_JIT_TRANSITION();
+
+    return result;
+}
+
+/*********************************************************************/
+CORINFO_METHOD_HANDLE CEEInfo::getInstantiatedEntry(
+    CORINFO_METHOD_HANDLE ftn,
+    CORINFO_METHOD_HANDLE* methodArg,
+    CORINFO_CLASS_HANDLE* classArg)
+{
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
+
+    CORINFO_METHOD_HANDLE result = NULL;
+
+    JIT_TO_EE_TRANSITION();
+
+    *methodArg = NULL;
+    *classArg = NULL;
+
+    MethodDesc* pMD = GetMethod(ftn);
+    bool requiresInstMTArg = false;
+
+    if (pMD->IsInstantiatingStub())
+    {
+        result = (CORINFO_METHOD_HANDLE) pMD->GetWrappedMethodDesc();
+
+        if (pMD->HasMethodInstantiation())
+        {
+            *methodArg = ftn;
+        }
+        else
+        {
+            *classArg = (CORINFO_CLASS_HANDLE)pMD->GetMethodTable();
+        }
+    }
 
     EE_TO_JIT_TRANSITION();
 
@@ -8875,7 +8926,11 @@ void CEEInfo::expandRawHandleIntrinsic(
 /*********************************************************************/
 CORINFO_CLASS_HANDLE CEEInfo::getDefaultComparerClass(CORINFO_CLASS_HANDLE elemType)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_CLASS_HANDLE result = NULL;
 
@@ -8890,7 +8945,11 @@ CORINFO_CLASS_HANDLE CEEInfo::getDefaultComparerClass(CORINFO_CLASS_HANDLE elemT
 
 CORINFO_CLASS_HANDLE CEEInfo::getDefaultComparerClassHelper(CORINFO_CLASS_HANDLE elemType)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     TypeHandle elemTypeHnd(elemType);
 
@@ -8935,7 +8994,11 @@ CORINFO_CLASS_HANDLE CEEInfo::getDefaultComparerClassHelper(CORINFO_CLASS_HANDLE
 /*********************************************************************/
 CORINFO_CLASS_HANDLE CEEInfo::getDefaultEqualityComparerClass(CORINFO_CLASS_HANDLE elemType)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_CLASS_HANDLE result = NULL;
 
@@ -8950,7 +9013,11 @@ CORINFO_CLASS_HANDLE CEEInfo::getDefaultEqualityComparerClass(CORINFO_CLASS_HAND
 
 CORINFO_CLASS_HANDLE CEEInfo::getDefaultEqualityComparerClassHelper(CORINFO_CLASS_HANDLE elemType)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     // Mirrors the logic in BCL's CompareHelpers.CreateDefaultEqualityComparer.
     TypeHandle elemTypeHnd(elemType);
@@ -9003,7 +9070,11 @@ CORINFO_CLASS_HANDLE CEEInfo::getDefaultEqualityComparerClassHelper(CORINFO_CLAS
 /*********************************************************************/
 CORINFO_CLASS_HANDLE CEEInfo::getSZArrayHelperEnumeratorClass(CORINFO_CLASS_HANDLE elemType)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_CLASS_HANDLE result = NULL;
 
@@ -9018,7 +9089,11 @@ CORINFO_CLASS_HANDLE CEEInfo::getSZArrayHelperEnumeratorClass(CORINFO_CLASS_HAND
 
 CORINFO_CLASS_HANDLE CEEInfo::getSZArrayHelperEnumeratorClassHelper(CORINFO_CLASS_HANDLE elemType)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     // Mirrors the logic in BCL's SZArrayHelper::GetEnumerator
     TypeHandle elemTypeHnd(elemType);
@@ -9035,17 +9110,16 @@ void CEEInfo::getFunctionEntryPoint(CORINFO_METHOD_HANDLE  ftnHnd,
                                     CORINFO_CONST_LOOKUP * pResult,
                                     CORINFO_ACCESS_FLAGS   accessFlags)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     void* ret = NULL;
     InfoAccessType accessType = IAT_VALUE;
 
     JIT_TO_EE_TRANSITION();
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    PORTABILITY_ASSERT("NYI: getFunctionEntryPoint for FEATURE_PORTABLE_ENTRYPOINTS");
-
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
 
     MethodDesc * ftn = GetMethod(ftnHnd);
 #if defined(FEATURE_GDBJIT)
@@ -9072,7 +9146,7 @@ void CEEInfo::getFunctionEntryPoint(CORINFO_METHOD_HANDLE  ftnHnd,
     }
     else
     {
-        ret = (void*)ftn->TryGetMultiCallableAddrOfCode((CORINFO_ACCESS_FLAGS)(accessFlags | CORINFO_ACCESS_UNMANAGED_CALLER_MAYBE));
+        ret = (void *)ftn->TryGetMultiCallableAddrOfCode(accessFlags);
 
         // TryGetMultiCallableAddrOfCode returns NULL if indirect access is desired
         if (ret == NULL)
@@ -9080,7 +9154,7 @@ void CEEInfo::getFunctionEntryPoint(CORINFO_METHOD_HANDLE  ftnHnd,
             // should never get here for EnC methods or if interception via remoting stub is required
             _ASSERTE(!ftn->InEnCEnabledModule());
 
-            ret = (void*)ftn->GetAddrOfSlot();
+            ret = (void *)ftn->GetAddrOfSlot();
 
             accessType = IAT_PVALUE;
         }
@@ -9090,7 +9164,6 @@ void CEEInfo::getFunctionEntryPoint(CORINFO_METHOD_HANDLE  ftnHnd,
     CalledMethod * pCM = new CalledMethod(orig_ftn, ret, m_pCalledMethods);
     m_pCalledMethods = pCM;
 #endif
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
 
     EE_TO_JIT_TRANSITION();
 
@@ -9105,25 +9178,21 @@ void CEEInfo::getFunctionFixedEntryPoint(CORINFO_METHOD_HANDLE   ftn,
                                          bool isUnsafeFunctionPointer,
                                          CORINFO_CONST_LOOKUP *  pResult)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
     MethodDesc * pMD = GetMethod(ftn);
 
     if (isUnsafeFunctionPointer)
-    {
         pMD->PrepareForUseAsAFunctionPointer();
-    }
-    else
-    {
-        // Delegate targets can be called from precompiled code without a call-site signature
-        // load, so the target must be ready for prestub stack walks before it is published.
-        pMD->PrepareForUseAsACallTargetOfANativeImage();
-    }
 
     pResult->accessType = IAT_VALUE;
-    pResult->addr = (void*)pMD->GetMultiCallableAddrOfCode(CORINFO_ACCESS_UNMANAGED_CALLER_MAYBE);
+    pResult->addr = (void*)pMD->GetMultiCallableAddrOfCode();
 
     EE_TO_JIT_TRANSITION();
 }
@@ -9194,7 +9263,11 @@ CorInfoType CEEInfo::getFieldType (CORINFO_FIELD_HANDLE fieldHnd,
                                    CORINFO_CLASS_HANDLE* pTypeHnd,
                                    CORINFO_CLASS_HANDLE fieldOwnerHint)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoType result = CORINFO_TYPE_UNDEF;
 
@@ -9277,7 +9350,11 @@ CorInfoType CEEInfo::getFieldTypeInternal (CORINFO_FIELD_HANDLE fieldHnd,
 /*********************************************************************/
 unsigned CEEInfo::getFieldOffset (CORINFO_FIELD_HANDLE fieldHnd)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     unsigned result = (unsigned) -1;
 
@@ -9310,7 +9387,11 @@ unsigned CEEInfo::getFieldOffset (CORINFO_FIELD_HANDLE fieldHnd)
 /*********************************************************************/
 uint32_t CEEInfo::getFieldThreadLocalStoreID(CORINFO_FIELD_HANDLE fieldHnd, void **ppIndirection)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     uint32_t result = 0;
 
@@ -9334,7 +9415,11 @@ uint32_t CEEInfo::getFieldThreadLocalStoreID(CORINFO_FIELD_HANDLE fieldHnd, void
 
 void *CEEInfo::allocateArray(size_t cBytes)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     void * result = NULL;
 
@@ -9377,7 +9462,11 @@ void CEEInfo::getBoundaries(CORINFO_METHOD_HANDLE ftn,
                                unsigned int *cILOffsets, uint32_t **pILOffsets,
                                ICorDebugInfo::BoundaryTypes *implicitBoundaries)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -9401,21 +9490,18 @@ void CEEInfo::getBoundaries(CORINFO_METHOD_HANDLE ftn,
 void CEEInfo::getVars(CORINFO_METHOD_HANDLE ftn, ULONG32 *cVars, ICorDebugInfo::ILVarInfo **vars,
                          bool *extendOthers)
 {
-    LIMITED_METHOD_CONTRACT;
-    UNREACHABLE();      // only called on derived class.
-}
-
-void CEECodeGenInfo::getVars(CORINFO_METHOD_HANDLE ftn, ULONG32 *cVars, ICorDebugInfo::ILVarInfo **vars,
-                         bool *extendOthers)
-{
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
 #ifdef DEBUGGING_SUPPORTED
     if (g_pDebugInterface)
     {
-        g_pDebugInterface->getVars(GetMethod(ftn), cVars, vars, extendOthers, m_MethodInfo.ILCodeSize);
+        g_pDebugInterface->getVars(GetMethod(ftn), cVars, vars, extendOthers);
     }
     else
     {
@@ -9433,7 +9519,11 @@ void CEECodeGenInfo::getVars(CORINFO_METHOD_HANDLE ftn, ULONG32 *cVars, ICorDebu
 /*********************************************************************/
 CORINFO_ARG_LIST_HANDLE CEEInfo::getArgNext(CORINFO_ARG_LIST_HANDLE args)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_ARG_LIST_HANDLE result = NULL;
 
@@ -9457,7 +9547,11 @@ CorInfoTypeWithMod CEEInfo::getArgType (
         CORINFO_CLASS_HANDLE*   vcTypeRet
         )
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoTypeWithMod result = CorInfoTypeWithMod(CORINFO_TYPE_UNDEF);
 
@@ -9478,37 +9572,6 @@ CorInfoTypeWithMod CEEInfo::getArgType (
     }
 
     Module* pModule = GetModule(sig->scope);
-
-    // SecretStubArgument should only be present on IL stubs. Avoid searching every argument
-    // signature for it when compiling other methods.
-    if ((sig->flags & CORINFO_SIGFLAG_IL_STUB) != 0)
-    {
-        Module* modifierModule = nullptr;
-        mdToken modifierToken  = mdTokenNil;
-        if (ptr.HasCustomModifier(
-                pModule,
-                "System.Runtime.CompilerServices.SecretStubArgument",
-                ELEMENT_TYPE_CMOD_REQD,
-                &modifierModule,
-                &modifierToken))
-        {
-            TypeHandle secretStubArgument = CoreLibBinder::GetClass(CLASS__SECRET_STUB_ARGUMENT);
-            TypeHandle modifierType = ClassLoader::LoadTypeDefOrRefThrowing(
-                modifierModule,
-                modifierToken,
-                ClassLoader::ThrowIfNotFound,
-                ClassLoader::PermitUninstDefOrRef);
-            if (modifierType == secretStubArgument)
-            {
-                result = CorInfoTypeWithMod(result | CORINFO_TYPE_MOD_SECRET_STUB_ARGUMENT);
-            }
-        }
-    }
-    else
-    {
-        _ASSERTE(!ptr.HasCustomModifier(
-            pModule, "System.Runtime.CompilerServices.SecretStubArgument", ELEMENT_TYPE_CMOD_REQD));
-    }
 
     if (ptr.HasCustomModifier(pModule, "Microsoft.VisualC.NeedsCopyConstructorModifier", ELEMENT_TYPE_CMOD_REQD) ||
         ptr.HasCustomModifier(pModule, "System.Runtime.CompilerServices.IsCopyConstructed", ELEMENT_TYPE_CMOD_REQD))
@@ -9551,7 +9614,11 @@ CorInfoTypeWithMod CEEInfo::getArgType (
             // NOTE: in some IJW cases, when the type pointed at is unmanaged,
             // the GetTypeHandle may fail, because there is no TypeDef for such type.
             // Usage of GetTypeHandleThrowing would lead to class load exception
-            ptr.GetTypeHandleNT(pModule, &typeContext);
+            TypeHandle thPtr = ptr.GetTypeHandleNT(pModule, &typeContext);
+            if(!thPtr.IsNull())
+            {
+                classMustBeLoadedBeforeCodeIsRun(CORINFO_CLASS_HANDLE(thPtr.AsPtr()));
+            }
         }
         FALLTHROUGH;
 
@@ -9678,7 +9745,11 @@ CORINFO_CLASS_HANDLE CEEInfo::getArgClass (
     CORINFO_ARG_LIST_HANDLE args
     )
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_CLASS_HANDLE result = NULL;
 
@@ -9719,7 +9790,11 @@ CORINFO_CLASS_HANDLE CEEInfo::getArgClass (
 
 CorInfoHFAElemType CEEInfo::getHFAType(CORINFO_CLASS_HANDLE hClass)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoHFAElemType result = CORINFO_HFA_ELEM_NONE;
 
@@ -9836,7 +9911,11 @@ namespace
     // - a function pointer with the CORINFO_CALLCONV_UNMANAGED calling convention.
 CorInfoCallConvExtension CEEInfo::getUnmanagedCallConv(CORINFO_METHOD_HANDLE method, CORINFO_SIG_INFO* callSiteSig, bool* pSuppressGCTransition)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CorInfoCallConvExtension callConv = CorInfoCallConvExtension::Managed;
 
@@ -9865,7 +9944,11 @@ CorInfoCallConvExtension CEEInfo::getUnmanagedCallConv(CORINFO_METHOD_HANDLE met
 /*********************************************************************/
 bool CEEInfo::pInvokeMarshalingRequired(CORINFO_METHOD_HANDLE method, CORINFO_SIG_INFO* callSiteSig)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
 
@@ -9913,10 +9996,8 @@ bool CEEInfo::pInvokeMarshalingRequired(CORINFO_METHOD_HANDLE method, CORINFO_SI
 #endif
     }
 
-    PrepareCodeConfig *config = m_pPrepareCodeConfig;
-    _ASSERTE(config != nullptr);
-
-    if (config->IsForMulticoreJit())
+    PrepareCodeConfig *config = GetThread()->GetCurrentPrepareCodeConfig();
+    if (config != nullptr && config->IsForMulticoreJit())
     {
         bool suppressGCTransition = false;
         CorInfoCallConvExtension unmanagedCallConv = getUnmanagedCallConv(method, callSiteSig, &suppressGCTransition);
@@ -9934,12 +10015,27 @@ bool CEEInfo::pInvokeMarshalingRequired(CORINFO_METHOD_HANDLE method, CORINFO_SI
     return result;
 }
 
+/*********************************************************************/
+// Generate a cookie based on the signature that would needs to be passed
+// to CORINFO_HELP_PINVOKE_CALLI
+LPVOID CEEInfo::GetCookieForPInvokeCalliSig(CORINFO_SIG_INFO* szMetaSig,
+                                            void **ppIndirection)
+{
+    WRAPPER_NO_CONTRACT;
+
+    return getVarArgsHandle(szMetaSig, NULL, ppIndirection);
+}
+
 // Check any constraints on method type arguments
 bool CEEInfo::satisfiesMethodConstraints(
     CORINFO_CLASS_HANDLE        parent,
     CORINFO_METHOD_HANDLE       method)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool result = false;
 
@@ -9960,7 +10056,11 @@ bool CEEInfo::satisfiesMethodConstraints(
 void CEEInfo::getAddressOfPInvokeTarget(CORINFO_METHOD_HANDLE method,
                                         CORINFO_CONST_LOOKUP *pLookup)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -9984,22 +10084,13 @@ void CEEInfo::getAddressOfPInvokeTarget(CORINFO_METHOD_HANDLE method,
     EE_TO_JIT_TRANSITION();
 }
 
-CORINFO_WASM_TYPE_SYMBOL_HANDLE CEEInfo::getWasmTypeSymbol(
-    CorInfoWasmType* types, size_t typesSize)
-{
-    LIMITED_METHOD_CONTRACT;
-    UNREACHABLE_RET();
-}
-
-void CEEInfo::getWasmWellKnownGlobals(CORINFO_WASM_WELLKNOWN_GLOBALS* pWellKnownGlobalsOut)
-{
-    LIMITED_METHOD_CONTRACT;
-    UNREACHABLE();
-}
-
 CORINFO_METHOD_HANDLE CEEInfo::getSpecialCopyHelper(CORINFO_CLASS_HANDLE type)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_METHOD_HANDLE result = NULL;
 
@@ -10099,7 +10190,11 @@ CORINFO_OS getClrVmOs()
 // Return details about EE internal data structures
 void CEEInfo::getEEInfo(CORINFO_EE_INFO *pEEInfoOut)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     INDEBUG(memset(pEEInfoOut, 0xCC, sizeof(*pEEInfoOut)));
 
@@ -10123,6 +10218,9 @@ void CEEInfo::getEEInfo(CORINFO_EE_INFO *pEEInfoOut)
     pEEInfoOut->offsetOfDelegateInstance    = OFFSETOF__DelegateObject__target;
     pEEInfoOut->offsetOfDelegateFirstTarget = OFFSETOF__DelegateObject__methodPtr;
 
+    // Wrapper delegate offsets
+    pEEInfoOut->offsetOfWrapperDelegateIndirectCell = OFFSETOF__DelegateObject__methodPtrAux;
+
     pEEInfoOut->sizeOfReversePInvokeFrame = TARGET_POINTER_SIZE * READYTORUN_ReversePInvokeTransitionFrameSizeInPointerUnits;
 
     // The following assert doesn't work in cross-bitness scenarios since the pointer size differs.
@@ -10130,7 +10228,7 @@ void CEEInfo::getEEInfo(CORINFO_EE_INFO *pEEInfoOut)
     _ASSERTE(sizeof(ReversePInvokeFrame) <= pEEInfoOut->sizeOfReversePInvokeFrame);
 #endif
 
-    pEEInfoOut->osPageSize = minipal_getpagesize();
+    pEEInfoOut->osPageSize = GetOsPageSize();
     pEEInfoOut->maxUncheckedOffsetForNullObject = MAX_UNCHECKED_OFFSET_FOR_NULL_OBJECT;
     pEEInfoOut->targetAbi = CORINFO_CORECLR_ABI;
     pEEInfoOut->osType = getClrVmOs();
@@ -10140,275 +10238,39 @@ void CEEInfo::getEEInfo(CORINFO_EE_INFO *pEEInfoOut)
 
 void CEEInfo::getAsyncInfo(CORINFO_ASYNC_INFO* pAsyncInfoOut)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
     pAsyncInfoOut->continuationClsHnd = CORINFO_CLASS_HANDLE(CoreLibBinder::GetClass(CLASS__CONTINUATION));
     pAsyncInfoOut->continuationNextFldHnd = CORINFO_FIELD_HANDLE(CoreLibBinder::GetField(FIELD__CONTINUATION__NEXT));
-    pAsyncInfoOut->continuationResumeInfoFldHnd = CORINFO_FIELD_HANDLE(CoreLibBinder::GetField(FIELD__CONTINUATION__RESUME_INFO));
+    pAsyncInfoOut->continuationResumeFldHnd = CORINFO_FIELD_HANDLE(CoreLibBinder::GetField(FIELD__CONTINUATION__RESUME));
     pAsyncInfoOut->continuationStateFldHnd = CORINFO_FIELD_HANDLE(CoreLibBinder::GetField(FIELD__CONTINUATION__STATE));
     pAsyncInfoOut->continuationFlagsFldHnd = CORINFO_FIELD_HANDLE(CoreLibBinder::GetField(FIELD__CONTINUATION__FLAGS));
+    pAsyncInfoOut->continuationDataFldHnd = CORINFO_FIELD_HANDLE(CoreLibBinder::GetField(FIELD__CONTINUATION__DATA));
+    pAsyncInfoOut->continuationGCDataFldHnd = CORINFO_FIELD_HANDLE(CoreLibBinder::GetField(FIELD__CONTINUATION__GCDATA));
+    pAsyncInfoOut->continuationsNeedMethodHandle = m_pMethodBeingCompiled->GetLoaderAllocator()->CanUnload();
     pAsyncInfoOut->captureExecutionContextMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__CAPTURE_EXECUTION_CONTEXT));
+    pAsyncInfoOut->restoreExecutionContextMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__RESTORE_EXECUTION_CONTEXT));
     pAsyncInfoOut->captureContinuationContextMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__CAPTURE_CONTINUATION_CONTEXT));
     pAsyncInfoOut->captureContextsMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__CAPTURE_CONTEXTS));
     pAsyncInfoOut->restoreContextsMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__RESTORE_CONTEXTS));
-    pAsyncInfoOut->restoreContextsOnSuspensionMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__RESTORE_CONTEXTS_ON_SUSPENSION));
-    pAsyncInfoOut->restoreInlinedFrameContextsMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__RESTORE_INLINED_FRAME_CONTEXTS));
-    pAsyncInfoOut->captureInlinedFrameTransitionWithContinuationContextMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__CAPTURE_INLINED_FRAME_TRANSITION_WITH_CONTINUATION_CONTEXT));
-    pAsyncInfoOut->captureInlinedFrameTransitionNoContinuationContextMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__CAPTURE_INLINED_FRAME_TRANSITION_NO_CONTINUATION_CONTEXT));
-    pAsyncInfoOut->captureInlinedFrameTransitionContinueOnThreadPoolMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__CAPTURE_INLINED_FRAME_TRANSITION_CONTINUE_ON_THREAD_POOL));
-    pAsyncInfoOut->finishSuspensionNoContinuationContextMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__FINISH_SUSPENSION_NO_CONTINUATION_CONTEXT));
-    pAsyncInfoOut->finishSuspensionWithContinuationContextMethHnd = CORINFO_METHOD_HANDLE(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__FINISH_SUSPENSION_WITH_CONTINUATION_CONTEXT));
 
     EE_TO_JIT_TRANSITION();
-}
-
-CORINFO_METHOD_HANDLE CEEInfo::getAwaitReturnCall(CORINFO_METHOD_HANDLE callerHandle, CORINFO_CONTEXT_HANDLE* contextHandle, CORINFO_LOOKUP* instArg)
-{
-    STANDARD_VM_CONTRACT;
-
-    MethodDesc* pMD = NULL;
-
-    JIT_TO_EE_TRANSITION();
-
-    instArg->lookupKind.needsRuntimeLookup = false;
-    instArg->constLookup.accessType = IAT_VALUE;
-    instArg->constLookup.addr = NULL;
-
-    MethodDesc* pCallerMD = GetMethod(callerHandle);
-
-    _ASSERTE(pCallerMD->IsAsyncVariantMethod() && pCallerMD->IsAsyncThunkMethod());
-
-    MetaSig sig(pCallerMD);
-    TypeHandle retType = sig.GetRetTypeHandleThrowing();
-    MethodDesc* pTypicalAwaitMD;
-
-    if (pCallerMD->IsAsyncVariantForValueTaskReturningMethod())
-    {
-        if (sig.IsReturnTypeVoid())
-        {
-            pTypicalAwaitMD = pMD = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__TRANSPARENT_AWAIT_VALUETASK);
-        }
-        else
-        {
-            pTypicalAwaitMD = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__TRANSPARENT_AWAIT_VALUETASK_OF_T);
-            pMD = MethodDesc::FindOrCreateAssociatedMethodDesc(pTypicalAwaitMD, pTypicalAwaitMD->GetMethodTable(), FALSE, Instantiation(&retType, 1), TRUE);
-        }
-    }
-    else
-    {
-        if (sig.IsReturnTypeVoid())
-        {
-            pTypicalAwaitMD = pMD = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__TRANSPARENT_AWAIT_TASK);
-        }
-        else
-        {
-            pTypicalAwaitMD = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__TRANSPARENT_AWAIT_TASK_OF_T);
-            pMD = MethodDesc::FindOrCreateAssociatedMethodDesc(pTypicalAwaitMD, pTypicalAwaitMD->GetMethodTable(), FALSE, Instantiation(&retType, 1), TRUE);
-        }
-    }
-
-    // The context for inlining the await call, mirroring what getCallInfo would
-    // report as its contextHandle. By default this is the returned method
-    // itself (an exact instantiation, or an approximate/shared one when a
-    // runtime lookup is required for the instantiation argument).
-    MethodDesc* pInliningContext = pMD;
-
-    if (pMD->RequiresInstArg())
-    {
-        if (retType.IsCanonicalSubtype())
-        {
-            ComputeRuntimeLookupForAwaitCall(pCallerMD, pTypicalAwaitMD, instArg);
-        }
-        else
-        {
-            MethodDesc* pContext = MethodDesc::FindOrCreateAssociatedMethodDesc(pTypicalAwaitMD, pTypicalAwaitMD->GetMethodTable(), FALSE, Instantiation(&retType, 1), FALSE);
-            instArg->lookupKind.needsRuntimeLookup = false;
-            instArg->constLookup.accessType = IAT_VALUE;
-            instArg->constLookup.addr = pContext;
-            // The exact instantiation is known, so use it as the inlining context.
-            pInliningContext = pContext;
-        }
-    }
-
-    *contextHandle = MAKE_METHODCONTEXT(pInliningContext);
-
-    EE_TO_JIT_TRANSITION();
-
-    return CORINFO_METHOD_HANDLE(pMD);
-}
-
-CORINFO_METHOD_HANDLE CEEInfo::getAwaitAwaiterInContinuationCall(
-    CORINFO_METHOD_HANDLE callerHandle,
-    CORINFO_RESOLVED_TOKEN* pResolvedToken,
-    bool isUnsafe,
-    CORINFO_CONTEXT_HANDLE* contextHandle,
-    CORINFO_LOOKUP* instArg)
-{
-    STANDARD_VM_CONTRACT;
-
-    MethodDesc* pMD = NULL;
-
-    JIT_TO_EE_TRANSITION();
-
-    MethodDesc* pAwaitAwaiterMD = GetMethod(pResolvedToken->hMethod);
-    _ASSERTE(pAwaitAwaiterMD->GetNumGenericMethodArgs() == 1);
-    TypeHandle awaiterType = pAwaitAwaiterMD->GetMethodInstantiation()[0];
-
-    instArg->lookupKind.needsRuntimeLookup = false;
-    instArg->constLookup.accessType = IAT_VALUE;
-    instArg->constLookup.addr = NULL;
-
-    MethodDesc* pCallerMD = GetMethod(callerHandle);
-    MethodDesc* pTypicalAwaitMD = CoreLibBinder::GetMethod(
-        isUnsafe ? METHOD__ASYNC_HELPERS__UNSAFE_AWAIT_AWAITER_IN_CONTINUATION
-                 : METHOD__ASYNC_HELPERS__AWAIT_AWAITER_IN_CONTINUATION);
-    pMD = MethodDesc::FindOrCreateAssociatedMethodDesc(pTypicalAwaitMD, pTypicalAwaitMD->GetMethodTable(), FALSE,
-                                                       Instantiation(&awaiterType, 1), TRUE);
-
-    MethodDesc* pInliningContext = pMD;
-    if (pMD->RequiresInstArg())
-    {
-        MethodDesc* pContext = MethodDesc::FindOrCreateAssociatedMethodDesc(
-            pTypicalAwaitMD, pTypicalAwaitMD->GetMethodTable(), FALSE, Instantiation(&awaiterType, 1), FALSE);
-
-        if (awaiterType.IsCanonicalSubtype())
-        {
-            // The exact instantiation is only known at runtime, so it requires a generic
-            // dictionary lookup. pResolvedToken is for the AsyncHelpers.AwaitAwaiter or
-            // UnsafeAwaitAwaiter call that we are replacing; it has the same owning type and
-            // the same instantiation as the replacement, so it encodes the right lookup as
-            // long as we pass the replacement as the template method.
-            _ASSERTE(pResolvedToken->pMethodSpec != NULL);
-            ComputeRuntimeLookupForSharedGenericToken(MethodDescSlot, pResolvedToken,
-                                                      NULL /* pConstrainedResolvedToken */, pContext, pCallerMD,
-                                                      instArg);
-        }
-        else
-        {
-            instArg->constLookup.addr = pContext;
-            // The exact instantiation is known, so use it as the inlining context.
-            pInliningContext = pContext;
-        }
-    }
-
-    *contextHandle = MAKE_METHODCONTEXT(pInliningContext);
-
-    EE_TO_JIT_TRANSITION();
-
-    return CORINFO_METHOD_HANDLE(pMD);
-}
-
-// Compute the runtime lookup for the instantiation argument for an
-// AsyncHelpers.TransparentAwait call, to be used for wrapping a return value
-// from pCallerMD for its runtime async version.
-// For example, if pCallerMD is ValueTask<List<T>> Foo<T>(), then we call this
-// for the runtime async version of Foo and it gives a runtime lookup that
-// computes the method desc for AsyncHelpers.TransparentAwait<List<T>>.
-void CEEInfo::ComputeRuntimeLookupForAwaitCall(MethodDesc* pCallerMD, MethodDesc* pTypicalAwaitMD, CORINFO_LOOKUP* lookup)
-{
-    lookup->lookupKind.needsRuntimeLookup = true;
-
-    CORINFO_RUNTIME_LOOKUP* rlookup = &lookup->runtimeLookup;
-
-    rlookup->signature = NULL;
-    rlookup->indirectFirstOffset = 0;
-    rlookup->indirectSecondOffset = 0;
-
-    rlookup->sizeOffset = CORINFO_NO_SIZE_CHECK;
-    rlookup->indirections = CORINFO_USEHELPER;
-
-    if (pCallerMD->RequiresInstMethodDescArg())
-    {
-        lookup->lookupKind.runtimeLookupKind = CORINFO_LOOKUP_METHODPARAM;
-        rlookup->helper = CORINFO_HELP_RUNTIMEHANDLE_METHOD;
-    }
-    else if (pCallerMD->RequiresInstMethodTableArg())
-    {
-        lookup->lookupKind.runtimeLookupKind = CORINFO_LOOKUP_CLASSPARAM;
-        rlookup->helper = CORINFO_HELP_RUNTIMEHANDLE_CLASS;
-    }
-    else
-    {
-        lookup->lookupKind.runtimeLookupKind = CORINFO_LOOKUP_THISOBJ;
-        rlookup->helper = CORINFO_HELP_RUNTIMEHANDLE_CLASS;
-    }
-
-    SigBuilder sigBuilder;
-    sigBuilder.AppendData(MethodDescSlot);
-
-    if (lookup->lookupKind.runtimeLookupKind != CORINFO_LOOKUP_METHODPARAM)
-    {
-        sigBuilder.AppendData(pCallerMD->GetMethodTable()->GetNumDicts() - 1);
-    }
-
-    // Containing type
-    sigBuilder.AppendElementType(ELEMENT_TYPE_INTERNAL);
-    sigBuilder.AppendPointer(pTypicalAwaitMD->GetMethodTable());
-
-    // Method flags
-    sigBuilder.AppendData(ENCODE_METHOD_SIG_MethodInstantiation | ENCODE_METHOD_SIG_InstantiatingStub);
-
-    // Method
-    sigBuilder.AppendElementType(ELEMENT_TYPE_INTERNAL);
-    sigBuilder.AppendPointer(pTypicalAwaitMD->GetMethodTable());
-    sigBuilder.AppendData(RidFromToken(pTypicalAwaitMD->GetMemberDef()));
-
-    // Finally the instantiation.
-    SigPointer resultSig = pCallerMD->GetAsyncThunkResultTypeSig();
-     // 1 argument
-    sigBuilder.AppendData(1);
-    resultSig.ConvertToInternalExactlyOne(pCallerMD->GetModule(), NULL, &sigBuilder);
-
-    FinishComputeRuntimeLookup(sigBuilder, pCallerMD, lookup);
-}
-
-static MethodTable* getContinuationType(
-    size_t dataSize,
-    bool* objRefs,
-    size_t objRefsSize,
-    Module* loaderModule)
-{
-    STANDARD_VM_CONTRACT;
-
-    CORINFO_CLASS_HANDLE result = NULL;
-
-    _ASSERTE(objRefsSize == (dataSize + (TARGET_POINTER_SIZE - 1)) / TARGET_POINTER_SIZE);
-    LoaderAllocator* allocator = loaderModule->GetLoaderAllocator();
-    AsyncContinuationsManager* asyncConts = allocator->GetAsyncContinuationsManager();
-    MethodTable* mt = asyncConts->LookupOrCreateContinuationMethodTable((unsigned)dataSize, objRefs, loaderModule);
-
-#ifdef DEBUG
-    MethodTable* mt2 = asyncConts->LookupOrCreateContinuationMethodTable((unsigned)dataSize, objRefs, loaderModule);
-    _ASSERTE(mt2 == mt);
-#endif
-
-    return mt;
-}
-
-CORINFO_CLASS_HANDLE CEEInfo::getContinuationType(
-    size_t dataSize,
-    bool* objRefs,
-    size_t objRefsSize)
-{
-    STANDARD_VM_CONTRACT;
-
-    CORINFO_CLASS_HANDLE result = NULL;
-
-    JIT_TO_EE_TRANSITION();
-
-    result = (CORINFO_CLASS_HANDLE)::getContinuationType(dataSize, objRefs, objRefsSize, m_pMethodBeingCompiled->GetLoaderModule());
-
-    EE_TO_JIT_TRANSITION();
-
-    return result;
 }
 
 // Return details about EE internal data structures
 uint32_t CEEInfo::getThreadTLSIndex(void **ppIndirection)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     uint32_t result = (uint32_t)-1;
 
@@ -10639,7 +10501,12 @@ bool CEEInfo::runWithSPMIErrorTrap(void (*function)(void*), void* param)
 
 bool CEEInfo::runWithErrorTrap(void (*function)(void*), void* param)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    }
+    CONTRACTL_END;
 
     // NOTE: the lack of JIT/EE transition markers in this method is intentional. Any
     //       transitions into the EE proper should occur via JIT/EE interface calls
@@ -10648,6 +10515,7 @@ bool CEEInfo::runWithErrorTrap(void (*function)(void*), void* param)
     bool success = true;
 
     GCX_COOP();
+    DebuggerU2MCatchHandlerFrame catchFrame(true /* catchesAllExceptions */);
 
     EX_TRY
     {
@@ -10660,6 +10528,8 @@ bool CEEInfo::runWithErrorTrap(void (*function)(void*), void* param)
         RethrowTerminalExceptions();
     }
     EX_END_CATCH
+
+    catchFrame.Pop();
 
     return success;
 }
@@ -10711,7 +10581,7 @@ void CEEInfo::reportFatalError(CorJitResult result)
     JIT_TO_EE_TRANSITION_LEAF();
 
     STRESS_LOG2(LF_JIT,LL_ERROR, "Jit reported error 0x%x while compiling 0x%p\n",
-                (int)result, (void*)(INT_PTR)getMethodBeingCompiled());
+                (int)result, (INT_PTR)getMethodBeingCompiled());
 
     EE_TO_JIT_TRANSITION_LEAF();
 }
@@ -10772,9 +10642,7 @@ static CORJIT_FLAGS GetCompileFlags(PrepareCodeConfig* prepareConfig, MethodDesc
 #endif
 
 #ifdef PROFILING_SUPPORTED
-    // P/Invokes and CLR->COM calls are surfaced to profilers via ManagedToUnmanaged/UnmanagedToManaged
-    // transition callbacks, not Enter/Leave, so exclude them from ELT.
-    if (CORProfilerTrackEnterLeave() && !ftn->IsNoMetadata() && !ftn->IsPInvoke() && !ftn->IsCLRToCOMCall())
+    if (CORProfilerTrackEnterLeave() && !ftn->IsNoMetadata())
         flags.Set(CORJIT_FLAGS::CORJIT_FLAG_PROF_ENTERLEAVE);
 
     if (CORProfilerTrackTransitions())
@@ -10847,7 +10715,7 @@ static CORJIT_FLAGS GetCompileFlags(PrepareCodeConfig* prepareConfig, MethodDesc
 }
 
 CEECodeGenInfo::CEECodeGenInfo(PrepareCodeConfig* config, MethodDesc* fd, COR_ILMETHOD_DECODER* header, EECodeGenManager* jm)
-    : CEEInfo(fd, config)
+    : CEEInfo(fd)
     , m_jitManager(jm)
     , m_CodeHeader(NULL)
     , m_CodeHeaderRW(NULL)
@@ -10864,14 +10732,11 @@ CEECodeGenInfo::CEECodeGenInfo(PrepareCodeConfig* config, MethodDesc* fd, COR_IL
     , m_numInlineTreeNodes(0)
     , m_richOffsetMappings(NULL)
     , m_numRichOffsetMappings(0)
-    , m_dbgAsyncSuspensionPoints(NULL)
-    , m_dbgAsyncContinuationVars(NULL)
-    , m_numAsyncContinuationVars(0)
     , m_gphCache()
 {
     STANDARD_VM_CONTRACT;
     _ASSERTE(config != NULL);
-    COR_ILMETHOD_DECODER* ilHeader = getMethodInfoWorker(m_pMethodBeingCompiled, m_pMethodBeingCompiled->GetOrdinaryVariantIfAsyncVersion(), m_ILHeader, &m_MethodInfo);
+    COR_ILMETHOD_DECODER* ilHeader = getMethodInfoWorker(m_pMethodBeingCompiled, m_ILHeader, &m_MethodInfo);
 
     // The header maybe replaced during the call to getMethodInfoWorker. This is most probable
     // when the input is null (that is, no metadata), but we can also examine the method and generate
@@ -10879,52 +10744,31 @@ CEECodeGenInfo::CEECodeGenInfo(PrepareCodeConfig* config, MethodDesc* fd, COR_IL
     m_ILHeader = ilHeader;
 
     m_jitFlags = GetCompileFlags(config, m_pMethodBeingCompiled, &m_MethodInfo);
-    m_dbgAsyncInfo.NumSuspensionPoints = 0;
 }
 
 void CEECodeGenInfo::getHelperFtn(CorInfoHelpFunc    ftnNum,               /* IN  */
                                    CORINFO_CONST_LOOKUP* pNativeEntrypoint, /* OUT */
-                                   CORINFO_METHOD_HANDLE* pMethodHandle)   /* OUT */
+                                   CORINFO_METHOD_HANDLE* pMethod)          /* OUT */
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
-    _ASSERTE(ftnNum < CORINFO_HELP_COUNT);
-
-    InfoAccessType accessType;
-    LPVOID targetAddr;
-    MethodDesc* helperMD = NULL;
-
-    VMHELPDEF const& helperDef = hlpFuncTable[ftnNum];
-    DynamicCorInfoHelpFunc dynamicFtnNum;
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    accessType = IAT_VALUE;
-    targetAddr = (LPVOID)getHelperFtnStatic(ftnNum);
-
-    // If the caller asked for the method handle then we verify the helper is
-    // an IL based dynamic helper and get the method handle for it.
-    if (pMethodHandle != NULL
-        && helperDef.IsDynamicHelper(&dynamicFtnNum)
-        && HasILBasedDynamicJitHelper(dynamicFtnNum))
+    if (pMethod != NULL)
     {
-        helperMD = GetMethodDescForILBasedDynamicJitHelper(dynamicFtnNum);
-        _ASSERTE(PortableEntryPoint::GetMethodDesc((PCODE)targetAddr) == helperMD);
-#ifdef FEATURE_READYTORUN
-        // Even with ReadyToRun enabled an IL-based dynamic helper can legitimately run interpreted
-        // (not present in the R2R image / interpreter-preferred entry point), in which case it has no
-        // native code. Only assert the published-native-code invariant when the entry point actually
-        // has native code -- calling GetActualCode otherwise asserts on !HasNativeCode().
-        _ASSERTE(!g_pConfig->ReadyToRun()
-            || !PortableEntryPoint::HasNativeEntryPoint((PCODE)targetAddr)
-            || PortableEntryPoint::GetActualCode((PCODE)targetAddr) != NULL);
-#endif
+        *pMethod = NULL;
     }
 
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
-    PCODE pfnHelper = helperDef.pfnHelper;
-    if (helperDef.IsDynamicHelper(&dynamicFtnNum))
+    _ASSERTE(ftnNum < CORINFO_HELP_COUNT);
+
+    void* pfnHelper = hlpFuncTable[ftnNum].pfnHelper;
+
+    size_t dynamicFtnNum = ((size_t)pfnHelper - 1);
+    if (dynamicFtnNum < DYNAMIC_CORINFO_HELP_COUNT)
     {
 #if defined(TARGET_AMD64)
         // To avoid using a jump stub we always call certain helpers using an indirect call.
@@ -10942,33 +10786,45 @@ void CEECodeGenInfo::getHelperFtn(CorInfoHelpFunc    ftnNum,               /* IN
             dynamicFtnNum == DYNAMIC_CORINFO_HELP_PROF_FCN_TAILCALL ||
             dynamicFtnNum == DYNAMIC_CORINFO_HELP_DISPATCH_INDIRECT_CALL)
         {
-            accessType = IAT_PVALUE;
-            _ASSERTE(hlpDynamicFuncTable[dynamicFtnNum].pfnHelper != (PCODE)NULL); // Confirm the helper is non-null and doesn't require lazy loading.
-            targetAddr = &hlpDynamicFuncTable[dynamicFtnNum].pfnHelper;
-            _ASSERTE(IndirectionAllowedForJitHelper(ftnNum));
+            if (pNativeEntrypoint != NULL)
+            {
+                pNativeEntrypoint->accessType = IAT_PVALUE;
+                _ASSERTE(hlpDynamicFuncTable[dynamicFtnNum].pfnHelper != NULL); // Confirm the helper is non-null and doesn't require lazy loading.
+                pNativeEntrypoint->addr = &hlpDynamicFuncTable[dynamicFtnNum].pfnHelper;
+                _ASSERTE(IndirectionAllowedForJitHelper(ftnNum));
+            }
             goto exit;
         }
-#endif // TARGET_AMD64
+#endif
 
         // Check if we already have a cached address of the final target
         static LPVOID hlpFinalTierAddrTable[DYNAMIC_CORINFO_HELP_COUNT] = {};
         LPVOID finalTierAddr = hlpFinalTierAddrTable[dynamicFtnNum];
         if (finalTierAddr != NULL)
         {
-            accessType = IAT_VALUE;
-            targetAddr = finalTierAddr;
-            if (pMethodHandle != NULL && HasILBasedDynamicJitHelper(dynamicFtnNum))
+            if (pNativeEntrypoint != NULL)
             {
-                helperMD = GetMethodDescForILBasedDynamicJitHelper(dynamicFtnNum);
-                _ASSERT(helperMD != NULL);
+                pNativeEntrypoint->accessType = IAT_VALUE;
+                pNativeEntrypoint->addr = finalTierAddr;
+            }
+            if (pMethod != nullptr && HasILBasedDynamicJitHelper((DynamicCorInfoHelpFunc)dynamicFtnNum))
+            {
+                (void)LoadDynamicJitHelper((DynamicCorInfoHelpFunc)dynamicFtnNum, (MethodDesc**)pMethod);
+                _ASSERT(*pMethod != NULL);
             }
             goto exit;
         }
 
-        if (HasILBasedDynamicJitHelper(dynamicFtnNum))
+        if (HasILBasedDynamicJitHelper((DynamicCorInfoHelpFunc)dynamicFtnNum))
         {
-            helperMD = GetMethodDescForILBasedDynamicJitHelper(dynamicFtnNum);
+            MethodDesc* helperMD = NULL;
+            (void)LoadDynamicJitHelper((DynamicCorInfoHelpFunc)dynamicFtnNum, &helperMD);
             _ASSERT(helperMD != NULL);
+
+            if (pMethod != NULL)
+            {
+                *pMethod = (CORINFO_METHOD_HANDLE)helperMD;
+            }
 
             // Check if the target MethodDesc is already jitted to its final Tier
             // so we no longer need to use indirections and can emit a direct call instead.
@@ -10980,7 +10836,6 @@ void CEECodeGenInfo::getHelperFtn(CorInfoHelpFunc    ftnNum,               /* IN
             if (!GetAppDomain()->GetTieredCompilationManager()->IsTieringDelayActive()
                 && g_pConfig->JitEnableOptionalRelocs())
             {
-#ifdef FEATURE_CODE_VERSIONING
                 CodeVersionManager* manager = helperMD->GetCodeVersionManager();
 
                 NativeCodeVersion activeCodeVersion;
@@ -10999,125 +10854,66 @@ void CEECodeGenInfo::getHelperFtn(CorInfoHelpFunc    ftnNum,               /* IN
                     {
                         // Cache it for future uses to avoid taking the lock again.
                         hlpFinalTierAddrTable[dynamicFtnNum] = finalTierAddr;
-                        accessType = IAT_VALUE;
-                        targetAddr = finalTierAddr;
+                        if (pNativeEntrypoint != NULL)
+                        {
+                            pNativeEntrypoint->accessType = IAT_VALUE;
+                            pNativeEntrypoint->addr = finalTierAddr;
+                        }
                         goto exit;
                     }
                 }
-#endif // FEATURE_CODE_VERSIONING
             }
 
             if (IndirectionAllowedForJitHelper(ftnNum))
             {
-                if (helperMD->IsVersionable())
+                Precode* pPrecode = helperMD->GetPrecode();
+                _ASSERTE(pPrecode->GetType() == PRECODE_FIXUP);
+                if (pNativeEntrypoint != NULL)
                 {
-                    _ASSERTE(helperMD->IsVersionableWithPrecode());
-                    Precode* pPrecode = helperMD->GetOrCreatePrecode();
-                    _ASSERTE(pPrecode->GetType() == PRECODE_FIXUP);
-                    accessType = IAT_PVALUE;
-                    targetAddr = ((FixupPrecode*)pPrecode)->GetTargetSlot();
-                    goto exit;
+                    pNativeEntrypoint->accessType = IAT_PVALUE;
+                    pNativeEntrypoint->addr = ((FixupPrecode*)pPrecode)->GetTargetSlot();
                 }
-
-                if (!helperMD->IsPointingToNativeCode())
-                {
-                    helperMD->EnsureTemporaryEntryPoint();
-                    accessType = IAT_PVALUE;
-                    targetAddr = helperMD->GetAddrOfSlot();
-                    goto exit;
-                }
+                goto exit;
             }
         }
 
-        pfnHelper = LoadDynamicJitHelper(dynamicFtnNum);
+        pfnHelper = LoadDynamicJitHelper((DynamicCorInfoHelpFunc)dynamicFtnNum).pfnHelper;
     }
 
-    _ASSERTE(pfnHelper != (PCODE)NULL);
-    accessType = IAT_VALUE;
-    targetAddr = (LPVOID)pfnHelper;
-
-exit: ;
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
+    _ASSERTE(pfnHelper != NULL);
 
     if (pNativeEntrypoint != NULL)
     {
-        pNativeEntrypoint->accessType = accessType;
-        pNativeEntrypoint->addr = targetAddr;
+        pNativeEntrypoint->accessType = IAT_VALUE;
+        pNativeEntrypoint->addr = (LPVOID)GetEEFuncEntryPoint(pfnHelper);
     }
 
-    if (pMethodHandle != NULL)
-        *pMethodHandle = (CORINFO_METHOD_HANDLE)helperMD;
-
+exit: ;
     EE_TO_JIT_TRANSITION();
 }
 
 PCODE CEECodeGenInfo::getHelperFtnStatic(CorInfoHelpFunc ftnNum)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
-    VMHELPDEF const& helperDef = hlpFuncTable[ftnNum];
+    void* pfnHelper = hlpFuncTable[ftnNum].pfnHelper;
 
-    PCODE pfnHelper;
-    DynamicCorInfoHelpFunc dynamicFtnNum;
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    pfnHelper = VolatileLoad(&hlpFuncEntryPoints[ftnNum]);
-    if (pfnHelper == (PCODE)NULL)
+    // If pfnHelper is an index into the dynamic helper table, it should be less
+    // than DYNAMIC_CORINFO_HELP_COUNT.  In this case we need to find the actual pfnHelper
+    // using an extra indirection.  Note the special case
+    // where pfnHelper==0 where pfnHelper-1 will underflow and we will avoid the indirection.
+    if (((size_t)pfnHelper - 1) < DYNAMIC_CORINFO_HELP_COUNT)
     {
-        MethodDesc* helperMD = NULL;
-        pfnHelper = helperDef.pfnHelper;
-        if (helperDef.IsDynamicHelper(&dynamicFtnNum))
-        {
-            pfnHelper = LoadDynamicJitHelper(dynamicFtnNum);
-            if (HasILBasedDynamicJitHelper(dynamicFtnNum))
-                helperMD = GetMethodDescForILBasedDynamicJitHelper(dynamicFtnNum);
-        }
-
-        // LoadDynamicJitHelper returns PortableEntryPoint for helpers backed by managed methods. We need to wrap
-        // the code address by PortableEntryPoint in all other cases.
-        if (helperMD == NULL)
-        {
-            _ASSERTE(pfnHelper != NULL);
-            AllocMemHolder<PortableEntryPoint> portableEntryPoint = SystemDomain::GetGlobalLoaderAllocator()->GetHighFrequencyHeap()->AllocMem(S_SIZE_T{ sizeof(PortableEntryPoint) });
-            if (ftnNum >= CORINFO_HELP_NEWFAST && ftnNum <= CORINFO_HELP_NEWSFAST_ALIGN8_FINALIZE)
-            {
-                // CoreLib calls newobj helpers via calli. Give these helpers a MethodDesc
-                // so the interpreter can find the method signature for the call cookie.
-                portableEntryPoint->Init_WithNativeCode((void*)pfnHelper, CoreLibBinder::GetMethod(METHOD__RUNTIME_HELPERS__NEWOBJ_HELPER_DUMMY));
-            }
-            else
-            {
-                portableEntryPoint->Init((void*)pfnHelper);
-            }
-            pfnHelper = (PCODE)(PortableEntryPoint*)(portableEntryPoint);
-
-            if (InterlockedCompareExchangeT<PCODE>(&hlpFuncEntryPoints[ftnNum], pfnHelper, (PCODE)NULL) == (PCODE)NULL)
-                portableEntryPoint.SuppressRelease();
-            pfnHelper = hlpFuncEntryPoints[ftnNum];
-        }
-        else
-        {
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-            MethodDesc::EnsurePortableEntryPointIsCallableFromR2R(pfnHelper);
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-            VolatileStore(&hlpFuncEntryPoints[ftnNum], pfnHelper);
-        }
+        pfnHelper = LoadDynamicJitHelper((DynamicCorInfoHelpFunc)((size_t)pfnHelper - 1)).pfnHelper;
     }
 
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
-    pfnHelper = helperDef.pfnHelper;
+    _ASSERTE(pfnHelper != NULL);
 
-    // In this case we need to find the actual pfnHelper
-    // using an extra indirection.
-    if (helperDef.IsDynamicHelper(&dynamicFtnNum))
-    {
-        pfnHelper = LoadDynamicJitHelper(dynamicFtnNum);
-    }
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-
-    _ASSERTE(pfnHelper != (PCODE)NULL);
-
-    return pfnHelper;
+    return GetEEFuncEntryPoint(pfnHelper);
 }
 
 // Wrapper around CEEInfo::GetProfilingHandle.  The first time this is called for a
@@ -11129,7 +10925,11 @@ void CEEJitInfo::GetProfilingHandle(bool                      *pbHookFunction,
                                     void                     **pProfilerHandle,
                                     bool                      *pbIndirectedHandles)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     _ASSERTE(pbHookFunction != NULL);
     _ASSERTE(pProfilerHandle != NULL);
@@ -11233,21 +11033,20 @@ void CEECodeGenInfo::NibbleMapSet()
 /*********************************************************************/
 void CEEJitInfo::WriteCode(EECodeGenManager * jitMgr)
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     WriteCodeBytes();
     // Now that the code header was written to the final location, publish the code via the nibble map
     NibbleMapSet<CodeHeader>();
 
+#if defined(FEATURE_EH_FUNCLETS)
     // Publish the new unwind information in a way that the ETW stack crawler can find
     _ASSERTE(m_usedUnwindInfos == m_totalUnwindInfos);
     UnwindInfoTable::PublishUnwindInfoForMethod(m_moduleBase, ((CodeHeader*)m_CodeHeader)->GetUnwindInfo(0), m_totalUnwindInfos);
+#endif // defined(FEATURE_EH_FUNCLETS)
 }
 
 /*********************************************************************/
@@ -11255,7 +11054,11 @@ void CEEJitInfo::WriteCode(EECodeGenManager * jitMgr)
 void CEECodeGenInfo::setBoundaries(CORINFO_METHOD_HANDLE ftn, uint32_t cMap,
                                ICorDebugInfo::OffsetMapping *pMap)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -11269,7 +11072,11 @@ void CEECodeGenInfo::setBoundaries(CORINFO_METHOD_HANDLE ftn, uint32_t cMap,
 
 void CEECodeGenInfo::setVars(CORINFO_METHOD_HANDLE ftn, uint32_t cVars, ICorDebugInfo::NativeVarInfo *vars)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -11311,28 +11118,6 @@ void CEECodeGenInfo::reportRichMappings(
     EE_TO_JIT_TRANSITION();
 }
 
-void CEECodeGenInfo::reportAsyncDebugInfo(
-        ICorDebugInfo::AsyncInfo*             asyncInfo,
-        ICorDebugInfo::AsyncSuspensionPoint*  suspensionPoints,
-        ICorDebugInfo::AsyncContinuationVarInfo* vars,
-        uint32_t                              numVars)
-{
-    CONTRACTL {
-        NOTHROW;
-        GC_NOTRIGGER;
-        MODE_PREEMPTIVE;
-    } CONTRACTL_END;
-
-    JIT_TO_EE_TRANSITION_LEAF();
-
-    m_dbgAsyncInfo = *asyncInfo;
-    m_dbgAsyncSuspensionPoints = suspensionPoints;
-    m_dbgAsyncContinuationVars = vars;
-    m_numAsyncContinuationVars = numVars;
-
-    EE_TO_JIT_TRANSITION_LEAF();
-}
-
 void CEECodeGenInfo::reportMetadata(
         const char* key,
         const void* value,
@@ -11351,7 +11136,11 @@ void CEECodeGenInfo::reportMetadata(
 
 void CEEJitInfo::setPatchpointInfo(PatchpointInfo* patchpointInfo)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -11359,26 +11148,6 @@ void CEEJitInfo::setPatchpointInfo(PatchpointInfo* patchpointInfo)
     // We receive ownership of the array
     _ASSERTE(m_pPatchpointInfoFromJit == NULL);
     m_pPatchpointInfoFromJit = patchpointInfo;
-
-#if defined(_DEBUG) && defined(ALLOW_SXS_JIT)
-    if (m_jitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_ALT_JIT))
-    {
-        uint32_t ppiSize = patchpointInfo->PatchpointInfoSize();
-
-        AllocMemTracker am;
-        void* mem = am.Track(m_pMethodBeingCompiled->GetLoaderAllocator()->GetLowFrequencyHeap()->AllocMem(S_SIZE_T(ppiSize)));
-        PatchpointInfo *newPpi = new (mem) PatchpointInfo;
-        newPpi->Initialize(patchpointInfo->NumberOfLocals(), patchpointInfo->TotalFrameSize());
-        newPpi->Copy(patchpointInfo);
-
-        HRESULT hr = m_pMethodBeingCompiled->SetMethodDescAltJitPatchpointInfo(newPpi);
-        if (SUCCEEDED(hr))
-        {
-            am.SuppressRelease();
-        }
-    }
-#endif
-
 #else
     UNREACHABLE();
 #endif
@@ -11388,7 +11157,11 @@ void CEEJitInfo::setPatchpointInfo(PatchpointInfo* patchpointInfo)
 
 PatchpointInfo* CEEJitInfo::getOSRInfo(unsigned* ilOffset)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     PatchpointInfo* result = NULL;
     *ilOffset = 0;
@@ -11398,18 +11171,6 @@ PatchpointInfo* CEEJitInfo::getOSRInfo(unsigned* ilOffset)
 #ifdef FEATURE_ON_STACK_REPLACEMENT
     result = m_pPatchpointInfoFromRuntime;
     *ilOffset = m_ilOffset;
-
-#if defined(_DEBUG) && defined(ALLOW_SXS_JIT)
-    if (m_jitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_ALT_JIT))
-    {
-        PatchpointInfo* ppi = m_pMethodBeingCompiled->GetMethodDescAltJitPatchpointInfo();
-        if (ppi != NULL)
-        {
-            result = ppi;
-        }
-    }
-#endif
-
 #endif
 
     EE_TO_JIT_TRANSITION();
@@ -11430,63 +11191,40 @@ LPVOID CEEInfo::GetCookieForInterpreterCalliSig(CORINFO_SIG_INFO* szMetaSig)
 
 #ifdef FEATURE_INTERPRETER
 
-// Forward declare the function for mapping MetaSig to a cookie.
-InterpreterCalliCookie GetCookieForCalliSig(MetaSig metaSig, MethodDesc *pContextMD);
 
 LPVOID CInterpreterJitInfo::GetCookieForInterpreterCalliSig(CORINFO_SIG_INFO* szMetaSig)
 {
-    InterpreterCalliCookie result = NULL;
+    void* result = NULL;
+#ifndef TARGET_WASM
     JIT_TO_EE_TRANSITION();
 
-    // Pass the target P/Invoke MethodDesc as pContextMD so ComputeCallStub can
-    // detect the Swift calling convention. Do not cache the cookie on pContextMD:
-    // MethodDesc::CalliCookie is for the managed calling convention; the stub
-    // we generate calls the target via unmanaged calling convention.
-    MethodDesc* pContextMD = nullptr;
-    if (m_pMethodBeingCompiled != nullptr)
-    {
-        if (m_pMethodBeingCompiled->IsILStub())
-        {
-            MethodDesc* pTargetMD = m_pMethodBeingCompiled->AsDynamicMethodDesc()->GetILStubResolver()->GetStubTargetMethodDesc();
-            if (pTargetMD != nullptr)
-            {
-                pContextMD = pTargetMD;
-            }
-        }
-        else if (m_pMethodBeingCompiled->IsPInvoke())
-        {
-            pContextMD = m_pMethodBeingCompiled;
-        }
-    }
+    Module* module = GetModule(szMetaSig->scope);
 
     Instantiation classInst = Instantiation((TypeHandle*) szMetaSig->sigInst.classInst, szMetaSig->sigInst.classInstCount);
     Instantiation methodInst = Instantiation((TypeHandle*) szMetaSig->sigInst.methInst, szMetaSig->sigInst.methInstCount);
     SigTypeContext typeContext = SigTypeContext(classInst, methodInst);
-    Module* mod = GetModule(szMetaSig->scope);
 
-    MetaSig sig(szMetaSig->pSig, szMetaSig->cbSig, mod, &typeContext);
-
-    if (szMetaSig->isAsyncCall())
-        sig.SetIsAsyncCall();
-
-    _ASSERTE(szMetaSig->isAsyncCall() == sig.IsAsyncCall());
-
-    result = GetCookieForCalliSig(sig, pContextMD);
+    MetaSig sig(szMetaSig->pSig, szMetaSig->cbSig, module, &typeContext);
+    CallStubGenerator callStubGenerator;
+    result = callStubGenerator.GenerateCallStubForSig(sig);
 
     EE_TO_JIT_TRANSITION();
-    return (void*)result;
+#else
+    PORTABILITY_ASSERT("GetCookieForInterpreterCalliSig is not supported on wasm yet");
+#endif // !TARGET_WASM
+    return result;
 }
 
 void CInterpreterJitInfo::allocMem(AllocMemArgs *pArgs)
 {
     JIT_TO_EE_TRANSITION();
 
-    _ASSERTE(pArgs->chunksCount == 1);
+    _ASSERTE(pArgs->coldCodeSize == 0);
+    _ASSERTE(pArgs->roDataSize == 0);
 
-    unsigned codeAlign    = std::max((unsigned)CODE_SIZE_ALIGN, pArgs->chunks[0].alignment);
-    ULONG codeSize        = pArgs->chunks[0].size;
-    uint8_t **codeBlock   = &pArgs->chunks[0].block;
-    uint8_t **codeBlockRW = &pArgs->chunks[0].blockRW;
+    ULONG codeSize      = pArgs->hotCodeSize;
+    void **codeBlock    = &pArgs->hotCodeBlock;
+    void **codeBlockRW  = &pArgs->hotCodeBlockRW;
     S_SIZE_T totalSize = S_SIZE_T(codeSize);
 
     _ASSERTE(m_CodeHeader == 0 &&
@@ -11511,11 +11249,15 @@ void CInterpreterJitInfo::allocMem(AllocMemArgs *pArgs)
             ullMethodIdentifier = (ULONGLONG)m_pMethodBeingCompiled;
         }
         FireEtwMethodJitMemoryAllocatedForCode(ullMethodIdentifier, ullModuleID,
-            codeSize, 0, totalSize.Value(), 0, GetClrInstanceId());
+            pArgs->hotCodeSize, pArgs->roDataSize, totalSize.Value(), pArgs->flag, GetClrInstanceId());
     }
 
-    m_jitManager->AllocCode<InterpreterCodeHeader>(m_pMethodBeingCompiled, totalSize.Value(), 0, codeAlign, false, &m_CodeHeader, &m_CodeHeaderRW,
-        &m_codeWriteBufferSize, &m_pCodeHeap, &m_pRealCodeHeader, 0);
+    m_jitManager->AllocCode<InterpreterCodeHeader>(m_pMethodBeingCompiled, totalSize.Value(), 0, pArgs->flag, &m_CodeHeader, &m_CodeHeaderRW, &m_codeWriteBufferSize, &m_pCodeHeap
+                                                 , &m_pRealCodeHeader
+#ifdef FEATURE_EH_FUNCLETS
+                                                 , 0
+#endif
+                                                  );
 
     BYTE* current = (BYTE *)((InterpreterCodeHeader*)m_CodeHeader)->GetCodeStartAddress();
 
@@ -11526,6 +11268,11 @@ void CInterpreterJitInfo::allocMem(AllocMemArgs *pArgs)
     *codeBlockRW = current;
 
     current += codeSize;
+
+    pArgs->coldCodeBlock = NULL;
+    pArgs->coldCodeBlockRW = NULL;
+    pArgs->roDataBlock = NULL;
+    pArgs->roDataBlockRW = NULL;
 
     _ASSERTE((SIZE_T)(current - (BYTE *)((InterpreterCodeHeader*)m_CodeHeader)->GetCodeStartAddress()) <= totalSize.Value());
 
@@ -11538,7 +11285,11 @@ void CInterpreterJitInfo::allocMem(AllocMemArgs *pArgs)
 
 void * CInterpreterJitInfo::allocGCInfo (size_t size)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     BYTE * block = NULL;
 
@@ -11576,7 +11327,11 @@ void CInterpreterJitInfo::setEHinfo (
         unsigned      EHnumber,
         const CORINFO_EH_CLAUSE* clause)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -11596,13 +11351,10 @@ void CInterpreterJitInfo::WriteCodeBytes()
 
 void CInterpreterJitInfo::WriteCode(EECodeGenManager * jitMgr)
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     WriteCodeBytes();
     // Now that the code header was written to the final location, publish the code via the nibble map
@@ -11617,7 +11369,11 @@ void CInterpreterJitInfo::SetDebugInfo(PTR_BYTE pDebugInfo)
 
 void CEECodeGenInfo::CompressDebugInfo(PCODE nativeEntry, NativeCodeVersion nativeCodeVersion)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     PatchpointInfo* patchpointInfo = GetPatchpointInfo();
 
@@ -11628,7 +11384,7 @@ void CEECodeGenInfo::CompressDebugInfo(PCODE nativeEntry, NativeCodeVersion nati
         return;
     }
 
-    if ((m_iOffsetMapping == 0) && (m_iNativeVarInfo == 0) && (patchpointInfo == NULL) && (m_numInlineTreeNodes == 0) && (m_numRichOffsetMappings == 0) && (m_dbgAsyncInfo.NumSuspensionPoints == 0))
+    if ((m_iOffsetMapping == 0) && (m_iNativeVarInfo == 0) && (patchpointInfo == NULL) && (m_numInlineTreeNodes == 0) && (m_numRichOffsetMappings == 0))
         return;
 
     if (patchpointInfo != NULL)
@@ -11638,47 +11394,51 @@ void CEECodeGenInfo::CompressDebugInfo(PCODE nativeEntry, NativeCodeVersion nati
 
     EX_TRY
     {
-        const InstrumentedILOffsetMapping *pILOffsetMapping = NULL;
-        // Owns the copy of the load-time map. The ReJIT map is borrowed and must not be freed.
-        InstrumentedILOffsetMappingHolder loadTimeMapping;
+        BOOL writeFlagByte = FALSE;
+#ifdef FEATURE_ON_STACK_REPLACEMENT
+        writeFlagByte = TRUE;
+#endif
+        if (m_jitManager->IsStoringRichDebugInfo())
+            writeFlagByte = TRUE;
+
+
+    const InstrumentedILOffsetMapping *pILOffsetMapping = NULL;
+    InstrumentedILOffsetMapping loadTimeMapping;
 #ifdef FEATURE_REJIT
-        ILCodeVersion ilVersion;
+    ILCodeVersion ilVersion;
 
-        if (!nativeCodeVersion.IsNull())
-        {
-            ilVersion = nativeCodeVersion.GetILCodeVersion();
-        }
+    if (!nativeCodeVersion.IsNull())
+    {
+        ilVersion = nativeCodeVersion.GetILCodeVersion();
+    }
 
-        // if there is a rejit IL map for this function, apply that in preference to load-time mapping
-        if (!ilVersion.IsNull() && !ilVersion.IsDefaultVersion())
-        {
-            pILOffsetMapping = ilVersion.GetInstrumentedILMap();
-        }
-        else
-#endif //FEATURE_REJIT
-        {
+    // if there is a rejit IL map for this function, apply that in preference to load-time mapping
+    if (!ilVersion.IsNull() && !ilVersion.IsDefaultVersion())
+    {
+        pILOffsetMapping = ilVersion.GetInstrumentedILMap();
+    }
+    else
+    {
+#endif
+        // if there is a profiler load-time mapping and not a rejit mapping, apply that instead
+        loadTimeMapping =
+            m_pMethodBeingCompiled->GetAssembly()->GetModule()->GetInstrumentedILOffsetMapping(m_pMethodBeingCompiled->GetMemberDef());
+        if (!loadTimeMapping.IsNull())
+            pILOffsetMapping = &loadTimeMapping;
+#ifdef FEATURE_REJIT
+    }
+#endif
 
-            // if there is a profiler load-time mapping and not a rejit mapping, apply that instead
-            loadTimeMapping =
-                m_pMethodBeingCompiled->GetAssembly()->GetModule()->GetInstrumentedILOffsetMapping(m_pMethodBeingCompiled->GetMemberDef());
-            if (!loadTimeMapping.Get().IsNull())
-                pILOffsetMapping = &loadTimeMapping.Get();
-        }
-
-        PTR_BYTE pDebugInfo = CompressDebugInfo::Compress(
+        PTR_BYTE pDebugInfo = CompressDebugInfo::CompressBoundariesAndVars(
             m_pOffsetMapping, m_iOffsetMapping, pILOffsetMapping,
             m_pNativeVarInfo, m_iNativeVarInfo,
             patchpointInfo,
             m_inlineTreeNodes, m_numInlineTreeNodes,
             m_richOffsetMappings, m_numRichOffsetMappings,
-            &m_dbgAsyncInfo, m_dbgAsyncSuspensionPoints, m_dbgAsyncContinuationVars, m_numAsyncContinuationVars,
+            writeFlagByte,
             m_pMethodBeingCompiled->GetLoaderAllocator()->GetLowFrequencyHeap());
 
-#ifdef FEATURE_INTERPRETER_DIRECT_CALLS
-        static_cast<CInterpreterJitInfo*>(this)->SetDebugInfo(pDebugInfo);
-#else
         SetDebugInfo(pDebugInfo);
-#endif
     }
     EX_CATCH
     {
@@ -11722,6 +11482,7 @@ void reservePersonalityRoutineSpace(uint32_t &unwindSize)
 //
 void CEEJitInfo::reserveUnwindInfo(bool isFunclet, bool isColdCode, uint32_t unwindSize)
 {
+#ifdef FEATURE_EH_FUNCLETS
     CONTRACTL {
         NOTHROW;
         GC_NOTRIGGER;
@@ -11746,6 +11507,10 @@ void CEEJitInfo::reserveUnwindInfo(bool isFunclet, bool isColdCode, uint32_t unw
     m_totalUnwindInfos++;
 
     EE_TO_JIT_TRANSITION_LEAF();
+#else // FEATURE_EH_FUNCLETS
+    LIMITED_METHOD_CONTRACT;
+    // Dummy implementation to make cross-platform altjit work
+#endif // FEATURE_EH_FUNCLETS
 }
 
 // Allocate and initialize the .rdata and .pdata for this method or
@@ -11778,6 +11543,7 @@ void CEEJitInfo::allocUnwindInfo (
         CorJitFuncKind      funcKind               /* IN */
         )
 {
+#ifdef FEATURE_EH_FUNCLETS
     CONTRACTL {
         THROWS;
         GC_TRIGGERS;
@@ -11908,6 +11674,10 @@ void CEEJitInfo::allocUnwindInfo (
 #endif
 
     EE_TO_JIT_TRANSITION();
+#else // FEATURE_EH_FUNCLETS
+    LIMITED_METHOD_CONTRACT;
+    // Dummy implementation to make cross-platform altjit work
+#endif // FEATURE_EH_FUNCLETS
 }
 
 void CEEJitInfo::recordCallSite(uint32_t              instrOffset,
@@ -11925,13 +11695,17 @@ void CEEJitInfo::recordCallSite(uint32_t              instrOffset,
 // A relocation is recorded if we are pre-jitting.
 // A jump thunk may be inserted if we are jitting
 
-void CEEJitInfo::recordRelocation(void *       location,
-                                  void *       locationRW,
-                                  void *       target,
-                                  CorInfoReloc fRelocType,
-                                  INT32        addlDelta)
+void CEEJitInfo::recordRelocation(void * location,
+                                  void * locationRW,
+                                  void * target,
+                                  WORD   fRelocType,
+                                  INT32  addlDelta)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
 #ifdef HOST_64BIT
     JIT_TO_EE_TRANSITION();
@@ -11940,276 +11714,222 @@ void CEEJitInfo::recordRelocation(void *       location,
 
     switch (fRelocType)
     {
-
-    case CorInfoReloc::DIRECT:
-        *(void**)locationRW = target;
+    case IMAGE_REL_BASED_DIR64:
+        // Write 64-bits into location
+        *((UINT64 *) locationRW) = (UINT64) target;
         break;
 
 #ifdef TARGET_AMD64
-    case CorInfoReloc::RELATIVE32:
-    {
-        target = (BYTE *)target + addlDelta;
-
-        INT32 * fixupLocation = (INT32 *) location;
-        INT32 * fixupLocationRW = (INT32 *) locationRW;
-        BYTE * baseAddr = (BYTE *)fixupLocation + sizeof(INT32);
-
-        delta  = (INT64)((BYTE *)target - baseAddr);
-
-        //
-        // Do we need to insert a jump stub to make the source reach the target?
-        //
-        // Note that we cannot stress insertion of jump stub by inserting it unconditionally. JIT records the relocations
-        // for intra-module jumps and calls. It does not expect the register used by the jump stub to be trashed.
-        //
-        if (!FitsInI4(delta))
+    case IMAGE_REL_BASED_REL32:
         {
-            if (m_fAllowRel32)
+            target = (BYTE *)target + addlDelta;
+
+            INT32 * fixupLocation = (INT32 *) location;
+            INT32 * fixupLocationRW = (INT32 *) locationRW;
+            BYTE * baseAddr = (BYTE *)fixupLocation + sizeof(INT32);
+
+            delta  = (INT64)((BYTE *)target - baseAddr);
+
+            //
+            // Do we need to insert a jump stub to make the source reach the target?
+            //
+            // Note that we cannot stress insertion of jump stub by inserting it unconditionally. JIT records the relocations
+            // for intra-module jumps and calls. It does not expect the register used by the jump stub to be trashed.
+            //
+            if (!FitsInI4(delta))
             {
-                //
-                // When m_fAllowRel32 == TRUE, the JIT will use RELATIVE32s for both data addresses and direct code targets.
-                // Since we cannot tell what the relocation is for, we have to defensively retry.
-                //
-                m_fJumpStubOverflow = TRUE;
-                delta = 0;
-            }
-            else
-            {
-                if (m_fJumpStubOverflow)
+                if (m_fAllowRel32)
                 {
-                    // Do not attempt to allocate more jump stubs. We are going to throw away the code and retry anyway.
+                    //
+                    // When m_fAllowRel32 == TRUE, the JIT will use REL32s for both data addresses and direct code targets.
+                    // Since we cannot tell what the relocation is for, we have to defensively retry.
+                    //
+                    m_fJumpStubOverflow = TRUE;
                     delta = 0;
                 }
                 else
                 {
-                    //
-                    // When m_fAllowRel32 == FALSE, the JIT will use a RELATIVE32s for direct code targets only.
+                    if (m_fJumpStubOverflow)
+                    {
+                        // Do not attempt to allocate more jump stubs. We are going to throw away the code and retry anyway.
+                        delta = 0;
+                    }
+                    else
+                    {
+                        //
+                        // When m_fAllowRel32 == FALSE, the JIT will use a REL32s for direct code targets only.
+                        // Use jump stub.
+                        //
+                        delta = rel32UsingJumpStub(fixupLocation, (PCODE)target, m_pMethodBeingCompiled, NULL, false /* throwOnOutOfMemoryWithinRange */);
+                        if (delta == 0)
+                        {
+                            // This forces the JIT to retry the method, which allows us to reserve more space for jump stubs and have a higher chance that
+                            // we will find space for them.
+                            m_fJumpStubOverflow = TRUE;
+                        }
+                    }
+
+                    // Keep track of conservative estimate of how much memory may be needed by jump stubs. We will use it to reserve extra memory
+                    // on retry to increase chances that the retry succeeds.
+                    m_reserveForJumpStubs = max((size_t)0x400, m_reserveForJumpStubs + 0x10);
+                }
+            }
+
+            LOG((LF_JIT, LL_INFO100000, "Encoded a PCREL32 at" FMT_ADDR "to" FMT_ADDR "+%d,  delta is 0x%04x\n",
+                 DBG_ADDR(fixupLocation), DBG_ADDR(target), addlDelta, delta));
+
+            // Write the 32-bits pc-relative delta into location
+            *fixupLocationRW = (INT32) delta;
+        }
+        break;
+#endif // TARGET_AMD64
+
+#ifdef TARGET_ARM64
+    case IMAGE_REL_ARM64_BRANCH26:   // 26 bit offset << 2 & sign ext, for B and BL
+        {
+            _ASSERTE(addlDelta == 0);
+
+            PCODE branchTarget  = (PCODE) target;
+            _ASSERTE((branchTarget & 0x3) == 0);   // the low two bits must be zero
+
+            PCODE fixupLocation = (PCODE) location;
+            PCODE fixupLocationRW = (PCODE) locationRW;
+            _ASSERTE((fixupLocation & 0x3) == 0);  // the low two bits must be zero
+
+            delta = (INT64)(branchTarget - fixupLocation);
+            _ASSERTE((delta & 0x3) == 0);          // the low two bits must be zero
+
+            UINT32 branchInstr = *((UINT32*) fixupLocationRW);
+            branchInstr &= 0xFC000000;  // keep bits 31-26
+            _ASSERTE((branchInstr & 0x7FFFFFFF) == 0x14000000);  // Must be B or BL
+
+            //
+            // Do we need to insert a jump stub to make the source reach the target?
+            //
+            //
+            if (!FitsInRel28(delta))
+            {
+                TADDR jumpStubAddr;
+
+                if (m_fJumpStubOverflow)
+                {
+                    // Do not attempt to allocate more jump stubs. We are going to throw away the code and retry anyway.
+                    jumpStubAddr = 0;
+                }
+                else
+                {
+
                     // Use jump stub.
                     //
-                    delta = rel32UsingJumpStub(fixupLocation, (PCODE)target, m_pMethodBeingCompiled);
-                    if (delta == 0)
-                    {
-                        // This forces the JIT to retry the method, which allows us to reserve more space for jump stubs and have a higher chance that
-                        // we will find space for them.
-                        m_fJumpStubOverflow = TRUE;
-                    }
+                    TADDR baseAddr = (TADDR)fixupLocation;
+                    TADDR loAddr   = baseAddr - 0x08000000;   // -2^27
+                    TADDR hiAddr   = baseAddr + 0x07FFFFFF;   // +2^27-1
+
+                    // Check for the wrap around cases
+                    if (loAddr > baseAddr)
+                        loAddr = UINT64_MIN; // overflow
+                    if (hiAddr < baseAddr)
+                        hiAddr = UINT64_MAX; // overflow
+
+                    jumpStubAddr = ExecutionManager::jumpStub(m_pMethodBeingCompiled,
+                                                              (PCODE)  target,
+                                                              (BYTE *) loAddr,
+                                                              (BYTE *) hiAddr,
+                                                              NULL,
+                                                              false);
                 }
 
                 // Keep track of conservative estimate of how much memory may be needed by jump stubs. We will use it to reserve extra memory
                 // on retry to increase chances that the retry succeeds.
-                m_reserveForJumpStubs = max((size_t)0x400, m_reserveForJumpStubs + 0x10);
+                m_reserveForJumpStubs = max((size_t)0x400, m_reserveForJumpStubs + 2*BACK_TO_BACK_JUMP_ALLOCATE_SIZE);
+
+                if (jumpStubAddr == 0)
+                {
+                    // This forces the JIT to retry the method, which allows us to reserve more space for jump stubs and have a higher chance that
+                    // we will find space for them.
+                    m_fJumpStubOverflow = TRUE;
+                    break;
+                }
+
+                delta = (INT64)(jumpStubAddr - fixupLocation);
+
+                if (!FitsInRel28(delta))
+                {
+                    _ASSERTE(!"jump stub was not in expected range");
+                    EEPOLICY_HANDLE_FATAL_ERROR(COR_E_EXECUTIONENGINE);
+                }
+
+                LOG((LF_JIT, LL_INFO100000, "Using JumpStub at" FMT_ADDR "that jumps to" FMT_ADDR "\n",
+                     DBG_ADDR(jumpStubAddr), DBG_ADDR(target)));
             }
+
+            LOG((LF_JIT, LL_INFO100000, "Encoded a BRANCH26 at" FMT_ADDR "to" FMT_ADDR ",  delta is 0x%04x\n",
+                 DBG_ADDR(fixupLocation), DBG_ADDR(target), delta));
+
+            _ASSERTE(FitsInRel28(delta));
+
+            PutArm64Rel28((UINT32*) fixupLocationRW, (INT32)delta);
         }
-
-        LOG((LF_JIT, LL_INFO100000, "Encoded a PCREL32 at" FMT_ADDR "to" FMT_ADDR "+%d,  delta is 0x%04x\n",
-                    DBG_ADDR(fixupLocation), DBG_ADDR(target), addlDelta, (UINT32)delta));
-
-        // Write the 32-bits pc-relative delta into location
-        *fixupLocationRW = (INT32) delta;
         break;
-    }
-#endif // TARGET_AMD64
 
-#ifdef TARGET_ARM64
-    case CorInfoReloc::ARM64_BRANCH26:   // 26 bit offset << 2 & sign ext, for B and BL
-    {
-        _ASSERTE(addlDelta == 0);
-
-        PCODE branchTarget  = (PCODE) target;
-        _ASSERTE((branchTarget & 0x3) == 0);   // the low two bits must be zero
-
-        PCODE fixupLocation = (PCODE) location;
-        PCODE fixupLocationRW = (PCODE) locationRW;
-        _ASSERTE((fixupLocation & 0x3) == 0);  // the low two bits must be zero
-
-        delta = (INT64)(branchTarget - fixupLocation);
-        _ASSERTE((delta & 0x3) == 0);          // the low two bits must be zero
-
-        UINT32 branchInstr = *((UINT32*) fixupLocationRW);
-        branchInstr &= 0xFC000000;  // keep bits 31-26
-        _ASSERTE((branchInstr & 0x7FFFFFFF) == 0x14000000);  // Must be B or BL
-
-        //
-        // Do we need to insert a jump stub to make the source reach the target?
-        //
-        //
-        if (!FitsInRel28(delta))
+    case IMAGE_REL_ARM64_PAGEBASE_REL21:
         {
-            TADDR jumpStubAddr;
+            _ASSERTE(addlDelta == 0);
 
-            if (m_fJumpStubOverflow)
-            {
-                // Do not attempt to allocate more jump stubs. We are going to throw away the code and retry anyway.
-                jumpStubAddr = 0;
-            }
-            else
-            {
-
-                // Use jump stub.
-                //
-                TADDR baseAddr = (TADDR)fixupLocation;
-                TADDR loAddr   = baseAddr - 0x08000000;   // -2^27
-                TADDR hiAddr   = baseAddr + 0x07FFFFFF;   // +2^27-1
-
-                // Check for the wrap around cases
-                if (loAddr > baseAddr)
-                    loAddr = UINT64_MIN; // overflow
-                if (hiAddr < baseAddr)
-                    hiAddr = UINT64_MAX; // overflow
-
-                jumpStubAddr = ExecutionManager::jumpStub(m_pMethodBeingCompiled,
-                                                          (PCODE)  target,
-                                                          (BYTE *) loAddr,
-                                                          (BYTE *) hiAddr,
-                                                          NULL);
-            }
-
-            // Keep track of conservative estimate of how much memory may be needed by jump stubs. We will use it to reserve extra memory
-            // on retry to increase chances that the retry succeeds.
-            m_reserveForJumpStubs = max((size_t)0x400, m_reserveForJumpStubs + 2*BACK_TO_BACK_JUMP_ALLOCATE_SIZE);
-
-            if (jumpStubAddr == 0)
-            {
-                // This forces the JIT to retry the method, which allows us to reserve more space for jump stubs and have a higher chance that
-                // we will find space for them.
-                m_fJumpStubOverflow = TRUE;
-                break;
-            }
-
-            delta = (INT64)(jumpStubAddr - fixupLocation);
-
-            if (!FitsInRel28(delta))
-            {
-                _ASSERTE(!"jump stub was not in expected range");
-                EEPOLICY_HANDLE_FATAL_ERROR(COR_E_EXECUTIONENGINE);
-            }
-
-            LOG((LF_JIT, LL_INFO100000, "Using JumpStub at" FMT_ADDR "that jumps to" FMT_ADDR "\n",
-                 DBG_ADDR(jumpStubAddr), DBG_ADDR(target)));
+            // Write the 21 bits pc-relative page address into location.
+            INT64 targetPage = (INT64)target & 0xFFFFFFFFFFFFF000LL;
+            INT64 locationPage = (INT64)location & 0xFFFFFFFFFFFFF000LL;
+            INT64 relPage = (INT64)(targetPage - locationPage);
+            INT32 imm21 = (INT32)(relPage >> 12) & 0x1FFFFF;
+            PutArm64Rel21((UINT32 *)locationRW, imm21);
         }
-
-                LOG((LF_JIT, LL_INFO100000, "Encoded a BRANCH26 at" FMT_ADDR "to" FMT_ADDR ",  delta is 0x%04x\n",
-                         DBG_ADDR(fixupLocation), DBG_ADDR(target), (UINT32)delta));
-
-        _ASSERTE(FitsInRel28(delta));
-
-        PutArm64Rel28((UINT32*) fixupLocationRW, (INT32)delta);
         break;
-    }
 
-    case CorInfoReloc::ARM64_PAGEBASE_REL21:
-    {
-        _ASSERTE(addlDelta == 0);
+    case IMAGE_REL_ARM64_PAGEOFFSET_12A:
+        {
+            _ASSERTE(addlDelta == 0);
 
-        // Write the 21 bits pc-relative page address into location.
-        INT64 targetPage = (INT64)target & 0xFFFFFFFFFFFFF000LL;
-        INT64 locationPage = (INT64)location & 0xFFFFFFFFFFFFF000LL;
-        INT64 relPage = (INT64)(targetPage - locationPage);
-        INT32 imm21 = (INT32)(relPage >> 12) & 0x1FFFFF;
-        PutArm64Rel21((UINT32 *)locationRW, imm21);
+            // Write the 12 bits page offset into location.
+            INT32 imm12 = (INT32)(SIZE_T)target & 0xFFFLL;
+            PutArm64Rel12((UINT32 *)locationRW, imm12);
+        }
         break;
-    }
-
-    case CorInfoReloc::ARM64_PAGEOFFSET_12A:
-    {
-        _ASSERTE(addlDelta == 0);
-
-        // Write the 12 bits page offset into location.
-        INT32 imm12 = (INT32)(SIZE_T)target & 0xFFFLL;
-        PutArm64Rel12((UINT32 *)locationRW, imm12);
-        break;
-    }
-
-    case CorInfoReloc::ARM64_PAGEOFFSET_12L:
-    {
-        _ASSERTE(addlDelta == 0);
-
-        // Write the 12 bits page offset into the ldr instruction.
-        INT32 imm12 = (INT32)(SIZE_T)target & 0xFFFLL;
-        PutArm64Rel12Ldr((UINT32 *)locationRW, imm12);
-        break;
-    }
 
 #endif // TARGET_ARM64
 
 #ifdef TARGET_LOONGARCH64
-    case CorInfoReloc::LOONGARCH64_PC:
-    {
-        _ASSERTE(addlDelta == 0);
+    case IMAGE_REL_LOONGARCH64_PC:
+        {
+            _ASSERTE(addlDelta == 0);
 
-        INT64 imm = (INT64)target - ((INT64)location & 0xFFFFFFFFFFFFF000LL);
-        imm += ((INT64)target & 0x800) << 1;
-        PutLoongArch64PC12((UINT32 *)locationRW, imm);
+            INT64 imm = (INT64)target - ((INT64)location & 0xFFFFFFFFFFFFF000LL);
+            imm += ((INT64)target & 0x800) << 1;
+            PutLoongArch64PC12((UINT32 *)locationRW, imm);
+        }
         break;
-    }
 
-    case CorInfoReloc::LOONGARCH64_JIR:
-    {
-        _ASSERTE(addlDelta == 0);
+    case IMAGE_REL_LOONGARCH64_JIR:
+        {
+            _ASSERTE(addlDelta == 0);
 
-        INT64 imm = (INT64)target - (INT64)location;
-        PutLoongArch64JIR((UINT32 *)locationRW, imm);
+            INT64 imm = (INT64)target - (INT64)location;
+            PutLoongArch64JIR((UINT32 *)locationRW, imm);
+        }
         break;
-    }
+
 #endif // TARGET_LOONGARCH64
 
 
 #ifdef TARGET_RISCV64
-    case CorInfoReloc::RISCV64_CALL_PLT:
-    case CorInfoReloc::RISCV64_PCREL_I:
-    case CorInfoReloc::RISCV64_PCREL_S:
-    {
-        _ASSERTE(addlDelta == 0);
-        delta = (INT64)target - (INT64)location;
-
-        if (!FitsInRiscV64AuipcCombo(delta))
+    case IMAGE_REL_RISCV64_PC:
         {
-            // Target is out of 32-bit range
-            // If we're fixing up a jump, try jumping through a stub
-            PCODE jumpStubAddr = (PCODE)NULL;
-            if ((fRelocType == CorInfoReloc::RISCV64_CALL_PLT) && !m_fJumpStubOverflow)
-            {
-                BYTE* loAddr = (BYTE*)location - (1ll << 31) - (1ll << 11);
-                BYTE* hiAddr = (BYTE*)location + (1ll << 31) - (1ll << 11) - 1;
+            _ASSERTE(addlDelta == 0);
 
-                // Check for the wrap around cases
-                if (loAddr > location)
-                    loAddr = (BYTE*)UINT64_MIN; // overflow
-                if (hiAddr < location)
-                    hiAddr = (BYTE*)UINT64_MAX; // overflow
-
-                PCODE jumpStubAddr = ExecutionManager::jumpStub(m_pMethodBeingCompiled, (PCODE)target, loAddr, hiAddr, nullptr);
-
-                // Keep track of conservative estimate of how much memory may be needed by jump stubs. We will use it
-                // to reserve extra memory on retry to increase chances that the retry succeeds.
-                m_reserveForJumpStubs = max((size_t)0x400, m_reserveForJumpStubs + 2*BACK_TO_BACK_JUMP_ALLOCATE_SIZE);
-            }
-
-            if (jumpStubAddr == (PCODE)NULL)
-            {
-                // This forces the JIT to retry the method, which allows us to reserve more space for jump stubs and have a higher chance that
-                // we will find space for them.
-                m_fJumpStubOverflow = TRUE;
-                break;
-            }
-
-            delta = (INT64)jumpStubAddr - (INT64)location;
-            if (!FitsInRiscV64AuipcCombo(delta))
-            {
-                _ASSERTE(!"jump stub was not in expected range");
-                EEPOLICY_HANDLE_FATAL_ERROR(COR_E_EXECUTIONENGINE);
-            }
-
-            LOG((LF_JIT, LL_INFO100000, "Using JumpStub at" FMT_ADDR "that jumps to" FMT_ADDR "\n",
-                DBG_ADDR(jumpStubAddr), DBG_ADDR(target)));
+            INT64 offset = (INT64)target - (INT64)location;
+            PutRiscV64AuipcItype((UINT32 *)locationRW, offset);
         }
-
-        bool isStype = (fRelocType == CorInfoReloc::RISCV64_PCREL_S);
-        PutRiscV64AuipcCombo((UINT32 *)locationRW, delta, isStype);
-        LOG((LF_JIT, LL_INFO100000, "Fixed up an auipc + %c-type relocation at" FMT_ADDR "to" FMT_ADDR ",  delta is 0x%08" PRIx64 "\n",
-            (isStype ? 'S' : 'I'), DBG_ADDR(location), DBG_ADDR(target), (uint64_t)delta));
         break;
-    }
+
 #endif // TARGET_RISCV64
 
     default:
@@ -12246,20 +11966,31 @@ void CEEJitInfo::recordRelocation(void *       location,
 //
 // Under these assumptions we should only hit the "recovery" case once the
 // preferred range is actually full.
-CorInfoReloc CEEJitInfo::getRelocTypeHint(void * target)
+WORD CEEJitInfo::getRelocTypeHint(void * target)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
-#if defined(TARGET_AMD64) || defined(TARGET_RISCV64)
+#ifdef TARGET_AMD64
     if (m_fAllowRel32)
     {
         if (ExecutableAllocator::IsPreferredExecutableRange(target))
-            return CorInfoReloc::RELATIVE32;
+            return IMAGE_REL_BASED_REL32;
     }
-#endif // TARGET_AMD64 || TARGET_RISCV64
+#endif // TARGET_AMD64
 
     // No hints
-    return CorInfoReloc::NONE;
+    return (WORD)-1;
+}
+
+uint32_t CEEJitInfo::getExpectedTargetArchitecture()
+{
+    LIMITED_METHOD_CONTRACT;
+
+    return IMAGE_FILE_MACHINE_NATIVE;
 }
 
 void CEEInfo::JitProcessShutdownWork()
@@ -12297,7 +12028,11 @@ InfoAccessType CEECodeGenInfo::constructStringLiteral(CORINFO_MODULE_HANDLE scop
                                                       mdToken metaTok,
                                                       void **ppValue)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     InfoAccessType result = IAT_PVALUE;
 
@@ -12334,7 +12069,11 @@ InfoAccessType CEECodeGenInfo::constructStringLiteral(CORINFO_MODULE_HANDLE scop
 /*********************************************************************/
 InfoAccessType CEECodeGenInfo::emptyStringLiteral(void ** ppValue)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     InfoAccessType result = IAT_PVALUE;
 
@@ -12383,7 +12122,11 @@ bool CEEInfo::getStaticObjRefContent(OBJECTREF obj, uint8_t* buffer, bool ignore
 
 bool CEEInfo::getStaticFieldContent(CORINFO_FIELD_HANDLE fieldHnd, uint8_t* buffer, int bufferSize, int valueOffset, bool ignoreMovableObjects)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     _ASSERT(fieldHnd != NULL);
     _ASSERT(buffer != NULL);
@@ -12507,7 +12250,11 @@ bool CEEInfo::getStaticFieldContent(CORINFO_FIELD_HANDLE fieldHnd, uint8_t* buff
 
 bool CEEInfo::getObjectContent(CORINFO_OBJECT_HANDLE handle, uint8_t* buffer, int bufferSize, int valueOffset)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     _ASSERT(handle != NULL);
     _ASSERT(buffer != NULL);
@@ -12523,8 +12270,7 @@ bool CEEInfo::getObjectContent(CORINFO_OBJECT_HANDLE handle, uint8_t* buffer, in
     _ASSERTE(objRef != NULL);
 
     // TODO: support types containing GC pointers
-    size_t objSize = objRef->GetSize();
-    if ((size_t)bufferSize <= objSize && (size_t)valueOffset <= objSize - (size_t)bufferSize)
+    if (bufferSize + valueOffset <= (int)objRef->GetSize())
     {
         Object* obj = OBJECTREFToObject(objRef);
         PTR_MethodTable type = obj->GetMethodTable();
@@ -12554,7 +12300,11 @@ bool CEEInfo::getObjectContent(CORINFO_OBJECT_HANDLE handle, uint8_t* buffer, in
 CORINFO_CLASS_HANDLE CEECodeGenInfo::getStaticFieldCurrentClass(CORINFO_FIELD_HANDLE fieldHnd,
                                                                 bool* pIsSpeculative)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     CORINFO_CLASS_HANDLE result = NULL;
 
@@ -12638,42 +12388,27 @@ CORJIT_FLAGS* CEECodeGenInfo::getJitFlagsInternal()
 }
 
 /*********************************************************************/
-#ifdef FEATURE_PGO
-static bool InterpreterPgoInstrumentationEnabled()
-{
-    static ConfigDWORD s_interpPgo;
-    return s_interpPgo.val(CLRConfig::INTERNAL_InterpPGO) != 0;
-}
-#endif // FEATURE_PGO
-
-HRESULT CEECodeGenInfo::allocPgoInstrumentationBySchema(
+HRESULT CEEJitInfo::allocPgoInstrumentationBySchema(
             CORINFO_METHOD_HANDLE ftnHnd, /* IN */
             PgoInstrumentationSchema* pSchema, /* IN/OUT */
             uint32_t countSchemaItems, /* IN */
             uint8_t** pInstrumentationData /* OUT */
             )
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     HRESULT hr = E_FAIL;
 
     JIT_TO_EE_TRANSITION();
 
 #ifdef FEATURE_PGO
-
-    // Only try instrumenting tiering-eligible methods, unless interpreter PGO is enabled, in
-    // which case we instrument every method for offline profile collection.
-    MethodDesc* pMD = (MethodDesc*)ftnHnd;
-    if (pMD->IsEligibleForTieredCompilation() || InterpreterPgoInstrumentationEnabled())
-    {
-        hr = PgoManager::allocPgoInstrumentationBySchema(pMD, m_ILHeader, pSchema, countSchemaItems, pInstrumentationData);
-    }
-    else
-    {
-        hr = E_NOTIMPL;
-    }
+    hr = PgoManager::allocPgoInstrumentationBySchema(m_pMethodBeingCompiled, pSchema, countSchemaItems, pInstrumentationData);
 #else
-    _ASSERTE(!"allocMethodBlockCounts not implemented on CEECodeGenInfo!");
+    _ASSERTE(!"allocMethodBlockCounts not implemented on CEEJitInfo!");
     hr = E_NOTIMPL;
 #endif // !FEATURE_PGO
 
@@ -12682,9 +12417,9 @@ HRESULT CEECodeGenInfo::allocPgoInstrumentationBySchema(
     return hr;
 }
 
-// Consider implementing getBBProfileData on CEECodeGenInfo.  This will allow us
+// Consider implementing getBBProfileData on CEEJitInfo.  This will allow us
 // to use profile info in codegen for non zapped images.
-HRESULT CEECodeGenInfo::getPgoInstrumentationResults(
+HRESULT CEEJitInfo::getPgoInstrumentationResults(
             CORINFO_METHOD_HANDLE      ftnHnd,
             PgoInstrumentationSchema **pSchema,                    // pointer to the schema table which describes the instrumentation results (pointer will not remain valid after jit completes)
             uint32_t *                 pCountSchemaItems,          // pointer to the count schema items
@@ -12693,18 +12428,17 @@ HRESULT CEECodeGenInfo::getPgoInstrumentationResults(
             bool *                     pDynamicPgo                 // true if Dynamic PGO is enabled
             )
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     HRESULT hr = E_FAIL;
-    *pSchema = NULL;
     *pCountSchemaItems = 0;
     *pInstrumentationData = NULL;
     *pPgoSource = PgoSource::Unknown;
-#ifdef FEATURE_PGO
     *pDynamicPgo = g_pConfig->TieredPGO();
-#else
-    *pDynamicPgo = false;
-#endif
 
     JIT_TO_EE_TRANSITION();
 
@@ -12725,13 +12459,14 @@ HRESULT CEECodeGenInfo::getPgoInstrumentationResults(
     if (pDataCur == nullptr)
     {
         // If not found in previous list, gather it here, and add to linked list
-        NewHolder<ComputedPgoData> newPgoData(new ComputedPgoData(pMD));
+        NewHolder<ComputedPgoData> newPgoData = new ComputedPgoData(pMD);
         newPgoData->m_next = m_foundPgoData;
-        pDataCur = newPgoData.Detach();
-        m_foundPgoData = pDataCur;
+        m_foundPgoData = newPgoData;
+        newPgoData.SuppressRelease();
 
-        pDataCur->m_hr = PgoManager::getPgoInstrumentationResults(pMD, m_ILHeader, &pDataCur->m_allocatedData, &pDataCur->m_schema,
-            &pDataCur->m_cSchemaElems, &pDataCur->m_pInstrumentationData, &pDataCur->m_pgoSource);
+        newPgoData->m_hr = PgoManager::getPgoInstrumentationResults(pMD, &newPgoData->m_allocatedData, &newPgoData->m_schema,
+            &newPgoData->m_cSchemaElems, &newPgoData->m_pInstrumentationData, &newPgoData->m_pgoSource);
+        pDataCur = m_foundPgoData;
     }
 
     *pSchema = pDataCur->m_schema;
@@ -12740,7 +12475,7 @@ HRESULT CEECodeGenInfo::getPgoInstrumentationResults(
     *pPgoSource = pDataCur->m_pgoSource;
     hr = pDataCur->m_hr;
 #else
-    _ASSERTE(!"getPgoInstrumentationResults not implemented on CEECodeGenInfo!");
+    _ASSERTE(!"getPgoInstrumentationResults not implemented on CEEJitInfo!");
     hr = E_NOTIMPL;
 #endif
 
@@ -12751,36 +12486,67 @@ HRESULT CEECodeGenInfo::getPgoInstrumentationResults(
 
 void CEEJitInfo::allocMem (AllocMemArgs *pArgs)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
-    unsigned codeSize = 0;
-    unsigned roDataSize = 0;
-    S_SIZE_T totalSize(0);
-    unsigned alignment = CODE_SIZE_ALIGN;
-
-    for (unsigned i = 0; i < pArgs->chunksCount; i++)
+    _ASSERTE(pArgs->coldCodeSize == 0);
+    if (pArgs->coldCodeBlock)
     {
-        AllocMemChunk& chunk = pArgs->chunks[i];
-        _ASSERTE((chunk.flags & CORJIT_ALLOCMEM_COLD_CODE) == 0);
-
-        if ((chunk.flags & CORJIT_ALLOCMEM_HOT_CODE) != 0)
-        {
-            codeSize += chunk.size;
-        }
-        else
-        {
-            roDataSize += chunk.size;
-        }
-
-        totalSize.AlignUp(chunk.alignment);
-        totalSize += chunk.size;
-        alignment = max(alignment, chunk.alignment);
+        pArgs->coldCodeBlock = NULL;
     }
 
+    ULONG codeSize      = pArgs->hotCodeSize;
+    void **codeBlock    = &pArgs->hotCodeBlock;
+    void **codeBlockRW  = &pArgs->hotCodeBlockRW;
+
+    S_SIZE_T totalSize = S_SIZE_T(codeSize);
+
+    size_t roDataAlignment = sizeof(void*);
+    if ((pArgs->flag & CORJIT_ALLOCMEM_FLG_RODATA_64BYTE_ALIGN)!= 0)
+    {
+        roDataAlignment = 64;
+    }
+    else if ((pArgs->flag & CORJIT_ALLOCMEM_FLG_RODATA_32BYTE_ALIGN)!= 0)
+    {
+        roDataAlignment = 32;
+    }
+    else if ((pArgs->flag & CORJIT_ALLOCMEM_FLG_RODATA_16BYTE_ALIGN)!= 0)
+    {
+        roDataAlignment = 16;
+    }
+    else if (pArgs->roDataSize >= 8)
+    {
+        roDataAlignment = 8;
+    }
+    if (pArgs->roDataSize > 0)
+    {
+        size_t codeAlignment = sizeof(void*);
+
+        if ((pArgs->flag & CORJIT_ALLOCMEM_FLG_32BYTE_ALIGN) != 0)
+        {
+            codeAlignment = 32;
+        }
+        else if ((pArgs->flag & CORJIT_ALLOCMEM_FLG_16BYTE_ALIGN) != 0)
+        {
+            codeAlignment = 16;
+        }
+        totalSize.AlignUp(codeAlignment);
+        if (roDataAlignment > codeAlignment) {
+            // Add padding to align read-only data.
+            totalSize += (roDataAlignment - codeAlignment);
+        }
+        totalSize += pArgs->roDataSize;
+    }
+
+#ifdef FEATURE_EH_FUNCLETS
     totalSize.AlignUp(sizeof(DWORD));
     totalSize += m_totalUnwindSize;
+#endif
 
     _ASSERTE(m_CodeHeader == 0 &&
             // The jit-compiler sometimes tries to compile a method a second time
@@ -12808,49 +12574,48 @@ void CEEJitInfo::allocMem (AllocMemArgs *pArgs)
         }
 
         FireEtwMethodJitMemoryAllocatedForCode(ullMethodIdentifier, ullModuleID,
-            codeSize, roDataSize, totalSize.Value(), 0, GetClrInstanceId());
+            pArgs->hotCodeSize + pArgs->coldCodeSize, pArgs->roDataSize, totalSize.Value(), pArgs->flag, GetClrInstanceId());
     }
 
-    bool isTier1Code = false;
-#ifdef FEATURE_TIERED_COMPILATION
-    PrepareCodeConfig* config = m_pPrepareCodeConfig;
-    _ASSERTE(config != nullptr);
+    m_jitManager->AllocCode<CodeHeader>(m_pMethodBeingCompiled, totalSize.Value(), GetReserveForJumpStubs(), pArgs->flag, &m_CodeHeader, &m_CodeHeaderRW, &m_codeWriteBufferSize, &m_pCodeHeap
+                                      , &m_pRealCodeHeader
+#ifdef FEATURE_EH_FUNCLETS
+                                      , m_totalUnwindInfos
+#endif
+                                       );
 
-    // The JIT may change the requested optimization level before allocMem, but
-    // the VM updates the NativeCodeVersion's tier only after the JIT completes.
-    // Use the requested tier here and account for a switch to MinOpt separately.
-    NativeCodeVersion::OptimizationTier optimizationTier =
-        config->GetCodeVersion().GetOptimizationTier();
-    isTier1Code =
-        !config->JitSwitchedToMinOpt() &&
-        (optimizationTier == NativeCodeVersion::OptimizationTier1 ||
-         optimizationTier == NativeCodeVersion::OptimizationTier1OSR);
-#endif // FEATURE_TIERED_COMPILATION
-
-    m_jitManager->AllocCode<CodeHeader>(m_pMethodBeingCompiled, totalSize.Value(), GetReserveForJumpStubs(), alignment, isTier1Code, &m_CodeHeader,
-        &m_CodeHeaderRW, &m_codeWriteBufferSize, &m_pCodeHeap, &m_pRealCodeHeader, m_totalUnwindInfos);
-
+#ifdef FEATURE_EH_FUNCLETS
     m_moduleBase = m_pCodeHeap->GetModuleBase();
+#endif
 
-    BYTE* start = (BYTE *)((CodeHeader*)m_CodeHeader)->GetCodeStartAddress();
-    size_t offset = 0;
+    BYTE* current = (BYTE *)((CodeHeader*)m_CodeHeader)->GetCodeStartAddress();
     size_t writeableOffset = (BYTE *)m_CodeHeaderRW - (BYTE *)m_CodeHeader;
 
-    for (unsigned i = 0; i < pArgs->chunksCount; i++)
+    *codeBlock = current;
+    *codeBlockRW = current + writeableOffset;
+    current += codeSize;
+
+    if (pArgs->roDataSize > 0)
     {
-        AllocMemChunk& chunk = pArgs->chunks[i];
-        offset = AlignUp(offset, chunk.alignment);
-        chunk.block = start + offset;
-        chunk.blockRW = start + offset + writeableOffset;
-        offset += chunk.size;
+        current = (BYTE *)ALIGN_UP(current, roDataAlignment);
+        pArgs->roDataBlock = current;
+        pArgs->roDataBlockRW = current + writeableOffset;
+        current += pArgs->roDataSize;
+    }
+    else
+    {
+        pArgs->roDataBlock = NULL;
+        pArgs->roDataBlockRW = NULL;
     }
 
-    offset = AlignUp(offset, sizeof(DWORD));
+#ifdef FEATURE_EH_FUNCLETS
+    current = (BYTE *)ALIGN_UP(current, sizeof(DWORD));
 
-    m_theUnwindBlock = start + offset;
-    offset += m_totalUnwindSize;
+    m_theUnwindBlock = current;
+    current += m_totalUnwindSize;
+#endif
 
-    _ASSERTE(offset <= totalSize.Value());
+    _ASSERTE((SIZE_T)(current - (BYTE *)((CodeHeader*)m_CodeHeader)->GetCodeStartAddress()) <= totalSize.Value());
 
 #ifdef _DEBUG
     m_codeSize = codeSize;
@@ -12862,7 +12627,11 @@ void CEEJitInfo::allocMem (AllocMemArgs *pArgs)
 /*********************************************************************/
 void * CEEJitInfo::allocGCInfo (size_t size)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     BYTE * block = NULL;
 
@@ -12891,7 +12660,11 @@ void * CEEJitInfo::allocGCInfo (size_t size)
 template<typename TCodeHeader>
 void CEECodeGenInfo::setEHcountWorker(unsigned cEH)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -12931,7 +12704,11 @@ void CEECodeGenInfo::setEHinfoWorker(
         unsigned      EHnumber,
         const CORINFO_EH_CLAUSE* clause)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     _ASSERTE(pEHInfo != 0 && EHnumber < pEHInfo->EHCount());
 
@@ -12945,13 +12722,13 @@ void CEECodeGenInfo::setEHinfoWorker(
     pEHClause->Flags          = (CorExceptionFlag)clause->Flags;
 
     LOG((LF_EH, LL_INFO1000000, "Setting EH clause #%d for %s::%s\n", EHnumber, m_pMethodBeingCompiled->m_pszDebugClassName, m_pMethodBeingCompiled->m_pszDebugMethodName));
-    LOG((LF_EH, LL_INFO1000000, "    Flags         : 0x%08x  ->  0x%08x\n",            clause->Flags,         pEHClause->Flags));
-    LOG((LF_EH, LL_INFO1000000, "    TryOffset     : 0x%08x  ->  0x%08x (startpc)\n",  clause->TryOffset,     pEHClause->TryStartPC));
-    LOG((LF_EH, LL_INFO1000000, "    TryLength     : 0x%08x  ->  0x%08x (endpc)\n",    clause->TryLength,     pEHClause->TryEndPC));
-    LOG((LF_EH, LL_INFO1000000, "    HandlerOffset : 0x%08x  ->  0x%08x\n",            clause->HandlerOffset, pEHClause->HandlerStartPC));
-    LOG((LF_EH, LL_INFO1000000, "    HandlerLength : 0x%08x  ->  0x%08x\n",            clause->HandlerLength, pEHClause->HandlerEndPC));
-    LOG((LF_EH, LL_INFO1000000, "    ClassToken    : 0x%08x  ->  0x%08x\n",            clause->ClassToken,    pEHClause->ClassToken));
-    LOG((LF_EH, LL_INFO1000000, "    FilterOffset  : 0x%08x  ->  0x%08x\n",            clause->FilterOffset,  pEHClause->FilterOffset));
+    LOG((LF_EH, LL_INFO1000000, "    Flags         : 0x%08lx  ->  0x%08lx\n",            clause->Flags,         pEHClause->Flags));
+    LOG((LF_EH, LL_INFO1000000, "    TryOffset     : 0x%08lx  ->  0x%08lx (startpc)\n",  clause->TryOffset,     pEHClause->TryStartPC));
+    LOG((LF_EH, LL_INFO1000000, "    TryLength     : 0x%08lx  ->  0x%08lx (endpc)\n",    clause->TryLength,     pEHClause->TryEndPC));
+    LOG((LF_EH, LL_INFO1000000, "    HandlerOffset : 0x%08lx  ->  0x%08lx\n",            clause->HandlerOffset, pEHClause->HandlerStartPC));
+    LOG((LF_EH, LL_INFO1000000, "    HandlerLength : 0x%08lx  ->  0x%08lx\n",            clause->HandlerLength, pEHClause->HandlerEndPC));
+    LOG((LF_EH, LL_INFO1000000, "    ClassToken    : 0x%08lx  ->  0x%08lx\n",            clause->ClassToken,    pEHClause->ClassToken));
+    LOG((LF_EH, LL_INFO1000000, "    FilterOffset  : 0x%08lx  ->  0x%08lx\n",            clause->FilterOffset,  pEHClause->FilterOffset));
 
     if (IsDynamicScope(m_MethodInfo.scope) &&
         ((pEHClause->Flags & (COR_ILEXCEPTION_CLAUSE_FILTER | COR_ILEXCEPTION_CLAUSE_FINALLY | COR_ILEXCEPTION_CLAUSE_FAULT)) == 0) &&
@@ -12969,7 +12746,11 @@ void CEEJitInfo::setEHinfo (
         unsigned      EHnumber,
         const CORINFO_EH_CLAUSE* clause)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
@@ -12987,29 +12768,29 @@ void CEECodeGenInfo::getEHinfo(
                               unsigned               EHnumber, /* IN  */
                               CORINFO_EH_CLAUSE*     clause)   /* OUT */
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     JIT_TO_EE_TRANSITION();
 
     MethodDesc* pMD = GetMethod(ftn);
 
-    bool isMethodBeingCompiled = pMD == m_pMethodBeingCompiled;
-
-    pMD = pMD->GetOrdinaryVariantIfAsyncVersion();
-
     COR_ILMETHOD* pILHeader;
-    if (pMD->IsDynamicMethod())
+    if (IsDynamicMethodHandle(ftn))
     {
         pMD->AsDynamicMethodDesc()->GetResolver()->GetEHInfo(EHnumber, clause);
     }
-    else if (isMethodBeingCompiled)
+    else if (pMD == m_pMethodBeingCompiled)
     {
-        getEHinfoHelper(EHnumber, clause, m_ILHeader);
+        getEHinfoHelper(ftn, EHnumber, clause, m_ILHeader);
     }
     else if (pMD->MayHaveILHeader() && (pILHeader = pMD->GetILHeader()) != NULL)
     {
         COR_ILMETHOD_DECODER header(pILHeader, pMD->GetMDImport(), NULL);
-        getEHinfoHelper(EHnumber, clause, &header);
+        getEHinfoHelper(ftn, EHnumber, clause, &header);
     }
     else if (pMD->IsIL())
     {
@@ -13019,7 +12800,7 @@ void CEECodeGenInfo::getEHinfo(
             _ASSERTE(!"Expected to be able to find transient method details in getEHinfo");
         }
 
-        getEHinfoHelper(EHnumber, clause, details->Header);
+        getEHinfoHelper(ftn, EHnumber, clause, details->Header);
     }
     else
     {
@@ -13030,7 +12811,7 @@ void CEECodeGenInfo::getEHinfo(
 }
 
 static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
-                                       RuntimeCodeGenInfo *comp,
+                                       CEECodeGenInfo *comp,
                                        BYTE **nativeEntry,
                                        uint32_t *nativeSizeOfCode,
                                        NativeCodeVersion nativeCodeVersion)
@@ -13077,6 +12858,7 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
         if (FAILED(ret))
         {
             comp->ResetForJitRetry();
+            ret = CORJIT_SKIPPED;
         }
     }
 
@@ -13102,13 +12884,10 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
 
 /* static */ CORJIT_FLAGS CEEInfo::GetBaseCompileFlags(MethodDesc * ftn)
 {
-    CONTRACTL
-    {
+     CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     //
     // Figure out the code quality flags
@@ -13149,11 +12928,7 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
 
         // If we're a reverse IL stub, we need to use the TrackTransitions variant
         // so we have the target MethodDesc entrypoint to tell the debugger about.
-        bool trackTransitions = ftn->IsILStub();
-#ifdef PROFILING_SUPPORTED
-        trackTransitions = trackTransitions || CORProfilerTrackTransitions();
-#endif // PROFILING_SUPPORTED
-        if (trackTransitions)
+        if (CORProfilerTrackTransitions() || ftn->IsILStub())
         {
             flags.Set(CORJIT_FLAGS::CORJIT_FLAG_TRACK_TRANSITIONS);
         }
@@ -13226,7 +13001,6 @@ void ThrowExceptionForJit(HRESULT res)
 
         case CORJIT_BADCODE:
         case CORJIT_IMPLLIMITATION:
-        case CORJIT_R2R_UNSUPPORTED:
         default:
             COMPlusThrow(kInvalidProgramException);
             break;
@@ -13238,7 +13012,7 @@ void ThrowExceptionForJit(HRESULT res)
 
 static TADDR UnsafeJitFunctionWorker(
     EECodeGenManager *pJitMgr,
-    RuntimeCodeGenInfo *pJitInfo,
+    CEECodeGenInfo *pJitInfo,
     NativeCodeVersion nativeCodeVersion,
     _Out_ ULONG* pSizeOfCode)
 {
@@ -13280,6 +13054,7 @@ static TADDR UnsafeJitFunctionWorker(
                                     ownerTypeForSecurity.GetAssembly(),
                                     pMethodForSecurity->GetAttrs(),
                                     pMethodForSecurity,
+                                    NULL,
                                     accessCheckOptions))
         {
             EX_THROW(EEMethodException, (pMethodForSecurity));
@@ -13318,7 +13093,7 @@ static TADDR UnsafeJitFunctionWorker(
             QueryPerformanceCounter(&methodJitTimeStop);
 
             SString moduleName;
-            ftn->GetModule()->GetAssembly()->GetPEAssembly()->GetPathOrCodeBase(moduleName);
+            ftn->GetModule()->GetDomainAssembly()->GetPEAssembly()->GetPathOrCodeBase(moduleName);
 
             SString codeBase;
             codeBase.AppendPrintf("%s,0x%x,%d,%d\n",
@@ -13389,22 +13164,22 @@ static TADDR UnsafeJitFunctionWorker(
 
 class JumpStubOverflowCheck final
 {
-#if defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
-#if defined(TARGET_AMD64) || defined(TARGET_RISCV64)
+#if defined(TARGET_AMD64) || defined(TARGET_ARM64)
+#if defined(TARGET_AMD64)
     static BOOL g_fAllowRel32;
-#endif // TARGET_AMD64 || TARGET_RISCV64
+#endif // TARGET_AMD64
 
     BOOL _fForceJumpStubOverflow;
     BOOL _fAllowRel32;
     size_t _reserveForJumpStubs;
-#endif // defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#endif // defined(TARGET_AMD64) || defined(TARGET_ARM64)
 
 public:
     JumpStubOverflowCheck()
     {
         STANDARD_VM_CONTRACT;
 
-#if defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#if defined(TARGET_AMD64) || defined(TARGET_ARM64)
         _fForceJumpStubOverflow = FALSE;
 #ifdef _DEBUG
         // Always exercise the overflow codepath with force relocs
@@ -13413,12 +13188,12 @@ public:
 #endif
 
         _fAllowRel32 = FALSE;
-#if defined(TARGET_AMD64) || defined(TARGET_RISCV64)
+#if defined(TARGET_AMD64)
         _fAllowRel32 = (g_fAllowRel32 | _fForceJumpStubOverflow) && g_pConfig->JitEnableOptionalRelocs();
-#endif // TARGET_AMD64 || TARGET_RISCV64
+#endif // TARGET_AMD64
 
         _reserveForJumpStubs = 0;
-#endif // defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#endif // defined(TARGET_AMD64) || defined(TARGET_ARM64)
     }
 
     ~JumpStubOverflowCheck() = default;
@@ -13427,8 +13202,8 @@ public:
     {
         STANDARD_VM_CONTRACT;
 
-#if defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
-#if defined(TARGET_AMD64) || defined(TARGET_RISCV64)
+#if defined(TARGET_AMD64) || defined(TARGET_ARM64)
+#if defined(TARGET_AMD64)
         if (_fForceJumpStubOverflow)
             jitInfo.SetJumpStubOverflow(_fAllowRel32);
         jitInfo.SetAllowRel32(_fAllowRel32);
@@ -13437,24 +13212,24 @@ public:
             jitInfo.SetJumpStubOverflow(_fForceJumpStubOverflow);
 #endif
         jitInfo.SetReserveForJumpStubs(_reserveForJumpStubs);
-#endif // defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#endif // defined(TARGET_AMD64) || defined(TARGET_ARM64)
     }
 
     bool Detected(CEEJitInfo& jitInfo, EEJitManager* jitMgr)
     {
         STANDARD_VM_CONTRACT;
 
-#if defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#if defined(TARGET_AMD64) || defined(TARGET_ARM64)
         if (jitInfo.IsJumpStubOverflow())
         {
             // Try again with fAllowRel32 == FALSE.
 
-#if defined(TARGET_AMD64) || defined(TARGET_RISCV64)
+#if defined(TARGET_AMD64)
             // Disallow rel32 relocs in future.
             g_fAllowRel32 = FALSE;
 
             _fAllowRel32 = FALSE;
-#endif // TARGET_AMD64 || TARGET_RISCV64
+#endif // TARGET_AMD64
 #if defined(TARGET_ARM64)
             _fForceJumpStubOverflow = FALSE;
 #endif // TARGET_ARM64
@@ -13462,16 +13237,16 @@ public:
             _reserveForJumpStubs = jitInfo.GetReserveForJumpStubs();
             return true;
         }
-#endif // defined(TARGET_AMD64) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#endif // defined(TARGET_AMD64) || defined(TARGET_ARM64)
 
         // No overflow detected
         return false;
     }
 };
 
-#if defined(TARGET_AMD64) || defined(TARGET_RISCV64)
+#if defined(TARGET_AMD64)
 BOOL JumpStubOverflowCheck::g_fAllowRel32 = TRUE;
-#endif // TARGET_AMD64 || TARGET_RISCV64
+#endif // TARGET_AMD64
 
 static void LogJitMethodBegin(MethodDesc* ftn)
 {
@@ -13547,9 +13322,15 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
 
 #ifdef FEATURE_INTERPRETER
     InterpreterJitManager* interpreterMgr = ExecutionManager::GetInterpreterJitManager();
-    if (!interpreterMgr->IsInterpreterLoaded() && g_pConfig->EnableInterpreter())
+    if (!interpreterMgr->IsInterpreterLoaded())
     {
+        LPWSTR interpreterConfig;
+        IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_Interpreter, &interpreterConfig));
         if (
+#ifdef FEATURE_JIT
+            // If both JIT and interpret are available, load the interpreter for testing purposes only if the config switch is set
+            (interpreterConfig != NULL) &&
+#endif
             !interpreterMgr->LoadInterpreter())
         {
             EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("Failed to load interpreter"));
@@ -13567,60 +13348,22 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         {
             sizeOfILCode = interpreterJitInfo.getMethodInfoInternal()->ILCodeSize;
 
-#ifdef FEATURE_READYTORUN_AUXILIARY_MODULES
-            // Passing auxiliary state through the JIT-EE interface would allow direct
-            // emission. Backpatch before publication to avoid extending that interface.
-            reinterpret_cast<InterpByteCodeStart*>(ret)->InitializeAuxiliaryEntry(config->GetAuxiliaryActivationFlag());
-#endif // FEATURE_READYTORUN_AUXILIARY_MODULES
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-            PCODE portableEntryPoint = ftn->GetPortableEntryPoint();
-            _ASSERTE(portableEntryPoint != NULL);
-            // The deadlock-aware lock may allow multiple compilations of this method.
-            // The first compilation to publish interpreter data must win.
-            PortableEntryPoint::SetInterpreterDataInterlocked(portableEntryPoint, reinterpret_cast<void*>(PCODEToPINSTR(ret)));
-            ret = portableEntryPoint;
-
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
-            InterpreterPrecode* pPrecode = NULL;
             AllocMemTracker amt;
-            if (ftn->IsDynamicMethod())
-            {
-                // For LCG methods, the precode is stashed in the DynamicMethodDesc, and is shared across all future uses of the DynamicMethodDesc
-                DynamicMethodDesc* pDMD = ftn->AsDynamicMethodDesc();
-                if (pDMD->m_interpreterPrecode != NULL)
-                {
-                    pPrecode = pDMD->m_interpreterPrecode;
-                    pPrecode->GetData()->ByteCodeAddr = ret;
-                    FlushCacheForDynamicMappedStub(pPrecode, sizeof(InterpreterPrecode));
-                }
-                else
-                {
-                    pPrecode = Precode::AllocateInterpreterPrecode(ret, ftn->GetLoaderAllocator(), &amt);
-                    pDMD->m_interpreterPrecode = pPrecode;
-                }
-            }
-            else
-            {
-                pPrecode = Precode::AllocateInterpreterPrecode(ret, ftn->GetLoaderAllocator(), &amt);
-            }
+            InterpreterPrecode* pPrecode = Precode::AllocateInterpreterPrecode(ret, ftn->GetLoaderAllocator(), &amt);
             amt.SuppressRelease();
             ret = PINSTRToPCODE(pPrecode->GetEntryPoint());
-
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-
             *isInterpreterCode = true;
             *isTier0 = interpreterJitInfo.getJitFlagsInternal()->IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0);
         }
     }
 #endif // FEATURE_INTERPRETER
 
-#ifndef FEATURE_DYNAMIC_CODE_COMPILED
+#ifndef FEATURE_JIT
     if (!ret)
     {
         _ASSERTE(!"this platform does not support JIT compilation");
     }
-#else // !FEATURE_DYNAMIC_CODE_COMPILED
+#else // !FEATURE_JIT
     if (!ret)
     {
         EEJitManager *jitMgr = ExecutionManager::GetEEJitManager();
@@ -13679,7 +13422,7 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
             break;
         }
     }
-#endif // !FEATURE_DYNAMIC_CODE_COMPILED
+#endif // !FEATURE_JIT
 
 #ifdef _DEBUG
     static BOOL fHeartbeat = -1;
@@ -13720,6 +13463,8 @@ CorInfoHelpFunc MapReadyToRunHelper(ReadyToRunHelper helperNum)
     case readyToRunHelper:                                  return corInfoHelpFunc;
 #include "readytorunhelpers.h"
 
+    case READYTORUN_HELPER_GetString:                       return CORINFO_HELP_STRCNS;
+
     default:                                                return CORINFO_HELP_UNDEF;
     }
 }
@@ -13758,52 +13503,6 @@ void ComputeGCRefMap(MethodTable * pMT, BYTE * pGCRefMap, size_t cbGCRefMap)
         cur--;
     } while (cur >= last);
 }
-
-MethodTable* GetContinuationTypeFromLayout(PCCOR_SIGNATURE pBlob, Module* currentModule)
-{
-    STANDARD_VM_CONTRACT;
-
-    SigPointer p(pBlob);
-    // Skip Continuation type signature
-    IfFailThrow(p.SkipExactlyOne());
-
-    uint32_t dwFlags;
-    IfFailThrow(p.GetData(&dwFlags));
-
-    uint32_t dwExpectedSize;
-    IfFailThrow(p.GetData(&dwExpectedSize));
-
-    if (((dwFlags & READYTORUN_LAYOUT_GCLayout) == 0)
-        || ((dwFlags & READYTORUN_LAYOUT_Alignment_Native) == 0)
-        || ((dwExpectedSize % TARGET_POINTER_SIZE) != 0))
-    {
-        return nullptr;
-    }
-
-    if (dwFlags & READYTORUN_LAYOUT_GCLayout_Empty)
-    {
-        // No GC references, don't read a bitmap
-        return ::getContinuationType(dwExpectedSize, nullptr, 0, currentModule);
-    }
-    else
-    {
-        uint8_t* pGCRefMapBlob = (uint8_t*)p.GetPtr();
-        size_t objRefsSize = (dwExpectedSize / TARGET_POINTER_SIZE);
-        bool* objRefs = (bool*)_alloca(objRefsSize * sizeof(bool));
-        size_t bytesInBlob = (objRefsSize + 7) / 8;
-        // Expand bitmap to bool array for use with getContinuationType
-        for (size_t byteIndex = 0; byteIndex < bytesInBlob; byteIndex++)
-        {
-            uint8_t b = pGCRefMapBlob[byteIndex];
-            for (int bit = 0; bit < 8 && byteIndex * 8 + bit < objRefsSize; bit++)
-            {
-                objRefs[byteIndex * 8 + bit] = (b & (1 << bit)) != 0;
-            }
-        }
-        return ::getContinuationType(dwExpectedSize, objRefs, objRefsSize, currentModule);
-    }
-}
-
 
 //
 // Type layout check verifies that there was no incompatible change in the value type layout.
@@ -14009,9 +13708,9 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
 
             if (!th.IsTypeDesc())
             {
-                if (g_fEEStarted)
+                if (currentModule->IsReadyToRun())
                 {
-                    // Activate the target explicitly.
+                    // We do not emit activation fixups for version resilient references. Activate the target explicitly.
                     th.AsMethodTable()->EnsureInstanceActive();
                 }
             }
@@ -14025,47 +13724,13 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
         {
             MethodDesc * pMD = ZapSig::DecodeMethod(currentModule, pInfoModule, pBlob);
 
-            if (g_fEEStarted)
+            if (currentModule->IsReadyToRun())
             {
-                // Activate the target explicitly.
+                // We do not emit activation fixups for version resilient references. Activate the target explicitly.
                 pMD->EnsureActive();
             }
 
             result = (size_t)pMD;
-        }
-        break;
-
-    case READYTORUN_FIXUP_DeclaringTypeHandle:
-        {
-            // The signature describes a method; the value of the fixup is the type which declares that method.
-            // The method may be declared on a base type of the type referenced by the token, and the MethodDesc
-            // found for it may belong to a canonical instantiation of that base type, so walk the parent chain of
-            // the (exact) type from the token to recover the exact declaring type.
-            TypeHandle thOwner;
-            MethodDesc * pMethod = ZapSig::DecodeMethod(currentModule, pInfoModule, pBlob, &thOwner);
-
-            MethodTable * pOwnerMT = thOwner.GetMethodTable();
-            MethodTable * pDeclaringMT;
-            if (pMethod->IsArray())
-            {
-                pDeclaringMT = pOwnerMT;
-            }
-            else
-            {
-                pDeclaringMT = pMethod->GetExactDeclaringType(pOwnerMT);
-                if (pDeclaringMT == NULL)
-                    COMPlusThrowHR(COR_E_TYPELOAD);
-            }
-
-            if (g_fEEStarted)
-            {
-                // Activate the target explicitly.
-                pDeclaringMT->EnsureInstanceActive();
-            }
-
-            _ASSERTE(!pDeclaringMT->IsSharedByGenericInstantiations());
-
-            result = (size_t)TypeHandle(pDeclaringMT).AsPtr();
         }
         break;
 
@@ -14101,11 +13766,11 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
             _ASSERTE(pInfoModule->IsFullModule());
             pMD = MemberLoader::GetMethodDescFromMethodDef(static_cast<Module*>(pInfoModule), MethodDef, FALSE);
 
-            pMD->PrepareForUseAsACallTargetOfANativeImage();
+            pMD->PrepareForUseAsADependencyOfANativeImage();
 
-            if (g_fEEStarted)
+            if (currentModule->IsReadyToRun())
             {
-                // Activate the target explicitly.
+                // We do not emit activation fixups for version resilient references. Activate the target explicitly.
                 pMD->EnsureActive();
             }
 
@@ -14122,11 +13787,11 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
             MemberLoader::GetDescFromMemberRef(pInfoModule, MemberRef, &pMD, &pFD, &typeContext, FALSE /* strict metadata checks */, &th);
             _ASSERTE(pMD != NULL);
 
-            pMD->PrepareForUseAsACallTargetOfANativeImage();
+            pMD->PrepareForUseAsADependencyOfANativeImage();
 
-            if (g_fEEStarted)
+            if (currentModule->IsReadyToRun())
             {
-                // Activate the target explicitly.
+                // We do not emit activation fixups for version resilient references. Activate the target explicitly.
                 pMD->EnsureActive();
             }
 
@@ -14136,52 +13801,18 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
     case READYTORUN_FIXUP_MethodEntry:
         {
             pMD = ZapSig::DecodeMethod(currentModule, pInfoModule, pBlob);
-            pMD->PrepareForUseAsACallTargetOfANativeImage();
 
-            if (g_fEEStarted)
+            if (currentModule->IsReadyToRun())
             {
-                // Activate the target explicitly.
+                // We do not emit activation fixups for version resilient references. Activate the target explicitly.
                 pMD->EnsureActive();
             }
 
         MethodEntry:
-            result = pMD->GetMultiCallableAddrOfCode(CORINFO_ACCESS_UNMANAGED_CALLER_MAYBE);
+            result = pMD->GetMultiCallableAddrOfCode(CORINFO_ACCESS_ANY);
         }
         break;
 
-    case READYTORUN_FIXUP_MethodEntry_ReadyToRun:
-        {
-            pMD = ZapSig::DecodeMethod(currentModule, pInfoModule, pBlob);
-            if (pMD->IsWrapperStub() || pMD->IsVtableMethod())
-                pMD->PrepareForUseAsADependencyOfANativeImage();
-
-            if (!pMD->GetModule()->IsReadyToRun())
-            {
-                return FALSE;
-            }
-
-            if (g_fEEStarted)
-            {
-                pMD->EnsureActive();
-            }
-
-            PrepareCodeConfig config(NativeCodeVersion(pMD), FALSE, TRUE);
-            PCODE pEntryPoint = pMD->GetModule()->GetReadyToRunInfo()->GetEntryPoint(pMD, &config, TRUE /* fFixups */);
-            if (pEntryPoint == (PCODE)NULL)
-            {
-                return FALSE;
-            }
-
-            if (pMD->PublishPrecompiledCode(&config, pEntryPoint, false) != pEntryPoint)
-            {
-                return FALSE;
-            }
-
-            result = pEntryPoint;
-        }
-        break;
-
-#ifdef HAS_PINVOKE_IMPORT_PRECODE
     case READYTORUN_FIXUP_IndirectPInvokeTarget:
         {
             MethodDesc *pMethod = ZapSig::DecodeMethod(currentModule, pInfoModule, pBlob);
@@ -14191,7 +13822,6 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
             result = (size_t)(LPVOID)&(pMD->m_pPInvokeTarget);
         }
         break;
-#endif // HAS_PINVOKE_IMPORT_PRECODE
 
     case READYTORUN_FIXUP_PInvokeTarget:
         {
@@ -14200,8 +13830,7 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
                 MethodDesc *pMethod = ZapSig::DecodeMethod(currentModule, pInfoModule, pBlob);
 
                 _ASSERTE(pMethod->IsPInvoke());
-                PInvoke::ResolvePInvokeTarget((PInvokeMethodDesc*)pMethod);
-                result = (size_t)(LPVOID)((PInvokeMethodDesc*)pMethod)->GetPInvokeTarget();
+                result = (size_t)(LPVOID)PInvokeMethodDesc::ResolveAndSetPInvokeTarget((PInvokeMethodDesc*)pMethod);
             }
             else
             {
@@ -14230,32 +13859,6 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
 
     case READYTORUN_FIXUP_Helper:
         {
-#ifdef _DEBUG
-            // Reenable loading types during Eager fixups. These types should all be from CoreLib.
-            class EnableTypeLoadHolder
-            {
-                ULONG _previousForbidTypeLoad = (ULONG)-1;
-            public:
-                EnableTypeLoadHolder()
-                {
-                    if (GetThreadNULLOk() != 0)
-                    {
-                        _previousForbidTypeLoad = GetThreadNULLOk()->m_ulForbidTypeLoad;
-                        GetThreadNULLOk()->m_ulForbidTypeLoad = 0;
-                    }
-                }
-
-                ~EnableTypeLoadHolder()
-                {
-                    if (GetThreadNULLOk() != 0 && _previousForbidTypeLoad != (ULONG)-1)
-                    {
-                        _ASSERTE(GetThreadNULLOk()->m_ulForbidTypeLoad == 0);
-                        GetThreadNULLOk()->m_ulForbidTypeLoad = _previousForbidTypeLoad;
-                    }
-                }
-            }
-            enableTypeLoad;
-#endif
             DWORD helperNum = CorSigUncompressData(pBlob);
 
             CorInfoHelpFunc corInfoHelpFunc = MapReadyToRunHelper((ReadyToRunHelper)helperNum);
@@ -14301,15 +13904,6 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
                 case READYTORUN_HELPER_DelayLoad_Helper_ObjObj:
                     result = (size_t)GetEEFuncEntryPoint(DelayLoad_Helper_ObjObj);
                     break;
-
-                case READYTORUN_HELPER_R2RToInterpreter:
-#if defined(FEATURE_INTERPRETER) && defined(FEATURE_PORTABLE_ENTRYPOINTS)
-                    result = (size_t)GetEEFuncEntryPoint(ExecuteInterpretedMethodWithArgs_PortableEntryPoint);
-                    break;
-#else
-                    STRESS_LOG1(LF_ZAP, LL_WARNING, "READYTORUN_HELPER_R2RToInterpreter unsupported for this target: %d\n", helperNum);
-                    return FALSE;
-#endif
 
                 default:
                     STRESS_LOG1(LF_ZAP, LL_WARNING, "Unknown READYTORUN_HELPER %d\n", helperNum);
@@ -14381,72 +13975,6 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
                     return FALSE;
                 }
             }
-
-            result = 1;
-        }
-        break;
-
-    case READYTORUN_FIXUP_Continuation_Layout:
-        {
-            MethodTable* continuationTypeMethodTable = GetContinuationTypeFromLayout(pBlob, currentModule);
-            if (continuationTypeMethodTable == NULL)
-            {
-                return FALSE;
-            }
-
-            TypeHandle th = TypeHandle(continuationTypeMethodTable);
-            result = (size_t)th.AsPtr();
-        }
-        break;
-
-    case READYTORUN_FIXUP_ResumptionStubEntryPoint:
-        {
-            ReadyToRunInfo * pR2RInfo = currentModule->GetReadyToRunInfo();
-
-            DWORD stubRVA = GET_UNALIGNED_VAL32(pBlob);
-#ifdef TARGET_WASM
-            // Wasm code is a function-table index, not imageBase+RVA; resolve like a method entry point.
-            //
-            PCODE stubEntryPoint = pR2RInfo->GetMinFunctionTableIndex() + stubRVA;
-#else
-            PCODE stubEntryPoint = dac_cast<TADDR>(pR2RInfo->GetImage()->GetBase()) + stubRVA;
-#endif // TARGET_WASM
-
-            pR2RInfo->RegisterResumptionStub(stubEntryPoint);
-
-            result = (size_t)stubEntryPoint;
-        }
-        break;
-
-    case READYTORUN_FIXUP_StoreMultiCallableAddrOfCode:
-        {
-            // Signature: [target code RVA (4 bytes)][location RVA (4 bytes)].
-            // Resolve the target method's runtime MultiCallableAddrOfCode and store it into the
-            // location (a slot embedded in the R2R image, e.g. a compiled method's read-only data).
-            ReadyToRunInfo * pR2RInfo = currentModule->GetReadyToRunInfo();
-
-            DWORD targetRVA = GET_UNALIGNED_VAL32(pBlob);
-            pBlob += sizeof(DWORD);
-            DWORD locationRVA = GET_UNALIGNED_VAL32(pBlob);
-            pBlob += sizeof(DWORD);
-
-#ifdef TARGET_WASM
-            // Wasm code is a function-table index, not imageBase+RVA; but what we actually need is the virtual ip
-            PCODE targetEntryPoint = pR2RInfo->R2RRelativeFunctionIndexToVirtualIP(targetRVA);
-#else
-            PCODE targetEntryPoint = dac_cast<TADDR>(pR2RInfo->GetImage()->GetBase()) + targetRVA;
-#endif // TARGET_WASM
-
-            // The target entry point must already have been registered (e.g. by the
-            // READYTORUN_FIXUP_ResumptionStubEntryPoint fixup, which is ordered before this one).
-            MethodDesc * pTargetMD = pR2RInfo->GetMethodDescForEntryPoint(targetEntryPoint);
-            _ASSERTE(pTargetMD != NULL);
-            if (pTargetMD == NULL)
-                return FALSE;
-
-            void * pCodeAddr = (void*)pTargetMD->GetMultiCallableAddrOfCode(CORINFO_ACCESS_UNMANAGED_CALLER_MAYBE);
-            void ** pLocation = (void**)currentModule->GetReadyToRunImage()->GetRvaData(locationRVA);
-            SET_UNALIGNED_PTR(pLocation, (TADDR)pCodeAddr);
 
             result = 1;
         }
@@ -14543,36 +14071,24 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
             MethodDesc *pImplMethodRuntime;
             if (pDeclMethod->IsInterface())
             {
-                if (pDeclMethod->IsStatic())
+                if (!thImpl.CanCastTo(pDeclMethod->GetMethodTable()))
                 {
-                    pImplMethodRuntime = thImpl.GetMethodTable()->ResolveVirtualStaticMethod(
-                        pDeclMethod->GetMethodTable(),
-                        pDeclMethod,
-                        ResolveVirtualStaticMethodFlags::AllowNullResult |
-                        ResolveVirtualStaticMethodFlags::AllowVariantMatches |
-                        ResolveVirtualStaticMethodFlags::InstantiateResultOverFinalMethodDesc);
-                }
-                else
-                {
-                    if (!thImpl.CanCastTo(pDeclMethod->GetMethodTable()))
-                    {
-                        MethodTable *pInterfaceTypeCanonical = pDeclMethod->GetMethodTable()->GetCanonicalMethodTable();
+                    MethodTable *pInterfaceTypeCanonical = pDeclMethod->GetMethodTable()->GetCanonicalMethodTable();
 
-                        // Its possible for the decl method to need to be found on the only canonically compatible interface on the owning type
-                        MethodTable::InterfaceMapIterator it = thImpl.GetMethodTable()->IterateInterfaceMap();
-                        while (it.Next())
+                    // Its possible for the decl method to need to be found on the only canonically compatible interface on the owning type
+                    MethodTable::InterfaceMapIterator it = thImpl.GetMethodTable()->IterateInterfaceMap();
+                    while (it.Next())
+                    {
+                        MethodTable *pItfInMap = it.GetInterface(thImpl.GetMethodTable());
+                        if (pInterfaceTypeCanonical == pItfInMap->GetCanonicalMethodTable())
                         {
-                            MethodTable *pItfInMap = it.GetInterface(thImpl.GetMethodTable());
-                            if (pInterfaceTypeCanonical == pItfInMap->GetCanonicalMethodTable())
-                            {
-                                pDeclMethod = MethodDesc::FindOrCreateAssociatedMethodDesc(pDeclMethod, pItfInMap, FALSE, pDeclMethod->GetMethodInstantiation(), FALSE, TRUE);
-                                break;
-                            }
+                            pDeclMethod = MethodDesc::FindOrCreateAssociatedMethodDesc(pDeclMethod, pItfInMap, FALSE, pDeclMethod->GetMethodInstantiation(), FALSE, TRUE);
+                            break;
                         }
                     }
-                    DispatchSlot slot = thImpl.GetMethodTable()->FindDispatchSlotForInterfaceMD(pDeclMethod, /*throwOnConflict*/ FALSE);
-                    pImplMethodRuntime = slot.GetMethodDesc();
                 }
+                DispatchSlot slot = thImpl.GetMethodTable()->FindDispatchSlotForInterfaceMD(pDeclMethod, /*throwOnConflict*/ FALSE);
+                pImplMethodRuntime = slot.GetMethodDesc();
             }
             else
             {
@@ -14602,20 +14118,6 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
                 {
                     _ASSERTE(slot < pBaseMT->GetNumVirtuals());
                     pImplMethodRuntime = thImpl.GetMethodTable()->GetMethodDescForSlot(slot);
-                }
-            }
-
-            // Strip off method instantiation for comparison if the method is generic virtual or generic DIM.
-            if (pDeclMethod->HasMethodInstantiation() || pDeclMethod->IsInterface())
-            {
-                if (pImplMethodRuntime != NULL)
-                {
-                    pImplMethodRuntime = pImplMethodRuntime->StripMethodInstantiation();
-                }
-
-                if (pImplMethodCompiler != NULL)
-                {
-                    pImplMethodCompiler = pImplMethodCompiler->StripMethodInstantiation();
                 }
             }
 
@@ -14678,15 +14180,6 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
                 DWORD instructionSetEncoded = CorSigUncompressData(pBlob);
                 bool mustInstructionSetBeSupported = !!(instructionSetEncoded & 1);
                 ReadyToRunInstructionSet instructionSet = (ReadyToRunInstructionSet)(instructionSetEncoded >> 1);
-#ifdef TARGET_WASM
-                // Other images must match the instruction sets CoreLib was compiled for.
-                if (mustInstructionSetBeSupported && currentModule->IsSystem())
-                {
-                    ExecutionManager::GetEEJitManager()->SetInstructionSetFromCoreLib(InstructionSetFromR2RInstructionSet(instructionSet));
-                    corjitFlags = ExecutionManager::GetEEJitManager()->GetCPUCompileFlags();
-                    continue;
-                }
-#endif // TARGET_WASM
                 if (IsInstructionSetSupported(corjitFlags, instructionSet) != mustInstructionSetBeSupported)
                 {
                     return FALSE;
@@ -14819,15 +14312,6 @@ BOOL LoadDynamicInfoEntry(Module *currentModule,
             }
             break;
         }
-
-    case READYTORUN_FIXUP_InjectStringThunks:
-        {
-            ReadyToRunInfo * pR2RInfo = currentModule->GetReadyToRunInfo();
-            ProcessInjectStringThunksFixup(pR2RInfo, pBlob);
-            result = 1;
-        }
-        break;
-
     default:
         STRESS_LOG1(LF_ZAP, LL_WARNING, "Unknown ReadyToRunFixupKind %d\n", kind);
         _ASSERTE(!"Unknown ReadyToRunFixupKind");
@@ -14902,7 +14386,11 @@ bool CEEInfo::getTailCallHelpers(CORINFO_RESOLVED_TOKEN* callToken,
                                  CORINFO_GET_TAILCALL_HELPERS_FLAGS flags,
                                  CORINFO_TAILCALL_HELPERS* pResult)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     bool success = false;
 
@@ -14929,29 +14417,33 @@ static Signature BuildResumptionStubSignature(LoaderAllocator* alloc, AllocMemTr
 {
     SigBuilder sigBuilder;
     sigBuilder.AppendByte(IMAGE_CEE_CS_CALLCONV_DEFAULT);
-    sigBuilder.AppendData(2); // 2 arguments
+    sigBuilder.AppendData(1); // 1 argument
     sigBuilder.AppendElementType(ELEMENT_TYPE_OBJECT); // return type
     sigBuilder.AppendElementType(ELEMENT_TYPE_OBJECT); // continuation
-    sigBuilder.AppendElementType(ELEMENT_TYPE_BYREF); // result location
-    sigBuilder.AppendElementType(ELEMENT_TYPE_U1);
 
     return AllocateSignature(alloc, sigBuilder, pamTracker);
 }
 
 static Signature BuildResumptionStubCalliSignature(MetaSig& msig, MethodTable* mt, LoaderAllocator* alloc, AllocMemTracker* pamTracker)
 {
+    unsigned numArgs = 0;
+    if (msig.HasGenericContextArg())
+    {
+        numArgs++;
+    }
+
+    numArgs++; // Continuation
+
+    numArgs += msig.NumFixedArgs();
+
     SigBuilder sigBuilder;
-    BYTE callConv = IMAGE_CEE_CS_CALLCONV_ASYNC;
+    BYTE callConv = IMAGE_CEE_CS_CALLCONV_DEFAULT;
     if (msig.HasThis())
     {
         callConv |= IMAGE_CEE_CS_CALLCONV_HASTHIS;
     }
-    if (msig.HasGenericContextArg())
-    {
-        callConv |= CORINFO_CALLCONV_PARAMTYPE;
-    }
     sigBuilder.AppendByte(callConv);
-    sigBuilder.AppendData(msig.NumFixedArgs());
+    sigBuilder.AppendData(numArgs);
 
     auto appendTypeHandle = [](SigBuilder& sigBuilder, TypeHandle th)
     {
@@ -14973,6 +14465,14 @@ static Signature BuildResumptionStubCalliSignature(MetaSig& msig, MethodTable* m
     };
 
     appendTypeHandle(sigBuilder, msig.GetRetTypeHandleThrowing()); // return type
+#ifndef TARGET_X86
+    if (msig.HasGenericContextArg())
+    {
+        sigBuilder.AppendElementType(ELEMENT_TYPE_I);
+    }
+
+    sigBuilder.AppendElementType(ELEMENT_TYPE_OBJECT); // continuation
+#endif
 
     msig.Reset();
     CorElementType ty;
@@ -14982,32 +14482,25 @@ static Signature BuildResumptionStubCalliSignature(MetaSig& msig, MethodTable* m
         appendTypeHandle(sigBuilder, tyHnd);
     }
 
+#ifdef TARGET_X86
+    sigBuilder.AppendElementType(ELEMENT_TYPE_OBJECT); // continuation
+
+    if (msig.HasGenericContextArg())
+    {
+        sigBuilder.AppendElementType(ELEMENT_TYPE_I);
+    }
+#endif
+
     return AllocateSignature(alloc, sigBuilder, pamTracker);
 }
 
-#ifdef FEATURE_INTERPRETER
-CORINFO_METHOD_HANDLE CInterpreterJitInfo::getAsyncResumptionStub(void** entryPoint)
+CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub()
 {
-    STANDARD_VM_CONTRACT;
-
-    MethodDesc *pMDResumeFunc = NULL;
-    JIT_TO_EE_TRANSITION();
-
-    pMDResumeFunc = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__RESUME_INTERPRETER_CONTINUATION);
-    *entryPoint = (void*)pMDResumeFunc->GetMultiCallableAddrOfCode();
-
-    EE_TO_JIT_TRANSITION();
-
-    return (CORINFO_METHOD_HANDLE)pMDResumeFunc;
-}
-#endif // FEATURE_INTERPRETER
-
-CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub(void** entryPoint)
-{
-    STANDARD_VM_CONTRACT;
-
-    MethodDesc* result = NULL;
-    JIT_TO_EE_TRANSITION();
+    CONTRACTL{
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
 
     MethodDesc* md = m_pMethodBeingCompiled;
 
@@ -15023,15 +14516,6 @@ CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub(void** entryPoint)
     ILStubLinker sl(md->GetModule(), stubSig, &emptyCtx, NULL, ILSTUB_LINKER_FLAG_NONE);
 
     ILCodeStream* pCode = sl.NewCodeStream(ILStubLinker::kDispatch);
-
-    if (msig.HasGenericContextArg())
-    {
-        pCode->EmitLDC(0);
-        pCode->EmitCALL(METHOD__RUNTIME_HELPERS__SET_NEXT_CALL_GENERIC_CONTEXT, 1, 0);
-    }
-
-    pCode->EmitLDARG(0);
-    pCode->EmitCALL(METHOD__RUNTIME_HELPERS__SET_NEXT_CALL_ASYNC_CONTINUATION, 1, 0);
 
     int numArgs = 0;
 
@@ -15050,31 +14534,47 @@ CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub(void** entryPoint)
         numArgs++;
     }
 
+#ifndef TARGET_X86
+    if (msig.HasGenericContextArg())
+    {
+        pCode->EmitLDC(0);
+        numArgs++;
+    }
+
+    // Continuation
+    pCode->EmitLDARG(0);
+    numArgs++;
+#endif
+
     msig.Reset();
     CorElementType ty;
     while ((ty = msig.NextArg()) != ELEMENT_TYPE_END)
     {
         TypeHandle tyHnd = msig.GetLastTypeHandleThrowing();
-        if (tyHnd.IsByRef())
-        {
-            pCode->EmitLDC(0);
-            pCode->EmitCONV_U();
-        }
-        else
-        {
-            DWORD loc = pCode->NewLocal(LocalDesc(tyHnd));
-            pCode->EmitLDLOCA(loc);
-            pCode->EmitINITOBJ(pCode->GetToken(tyHnd));
-            pCode->EmitLDLOC(loc);
-        }
+        DWORD loc = pCode->NewLocal(LocalDesc(tyHnd));
+        pCode->EmitLDLOCA(loc);
+        pCode->EmitINITOBJ(pCode->GetToken(tyHnd));
+        pCode->EmitLDLOC(loc);
         numArgs++;
     }
 
-#ifdef FEATURE_TIERED_COMPILATION
+#ifdef TARGET_X86
+    // Continuation
+    pCode->EmitLDARG(0);
+
+    if (msig.HasGenericContextArg())
+    {
+        pCode->EmitLDC(0);
+        numArgs++;
+    }
+
+    numArgs++;
+#endif
+
     // Resumption stubs are uniquely coupled to the code version (since the
     // continuation is), so we need to make sure we always keep calling the
     // same version here.
-    PrepareCodeConfig* config = m_pPrepareCodeConfig;
+    PrepareCodeConfig* config = GetThread()->GetCurrentPrepareCodeConfig();
     NativeCodeVersion ncv = config->GetCodeVersion();
     if (ncv.GetOptimizationTier() == NativeCodeVersion::OptimizationTier1OSR)
     {
@@ -15085,12 +14585,11 @@ CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub(void** entryPoint)
         // so through information stored in the continuation).
         _ASSERTE(m_pPatchpointInfoFromRuntime != NULL);
         pCode->EmitLDC((DWORD_PTR)m_pPatchpointInfoFromRuntime->GetTier0EntryPoint());
-#else // !FEATURE_ON_STACK_REPLACEMENT
+#else
         _ASSERTE(!"Unexpected optimization tier with OSR disabled");
-#endif // FEATURE_ON_STACK_REPLACEMENT
+#endif
     }
     else
-#endif // FEATURE_TIERED_COMPILATION
     {
         {
             m_finalCodeAddressSlot = (PCODE*)amTracker.Track(m_pMethodBeingCompiled->GetLoaderAllocator()->GetHighFrequencyHeap()->AllocMem(S_SIZE_T(sizeof(PCODE))));
@@ -15113,7 +14612,7 @@ CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub(void** entryPoint)
 
     TypeHandle continuationTypeHnd = CoreLibBinder::GetClass(CLASS__CONTINUATION);
     DWORD newContinuationLoc = pCode->NewLocal(LocalDesc(continuationTypeHnd));
-    pCode->EmitCALL(METHOD__ASYNC_HELPERS__ASYNC_CALL_CONTINUATION, 0, 1);
+    pCode->EmitCALL(METHOD__STUBHELPERS__ASYNC_CALL_CONTINUATION, 0, 1);
     pCode->EmitSTLOC(newContinuationLoc);
 
     if (!msig.IsReturnTypeVoid())
@@ -15122,9 +14621,93 @@ CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub(void** entryPoint)
         pCode->EmitLDLOC(newContinuationLoc);
         pCode->EmitBRTRUE(doneResult);
 
-        pCode->EmitLDARG(1); // resultLoc
-        pCode->EmitLDLOC(resultLoc);
-        pCode->EmitSTOBJ(pCode->GetToken(resultTypeHnd));
+        // Load 'next' of current continuation
+        pCode->EmitLDARG(0);
+        pCode->EmitLDFLD(FIELD__CONTINUATION__NEXT);
+
+        // Result is placed in GCData[0] if it has GC references (potentially boxing it).
+        bool isOrContainsGCPointers = false;
+        if (CorTypeInfo::IsObjRef(resultTypeHnd.GetInternalCorElementType()) || (resultTypeHnd.IsValueType() && resultTypeHnd.AsMethodTable()->ContainsGCPointers()))
+        {
+            // Load 'gcdata' of next continuation
+            pCode->EmitLDFLD(FIELD__CONTINUATION__GCDATA);
+
+            // Now we have the GC array. At the first index is the result.
+            pCode->EmitLDC(0);
+
+            // NOTE: that we are not using regular boxing (in EmitBOX sense) and allocate our own box instances via a helper.
+            // There are two reasons:
+            // - resultTypeHnd may be a nullable type and have different layout in boxed/unboxed forms.
+            //   We do not want to deal with that.
+            // - resultTypeHnd may contain __Canon fields. Regular boxing would not allow that, but this box is used for a very
+            //   specific internal purpose where we only require that the GC layout of the box matches the data
+            //   that we store in it, thus we want to allow __Canon.
+            if (resultTypeHnd.IsValueType())
+            {
+                // make a box and dup the ref
+                MethodDesc* md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__ALLOC_CONTINUATION_RESULT_BOX);
+                pCode->EmitLDC((DWORD_PTR)resultTypeHnd.AsMethodTable());
+                pCode->EmitCALL(pCode->GetToken(md), 1, 1);
+                pCode->EmitDUP();
+                // dst is the offset of the first field in the box
+                pCode->EmitLDFLDA(FIELD__RAW_DATA__DATA);
+                // load the result
+                pCode->EmitLDLOC(resultLoc);
+                // store into the box
+                pCode->EmitSTOBJ(pCode->GetToken(resultTypeHnd));
+            }
+            else
+            {
+                // load the result
+                pCode->EmitLDLOC(resultLoc);
+            }
+
+            // Store the result.
+            pCode->EmitSTELEM_REF();
+        }
+        else
+        {
+            // Otherwise it goes into Data, either at offset 0 or 4 depending
+            // on CORINFO_CONTINUATION_OSR_IL_OFFSET_IN_DATA.
+            ILCodeLabel* hasOsrILOffset = pCode->NewCodeLabel();
+
+            unsigned nextContinuationLcl = pCode->NewLocal(LocalDesc(continuationTypeHnd));
+            pCode->EmitSTLOC(nextContinuationLcl);
+
+            // Load 'flags' of next continuation
+            pCode->EmitLDLOC(nextContinuationLcl);
+            pCode->EmitLDFLD(FIELD__CONTINUATION__FLAGS);
+            pCode->EmitLDC(CORINFO_CONTINUATION_OSR_IL_OFFSET_IN_DATA);
+            pCode->EmitAND();
+            pCode->EmitBRTRUE(hasOsrILOffset);
+
+            // Load 'data' of next continuation
+            pCode->EmitLDLOC(nextContinuationLcl);
+            pCode->EmitLDFLD(FIELD__CONTINUATION__DATA);
+            // Load address of array at index 0
+            pCode->EmitLDC(0);
+            pCode->EmitLDELEMA(pCode->GetToken(CoreLibBinder::GetClass(CLASS__BYTE)));
+
+            // Store at index 0.
+            pCode->EmitLDLOC(resultLoc);
+            pCode->EmitSTOBJ(pCode->GetToken(resultTypeHnd));
+
+            pCode->EmitBR(doneResult);
+
+            pCode->EmitLabel(hasOsrILOffset);
+
+            // Load 'data' of next continuation
+            pCode->EmitLDLOC(nextContinuationLcl);
+            pCode->EmitLDFLD(FIELD__CONTINUATION__DATA);
+            // Load address of array at index 4
+            pCode->EmitLDC(4);
+            pCode->EmitLDELEMA(pCode->GetToken(CoreLibBinder::GetClass(CLASS__BYTE)));
+
+            // Store at index 4.
+            pCode->EmitLDLOC(resultLoc);
+            pCode->EmitUNALIGNED(1);
+            pCode->EmitSTOBJ(pCode->GetToken(resultTypeHnd));
+        }
 
         pCode->EmitLabel(doneResult);
     }
@@ -15132,7 +14715,7 @@ CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub(void** entryPoint)
     pCode->EmitLDLOC(newContinuationLoc);
     pCode->EmitRET();
 
-    result =
+    MethodDesc* result =
         ILStubCache::CreateAndLinkNewILStubMethodDesc(
             md->GetLoaderAllocator(),
             md->GetLoaderModule()->GetILStubCache()->GetOrCreateStubMethodTable(md->GetLoaderModule()),
@@ -15144,11 +14727,7 @@ CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub(void** entryPoint)
 
     amTracker.SuppressRelease();
 
-    ILStubResolver *pResolver = result->AsDynamicMethodDesc()->GetILStubResolver();
-    pResolver->SetStubTargetMethodDesc(m_pMethodBeingCompiled);
-
-    const char* optimizationTierName = "UnknownTier";
-#ifdef FEATURE_TIERED_COMPILATION
+    const char* optimizationTierName = nullptr;
     switch (ncv.GetOptimizationTier())
     {
     case NativeCodeVersion::OptimizationTier0: optimizationTierName = "Tier0"; break;
@@ -15157,128 +14736,31 @@ CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub(void** entryPoint)
     case NativeCodeVersion::OptimizationTierOptimized: optimizationTierName = "Optimized"; break;
     case NativeCodeVersion::OptimizationTier0Instrumented: optimizationTierName = "Tier0Instrumented"; break;
     case NativeCodeVersion::OptimizationTier1Instrumented: optimizationTierName = "Tier1Instrumented"; break;
-    default: break;
+    default: optimizationTierName = "UnknownTier"; break;
     }
-#endif // FEATURE_TIERED_COMPILATION
+
+    char name[256];
+    int numWritten = sprintf_s(name, ARRAY_SIZE(name), "IL_STUB_AsyncResume_%s_%s", m_pMethodBeingCompiled->GetName(), optimizationTierName);
+    if (numWritten != -1)
+    {
+        AllocMemTracker amTracker;
+        void* allocedMem = amTracker.Track(m_pMethodBeingCompiled->GetLoaderAllocator()->GetLowFrequencyHeap()->AllocMem(S_SIZE_T(numWritten + 1)));
+        memcpy(allocedMem, name, (size_t)(numWritten + 1));
+        result->AsDynamicMethodDesc()->SetMethodName((LPCUTF8)allocedMem);
+        amTracker.SuppressRelease();
+    }
 
 #ifdef _DEBUG
-    LPCUTF8 methodName = m_pMethodBeingCompiled->GetName();
-    size_t stubNameLen = STRING_LENGTH("IL_STUB_AsyncResume__");
-    stubNameLen += strlen(methodName);
-    stubNameLen += strlen(optimizationTierName);
-    stubNameLen++; // "\n"
-
-    AllocMemTracker amTrackerName;
-    char* allocedMem = (char*)amTrackerName.Track(m_pMethodBeingCompiled->GetLoaderAllocator()->GetLowFrequencyHeap()->AllocMem(S_SIZE_T(stubNameLen)));
-    sprintf_s(allocedMem, stubNameLen, "IL_STUB_AsyncResume_%s_%s", m_pMethodBeingCompiled->GetName(), optimizationTierName);
-    result->AsDynamicMethodDesc()->SetMethodName((LPCUTF8)allocedMem);
-    amTrackerName.SuppressRelease();
-
-    LOG((LF_STUBS, LL_INFO1000, "ASYNC: Resumption stub %s created\n", allocedMem));
+    LOG((LF_STUBS, LL_INFO1000, "ASYNC: Resumption stub %s created\n", name));
     sl.LogILStub(CORJIT_FLAGS());
 #endif
-
-    *entryPoint = (void*)result->GetMultiCallableAddrOfCode();
-
-    EE_TO_JIT_TRANSITION();
 
     return CORINFO_METHOD_HANDLE(result);
 }
 
-//---------------------------------------------------------------------------------------
-//
-// Optionally converts an unmanaged calli call site into a call to an IL stub that performs
-// the argument marshalling and the managed/native transition.
-//
-// The IL stub is created (and cached in the IL stub cache by signature) and JIT-compiled here.
-// Compiling it before returning its MethodDesc ensures that calls can directly target its code
-// without entering a prestub that uses the secret stub parameter register.
-//
-// Arguments:
-//    pResolvedToken - the token of the calli call site. Only token, tokenScope and
-//                     tokenContext are valid on entry. On success, hMethod and hClass
-//                     are filled in with the IL stub and its owning class.
-//    fMustConvert   - true if the JIT cannot emit an inline P/Invoke at this call site and
-//                     therefore requires the conversion.
-//
-// Return Value:
-//    true if the call site was converted to a call to an IL stub.
-//
 bool CEEInfo::convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN * pResolvedToken, bool fMustConvert)
 {
-    CONTRACTL {
-        THROWS;
-        GC_TRIGGERS;
-        MODE_PREEMPTIVE;
-    } CONTRACTL_END;
-
-    bool result = false;
-
-    JIT_TO_EE_TRANSITION();
-
-    CORINFO_MODULE_HANDLE scopeHnd = pResolvedToken->tokenScope;
-
-    SigPointer sig{};
-    bool canConvert = true;
-
-    if (IsDynamicScope(scopeHnd))
-    {
-        // The calli that dispatches to the unmanaged target inside a marshalling stub is the
-        // P/Invoke itself and must stay inline. Those call sites always use
-        // TOKEN_ILSTUB_TARGET_SIG, and their IL is owned either by an IL stub MethodDesc or,
-        // for a plain P/Invoke, directly by the PInvokeMethodDesc.
-        if (pResolvedToken->token == (mdToken)TOKEN_ILSTUB_TARGET_SIG)
-        {
-            canConvert = false;
-        }
-        else
-        {
-            sig = GetDynamicResolver(scopeHnd)->ResolveSignature(pResolvedToken->token);
-        }
-    }
-    else
-    {
-        Module* pModule = (Module*)scopeHnd;
-
-        PCCOR_SIGNATURE pSig = NULL;
-        uint32_t cbSig = 0;
-        IfFailThrow(pModule->GetMDImport()->GetSigFromToken(
-            (mdSignature)pResolvedToken->token,
-            (ULONG*)&cbSig,
-            &pSig));
-        sig = SigPointer{ pSig, cbSig };
-    }
-
-    if (canConvert)
-    {
-        PCCOR_SIGNATURE pSig;
-        uint32_t cbSig;
-        sig.GetSignature(&pSig, &cbSig);
-
-        SigTypeContext typeContext;
-        GetTypeContext(pResolvedToken->tokenContext, &typeContext);
-
-        MethodDesc* pStubMD = PInvoke::CreateCalliILStub(
-            GetModule(scopeHnd),
-            Signature(pSig, cbSig),
-            &typeContext,
-            fMustConvert);
-
-        if (pStubMD != NULL)
-        {
-            PCODE pCode = JitILStub(pStubMD);
-            pStubMD->SetCodeEntryPoint(pCode);
-
-            TypeHandle stubType(pStubMD->GetMethodTable());
-            pResolvedToken->hClass = CORINFO_CLASS_HANDLE(stubType.AsPtr());
-            pResolvedToken->hMethod = (CORINFO_METHOD_HANDLE)pStubMD;
-            result = true;
-        }
-    }
-
-    EE_TO_JIT_TRANSITION();
-
-    return result;
+    return false;
 }
 
 void CEEInfo::updateEntryPointForTailCall(CORINFO_CONST_LOOKUP* entryPoint)
@@ -15396,27 +14878,11 @@ void CEEInfo::recordCallSite(
     UNREACHABLE();      // only called on derived class.
 }
 
-void CEEInfo::recordWasmManagedCallSig(
-        CORINFO_SIG_INFO *    callSig       /* IN */
-        )
-{
-    LIMITED_METHOD_CONTRACT;
-    // No-op for the VM. Only meaningful for ReadyToRun Wasm compilation.
-}
-
-void CEEInfo::recordWasmVirtualFunctionPointerLookup(
-        CORINFO_METHOD_HANDLE method        /* IN */
-        )
-{
-    LIMITED_METHOD_CONTRACT;
-    // No-op for the VM. Only meaningful for ReadyToRun Wasm compilation.
-}
-
 void CEEInfo::recordRelocation(
         void *                 location,   /* IN  */
         void *                 locationRW, /* IN  */
         void *                 target,     /* IN  */
-        CorInfoReloc           fRelocType, /* IN  */
+        WORD                   fRelocType, /* IN  */
         INT32                  addlDelta /* IN  */
         )
 {
@@ -15424,52 +14890,17 @@ void CEEInfo::recordRelocation(
     UNREACHABLE();      // only called on derived class.
 }
 
-CorInfoReloc CEEInfo::getRelocTypeHint(void * target)
+WORD CEEInfo::getRelocTypeHint(void * target)
 {
     LIMITED_METHOD_CONTRACT;
-    UNREACHABLE();      // only called on derived class.
-    return CorInfoReloc::NONE;
-}
-
-uint32_t CEEInfo::getAddressAlignment(void* address)
-{
-    LIMITED_METHOD_CONTRACT;
-
-    if (address == NULL)
-    {
-        return 1;
-    }
-
-    // For an absolute runtime address the guaranteed alignment is the largest power of two that
-    // divides it. Cap at the page size, since image rebasing only preserves alignment within a
-    // page.
-    size_t addr     = (size_t)address;
-    size_t lowestBit = addr & (~addr + 1);
-    size_t maxAlign  = 0x1000;
-    return (uint32_t)(lowestBit < maxAlign ? lowestBit : maxAlign);
+    UNREACHABLE_RET();      // only called on derived class.
 }
 
 uint32_t CEEInfo::getExpectedTargetArchitecture()
 {
     LIMITED_METHOD_CONTRACT;
-#if defined(TARGET_X86)
-    return CORINFO_ARCH_X86;
-#elif defined(TARGET_AMD64)
-    return CORINFO_ARCH_X64;
-#elif defined(TARGET_ARM)
-    return CORINFO_ARCH_ARM;
-#elif defined(TARGET_ARM64)
-    return CORINFO_ARCH_ARM64;
-#elif defined(TARGET_LOONGARCH64)
-    return CORINFO_ARCH_LOONGARCH64;
-#elif defined(TARGET_RISCV64)
-    return CORINFO_ARCH_RISCV64;
-#elif defined(TARGET_WASM32)
-    return CORINFO_ARCH_WASM32;
-#else
-    PORTABILITY_ASSERT("NYI: CEEInfo::getExpectedTargetArchitecture");
-    return -1;
-#endif
+
+    return IMAGE_FILE_MACHINE_NATIVE;
 }
 
 void CEEInfo::setBoundaries(CORINFO_METHOD_HANDLE ftn, ULONG32 cMap,
@@ -15495,16 +14926,6 @@ void CEEInfo::reportRichMappings(
     UNREACHABLE();      // only called on derived class.
 }
 
-void CEEInfo::reportAsyncDebugInfo(
-        ICorDebugInfo::AsyncInfo*             asyncInfo,
-        ICorDebugInfo::AsyncSuspensionPoint*  suspensionPoints,
-        ICorDebugInfo::AsyncContinuationVarInfo* vars,
-        uint32_t                              numVars)
-{
-    LIMITED_METHOD_CONTRACT;
-    UNREACHABLE();      // only called on derived class.
-}
-
 void CEEInfo::reportMetadata(const char* key, const void* value, size_t length)
 {
     LIMITED_METHOD_CONTRACT;
@@ -15523,7 +14944,7 @@ PatchpointInfo* CEEInfo::getOSRInfo(unsigned* ilOffset)
     UNREACHABLE();      // only called on derived class.
 }
 
-CORINFO_METHOD_HANDLE CEEInfo::getAsyncResumptionStub(void** entryPoint)
+CORINFO_METHOD_HANDLE CEEInfo::getAsyncResumptionStub()
 {
     LIMITED_METHOD_CONTRACT;
     UNREACHABLE();      // only called on derived class.
@@ -15546,8 +14967,7 @@ void CEEInfo::GetProfilingHandle(bool                      *pbHookFunction,
 }
 
 bool CEEInfo::notifyInstructionSetUsage(CORINFO_InstructionSet instructionSet,
-                                        bool supportEnabled,
-                                        bool preserveNegativeDependency)
+                                        bool supportEnabled)
 {
     LIMITED_METHOD_CONTRACT;
     // Do nothing. This api does not provide value in JIT scenarios and
@@ -15567,9 +14987,10 @@ EECodeInfo::EECodeInfo()
     m_pMD = NULL;
     m_relOffset = 0;
 
+#ifdef FEATURE_EH_FUNCLETS
     m_pFunctionEntry = NULL;
     m_isFuncletCache = IsFuncletCache::NotSet;
-    m_gcInfoToken = { NULL, 0 };
+#endif
 
 #ifdef TARGET_X86
     m_hdrInfoTable = NULL;
@@ -15594,8 +15015,9 @@ void EECodeInfo::Init(PCODE codeAddress, ExecutionManager::ScanFlag scanFlag)
     } CONTRACTL_END;
 
     m_codeAddress = codeAddress;
+#ifdef FEATURE_EH_FUNCLETS
     m_isFuncletCache = IsFuncletCache::NotSet;
-    m_gcInfoToken = { NULL, 0 };
+#endif
 
 #ifdef TARGET_X86
     m_hdrInfoTable = NULL;
@@ -15615,8 +15037,10 @@ Invalid:
     m_pJM = NULL;
     m_pMD = NULL;
     m_relOffset = 0;
+
+#ifdef FEATURE_EH_FUNCLETS
     m_pFunctionEntry = NULL;
-    m_gcInfoToken = { NULL, 0 };
+#endif
 }
 
 TADDR EECodeInfo::GetSavedMethodCode()
@@ -15674,15 +15098,6 @@ NativeCodeVersion EECodeInfo::GetNativeCodeVersion() const
         return NativeCodeVersion();
     }
 
-#if defined(HAVE_GCCOVER) && defined(FEATURE_READYTORUN)
-    // R2R code is the default version, even when its entry point was registered
-    // by a different instantiation or by diagnostic enumeration before publication.
-    if (m_pJM == ExecutionManager::GetReadyToRunJitManager())
-    {
-        return NativeCodeVersion(pMD);
-    }
-#endif // HAVE_GCCOVER && FEATURE_READYTORUN
-
 #ifdef FEATURE_CODE_VERSIONING
     if (pMD->IsVersionable())
     {
@@ -15693,6 +15108,8 @@ NativeCodeVersion EECodeInfo::GetNativeCodeVersion() const
 #endif
     return NativeCodeVersion(pMD);
 }
+
+#if defined(FEATURE_EH_FUNCLETS)
 
 // ----------------------------------------------------------------------------
 // EECodeInfo::GetMainFunctionInfo
@@ -15713,7 +15130,9 @@ EECodeInfo EECodeInfo::GetMainFunctionInfo()
     result.m_relOffset = 0;
     result.m_codeAddress = this->GetStartAddress();
     result.m_pFunctionEntry = NULL;
+#ifdef FEATURE_EH_FUNCLETS
     result.m_isFuncletCache = IsFuncletCache::IsNotFunclet;
+#endif
 
     return result;
 }
@@ -15762,6 +15181,8 @@ BOOL EECodeInfo::HasFrameRegister()
     return fHasFrameRegister;
 }
 #endif // defined(TARGET_AMD64)
+
+#endif // defined(FEATURE_EH_FUNCLETS)
 
 #if defined(TARGET_X86)
 

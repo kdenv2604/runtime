@@ -151,7 +151,10 @@ namespace System.Xml
                         if (schemaInfo != null)
                         {
                             element = parent as XmlElement;
-                            element?.XmlName = _doc!.AddXmlName(element.Prefix, element.LocalName, element.NamespaceURI, schemaInfo);
+                            if (element != null)
+                            {
+                                element.XmlName = _doc!.AddXmlName(element.Prefix, element.LocalName, element.NamespaceURI, schemaInfo);
+                            }
                         }
                         if (parent.ParentNode == null)
                         {

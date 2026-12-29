@@ -30,7 +30,6 @@
 #include "fieldmarshaler.h"
 #include "versionresilienthashcode.h"
 #include "typehashingalgorithms.h"
-#include "contractimpl.h"
 
 #ifdef FEATURE_COMINTEROP
 #include "comcallablewrapper.h"
@@ -57,14 +56,14 @@ bool FixupSignatureContainingInternalTypes(
 // Verify that the structure sizes of our MethodDescs support proper
 // aligning for atomic stub replacement.
 //
-static_assert((sizeof(MethodDescChunk)       & MethodDesc::ALIGNMENT_MASK) == 0);
-static_assert((sizeof(MethodDesc)            & MethodDesc::ALIGNMENT_MASK) == 0);
-static_assert((sizeof(FCallMethodDesc)       & MethodDesc::ALIGNMENT_MASK) == 0);
-static_assert((sizeof(PInvokeMethodDesc)     & MethodDesc::ALIGNMENT_MASK) == 0);
-static_assert((sizeof(EEImplMethodDesc)      & MethodDesc::ALIGNMENT_MASK) == 0);
-static_assert((sizeof(ArrayMethodDesc)       & MethodDesc::ALIGNMENT_MASK) == 0);
-static_assert((sizeof(CLRToCOMCallMethodDesc) & MethodDesc::ALIGNMENT_MASK) == 0);
-static_assert((sizeof(DynamicMethodDesc)     & MethodDesc::ALIGNMENT_MASK) == 0);
+static_assert_no_msg((sizeof(MethodDescChunk)       & MethodDesc::ALIGNMENT_MASK) == 0);
+static_assert_no_msg((sizeof(MethodDesc)            & MethodDesc::ALIGNMENT_MASK) == 0);
+static_assert_no_msg((sizeof(FCallMethodDesc)       & MethodDesc::ALIGNMENT_MASK) == 0);
+static_assert_no_msg((sizeof(PInvokeMethodDesc)     & MethodDesc::ALIGNMENT_MASK) == 0);
+static_assert_no_msg((sizeof(EEImplMethodDesc)      & MethodDesc::ALIGNMENT_MASK) == 0);
+static_assert_no_msg((sizeof(ArrayMethodDesc)       & MethodDesc::ALIGNMENT_MASK) == 0);
+static_assert_no_msg((sizeof(CLRToCOMCallMethodDesc) & MethodDesc::ALIGNMENT_MASK) == 0);
+static_assert_no_msg((sizeof(DynamicMethodDesc)     & MethodDesc::ALIGNMENT_MASK) == 0);
 
 #define METHOD_DESC_SIZES(adjustment)                                       \
     adjustment + sizeof(MethodDesc),                 /* mcIL            */  \
@@ -105,32 +104,25 @@ const BYTE MethodDesc::s_ClassificationSizeTable[] = {
 #ifndef FEATURE_COMINTEROP
 #undef CLRToCOMCallMethodDesc
 #endif
-BOOL ArgIteratorBaseForPInvoke::IsRegPassedStruct(TypeHandle th)
-{
-    if (th.IsNativeValueType())
-    {
-        return th.AsNativeValueType()->GetNativeLayoutInfo()->IsNativeStructPassedInRegisters();
-    }
-    else
-    {
-        return th.GetMethodTable()->IsRegPassedStruct();
-    }
-}
-#if defined(UNIX_AMD64_ABI)
-SystemVEightByteRegistersInfo ArgIteratorBaseForPInvoke::GetEightByteRegistersInfo(TypeHandle th)
-{
-    if (!th.IsNativeValueType())
-    {
-        return th.AsMethodTable()->GetClass()->GetEightByteRegistersInfo();
-    }
 
-    SystemVStructRegisterPassingHelper helper((unsigned int)th.GetSize());
-    bool result = th.AsNativeValueType()->ClassifyEightBytes(&helper, true /* nativeLayout */);
-    // The answer must be true at this point.
-    _ASSERTE(result);
-    return SystemVEightByteRegistersInfo(helper);
-}
-#endif
+class ArgIteratorBaseForPInvoke : public ArgIteratorBase
+{
+protected:
+    FORCEINLINE BOOL IsRegPassedStruct(MethodTable* pMT)
+    {
+        return pMT->GetNativeLayoutInfo()->IsNativeStructPassedInRegisters();
+    }
+};
+
+class PInvokeArgIterator : public ArgIteratorTemplate<ArgIteratorBaseForPInvoke>
+{
+public:
+    PInvokeArgIterator(MetaSig* pSig)
+    {
+        m_pSig = pSig;
+    }
+};
+
 
 //*******************************************************************************
 SIZE_T MethodDesc::SizeOf()
@@ -159,7 +151,7 @@ BOOL PInvokeMethodDesc::HasDefaultDllImportSearchPathsAttribute()
     }
     CONTRACTL_END;
 
-    if (m_wPInvokeFlags & kDefaultDllImportSearchPathsIsCached)
+    if(IsDefaultDllImportSearchPathsAttributeCached())
     {
         return (m_wPInvokeFlags  & kDefaultDllImportSearchPathsStatus) != 0;
     }
@@ -240,10 +232,6 @@ HRESULT MethodDesc::EnsureCodeDataExists(AllocMemTracker *pamTracker)
     if (alloc == NULL)
         return E_OUTOFMEMORY;
 
-#ifdef FEATURE_CODE_VERSIONING
-    alloc->OptimizationTier = NativeCodeVersion::OptimizationTierUnknown;
-#endif
-
     // Try to set the field. Suppress clean-up if we win the race.
     if (InterlockedCompareExchangeT(&m_codeData, (MethodDescCodeData*)alloc, NULL) == NULL)
         amTracker.SuppressRelease();
@@ -251,7 +239,6 @@ HRESULT MethodDesc::EnsureCodeDataExists(AllocMemTracker *pamTracker)
     return S_OK;
 }
 
-#ifdef FEATURE_CODE_VERSIONING
 HRESULT MethodDesc::SetMethodDescVersionState(PTR_MethodDescVersioningState state)
 {
     WRAPPER_NO_CONTRACT;
@@ -266,249 +253,32 @@ HRESULT MethodDesc::SetMethodDescVersionState(PTR_MethodDescVersioningState stat
     return S_OK;
 }
 
-void MethodDesc::SetMethodDescOptimizationTier(NativeCodeVersion::OptimizationTier tier)
-{
-    STANDARD_VM_CONTRACT;
-
-    IfFailThrow(EnsureCodeDataExists(NULL));
-
-    _ASSERTE(m_codeData != NULL);
-    VolatileStoreWithoutBarrier(&m_codeData->OptimizationTier, tier);
-}
-
-#if defined(_DEBUG) && defined(ALLOW_SXS_JIT)
-HRESULT MethodDesc::SetMethodDescAltJitPatchpointInfo(PatchpointInfo* pInfo)
-{
-    WRAPPER_NO_CONTRACT;
-
-    HRESULT hr;
-    IfFailRet(EnsureCodeDataExists(NULL));
-
-    _ASSERTE(m_codeData != NULL);
-    VolatileStoreWithoutBarrier(&m_codeData->AltJitPatchpointInfo, pInfo);
-    return S_OK;
-}
-
-PatchpointInfo* MethodDesc::GetMethodDescAltJitPatchpointInfo()
-{
-    WRAPPER_NO_CONTRACT;
-    if (m_codeData == NULL)
-        return nullptr;
-    return VolatileLoadWithoutBarrier(&m_codeData->AltJitPatchpointInfo);
-}
-#endif // _DEBUG && ALLOW_SXS_JIT
-
-#endif // FEATURE_CODE_VERSIONING
-
 #ifdef FEATURE_INTERPRETER
-// Cache the calli cookie on the MethodDesc
-// Returns true if the current call set the cookie, false if it was already set
-bool MethodDesc::SetCalliCookie(InterpreterCalliCookie cookie)
+// Set the call stub for the interpreter to JIT/AOT calls
+// Returns true if the current call set the stub, false if it was already set
+bool MethodDesc::SetCallStub(CallStubHeader *pHeader)
 {
     STANDARD_VM_CONTRACT;
 
     IfFailThrow(EnsureCodeDataExists(NULL));
 
     _ASSERTE(m_codeData != NULL);
-    return InterlockedCompareExchangeT((void**)&m_codeData->CalliCookie, (void*)cookie, (void*)NULL) == NULL;
+    return InterlockedCompareExchangeT(&m_codeData->CallStub, pHeader, NULL) == NULL;
 }
 
-InterpreterCalliCookie MethodDesc::GetCalliCookie()
+CallStubHeader *MethodDesc::GetCallStub()
 {
     LIMITED_METHOD_CONTRACT;
 
     PTR_MethodDescCodeData codeData = VolatileLoadWithoutBarrier(&m_codeData);
     if (codeData == NULL)
         return NULL;
-    return (InterpreterCalliCookie)VolatileLoadWithoutBarrier(&codeData->CalliCookie);
+    return VolatileLoadWithoutBarrier(&codeData->CallStub);
 }
 #endif // FEATURE_INTERPRETER
 
 #endif //!DACCESS_COMPILE
 
-PTR_BYTE MethodDesc::GetGCRefMap()
-{
-    LIMITED_METHOD_DAC_CONTRACT;
-
-    PTR_MethodDescCodeData codeData = VolatileLoad(&m_codeData);
-    return codeData != nullptr ? VolatileLoad(&codeData->GCRefMap) : nullptr;
-}
-
-static PTR_BYTE GetShareableGCRefMap(MethodDesc* pMD)
-{
-    LIMITED_METHOD_DAC_CONTRACT;
-
-    if (pMD == nullptr || pMD->HasMethodInstantiation() || pMD->RequiresInstArg())
-        return nullptr;
-    return pMD->GetGCRefMap();
-}
-
-static PTR_BYTE FindGCRefMapForSlot(MethodTable* pMT, DWORD slot)
-{
-    LIMITED_METHOD_DAC_CONTRACT;
-
-    do
-    {
-        // Publication stays on the resolved declaration. Overrides can therefore hold
-        // a map even when the method that originally introduced the slot does not.
-        for (MethodTable::IntroducedMethodIterator it(pMT, FALSE); it.IsValid(); it.Next())
-        {
-            MethodDesc* pMD = it.GetMethodDesc();
-            if (pMD->GetSlot() == slot && !pMD->IsUnboxingStub())
-            {
-                PTR_BYTE map = GetShareableGCRefMap(pMD);
-                if (map != nullptr)
-                    return map;
-            }
-        }
-        if (pMT->IsInterface() || slot >= pMT->GetNumVirtuals())
-            break;
-        pMT = pMT->GetParentMethodTable();
-    }
-    while (pMT != nullptr && slot < pMT->GetNumVirtuals());
-
-    return nullptr;
-}
-
-static bool IsSameGCRefMapImplementation(MethodDesc* pMethod, MethodDesc* pCandidate)
-{
-    LIMITED_METHOD_DAC_CONTRACT;
-
-    return pCandidate != nullptr && pMethod->HasSameMethodDefAs(pCandidate) &&
-        pMethod->GetMethodTable()->GetCanonicalMethodTable() == pCandidate->GetMethodTable()->GetCanonicalMethodTable();
-}
-
-PTR_BYTE MethodDesc::CacheGCRefMapIfCodeDataExists(PTR_BYTE pGCRefMap)
-{
-    LIMITED_METHOD_DAC_CONTRACT;
-
-#ifndef DACCESS_COMPILE
-    // Lookup runs under frame/GC contracts: never allocate code data or make pages writable.
-    PTR_MethodDescCodeData codeData = VolatileLoad(&m_codeData);
-    if (codeData != nullptr && !RequiresInstArg())
-        InterlockedCompareExchangeT(&codeData->GCRefMap, pGCRefMap, nullptr);
-#endif // !DACCESS_COMPILE
-    return pGCRefMap;
-}
-
-PTR_BYTE MethodDesc::FindGCRefMap(MethodTable* pReceiverMT, bool isDispatch)
-{
-    LIMITED_METHOD_DAC_CONTRACT;
-
-    // Dispatch suppresses hidden instantiation arguments; exact method-entry frames do not.
-    PTR_BYTE map = isDispatch ? GetShareableGCRefMap(this) : GetGCRefMap();
-    if (map != nullptr)
-        return map;
-
-    if (HasMethodInstantiation() || (!isDispatch && RequiresInstArg()))
-        return nullptr;
-
-    if (IsStatic())
-        return nullptr;
-
-    MethodTable* pOwner = GetMethodTable();
-    map = FindGCRefMapForSlot(pOwner, GetSlot());
-    if (map != nullptr)
-        return CacheGCRefMapIfCodeDataExists(map);
-
-    if (pReceiverMT == nullptr)
-        pReceiverMT = pOwner;
-    if (pReceiverMT->IsInterface())
-        return nullptr;
-
-    MethodDesc* pImplementation = this;
-    if (pOwner->IsInterface())
-    {
-        // Interface and class slot numbers occupy different spaces. Find the implementation
-        // before looking for other declarations unified with its class slot.
-        bool found = false;
-        for (MethodTable* pMT = pReceiverMT; pMT != nullptr && !found; pMT = pMT->GetParentMethodTable())
-        {
-            for (DispatchMap::EncodedMapIterator it(pMT->GetDispatchMap()); it.IsValid(); it.Next())
-            {
-                DispatchMapEntry* entry = it.Entry();
-                if (entry->GetSlotNumber() == GetSlot() &&
-                    pMT->GetInterfaceMap()[entry->GetTypeID().GetInterfaceNum()].GetMethodTable() == pOwner)
-                {
-                    MethodDesc* pTarget = pReceiverMT->GetMethodDescForSlot_NoThrow(entry->GetTargetSlotNumber());
-                    if (pTarget != nullptr)
-                    {
-                        pImplementation = pTarget;
-                        found = true;
-                    }
-                    break;
-                }
-            }
-        }
-        if (!found)
-            return nullptr;
-        map = FindGCRefMapForSlot(pImplementation->GetMethodTable(), pImplementation->GetSlot());
-        if (map != nullptr)
-            return CacheGCRefMapIfCodeDataExists(map);
-    }
-
-    for (MethodTable* pMT = pReceiverMT; pMT != nullptr; pMT = pMT->GetParentMethodTable())
-    {
-        DispatchMap* dispatchMap = pMT->GetDispatchMap();
-        if (dispatchMap == nullptr)
-            continue;
-
-        UINT32 source, target;
-        DispatchMap::ClassSlotIterator aliases(dispatchMap);
-        while (aliases.Next(&source, &target))
-        {
-            // The current receiver's final vtable incorporates inherited, chained unification.
-            MethodDesc* pSource = pReceiverMT->GetMethodDescForSlot_NoThrow(source);
-            MethodDesc* pTarget = pReceiverMT->GetMethodDescForSlot_NoThrow(target);
-            if (IsSameGCRefMapImplementation(pImplementation, pSource) ||
-                IsSameGCRefMapImplementation(pImplementation, pTarget))
-            {
-                map = FindGCRefMapForSlot(pMT, source);
-                if (map != nullptr)
-                    return CacheGCRefMapIfCodeDataExists(map);
-                map = FindGCRefMapForSlot(pMT, target);
-                if (map != nullptr)
-                    return CacheGCRefMapIfCodeDataExists(map);
-            }
-        }
-
-        for (DispatchMap::EncodedMapIterator it(dispatchMap); it.IsValid(); it.Next())
-        {
-            DispatchMapEntry* entry = it.Entry();
-            MethodDesc* pTarget = pReceiverMT->GetMethodDescForSlot_NoThrow(entry->GetTargetSlotNumber());
-            if (!IsSameGCRefMapImplementation(pImplementation, pTarget))
-                continue;
-            MethodTable* pInterface = pMT->GetInterfaceMap()[entry->GetTypeID().GetInterfaceNum()].GetMethodTable();
-            map = FindGCRefMapForSlot(pInterface, entry->GetSlotNumber());
-            if (map != nullptr)
-                return CacheGCRefMapIfCodeDataExists(map);
-        }
-    }
-    return nullptr;
-}
-
-#ifndef DACCESS_COMPILE
-void MethodDesc::SetGCRefMap(PTR_BYTE pGCRefMap)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-    _ASSERTE(pGCRefMap != nullptr);
-
-    // The map belongs to a non-collectible ReadyToRun image and outlives this MethodDesc.
-    if (GetGCRefMap() == nullptr)
-    {
-        IfFailThrow(EnsureCodeDataExists(nullptr));
-        InterlockedCompareExchangeT(&m_codeData->GCRefMap, pGCRefMap, nullptr);
-    }
-}
-#endif // !DACCESS_COMPILE
-
-#ifdef FEATURE_CODE_VERSIONING
 PTR_MethodDescVersioningState MethodDesc::GetMethodDescVersionState()
 {
     WRAPPER_NO_CONTRACT;
@@ -518,24 +288,12 @@ PTR_MethodDescVersioningState MethodDesc::GetMethodDescVersionState()
     return VolatileLoadWithoutBarrier(&codeData->VersioningState);
 }
 
-NativeCodeVersion::OptimizationTier MethodDesc::GetMethodDescOptimizationTier()
-{
-    WRAPPER_NO_CONTRACT;
-    PTR_MethodDescCodeData codeData = VolatileLoadWithoutBarrier(&m_codeData);
-    if (codeData == NULL)
-        return NativeCodeVersion::OptimizationTierUnknown;
-    return VolatileLoadWithoutBarrier(&codeData->OptimizationTier);
-}
-#endif // FEATURE_CODE_VERSIONING
-
 //*******************************************************************************
 LPCUTF8 MethodDesc::GetNameThrowing()
 {
     CONTRACTL
     {
         THROWS;
-        GC_TRIGGERS;
-        MODE_ANY;
     }
     CONTRACTL_END;
 
@@ -566,6 +324,7 @@ LPCUTF8 MethodDesc::GetName()
     {
         if (FORBIDGC_LOADER_USE_ENABLED()) NOTHROW; else THROWS; // MethodImpl::FindMethodDesc can throw.
         GC_NOTRIGGER;
+        FORBID_FAULT;
         SUPPORTS_DAC;
     }
     CONTRACTL_END;
@@ -590,7 +349,7 @@ LPCUTF8 MethodDesc::GetName()
             result = NULL;
         }
 
-        return result;
+        return(result);
     }
 }
 
@@ -682,6 +441,7 @@ void MethodDesc::GetSig(PCCOR_SIGNATURE *ppSig, DWORD *pcSig)
     {
         NOTHROW;
         GC_NOTRIGGER;
+        FORBID_FAULT;
         SUPPORTS_DAC;
     }
     CONTRACTL_END
@@ -702,13 +462,8 @@ void MethodDesc::GetSig(PCCOR_SIGNATURE *ppSig, DWORD *pcSig)
     if (IsAsyncVariantMethod())
     {
         Signature sig = GetAddrOfAsyncMethodData()->sig;
-        *pcSig = sig.GetRawSigLen();
-#ifdef DACCESS_COMPILE
-        *ppSig = (PCCOR_SIGNATURE)
-            DacInstantiateTypeByAddress((TADDR)sig.GetRawSig(), *pcSig, true);
-#else // !DACCESS_COMPILE
         *ppSig = sig.GetRawSig();
-#endif // !DACCESS_COMPILE
+        *pcSig = sig.GetRawSigLen();
         return;
     }
 
@@ -734,6 +489,7 @@ void MethodDesc::GetSigFromMetadata(IMDInternalImport * importer,
     {
         NOTHROW;
         GC_NOTRIGGER;
+        FORBID_FAULT;
         SUPPORTS_DAC;
     }
     CONTRACTL_END
@@ -801,7 +557,7 @@ PCODE MethodDesc::GetMethodEntryPoint()
     {
         THROWS;
         GC_NOTRIGGER;
-        MODE_PREEMPTIVE;
+        MODE_ANY;
         SUPPORTS_DAC;
     }
     CONTRACTL_END;
@@ -947,6 +703,7 @@ DWORD MethodDesc::GetNumGenericMethodArgs()
     {
         NOTHROW;
         GC_NOTRIGGER;
+        FORBID_FAULT;
         CANNOT_TAKE_LOCK;
         SUPPORTS_DAC;
     }
@@ -991,6 +748,7 @@ Instantiation MethodDesc::GetExactClassInstantiation(TypeHandle possibleObjType)
     {
         NOTHROW;
         GC_NOTRIGGER;
+        FORBID_FAULT;
         SUPPORTS_DAC;
     }
     CONTRACTL_END
@@ -1009,10 +767,7 @@ BOOL MethodDesc::HasSameMethodDefAs(MethodDesc * pMD)
     if (this == pMD)
         return TRUE;
 
-    return (GetMemberDef() == pMD->GetMemberDef()) &&
-        (GetModule() == pMD->GetModule()) &&
-        (pMD->IsAsyncVariantMethod() == IsAsyncVariantMethod()) &&
-        (pMD->IsReturnDroppingThunk() == IsReturnDroppingThunk());
+    return (GetMemberDef() == pMD->GetMemberDef()) && (GetModule() == pMD->GetModule() && pMD->IsAsyncVariantMethod() == IsAsyncVariantMethod());
 }
 
 //*******************************************************************************
@@ -1041,6 +796,7 @@ Instantiation MethodDesc::LoadMethodInstantiation()
     {
         THROWS;
         GC_TRIGGERS;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END
 
@@ -1059,6 +815,7 @@ BOOL MethodDesc::ContainsGenericVariables()
     {
         NOTHROW;
         GC_NOTRIGGER;
+        FORBID_FAULT;
     }
     CONTRACTL_END
 
@@ -1139,7 +896,7 @@ WORD MethodDesc::InterlockedUpdateFlags(WORD wMask, BOOL fSet)
 #else // !BIGENDIAN
     if ((offsetof(MethodDesc, m_wFlags) & 0x3) != 0) {
 #endif // !BIGENDIAN
-        static_assert(sizeof(m_wFlags) == 2);
+        static_assert_no_msg(sizeof(m_wFlags) == 2);
         dwMask <<= 16;
     }
 
@@ -1169,7 +926,7 @@ WORD MethodDesc::InterlockedUpdateFlags3(WORD wMask, BOOL fSet)
 #else // !BIGENDIAN
     if ((offsetof(MethodDesc, m_wFlags3AndTokenRemainder) & 0x3) != 0) {
 #endif // !BIGENDIAN
-        static_assert(sizeof(m_wFlags3AndTokenRemainder) == 2);
+        static_assert_no_msg(sizeof(m_wFlags3AndTokenRemainder) == 2);
         dwMask <<= 16;
     }
 
@@ -1242,7 +999,7 @@ WORD MethodDescChunk::InterlockedUpdateFlags(WORD wMask, BOOL fSet)
 #else // !BIGENDIAN
     if ((offsetof(MethodDescChunk, m_flagsAndTokenRange) & 0x3) != 0) {
 #endif // !BIGENDIAN
-        static_assert(sizeof(m_flagsAndTokenRange) == 2);
+        static_assert_no_msg(sizeof(m_flagsAndTokenRange) == 2);
         dwMask <<= 16;
     }
 
@@ -1325,7 +1082,7 @@ PCODE MethodDesc::GetNativeCodeAnyVersion()
     {
         return pDefaultCode;
     }
-#ifdef FEATURE_CODE_VERSIONING
+
     else
     {
         CodeVersionManager *pCodeVersionManager = GetCodeVersionManager();
@@ -1343,10 +1100,8 @@ PCODE MethodDesc::GetNativeCodeAnyVersion()
                 }
             }
         }
+        return (PCODE)NULL;
     }
-#endif // FEATURE_CODE_VERSIONING
-
-    return (PCODE)NULL;
 }
 
 //*******************************************************************************
@@ -1403,6 +1158,7 @@ ULONG MethodDesc::GetRVA()
     {
         NOTHROW;
         GC_NOTRIGGER;
+        FORBID_FAULT;
         SUPPORTS_DAC;
         PRECONDITION((IsIL() && MayHaveILHeader()) ||
             (IsPInvoke() && ((PInvokeMethodDesc*)this)->IsEarlyBound()));
@@ -1489,65 +1245,6 @@ COR_ILMETHOD* MethodDesc::GetILHeader()
 #endif // !DACCESS_COMPILE
 }
 
-COR_ILMETHOD* MethodDesc::GetActiveILHeader()
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_NOTRIGGER;
-        PRECONDITION(MayHaveILHeader());
-    }
-    CONTRACTL_END
-
-#ifdef FEATURE_CODE_VERSIONING
-    if (InEnCEnabledModule())
-    {
-        CodeVersionManager *pCodeVersionManager = GetCodeVersionManager();
-        if (pCodeVersionManager->GetILCodeVersioningState(dac_cast<PTR_Module>(GetModule()), GetMemberDef()) != NULL)
-        {
-            CodeVersionManager::LockHolder codeVersioningLockHolder;
-            ILCodeVersion activeVersion = pCodeVersionManager->GetActiveILCodeVersion(PTR_MethodDesc(this));
-            if (!activeVersion.IsNull() && activeVersion.GetSource() == CodeVersionSource::kEnC)
-            {
-                return activeVersion.GetIL();
-            }
-        }
-    }
-#endif // FEATURE_CODE_VERSIONING
-
-    return GetILHeader();
-}
-
-COR_ILMETHOD* MethodDesc::GetILHeaderForNativeCode(PCODE nativeCodeStartAddress)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_NOTRIGGER;
-        PRECONDITION(MayHaveILHeader());
-    }
-    CONTRACTL_END
-
-#ifdef FEATURE_CODE_VERSIONING
-    if (IsVersionable() && nativeCodeStartAddress != (PCODE)NULL)
-    {
-        CodeVersionManager *pCodeVersionManager = GetCodeVersionManager();
-        CodeVersionManager::LockHolder codeVersioningLockHolder;
-        NativeCodeVersion nativeCodeVersion = pCodeVersionManager->GetNativeCodeVersion(PTR_MethodDesc(this), nativeCodeStartAddress);
-        if (!nativeCodeVersion.IsNull())
-        {
-            ILCodeVersion ilCodeVersion = nativeCodeVersion.GetILCodeVersion();
-            if (!ilCodeVersion.IsNull() && ilCodeVersion.GetSource() == CodeVersionSource::kEnC)
-            {
-                return ilCodeVersion.GetIL();
-            }
-        }
-    }
-#endif // FEATURE_CODE_VERSIONING
-
-    return GetILHeader();
-}
-
 #if defined(TARGET_X86) && defined(HAVE_GCCOVER)
 //*******************************************************************************
 ReturnKind MethodDesc::GetReturnKind()
@@ -1556,6 +1253,7 @@ ReturnKind MethodDesc::GetReturnKind()
     {
         if (FORBIDGC_LOADER_USE_ENABLED()) NOTHROW; else THROWS;
         GC_NOTRIGGER;
+        FORBID_FAULT;
     }
     CONTRACTL_END
 
@@ -1572,21 +1270,6 @@ ReturnKind MethodDesc::GetReturnKind()
     TypeHandle thValueType;
 
     MetaSig sig(this);
-    // R2R callers may leave the return type unloaded, and this stack-walk path cannot load it.
-    if (sig.GetReturnType() == ELEMENT_TYPE_VALUETYPE)
-    {
-        TypeHandle thRet = sig.GetReturnProps().GetTypeHandleThrowing(
-            sig.GetModule(),
-            sig.GetSigTypeContext(),
-            ClassLoader::DontLoadTypes,
-            CLASS_LOAD_APPROXPARENTS,
-            TRUE /* dropGenericArgumentLevel */);
-        if (thRet.IsNull())
-        {
-            return RT_Illegal;
-        }
-    }
-
     CorElementType et = sig.GetReturnTypeNormalized(&thValueType);
 
     switch (et)
@@ -1636,7 +1319,8 @@ ReturnKind MethodDesc::GetReturnKind()
             break;
 
         case ELEMENT_TYPE_VOID:
-            if (IsObjectReturningCtor())
+            // String constructors return objects..
+            if (IsCtor() && GetMethodTable()->HasComponentSize())
             {
                 return RT_Object;
             }
@@ -1686,7 +1370,7 @@ WORD MethodDesc::GetComSlot()
     {
         THROWS;
         GC_NOTRIGGER;
-        PRECONDITION(!IsAsyncMethod());
+        FORBID_FAULT;
     }
     CONTRACTL_END
 
@@ -1736,13 +1420,6 @@ DWORD MethodDesc::GetAttrs() const
         _ASSERTE(!"If this ever fires, then this method should return HRESULT");
         return 0;
     }
-    if (IsReturnDroppingThunk() || IsCovariantForwardingThunk())
-    {
-        // These thunks are synthesized by the runtime and always have an implementation,
-        // even when the covariant override that needs the thunk is abstract.
-        dwAttributes &= ~mdAbstract;
-    }
-
     return dwAttributes;
 }
 
@@ -1817,6 +1494,7 @@ Module *MethodDesc::GetModule() const
 {
     STATIC_CONTRACT_NOTHROW;
     STATIC_CONTRACT_GC_NOTRIGGER;
+    STATIC_CONTRACT_FORBID_FAULT;
     SUPPORTS_DAC;
 
     MethodTable* pMT = GetMethodDescChunk()->GetMethodTable();
@@ -1843,7 +1521,7 @@ BOOL MethodDesc::IsWrapperStub()
     WRAPPER_NO_CONTRACT;
     SUPPORTS_DAC;
 
-    return IsUnboxingStub() || IsInstantiatingStub();
+    return (IsUnboxingStub() || IsInstantiatingStub());
 }
 
 #ifndef DACCESS_COMPILE
@@ -1884,6 +1562,7 @@ MethodDesc *MethodDesc::GetExistingWrappedMethodDesc()
     {
         THROWS;
         GC_NOTRIGGER;
+        MODE_ANY;
     }
     CONTRACTL_END;
 
@@ -1979,7 +1658,7 @@ BOOL MethodDesc::IsRuntimeMethodHandle()
     WRAPPER_NO_CONTRACT;
 
     // <TODO> Refine this check further for BoxedEntryPointStubs </TODO>
-    return !HasMethodInstantiation() || !IsSharedByGenericMethodInstantiations();
+    return (!HasMethodInstantiation() || !IsSharedByGenericMethodInstantiations());
 }
 
 //*******************************************************************************
@@ -1990,12 +1669,15 @@ BOOL MethodDesc::IsRuntimeMethodHandle()
 // C2.m2 -> C2.m2
 MethodDesc* MethodDesc::LoadTypicalMethodDefinition()
 {
-    CONTRACTL
+    CONTRACT(MethodDesc*)
     {
         THROWS;
         GC_TRIGGERS;
+        INJECT_FAULT(COMPlusThrowOM(););
+        POSTCONDITION(CheckPointer(RETVAL));
+        POSTCONDITION(RETVAL->IsTypicalMethodDefinition());
     }
-    CONTRACTL_END
+    CONTRACT_END
 
 #ifndef DACCESS_COMPILE
     if (HasClassOrMethodInstantiation())
@@ -2015,13 +1697,12 @@ MethodDesc* MethodDesc::LoadTypicalMethodDefinition()
         MethodDesc *resultMD = pMT->GetParallelMethodDesc(this);
         _ASSERTE(resultMD != NULL);
         resultMD->CheckRestore();
-        _ASSERTE((resultMD)->IsTypicalMethodDefinition());
-        return resultMD;
+        RETURN (resultMD);
     }
     else
 #endif // !DACCESS_COMPILE
     {
-        return this;
+        RETURN(this);
     }
 }
 
@@ -2061,6 +1742,19 @@ UINT MethodDesc::SizeOfArgStack()
     return argit.SizeOfArgStack();
 }
 
+
+UINT MethodDesc::SizeOfNativeArgStack()
+{
+#ifndef UNIX_AMD64_ABI
+    return SizeOfArgStack();
+#else
+    WRAPPER_NO_CONTRACT;
+    MetaSig msig(this);
+    PInvokeArgIterator argit(&msig);
+    return argit.SizeOfArgStack();
+#endif
+}
+
 #ifdef TARGET_X86
 //*******************************************************************************
 UINT MethodDesc::CbStackPop()
@@ -2070,7 +1764,8 @@ UINT MethodDesc::CbStackPop()
     MetaSig msig(this);
     ArgIterator argit(&msig);
 
-    if (IsStringCtor())
+    bool fCtorOfVariableSizedObject = msig.HasThis() && (GetMethodTable() == g_pStringClass) && IsCtor();
+    if (fCtorOfVariableSizedObject)
     {
         msig.ClearHasThis();
     }
@@ -2089,37 +1784,41 @@ UINT MethodDesc::CbStackPop()
 // @todo check uses and clean this up
 MethodDesc* MethodDesc::StripMethodInstantiation()
 {
-    CONTRACTL
+    CONTRACT(MethodDesc*)
     {
         NOTHROW;
         GC_NOTRIGGER;
+        FORBID_FAULT;
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END
+    CONTRACT_END
 
     if (!HasClassOrMethodInstantiation())
-        return this;
+        RETURN(this);
 
     MethodTable *pMT = GetMethodTable()->GetCanonicalMethodTable();
     MethodDesc *resultMD = pMT->GetParallelMethodDesc(this);
     _ASSERTE(resultMD->IsGenericMethodDefinition() || !resultMD->HasMethodInstantiation());
-    return resultMD;
+    RETURN(resultMD);
 }
 
 //*******************************************************************************
 MethodDescChunk *MethodDescChunk::CreateChunk(LoaderHeap *pHeap, DWORD methodDescCount,
     DWORD classification, BOOL fNonVtableSlot, BOOL fNativeCodeSlot, BOOL fAsyncMethodData, MethodTable *pInitialMT, AllocMemTracker *pamTracker, Module *pLoaderModule)
 {
-    CONTRACTL
+    CONTRACT(MethodDescChunk *)
     {
         THROWS;
         GC_NOTRIGGER;
+        INJECT_FAULT(ThrowOutOfMemory());
 
         PRECONDITION(CheckPointer(pHeap));
         PRECONDITION(CheckPointer(pInitialMT));
         PRECONDITION(CheckPointer(pamTracker));
 
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     SIZE_T oneSize = MethodDesc::GetBaseSize(classification);
 
@@ -2189,7 +1888,7 @@ MethodDescChunk *MethodDescChunk::CreateChunk(LoaderHeap *pHeap, DWORD methodDes
     }
     while (methodDescCount > 0);
 
-    return pFirstChunk;
+    RETURN pFirstChunk;
 }
 
 //--------------------------------------------------------------------
@@ -2207,24 +1906,27 @@ MethodDescChunk *MethodDescChunk::CreateChunk(LoaderHeap *pHeap, DWORD methodDes
 // The following resolve virtual dispatch for the given method on the given
 // object down to an actual address to call, including any
 // handling of context proxies and other thunking layers.
-MethodDesc* MethodDesc::ResolveGenericVirtualMethod(OBJECTREF *orThis, MethodTable* pMTOfThis)
+MethodDesc* MethodDesc::ResolveGenericVirtualMethod(OBJECTREF *orThis)
 {
-    CONTRACTL
+    CONTRACT(MethodDesc *)
     {
-        STANDARD_VM_CHECK;
+        THROWS;
+        GC_TRIGGERS;
 
         PRECONDITION(IsVtableMethod());
         PRECONDITION(HasMethodInstantiation());
         PRECONDITION(!ContainsGenericVariables());
+        POSTCONDITION(CheckPointer(RETVAL));
+        POSTCONDITION(RETVAL->HasMethodInstantiation());
     }
-    CONTRACTL_END;
+    CONTRACT_END;
+
+    // Method table of target (might be instantiated)
+    MethodTable *pObjMT = (*orThis)->GetMethodTable();
 
     // This is the static method descriptor describing the call.
     // It is not the destination of the call, which we must compute.
     MethodDesc* pStaticMD = this;
-
-    // Return dropping thunks should only be called virtually through base
-    _ASSERTE(!pStaticMD->IsReturnDroppingThunk());
 
     // Strip off the method instantiation if present
     MethodDesc* pStaticMDWithoutGenericMethodArgs = pStaticMD->StripMethodInstantiation();
@@ -2233,8 +1935,8 @@ MethodDesc* MethodDesc::ResolveGenericVirtualMethod(OBJECTREF *orThis, MethodTab
     MethodDesc *pTargetMDBeforeGenericMethodArgs =
         pStaticMD->IsInterface()
         ? MethodTable::GetMethodDescForInterfaceMethodAndServer(TypeHandle(pStaticMD->GetMethodTable()),
-                                                                pStaticMDWithoutGenericMethodArgs,orThis, pMTOfThis)
-        : pMTOfThis->GetMethodDescForSlot(pStaticMDWithoutGenericMethodArgs->GetSlot());
+                                                                pStaticMDWithoutGenericMethodArgs,orThis)
+        : pObjMT->GetMethodDescForSlot(pStaticMDWithoutGenericMethodArgs->GetSlot());
 
     pTargetMDBeforeGenericMethodArgs->CheckRestore();
 
@@ -2248,16 +1950,16 @@ MethodDesc* MethodDesc::ResolveGenericVirtualMethod(OBJECTREF *orThis, MethodTab
     // same as the static, i.e. the virtual method has not been overridden.
     if (!pTargetMT->IsSharedByGenericInstantiations() && !pTargetMT->IsValueType() &&
         pTargetMDBeforeGenericMethodArgs == pStaticMDWithoutGenericMethodArgs)
-        return pStaticMD;
+        RETURN(pStaticMD);
 
     if (pTargetMT->IsSharedByGenericInstantiations())
     {
         pTargetMT = ClassLoader::LoadGenericInstantiationThrowing(pTargetMT->GetModule(),
                                                                   pTargetMT->GetCl(),
-                                                                  pTargetMDBeforeGenericMethodArgs->GetExactClassInstantiation(TypeHandle(pMTOfThis))).GetMethodTable();
+                                                                  pTargetMDBeforeGenericMethodArgs->GetExactClassInstantiation(TypeHandle(pObjMT))).GetMethodTable();
     }
 
-    return(MethodDesc::FindOrCreateAssociatedMethodDesc(
+    RETURN(MethodDesc::FindOrCreateAssociatedMethodDesc(
         pTargetMDBeforeGenericMethodArgs,
         pTargetMT,
         (pTargetMT->IsValueType()), /* get unboxing entry point if a struct*/
@@ -2265,73 +1967,53 @@ MethodDesc* MethodDesc::ResolveGenericVirtualMethod(OBJECTREF *orThis, MethodTab
         FALSE /* no allowInstParam */ ));
 }
 
-PCODE MethodDesc::GetSingleCallableAddrOfCode()
+//*******************************************************************************
+PCODE MethodDesc::GetSingleCallableAddrOfVirtualizedCode(OBJECTREF *orThis, TypeHandle staticTH)
 {
     WRAPPER_NO_CONTRACT;
-    _ASSERTE(!IsGenericMethodDefinition());
-    return GetMethodEntryPoint();
-}
-
-PCODE MethodDesc::GetSingleCallableAddrOfCodeForUnmanagedCallersOnly()
-{
-    CONTRACTL
-    {
-        STANDARD_VM_CHECK;
-        // On portable entrypoint platforms resolving the entrypoint may need to run the prestub
-        // (e.g. to publish R2R native code for the method), which can trigger a GC.
-        PRECONDITION(HasUnmanagedCallersOnlyAttribute());
-    }
-    CONTRACTL_END;
-
-    PCODE entryPoint;
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    entryPoint = GetPortableEntryPoint();
-    (void)PortableEntryPoint::ToPortableEntryPoint(entryPoint)->EnsureCodeForUnmanagedCallersOnly();
-    entryPoint = (PCODE)PortableEntryPoint::GetActualCode(entryPoint);
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
-    entryPoint = GetSingleCallableAddrOfCode();
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-
-    return entryPoint;
-}
-
-//*******************************************************************************
-PCODE MethodDesc::GetSingleCallableAddrOfVirtualizedCode(OBJECTREF *orThis, MethodTable* pMTOfThis, TypeHandle staticTH)
-{
-    // Resolving a generic virtual method can throw.
-    STANDARD_VM_CONTRACT;
-
     PRECONDITION(IsVtableMethod());
 
+    MethodTable *pObjMT = (*orThis)->GetMethodTable();
 
     if (HasMethodInstantiation())
     {
         CheckRestore();
-        MethodDesc *pResultMD = ResolveGenericVirtualMethod(orThis, pMTOfThis);
+        MethodDesc *pResultMD = ResolveGenericVirtualMethod(orThis);
+
+        // If we're remoting this call we can't call directly on the returned
+        // method desc, we need to go through a stub that guarantees we end up
+        // in the remoting handler. The stub we use below is normally just for
+        // non-virtual calls on virtual methods (that have the same problem
+        // where we could end up bypassing the remoting system), but it serves
+        // our purpose here (basically pushes our correctly instantiated,
+        // resolved method desc on the stack and calls the remoting code).
 
         return pResultMD->GetSingleCallableAddrOfCode();
     }
 
     if (IsInterface())
     {
-        MethodDesc * pTargetMD = MethodTable::GetMethodDescForInterfaceMethodAndServer(staticTH, this, orThis, pMTOfThis);
+        MethodDesc * pTargetMD = MethodTable::GetMethodDescForInterfaceMethodAndServer(staticTH,this,orThis);
         return pTargetMD->GetSingleCallableAddrOfCode();
     }
 
-    return pMTOfThis->GetRestoredSlot(GetSlot());
+    return pObjMT->GetRestoredSlot(GetSlot());
 }
 
-MethodDesc* MethodDesc::GetMethodDescOfVirtualizedCode(OBJECTREF *orThis, MethodTable* pMTOfThis, TypeHandle staticTH)
+MethodDesc* MethodDesc::GetMethodDescOfVirtualizedCode(OBJECTREF *orThis, TypeHandle staticTH)
 {
-    CONTRACTL
+    CONTRACT(MethodDesc*)
     {
-        STANDARD_VM_CHECK;
+        THROWS;
+        GC_TRIGGERS;
 
         PRECONDITION(IsVtableMethod());
         PRECONDITION(!staticTH.IsNull() || !IsInterface()); // If this is a non-interface method, staticTH may be null
+        POSTCONDITION(RETVAL != NULL);
     }
-    CONTRACTL_END;
+    CONTRACT_END;
+    // Method table of target (might be instantiated)
+    MethodTable *pObjMT = (*orThis)->GetMethodTable();
 
     // This is the static method descriptor describing the call.
     // It is not the destination of the call, which we must compute.
@@ -2340,28 +2022,33 @@ MethodDesc* MethodDesc::GetMethodDescOfVirtualizedCode(OBJECTREF *orThis, Method
     if (pStaticMD->HasMethodInstantiation())
     {
         CheckRestore();
-        return ResolveGenericVirtualMethod(orThis, pMTOfThis);
+        RETURN(ResolveGenericVirtualMethod(orThis));
     }
 
     if (pStaticMD->IsInterface())
     {
-        return MethodTable::GetMethodDescForInterfaceMethodAndServer(staticTH, pStaticMD, orThis, pMTOfThis);
+        RETURN(MethodTable::GetMethodDescForInterfaceMethodAndServer(staticTH, pStaticMD, orThis));
     }
 
-    // Method table of target (might be instantiated)
-    return pMTOfThis->GetMethodDescForSlot(pStaticMD->GetSlot());
+    RETURN(pObjMT->GetMethodDescForSlot(pStaticMD->GetSlot()));
 }
 
 //*******************************************************************************
 // The following resolve virtual dispatch for the given method on the given
 // object down to an actual address to call, including any
 // handling of context proxies and other thunking layers.
-PCODE MethodDesc::GetMultiCallableAddrOfVirtualizedCode(OBJECTREF *orThis, MethodTable* pMTOfThis, TypeHandle staticTH)
+PCODE MethodDesc::GetMultiCallableAddrOfVirtualizedCode(OBJECTREF *orThis, TypeHandle staticTH)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACT(PCODE)
+    {
+        THROWS;
+        GC_TRIGGERS;
+        POSTCONDITION(RETVAL != NULL);
+    }
+    CONTRACT_END;
 
-    MethodDesc *pTargetMD = GetMethodDescOfVirtualizedCode(orThis, pMTOfThis, staticTH);
-    return pTargetMD->GetMultiCallableAddrOfCode();
+    MethodDesc *pTargetMD = GetMethodDescOfVirtualizedCode(orThis, staticTH);
+    RETURN(pTargetMD->GetMultiCallableAddrOfCode());
 }
 
 //*******************************************************************************
@@ -2371,20 +2058,19 @@ PCODE MethodDesc::GetMultiCallableAddrOfCode(CORINFO_ACCESS_FLAGS accessFlags /*
     {
         THROWS;
         GC_TRIGGERS;
+        INJECT_FAULT(COMPlusThrowOM());
     }
     CONTRACTL_END
 
     PCODE ret = TryGetMultiCallableAddrOfCode(accessFlags);
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    _ASSERTE((ret != (PCODE)NULL) && "PortableEntryPoint logic should always cause the TryGetMultiCallableAddrOfCode to return a value");
-#else
     if (ret == (PCODE)NULL)
     {
+        GCX_COOP();
+
         // We have to allocate funcptr stub
         ret = GetLoaderAllocator()->GetFuncPtrStubs()->GetFuncPtrStub(this);
     }
-#endif
 
     return ret;
 }
@@ -2423,6 +2109,7 @@ PCODE MethodDesc::TryGetMultiCallableAddrOfCode(CORINFO_ACCESS_FLAGS accessFlags
     {
         THROWS;
         GC_TRIGGERS;
+        INJECT_FAULT(COMPlusThrowOM());
     }
     CONTRACTL_END
 
@@ -2431,13 +2118,12 @@ PCODE MethodDesc::TryGetMultiCallableAddrOfCode(CORINFO_ACCESS_FLAGS accessFlags
         COMPlusThrow(kInvalidOperationException, IDS_EE_CODEEXECUTION_CONTAINSGENERICVAR);
     }
 
-#ifdef _DEBUG
     if (accessFlags & CORINFO_ACCESS_LDFTN)
     {
         // Whenever we use LDFTN on shared-generic-code-which-requires-an-extra-parameter
-        // we need to give out the address of an instantiating stub. This is why we give
-        // out GetStableEntryPoint() for IsInstantiatingStub() via the IsWrapperStub() case: this is
-        // safe. But first we assert that we only use GetMultiCallableAddrOfCode on
+        // we need to give out the address of an instantiating stub.  This is why we give
+        // out GetStableEntryPoint() for the IsInstantiatingStub() case: this is
+        // safe.  But first we assert that we only use GetMultiCallableAddrOfCode on
         // the instantiating stubs and not on the shared code itself.
         _ASSERTE(!RequiresInstArg());
         _ASSERTE(!IsSharedByGenericMethodInstantiations());
@@ -2446,34 +2132,6 @@ PCODE MethodDesc::TryGetMultiCallableAddrOfCode(CORINFO_ACCESS_FLAGS accessFlags
         _ASSERTE((accessFlags & ~CORINFO_ACCESS_LDFTN) == 0);
     }
 
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
-    // If HasUnmanagedCallersOnlyAttribute() is true, then CORINFO_ACCESS_UNMANAGED_CALLER_MAYBE must be set.
-    // We only validate this on non portable entrypoints because HasUnmanagedCallersOnlyAttribute()
-    // is an unnecessary cost, even in non-Release builds, on portable entrypoint platforms.
-    if (HasUnmanagedCallersOnlyAttribute())
-    {
-        _ASSERTE((accessFlags & CORINFO_ACCESS_UNMANAGED_CALLER_MAYBE) != 0);
-    }
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
-#endif // _DEBUG
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    PCODE entryPoint = GetPortableEntryPoint();
-    if (accessFlags & CORINFO_ACCESS_UNMANAGED_CALLER_MAYBE
-        && PortableEntryPoint::ToPortableEntryPoint(entryPoint)->EnsureCodeForUnmanagedCallersOnly())
-    {
-        entryPoint = (PCODE)PortableEntryPoint::GetActualCode(entryPoint);
-    }
-    else
-    {
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-        MethodDesc::EnsurePortableEntryPointIsCallableFromR2R(entryPoint);
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-    }
-
-    return entryPoint;
-
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
     if (RequiresStableEntryPoint() && !HasStableEntryPoint())
         GetOrCreatePrecode();
 
@@ -2535,17 +2193,16 @@ PCODE MethodDesc::TryGetMultiCallableAddrOfCode(CORINFO_ACCESS_FLAGS accessFlags
         //
         return GetTemporaryEntryPoint();
     }
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
 }
 
 //*******************************************************************************
-PCODE MethodDesc::GetCallTarget(OBJECTREF* pThisObj, MethodTable *pMTThis, TypeHandle ownerType)
+PCODE MethodDesc::GetCallTarget(OBJECTREF* pThisObj, TypeHandle ownerType)
 {
     CONTRACTL
     {
         THROWS;                 // Resolving a generic virtual method can throw
         GC_TRIGGERS;
-        MODE_PREEMPTIVE;
+        MODE_COOPERATIVE;
     }
     CONTRACTL_END
 
@@ -2554,10 +2211,9 @@ PCODE MethodDesc::GetCallTarget(OBJECTREF* pThisObj, MethodTable *pMTThis, TypeH
     if (IsVtableMethod() && !GetMethodTable()->IsValueType())
     {
         CONSISTENCY_CHECK(NULL != pThisObj);
-        _ASSERTE(NULL != pMTThis);
         if (ownerType.IsNull())
             ownerType = GetMethodTable();
-        pTarget = GetSingleCallableAddrOfVirtualizedCode(pThisObj, pMTThis, ownerType);
+        pTarget = GetSingleCallableAddrOfVirtualizedCode(pThisObj, ownerType);
     }
     else
     {
@@ -2567,57 +2223,52 @@ PCODE MethodDesc::GetCallTarget(OBJECTREF* pThisObj, MethodTable *pMTThis, TypeH
     return pTarget;
 }
 
-#endif // !DACCESS_COMPILE
-
 MethodDesc* NonVirtualEntry2MethodDesc(PCODE entryPoint)
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
     }
     CONTRACTL_END
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    return PortableEntryPoint::GetMethodDesc(entryPoint);
-
-#else // FEATURE_PORTABLE_ENTRYPOINTS
     RangeSection* pRS = ExecutionManager::FindCodeRange(entryPoint, ExecutionManager::GetScanFlags());
     if (pRS == NULL)
     {
         return NULL;
     }
 
-    if (pRS->_flags & RangeSection::RANGE_SECTION_RANGELIST)
+    // Inlined fast path for fixup precode and stub precode from RangeList implementation
+    if (pRS->_flags == RangeSection::RANGE_SECTION_RANGELIST)
     {
-        Precode* pPrecode = Precode::GetPrecodeFromEntryPoint(entryPoint);
-#ifdef DACCESS_COMPILE
-        // GetPrecodeFromEntryPoint can return NULL under DAC
-        if (pPrecode == NULL)
-            return NULL;
-#endif
         if (pRS->_pRangeList->GetCodeBlockKind() == STUB_CODE_BLOCK_FIXUPPRECODE)
         {
-            return dac_cast<PTR_MethodDesc>(pPrecode->AsFixupPrecode()->GetMethodDesc());
+            return (MethodDesc*)((FixupPrecode*)PCODEToPINSTR(entryPoint))->GetMethodDesc();
         }
         if (pRS->_pRangeList->GetCodeBlockKind() == STUB_CODE_BLOCK_STUBPRECODE)
         {
-            return dac_cast<PTR_MethodDesc>(pPrecode->AsStubPrecode()->GetMethodDesc());
+            return (MethodDesc*)((StubPrecode*)PCODEToPINSTR(entryPoint))->GetMethodDesc();
         }
     }
-    else
+
+    MethodDesc* pMD;
+    if (pRS->_pjit->JitCodeToMethodInfo(pRS, entryPoint, &pMD, NULL))
+        return pMD;
+
+    auto stubCodeBlockKind = pRS->_pjit->GetStubCodeBlockKind(pRS, entryPoint);
+
+    switch(stubCodeBlockKind)
     {
-        MethodDesc* pMD;
-        if (pRS->_pjit->JitCodeToMethodInfo(pRS, entryPoint, &pMD, NULL))
-            return pMD;
+    case STUB_CODE_BLOCK_FIXUPPRECODE:
+        return (MethodDesc*)((FixupPrecode*)PCODEToPINSTR(entryPoint))->GetMethodDesc();
+    case STUB_CODE_BLOCK_STUBPRECODE:
+        return (MethodDesc*)((StubPrecode*)PCODEToPINSTR(entryPoint))->GetMethodDesc();
+    default:
+        // We should never get here
+        _ASSERTE(!"NonVirtualEntry2MethodDesc failed for RangeSection");
+        return NULL;
     }
-
-    return NULL;
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
 }
-
-#ifndef DACCESS_COMPILE
 
 static void GetNameOfTypeDefOrRef(Module* pModule, mdToken tk, LPCSTR* pName, LPCSTR* pNamespace)
 {
@@ -2659,8 +2310,15 @@ bool IsTypeDefOrRefImplementedInSystemModule(Module* pModule, mdToken tk)
     return false;
 }
 
-MethodReturnKind ClassifyMethodReturnKind(SigPointer sig, Module* pModule, ULONG* offsetOfAsyncDetails, ULONG* elementTypeLength, bool *isValueTask)
+MethodReturnKind ClassifyMethodReturnKind(SigPointer sig, Module* pModule, ULONG* offsetOfAsyncDetails, bool *isValueTask)
 {
+    // Without runtime async, every declared method is classified as a NormalMethod.
+    // Thus code that handles runtime async scenarios becomes unreachable.
+    if (!g_pConfig->RuntimeAsync())
+    {
+        return MethodReturnKind::NormalMethod;
+    }
+
     PCCOR_SIGNATURE initialSig = sig.GetPtr();
     uint32_t data;
     IfFailThrow(sig.GetCallingConvInfo(&data));
@@ -2702,12 +2360,7 @@ MethodReturnKind ClassifyMethodReturnKind(SigPointer sig, Module* pModule, ULONG
             if ((strcmp(name, *isValueTask ? "ValueTask`1" : "Task`1") == 0) && strcmp(_namespace, "System.Threading.Tasks") == 0)
             {
                 if (IsTypeDefOrRefImplementedInSystemModule(pModule, tk))
-                {
-                    PCCOR_SIGNATURE elementStart = sig.GetPtr();
-                    sig.SkipExactlyOne();
-                    *elementTypeLength = (ULONG)(sig.GetPtr() - elementStart);
                     return MethodReturnKind::GenericTaskReturningMethod;
-                }
             }
         }
     }
@@ -2728,7 +2381,7 @@ MethodReturnKind ClassifyMethodReturnKind(SigPointer sig, Module* pModule, ULONG
 }
 
 //*******************************************************************************
-BOOL MethodDesc::ShouldCallPrestub()
+BOOL MethodDesc::IsPointingToPrestub()
 {
     CONTRACTL
     {
@@ -2738,30 +2391,20 @@ BOOL MethodDesc::ShouldCallPrestub()
     }
     CONTRACTL_END;
 
-    PCODE methodEntryPoint;
     if (!HasStableEntryPoint())
     {
         if (IsVersionableWithVtableSlotBackpatch())
         {
-            methodEntryPoint = GetMethodEntryPointIfExists();
-            return methodEntryPoint == (PCODE)NULL
-                || methodEntryPoint == GetTemporaryEntryPointIfExists();
+            PCODE methodEntrypoint = GetMethodEntryPointIfExists();
+            return methodEntrypoint == GetTemporaryEntryPointIfExists() && methodEntrypoint != (PCODE)NULL;
         }
         return TRUE;
     }
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    methodEntryPoint = GetStableEntryPoint();
-    return methodEntryPoint == (PCODE)NULL
-        || (!PortableEntryPoint::HasInterpreterData(methodEntryPoint)
-            && !PortableEntryPoint::HasNativeEntryPoint(methodEntryPoint));
-
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
     if (!HasPrecode())
         return FALSE;
 
     return GetPrecode()->IsPointingToPrestub();
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
 }
 
 //*******************************************************************************
@@ -2780,22 +2423,24 @@ void MethodDesc::Reset()
     // Reset any flags relevant to the old code
     ClearFlagsOnUpdate();
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    ResetPortableEntryPoint();
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
-    _ASSERTE(HasPrecode());
-    GetPrecode()->Reset();
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
+    if (HasPrecode())
+    {
+        GetPrecode()->Reset();
+    }
+    else
+    {
+        // We should go here only for the rental methods
+        _ASSERTE(GetLoaderModule()->IsReflectionEmit());
+
+        InterlockedUpdateFlags3(enum_flag3_HasStableEntryPoint | enum_flag3_HasPrecode, FALSE);
+
+        *GetAddrOfSlot() = GetTemporaryEntryPoint();
+    }
 
     if (HasNativeCodeSlot())
     {
         *GetAddrOfNativeCodeSlot() = (PCODE)NULL;
     }
-
-#ifdef FEATURE_INTERPRETER
-    ClearInterpreterCodePointer();
-#endif
-
     _ASSERTE(!HasNativeCode());
 }
 
@@ -2830,6 +2475,7 @@ MethodImpl *MethodDesc::GetMethodImpl()
     {
         NOTHROW;
         GC_NOTRIGGER;
+        FORBID_FAULT;
         PRECONDITION(HasMethodImplSlot());
         SUPPORTS_DAC;
     }
@@ -2843,7 +2489,20 @@ MethodImpl *MethodDesc::GetMethodImpl()
 #ifndef DACCESS_COMPILE
 
 //*******************************************************************************
-BOOL MethodDesc::RequiresStableEntryPoint()
+BOOL MethodDesc::RequiresMethodDescCallingConvention(BOOL fEstimateForChunk /*=FALSE*/)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    // Interop marshaling is implemented using shared stubs
+    if (IsPInvoke() || IsCLRToCOMCall())
+        return TRUE;
+
+
+    return FALSE;
+}
+
+//*******************************************************************************
+BOOL MethodDesc::RequiresStableEntryPoint(BOOL fEstimateForChunk /*=FALSE*/)
 {
     BYTE bFlags4 = VolatileLoadWithoutBarrier(&m_bFlags4);
     if (bFlags4 & enum_flag4_ComputedRequiresStableEntryPoint)
@@ -2852,14 +2511,16 @@ BOOL MethodDesc::RequiresStableEntryPoint()
     }
     else
     {
-        BOOL fRequiresStableEntryPoint = RequiresStableEntryPointCore();
+        if (fEstimateForChunk)
+            return RequiresStableEntryPointCore(fEstimateForChunk);
+        BOOL fRequiresStableEntryPoint = RequiresStableEntryPointCore(FALSE);
         BYTE requiresStableEntrypointFlags = (BYTE)(enum_flag4_ComputedRequiresStableEntryPoint | (fRequiresStableEntryPoint ? enum_flag4_RequiresStableEntryPoint : 0));
         InterlockedUpdateFlags4(requiresStableEntrypointFlags, TRUE);
         return fRequiresStableEntryPoint;
     }
 }
 
-BOOL MethodDesc::RequiresStableEntryPointCore()
+BOOL MethodDesc::RequiresStableEntryPointCore(BOOL fEstimateForChunk)
 {
     LIMITED_METHOD_CONTRACT;
 
@@ -2875,17 +2536,26 @@ BOOL MethodDesc::RequiresStableEntryPointCore()
     if (IsLCGMethod())
         return TRUE;
 
-    // Wrapper stubs are stored in generic dictionary that's not backpatched
-    if (IsWrapperStub())
-        return TRUE;
+    if (fEstimateForChunk)
+    {
+        // Make a best guess based on the method table of the chunk.
+        if (IsInterface())
+            return TRUE;
+    }
+    else
+    {
+        // Wrapper stubs are stored in generic dictionary that's not backpatched
+        if (IsWrapperStub())
+            return TRUE;
 
-    // TODO: Can we avoid early allocation of precodes for interfaces and cominterop?
-    if ((IsInterface() && !IsStatic() && IsVirtual()) || IsCLRToCOMCall())
-        return TRUE;
+        // TODO: Can we avoid early allocation of precodes for interfaces and cominterop?
+        if ((IsInterface() && !IsStatic() && IsVirtual()) || IsCLRToCOMCall())
+            return TRUE;
 
-    // FCalls need stable entrypoint that can be mapped back to MethodDesc
-    if (IsFCall())
-        return TRUE;
+        // FCalls need stable entrypoint that can be mapped back to MethodDesc
+        if (IsFCall())
+            return TRUE;
+    }
 
     return FALSE;
 }
@@ -2911,8 +2581,8 @@ BOOL MethodDesc::MayHaveNativeCode()
         break;
     case mcFCall:           // FCalls do not have real native code.
         return FALSE;
-    case mcPInvoke:         // P/Invokes are generally backed by IL.
-        return TRUE;
+    case mcPInvoke:         // PInvoke never have native code (note that the PInvoke method
+        return FALSE;       //  does not appear as having a native code even for stubs as IL)
     case mcEEImpl:          // Runtime provided implementation. No native code.
         return FALSE;
     case mcArray:           // Runtime provided implementation. No native code.
@@ -2920,8 +2590,8 @@ BOOL MethodDesc::MayHaveNativeCode()
     case mcInstantiated:    // IsIL() case. Handled below.
         break;
 #ifdef FEATURE_COMINTEROP
-    case mcComInterop:      // CLR->COM calls are backed by transient IL.
-        return TRUE;
+    case mcComInterop:      // Generated stub. No native code.
+        return FALSE;
 #endif // FEATURE_COMINTEROP
     case mcDynamic:         // LCG or stub-as-il.
         return TRUE;
@@ -2944,6 +2614,8 @@ void MethodDesc::CheckRestore(ClassLoadLevel level)
 {
     STATIC_CONTRACT_THROWS;
     STATIC_CONTRACT_GC_TRIGGERS;
+    STATIC_CONTRACT_FAULT;
+
     if (!GetMethodTable()->IsFullyLoaded())
     {
         if (GetClassification() == mcInstantiated)
@@ -2985,29 +2657,27 @@ void MethodDesc::CheckRestore(ClassLoadLevel level)
 }
 
 // static
-MethodDesc* MethodDesc::GetMethodDescFromPrecode(PCODE addr, BOOL fSpeculative /*=FALSE*/)
+MethodDesc* MethodDesc::GetMethodDescFromStubAddr(PCODE addr, BOOL fSpeculative /*=FALSE*/)
 {
-    CONTRACTL
+    CONTRACT(MethodDesc *)
     {
         GC_NOTRIGGER;
         NOTHROW;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     MethodDesc* pMD = NULL;
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    pMD = PortableEntryPoint::GetMethodDesc(addr);
-
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
+    // Otherwise this must be some kind of precode
+    //
     PTR_Precode pPrecode = Precode::GetPrecodeFromEntryPoint(addr, fSpeculative);
     _ASSERTE(fSpeculative || (pPrecode != NULL));
     if (pPrecode != NULL)
+    {
         pMD = pPrecode->GetMethodDesc(fSpeculative);
+    }
 
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-
-    return pMD;
+    RETURN(pMD);
 }
 
 //*******************************************************************************
@@ -3018,7 +2688,7 @@ PCODE MethodDesc::GetTemporaryEntryPoint()
     {
         THROWS;
         GC_NOTRIGGER;
-        MODE_PREEMPTIVE;
+        MODE_ANY;
     }
     CONTRACTL_END;
 
@@ -3033,7 +2703,7 @@ PCODE MethodDesc::GetTemporaryEntryPoint()
     _ASSERTE(pEntryPoint != (PCODE)NULL);
 
 #ifdef _DEBUG
-    MethodDesc * pMD = MethodDesc::GetMethodDescFromPrecode(pEntryPoint);
+    MethodDesc * pMD = MethodDesc::GetMethodDescFromStubAddr(pEntryPoint);
     _ASSERTE(PTR_HOST_TO_TADDR(this) == PTR_HOST_TO_TADDR(pMD));
 #endif
 
@@ -3059,7 +2729,7 @@ void MethodDesc::SetTemporaryEntryPoint(AllocMemTracker *pamTracker)
     {
         // The rest of the system assumes that certain methods always have stable entrypoints.
         // Mark the precode as such
-        MarkStableEntryPoint();
+        MarkPrecodeAsStableEntrypoint();
     }
 }
 
@@ -3083,17 +2753,13 @@ void MethodDesc::EnsureTemporaryEntryPoint()
     }
 }
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-void* GetPortableEntryPointToInterpreterThunk(MethodDesc *pMD);
-#endif
-
 void MethodDesc::EnsureTemporaryEntryPointCore(AllocMemTracker *pamTracker)
 {
     CONTRACTL
     {
         THROWS;
         GC_NOTRIGGER;
-        MODE_PREEMPTIVE;
+        MODE_ANY;
     }
     CONTRACTL_END;
 
@@ -3103,42 +2769,12 @@ void MethodDesc::EnsureTemporaryEntryPointCore(AllocMemTracker *pamTracker)
         PTR_PCODE pSlot = GetAddrOfSlot();
 
         AllocMemTracker amt;
-        AllocMemTracker* pamTrackerPrecode = pamTracker != NULL ? pamTracker : &amt;
-
-        PCODE entryPoint;
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-        SIZE_T portableEntryPointSize = sizeof(PortableEntryPoint);
-        if (IsUnboxingStub())
-        {
-            portableEntryPointSize = sizeof(UnboxingStubPortableEntryPoint);
-        }
-        void* portableEntryPointAllocation = pamTrackerPrecode->Track(
-            GetLoaderAllocator()->GetHighFrequencyHeap()->AllocMem(S_SIZE_T{ portableEntryPointSize }));
-        PortableEntryPoint* portableEntryPoint;
-        if (IsUnboxingStub())
-        {
-            UnboxingStubPortableEntryPoint* unboxingStubEntryPoint =
-                reinterpret_cast<UnboxingStubPortableEntryPoint*>(portableEntryPointAllocation);
-            unboxingStubEntryPoint->Init(this);
-            portableEntryPoint = unboxingStubEntryPoint->GetEntryPoint();
-        }
-        else
-        {
-            portableEntryPoint = reinterpret_cast<PortableEntryPoint*>(portableEntryPointAllocation);
-            SetPortableEntrypointInitialStateForMethod(portableEntryPoint);
-        }
-
-        entryPoint = (PCODE)portableEntryPoint;
-
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
+        AllocMemTracker *pamTrackerPrecode = pamTracker != NULL ? pamTracker : &amt;
         Precode* pPrecode = Precode::Allocate(GetPrecodeType(), this, GetLoaderAllocator(), pamTrackerPrecode);
-        entryPoint = pPrecode->GetEntryPoint();
-
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
 
         IfFailThrow(EnsureCodeDataExists(pamTracker));
 
-        if (InterlockedCompareExchangeT(&m_codeData->TemporaryEntryPoint, entryPoint, (PCODE)NULL) == (PCODE)NULL)
+        if (InterlockedCompareExchangeT(&m_codeData->TemporaryEntryPoint, pPrecode->GetEntryPoint(), (PCODE)NULL) == (PCODE)NULL)
             amt.SuppressRelease(); // We only need to suppress the release if we are working with a MethodDesc which is not newly allocated
 
         PCODE tempEntryPoint = m_codeData->TemporaryEntryPoint;
@@ -3151,136 +2787,6 @@ void MethodDesc::EnsureTemporaryEntryPointCore(AllocMemTracker *pamTracker)
         InterlockedUpdateFlags4(enum_flag4_TemporaryEntryPointAssigned, TRUE);
     }
 }
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-void MethodDesc::EnsurePortableEntryPoint()
-{
-    WRAPPER_NO_CONTRACT;
-
-    // The portable entry point is currently the same as the
-    // temporary entry point.
-    EnsureTemporaryEntryPoint();
-
-    SetStableEntryPointInterlocked(GetPortableEntryPoint());
-}
-
-PCODE MethodDesc::GetPortableEntryPoint()
-{
-    WRAPPER_NO_CONTRACT;
-
-    // The portable entry point is currently the same as the
-    // temporary entry point.
-    return GetTemporaryEntryPoint();
-}
-
-PCODE MethodDesc::GetPortableEntryPointIfExists()
-{
-    WRAPPER_NO_CONTRACT;
-
-    // The portable entry point is currently the same as the
-    // temporary entry point.
-    return GetTemporaryEntryPointIfExists();
-}
-
-// Prepare a portable entry point to be callable from R2R code. This doesn't necessarily
-// fill in the native code slot, but if it is possible to do so it will.
-// This must be called before any R2R code may call the target method.
-//
-// This is called from GetMultiCallableAddrOfCode and from R2R external method fixups.
-void MethodDesc::EnsurePortableEntryPointIsCallableFromR2R(PCODE entryPoint)
-{
-    WRAPPER_NO_CONTRACT;
-
-    PortableEntryPoint *pep = PortableEntryPoint::ToPortableEntryPoint(entryPoint);
-    MethodDesc* pMD = pep->GetMethodDescIfExists();
-    if (pMD == nullptr)
-    {
-        _ASSERTE(pep->HasNativeCode());
-        return;
-    }
-
-#ifdef FEATURE_READYTORUN
-    // R2R disabled: no R2R code can call this method, so no R2R->interpreter thunk is needed.
-    if (!g_pConfig->ReadyToRun())
-    {
-        return;
-    }
-#endif
-
-    if (!pMD->IsWrapperStub() && !pMD->IsVersionable() &&
-        PortableEntryPoint::HasNativeEntryPoint(entryPoint))
-    {
-        return;
-    }
-
-    pMD->PrepareForUseAsADependencyOfANativeImage();
-    if (pep->HasNativeCode())
-    {
-        return;
-    }
-
-    void* pPortableEntryPointToInterpreter = GetPortableEntryPointToInterpreterThunk(pMD);
-    if (pPortableEntryPointToInterpreter != nullptr)
-    {
-        pep->TrySetInterpreterThunk(pPortableEntryPointToInterpreter);
-    }
-     else
-    {
-        _ASSERTE(!pMD->ContainsGenericVariables());
-        pMD->GetLoaderAllocator()->AddPendingPortableEntryPointThunk(pMD);
-    }
-}
-
-void MethodDesc::SetPortableEntrypointInitialStateForMethod(PortableEntryPoint *portableEntry)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_NOTRIGGER;
-        MODE_ANY;
-    } CONTRACTL_END;
-
-    if (IsUnboxingStub())
-    {
-        UnboxingStubPortableEntryPoint::FromEntryPoint((PCODE)portableEntry)->Init(this);
-        return;
-    }
-
-    bool installInterpreterThunk = !IsDynamicMethod() && portableEntry->HasNativeCodeUnchecked();
-#ifdef FEATURE_READYTORUN
-    // With R2R disabled no R2R code exists to call this method, so don't install an R2R->interpreter thunk.
-    installInterpreterThunk = installInterpreterThunk && g_pConfig->ReadyToRun();
-#endif
-    if (installInterpreterThunk)
-    {
-        void* pPortableEntryPointToInterpreter = GetPortableEntryPointToInterpreterThunk(this);
-        _ASSERTE(pPortableEntryPointToInterpreter != nullptr);
-        portableEntry->Init_WithInterpreterThunk(pPortableEntryPointToInterpreter, this);
-    }
-    else
-    {
-        portableEntry->Init(this);
-    }
-    return;
-}
-
-void MethodDesc::ResetPortableEntryPoint()
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_NOTRIGGER;
-        MODE_ANY;
-    } CONTRACTL_END;
-
-    PCODE portableEntry = GetPortableEntryPointIfExists();
-    if (portableEntry != (PCODE)NULL)
-    {
-        PortableEntryPoint* pep = PortableEntryPoint::ToPortableEntryPoint(portableEntry);
-        SetPortableEntrypointInitialStateForMethod(pep);
-    }
-}
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
 
 //*******************************************************************************
 void MethodDescChunk::DetermineAndSetIsEligibleForTieredCompilation()
@@ -3335,7 +2841,8 @@ void MethodDescChunk::DetermineAndSetIsEligibleForTieredCompilation()
     }
 }
 
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
+
+//*******************************************************************************
 Precode* MethodDesc::GetOrCreatePrecode()
 {
     WRAPPER_NO_CONTRACT;
@@ -3354,42 +2861,32 @@ Precode* MethodDesc::GetOrCreatePrecode()
 
 #ifdef _DEBUG
     PTR_PCODE pSlot = GetAddrOfSlot();
-    _ASSERTE(*pSlot != (PCODE)NULL);
-    _ASSERTE(*pSlot == tempEntry);
     PrecodeType requiredType = GetPrecodeType();
     PrecodeType availableType = Precode::GetPrecodeFromEntryPoint(tempEntry)->GetType();
     _ASSERTE(requiredType == availableType);
-#endif // _DEBUG
+    _ASSERTE(*pSlot != (PCODE)NULL);
+    _ASSERTE(*pSlot == tempEntry);
+#endif
 
     // Set the flags atomically
     InterlockedUpdateFlags3(enum_flag3_HasStableEntryPoint | enum_flag3_HasPrecode, TRUE);
 
     return Precode::GetPrecodeFromEntryPoint(tempEntry);
 }
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
 
-void MethodDesc::MarkStableEntryPoint()
+void MethodDesc::MarkPrecodeAsStableEntrypoint()
 {
 #if _DEBUG
     PCODE tempEntry = GetTemporaryEntryPointIfExists();
     _ASSERTE(tempEntry != (PCODE)NULL);
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    _ASSERTE(PortableEntryPoint::GetMethodDesc(tempEntry) == this);
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
     PrecodeType requiredType = GetPrecodeType();
     PrecodeType availableType = Precode::GetPrecodeFromEntryPoint(tempEntry)->GetType();
     _ASSERTE(requiredType == availableType);
+#endif
     _ASSERTE(!HasPrecode());
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-#endif // _DEBUG
     _ASSERTE(RequiresStableEntryPoint());
 
-    WORD flagsToSet = enum_flag3_HasStableEntryPoint;
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
-    flagsToSet |= enum_flag3_HasPrecode;
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
-
-    InterlockedUpdateFlags3(flagsToSet, TRUE);
+    InterlockedUpdateFlags3(enum_flag3_HasStableEntryPoint | enum_flag3_HasPrecode, TRUE);
 }
 
 bool MethodDesc::DetermineIsEligibleForTieredCompilationInvariantForAllMethodsInChunk()
@@ -3409,10 +2906,8 @@ bool MethodDesc::DetermineIsEligibleForTieredCompilationInvariantForAllMethodsIn
         // be tiered currently, so make the method ineligible for tiering to avoid some unnecessary overhead
         (g_pConfig->TieredCompilation_QuickJit() || GetMethodTable()->GetModule()->IsReadyToRun()) &&
 
-#ifdef PROFILING_SUPPORTED
         // Policy - Tiered compilation is not disabled by the profiler
         !CORProfilerDisableTieredCompilation() &&
-#endif // PROFILING_SUPPORTED
 
         // Policy - Generating optimized code is not disabled
         !IsJitOptimizationDisabledForAllMethodsInChunk();
@@ -3447,14 +2942,8 @@ bool MethodDesc::DetermineAndSetIsEligibleForTieredCompilation()
         // Functions with NoOptimization or AggressiveOptimization don't participate in tiering
         !IsJitOptimizationLevelRequested() &&
 
-        // We tier async versions, but not task-returning wrapper thunks
-        (!IsAsyncThunkMethod() || SupportsAsyncVersionCodegen()) &&
-
-        // Tiering P/Invoke methods is not supported currently
-        !IsPInvoke() &&
-
-        // Tiering CLR->COM methods is not supported currently
-        !IsCLRToCOMCall()
+        // Tiering the async thunk methods doesn't make sense
+        !IsAsyncThunkMethod()
         )
     {
         InterlockedUpdateFlags3(enum_flag3_IsEligibleForTieredCompilation, TRUE);
@@ -3477,7 +2966,7 @@ bool MethodDesc::IsJitOptimizationDisabled()
 
 bool MethodDesc::IsJitOptimizationDisabledForSpecificMethod()
 {
-    return !IsNoMetadata() && IsMiNoOptimization(GetImplAttrs());
+    return (!IsNoMetadata() && IsMiNoOptimization(GetImplAttrs()));
 }
 
 bool MethodDesc::IsJitOptimizationLevelRequested()
@@ -3610,7 +3099,6 @@ FORCEINLINE bool MethodDesc::TryBackpatchEntryPointSlots(
     return true;
 }
 
-#ifdef FEATURE_CODE_VERSIONING
 void MethodDesc::TrySetInitialCodeEntryPointForVersionableMethod(
     PCODE entryPoint,
     bool mayHaveEntryPointSlotsToBackpatch)
@@ -3620,9 +3108,6 @@ void MethodDesc::TrySetInitialCodeEntryPointForVersionableMethod(
     _ASSERTE(IsVersionable());
     _ASSERTE(mayHaveEntryPointSlotsToBackpatch == MayHaveEntryPointSlotsToBackpatch());
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    SetStableEntryPointInterlocked(entryPoint);
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
     if (mayHaveEntryPointSlotsToBackpatch)
     {
         TryBackpatchEntryPointSlotsFromPrestub(entryPoint);
@@ -3632,26 +3117,18 @@ void MethodDesc::TrySetInitialCodeEntryPointForVersionableMethod(
         _ASSERTE(IsVersionableWithPrecode());
         GetOrCreatePrecode()->SetTargetInterlocked(entryPoint, TRUE /* fOnlyRedirectFromPrestub */);
     }
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
 }
-#endif // FEATURE_CODE_VERSIONING
 
 void MethodDesc::SetCodeEntryPoint(PCODE entryPoint)
 {
     WRAPPER_NO_CONTRACT;
     _ASSERTE(entryPoint != (PCODE)NULL);
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    SetStableEntryPointInterlocked(entryPoint);
-
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
     if (MayHaveEntryPointSlotsToBackpatch())
     {
         BackpatchEntryPointSlots(entryPoint);
-        return;
     }
-
-    if (IsVersionable())
+    else if (IsVersionable())
     {
         _ASSERTE(IsVersionableWithPrecode());
         GetOrCreatePrecode()->SetTargetInterlocked(entryPoint, FALSE /* fOnlyRedirectFromPrestub */);
@@ -3659,41 +3136,24 @@ void MethodDesc::SetCodeEntryPoint(PCODE entryPoint)
         // SetTargetInterlocked() would return false if it lost the race with another thread. That is fine, this thread
         // can continue assuming it was successful, similarly to it successfully updating the target and another thread
         // updating the target again shortly afterwards.
-        return;
     }
-
-    if (HasPrecode() || RequiresStableEntryPoint())
+    else if (HasPrecode() || RequiresStableEntryPoint())
     {
         // Use this path if there already exists a Precode, OR if RequiresStableEntryPoint is set.
         //
         // RequiresStableEntryPoint currently requires that the entrypoint must be a Precode
         GetOrCreatePrecode()->SetTargetInterlocked(entryPoint);
-        return;
     }
-
-    if (!HasStableEntryPoint())
+    else if (!HasStableEntryPoint())
     {
         SetStableEntryPointInterlocked(entryPoint);
-        return;
     }
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
 }
 
-#ifdef FEATURE_CODE_VERSIONING
 void MethodDesc::ResetCodeEntryPoint()
 {
     WRAPPER_NO_CONTRACT;
     _ASSERTE(IsVersionable());
-
-#ifdef FEATURE_INTERPRETER
-    ClearInterpreterCodePointer();
-#endif
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    // Resetting the portable entry point alone is sufficient; these targets have no
-    // backpatchable slots or precode to additionally reset.
-    ResetPortableEntryPoint();
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
 
     if (MayHaveEntryPointSlotsToBackpatch())
     {
@@ -3706,9 +3166,43 @@ void MethodDesc::ResetCodeEntryPoint()
     {
         GetPrecode()->ResetTargetInterlocked();
     }
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
 }
-#endif // FEATURE_CODE_VERSIONING
+
+void MethodDesc::ResetCodeEntryPointForEnC()
+{
+    WRAPPER_NO_CONTRACT;
+    _ASSERTE(!IsVersionable());
+    _ASSERTE(!IsVersionableWithPrecode());
+    _ASSERTE(!MayHaveEntryPointSlotsToBackpatch());
+
+    // Updates are expressed via metadata diff and a methoddef of a runtime async method
+    // would be resolved to the thunk.
+    // If we see a thunk here, fetch the other variant that owns the IL and reset that.
+    if (IsAsyncThunkMethod())
+    {
+        MethodDesc *otherVariant = GetAsyncOtherVariantNoCreate();
+        _ASSERTE(otherVariant != NULL);
+        otherVariant->ResetCodeEntryPointForEnC();
+        return;
+    }
+
+    LOG((LF_ENC, LL_INFO100000, "MD::RCEPFENC: this:%p - %s::%s - HasPrecode():%s, HasNativeCodeSlot():%s\n",
+        this, m_pszDebugClassName, m_pszDebugMethodName, (HasPrecode() ? "true" : "false"), (HasNativeCodeSlot() ? "true" : "false")));
+    if (HasPrecode())
+    {
+        GetPrecode()->ResetTargetInterlocked();
+    }
+
+    if (HasNativeCodeSlot())
+    {
+        PTR_PCODE ppCode = GetAddrOfNativeCodeSlot();
+        PCODE pCode = *ppCode;
+        LOG((LF_CORDB, LL_INFO1000000, "MD::RCEPFENC: %p -> %p\n",
+            ppCode, pCode));
+        *ppCode = (PCODE)NULL;
+    }
+}
+
 
 //*******************************************************************************
 BOOL MethodDesc::SetNativeCodeInterlocked(PCODE addr, PCODE pExpected /*=NULL*/)
@@ -3764,6 +3258,7 @@ BOOL MethodDesc::SetStableEntryPointInterlocked(PCODE addr)
     } CONTRACTL_END;
 
     _ASSERTE(!HasPrecode());
+    _ASSERTE(!IsVersionable());
 
     PCODE pExpected = GetTemporaryEntryPoint();
     PTR_PCODE pSlot = GetAddrOfSlot();
@@ -3771,11 +3266,7 @@ BOOL MethodDesc::SetStableEntryPointInterlocked(PCODE addr)
     BOOL fResult = InterlockedCompareExchangeT(pSlot, addr, pExpected) == pExpected;
 
     InterlockedUpdateFlags3(enum_flag3_HasStableEntryPoint, TRUE);
-
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
     _ASSERTE(!RequiresStableEntryPoint()); // The RequiresStableEntryPoint scenarios should all result in a stable entry point which is a PreCode, so that it can be replaced and adjusted over time.
-    _ASSERTE(!IsVersionable());
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
 
     return fResult;
 }
@@ -3787,12 +3278,36 @@ BOOL PInvokeMethodDesc::ComputeMarshalingRequired()
     return PInvoke::MarshalingRequired(this);
 }
 
+/**********************************************************************************/
+// Forward declare the PInvokeImportWorker function - See dllimport.cpp
+EXTERN_C LPVOID STDCALL PInvokeImportWorker(PInvokeMethodDesc*);
+void *PInvokeMethodDesc::ResolveAndSetPInvokeTarget(_In_ PInvokeMethodDesc* pMD)
+{
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+        INJECT_FAULT(COMPlusThrowOM(););
+        PRECONDITION(CheckPointer(pMD));
+    }
+    CONTRACTL_END
+
+// This build conditional is here due to dllimport.cpp
+// not being relevant during the crossgen build.
+    LPVOID targetMaybe = PInvokeImportWorker(pMD);
+    _ASSERTE(targetMaybe != nullptr);
+    pMD->SetPInvokeTarget(targetMaybe);
+    return targetMaybe;
+
+}
+
 BOOL PInvokeMethodDesc::TryGetResolvedPInvokeTarget(_In_ PInvokeMethodDesc* pMD, _Out_ void** ndirectTarget)
 {
     CONTRACTL
     {
         THROWS;
         GC_TRIGGERS;
+        INJECT_FAULT(COMPlusThrowOM(););
         PRECONDITION(CheckPointer(pMD));
         PRECONDITION(CheckPointer(ndirectTarget));
     }
@@ -3805,21 +3320,10 @@ BOOL PInvokeMethodDesc::TryGetResolvedPInvokeTarget(_In_ PInvokeMethodDesc* pMD,
         return TRUE;
     }
 
-    // We only resolve P/Invoke targets early in two cases:
-    // - SuppressGCTransition inlined P/Invokes.
-    //   We do so because we cannot resolve the target of a SuppressGCTransition inlined P/Invoke at the time of the call
-    //   as the resolution logic violates the rules of SuppressGCTransition (this behavior is documented).
-    // - Platforms with no P/Invoke import precode:
-    //   On these platforms, there is no mechanism to lazily resolve the target of a P/Invoke,
-    //   so we must resolve it eagerly in order for the call to succeed.
-#ifdef HAS_PINVOKE_IMPORT_PRECODE
     if (!pMD->ShouldSuppressGCTransition())
         return FALSE;
-#endif
 
-    PInvoke::ResolvePInvokeTarget(pMD);
-    *ndirectTarget = pMD->GetPInvokeTarget();
-
+    *ndirectTarget = ResolveAndSetPInvokeTarget(pMD);
     return TRUE;
 
 }
@@ -3839,7 +3343,7 @@ void PInvokeMethodDesc::InterlockedSetPInvokeFlags(WORD wFlags)
 
     WORD *pFlags = &m_wPInvokeFlags;
 
-    // Make sure that m_flags is aligned on a 4 byte boundary
+    // Make sure that m_flags is aligned on a 4 byte boundry
     _ASSERTE( ( ((size_t) pFlags) & (sizeof(ULONG)-1) ) == 0);
 
     // Ensure we won't be reading or writing outside the bounds of the PInvokeMethodDesc.
@@ -3977,7 +3481,8 @@ void PInvokeMethodDesc::EnsureStackArgumentSize()
         // Marshalling required check sets the stack size as side-effect when marshalling is not required.
         if (MarshalingRequired())
         {
-            PInvoke::CalculateStackArgumentSize(this);
+            // Generating interop stub sets the stack size as side-effect in all cases
+            GetStubForInteropMethod(this, PINVOKESTUB_FL_FOR_NUMPARAMBYTES);
         }
     }
 }
@@ -3991,6 +3496,7 @@ void PInvokeMethodDesc::InitEarlyBoundPInvokeTarget()
     {
         THROWS;
         GC_TRIGGERS;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END
 
@@ -4022,6 +3528,7 @@ BOOL MethodDesc::HasUnmanagedCallersOnlyAttribute()
     {
         THROWS;
         GC_NOTRIGGER;
+        FORBID_FAULT;
     }
     CONTRACTL_END;
 
@@ -4029,9 +3536,7 @@ BOOL MethodDesc::HasUnmanagedCallersOnlyAttribute()
     {
         // Stubs generated for being called from native code are equivalent to
         // managed methods marked with UnmanagedCallersOnly.
-        DynamicMethodDesc::ILStubType stubType = AsDynamicMethodDesc()->GetILStubType();
-        return stubType == DynamicMethodDesc::StubReversePInvoke
-            || stubType == DynamicMethodDesc::StubCOMToCLRInterop;
+        return AsDynamicMethodDesc()->GetILStubType() == DynamicMethodDesc::StubNativeToCLRInterop;
     }
 
     HRESULT hr = GetCustomAttribute(
@@ -4049,7 +3554,7 @@ BOOL MethodDesc::ShouldSuppressGCTransition()
     {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM());
     }
     CONTRACTL_END;
 
@@ -4090,6 +3595,7 @@ void CLRToCOMCallMethodDesc::InitComEventCallInfo()
     {
         THROWS;
         GC_TRIGGERS;
+        INJECT_FAULT(COMPlusThrowOM());
     }
     CONTRACTL_END
 
@@ -4150,16 +3656,6 @@ MethodDesc::EnumMemoryRegions(CLRDataEnumMemoryFlags flags)
     // the whole chunk must be available.  This also
     // automatically picks up any prestubs and such.
     GetMethodDescChunk()->EnumMemoryRegions(flags);
-
-    PTR_BYTE pGCRefMap = GetGCRefMap();
-    if (pGCRefMap != nullptr)
-    {
-        PTR_BYTE pEnd = pGCRefMap;
-        while ((*pEnd++ & 0x80) != 0)
-        {
-        }
-        DacEnumMemoryRegion(dac_cast<TADDR>(pGCRefMap), pEnd - pGCRefMap);
-    }
 
     if (HasPrecode())
     {
@@ -4316,29 +3812,21 @@ MethodDescChunk::EnumMemoryRegions(CLRDataEnumMemoryFlags flags)
 //*******************************************************************************
 MethodDesc *MethodDesc::GetInterfaceMD()
 {
-    CONTRACTL
-    {
+    CONTRACT (MethodDesc*) {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
         INSTANCE_CHECK;
         PRECONDITION(!IsInterface());
-    }
-    CONTRACTL_END;
+        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
+    } CONTRACT_END;
     MethodTable *pMT = GetMethodTable();
-    return pMT->ReverseInterfaceMDLookup(GetSlot());
+    RETURN(pMT->ReverseInterfaceMDLookup(GetSlot()));
 }
 #endif // !DACCESS_COMPILE
 
-bool MethodDesc::IsCollectible()
-{
-    LIMITED_METHOD_DAC_CONTRACT;
-    return GetLoaderAllocator()->IsCollectible();
-}
-
 PTR_LoaderAllocator MethodDesc::GetLoaderAllocator()
 {
-    LIMITED_METHOD_DAC_CONTRACT;
+    WRAPPER_NO_CONTRACT;
     return GetLoaderModule()->GetLoaderAllocator();
 }
 
@@ -4349,6 +3837,7 @@ REFLECTMETHODREF MethodDesc::AllocateStubMethodInfo()
     {
         THROWS;
         GC_TRIGGERS;
+        INJECT_FAULT(COMPlusThrowOM());
         MODE_COOPERATIVE;
     }
     CONTRACTL_END;
@@ -4378,7 +3867,6 @@ void MethodDesc::WalkValueTypeParameters(MethodTable *pMT, WalkValueTypeParamete
     {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
     }
     CONTRACTL_END;
 
@@ -4429,6 +3917,11 @@ moveToNextToken:
         // move to next argument token
         IfFailThrowBF(ptr.SkipExactlyOne(), BFA_BAD_SIGNATURE, pModule);
     }
+
+    if (!HaveValueTypeParametersBeenWalked())
+    {
+        SetValueTypeParametersWalked();
+    }
 }
 
 PrecodeType MethodDesc::GetPrecodeType()
@@ -4438,23 +3931,16 @@ PrecodeType MethodDesc::GetPrecodeType()
     PrecodeType precodeType = PRECODE_INVALID;
 
 #ifdef HAS_FIXUP_PRECODE
-    // Interop marshalling of varargs needs the MethodDesc calling convention to
-    // support ldftn <PInvoke method with varargs>. It is not possible to smuggle
-    // the MethodDesc* via the vararg cookie in this case.
-#ifdef FEATURE_VARARGS
-    if (IsPInvoke() && IsVarArg())
-    {
-        precodeType = PRECODE_STUB;
-    }
-    else
-#endif // FEATURE_VARARGS
+    if (!RequiresMethodDescCallingConvention())
     {
         // Use the more efficient fixup precode if possible
         precodeType = PRECODE_FIXUP;
     }
-#else // !HAS_FIXUP_PRECODE
-    precodeType = PRECODE_STUB;
+    else
 #endif // HAS_FIXUP_PRECODE
+    {
+        precodeType = PRECODE_STUB;
+    }
 
     return precodeType;
 }
@@ -4462,121 +3948,35 @@ PrecodeType MethodDesc::GetPrecodeType()
 #endif // !DACCESS_COMPILE
 
 #ifndef DACCESS_COMPILE
-static void LoadNativeImageSignatureType(const SigPointer& signature, Module* pModule, const SigTypeContext* pTypeContext)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    CorElementType type = signature.PeekElemTypeClosed(pModule, pTypeContext);
-    if (type == ELEMENT_TYPE_VALUETYPE || type == ELEMENT_TYPE_TYPEDBYREF)
-    {
-        TypeHandle th = signature.GetTypeHandleThrowing(pModule, pTypeContext);
-        if (th.IsNull())
-            COMPlusThrowHR(COR_E_TYPELOAD);
-    }
-}
-
-void MethodDesc::PrepareForUseAsACallTargetOfANativeImage(PTR_BYTE pGCRefMap)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    if (HaveNativeImageDependenciesBeenPrepared())
-        return;
-
-    if (!IsWrapperStub())
-    {
-        if (pGCRefMap != nullptr)
-        {
-            SetGCRefMap(pGCRefMap);
-            return;
-        }
-
-        if (GetGCRefMap() != nullptr)
-            return;
-    }
-
-    if (!IsWrapperStub() && !RequiresInstArg() && !HasMethodInstantiation())
-    {
-        if (!IsVersionable())
-        {
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-            PCODE entryPoint = GetPortableEntryPointIfExists();
-            if (entryPoint != 0 && PortableEntryPoint::HasNativeEntryPoint(entryPoint))
-                return;
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
-            if (!IsVtableMethod() && IsPointingToStableNativeCode() &&
-                ExecutionManager::IsReadyToRunCode(GetNativeCode()))
-                return;
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-        }
-    }
-
-    // A wrapper's incoming argument layout need not match the wrapped method's entrypoint.
-    PrepareForUseAsADependencyOfANativeImageWorker();
-}
-
-void MethodDesc::PrepareForUseAsAVirtualCallTargetOfANativeImage(PTR_BYTE pGCRefMap)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    if (HaveNativeImageDependenciesBeenPrepared())
-        return;
-    if (!IsStatic() && !IsCtor() && !HasMethodInstantiation() && !RequiresInstArg())
-    {
-        if (pGCRefMap != nullptr)
-        {
-            SetGCRefMap(pGCRefMap);
-            return;
-        }
-        else if (GetGCRefMap() != nullptr)
-            return;
-    }
-    PrepareForUseAsADependencyOfANativeImage();
-}
-
 void MethodDesc::PrepareForUseAsADependencyOfANativeImageWorker()
 {
-    CONTRACTL
-    {
-        THROWS;
-        GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    STANDARD_VM_CONTRACT;
 
-    // Signature-scanning transition frames cannot load value-type layouts during GC.
-    // Publish completion only after the return type and every parameter have loaded successfully.
-    MetaSig sig(this);
-    LoadNativeImageSignatureType(sig.GetReturnProps(), GetModule(), sig.GetSigTypeContext());
-    for (UINT i = 0; i < sig.NumFixedArgs(); i++)
-    {
-        sig.SkipArg();
-        LoadNativeImageSignatureType(sig.GetArgProps(), GetModule(), sig.GetSigTypeContext());
-    }
+    // This function ensures that a method is ready for use as a dependency of a native image
+    // The current requirement is only that valuetypes can be resolved to their type defs as much
+    // as is possible. (If the method is actually called, then this will not throw, but there
+    // are cases where we call this method and we are unaware if this method will actually be called
+    // or accessed as a native image dependency. This explains the contract (STANDARD_VM_CONTRACT)
+    //  - This method should be callable only when general purpose VM code can be called
+    // , as well as the TRY/CATCH.
+    //  - This function should not introduce failures
 
-    SetNativeImageDependenciesPrepared();
+    EX_TRY
+    {
+        WalkValueTypeParameters(this->GetMethodTable(), NULL, NULL);
+    }
+    EX_SWALLOW_NONTERMINAL
+    _ASSERTE(HaveValueTypeParametersBeenWalked());
 }
 
 static void CheckForEquivalenceAndLoadType(Module *pModule, mdToken token, Module *pDefModule, mdToken defToken, const SigParser *ptr, SigTypeContext *pTypeContext, void *pData)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+    }
+    CONTRACTL_END;
 
     BOOL *pHasEquivalentParam = (BOOL *)pData;
 

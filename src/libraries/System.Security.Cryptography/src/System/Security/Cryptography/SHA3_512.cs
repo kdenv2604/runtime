@@ -18,13 +18,6 @@ namespace System.Security.Cryptography
     /// </remarks>
     public abstract class SHA3_512 : HashAlgorithm
     {
-        private sealed class HashTrait : IHashStatic
-        {
-            static int IHashStatic.HashSizeInBytes => HashSizeInBytes;
-            static string IHashStatic.HashAlgorithmName => HashAlgorithmNames.SHA3_512;
-            static bool IHashStatic.IsSupported => IsSupported;
-        }
-
         /// <summary>
         /// The hash size produced by the SHA3-512 algorithm, in bits.
         /// </summary>
@@ -62,7 +55,7 @@ namespace System.Security.Cryptography
         /// </exception>
         public static new SHA3_512 Create()
         {
-            HashStatic<HashTrait>.CheckPlatformSupport();
+            CheckSha3Support();
             return new Implementation();
         }
 
@@ -77,7 +70,12 @@ namespace System.Security.Cryptography
         /// <exception cref="PlatformNotSupportedException">
         /// The platform does not support SHA3-512.
         /// </exception>
-        public static byte[] HashData(byte[] source) => HashStatic<HashTrait>.HashData(source);
+        public static byte[] HashData(byte[] source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+
+            return HashData(new ReadOnlySpan<byte>(source));
+        }
 
         /// <summary>
         /// Computes the hash of data using the SHA3-512 algorithm.
@@ -87,7 +85,15 @@ namespace System.Security.Cryptography
         /// <exception cref="PlatformNotSupportedException">
         /// The platform does not support SHA3-512.
         /// </exception>
-        public static byte[] HashData(ReadOnlySpan<byte> source) => HashStatic<HashTrait>.HashData(source);
+        public static byte[] HashData(ReadOnlySpan<byte> source)
+        {
+            byte[] buffer = new byte[HashSizeInBytes];
+
+            int written = HashData(source, buffer.AsSpan());
+            Debug.Assert(written == buffer.Length);
+
+            return buffer;
+        }
 
         /// <summary>
         /// Computes the hash of data using the SHA3-512 algorithm.
@@ -104,7 +110,10 @@ namespace System.Security.Cryptography
         /// </exception>
         public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
         {
-            return HashStatic<HashTrait>.HashData(source, destination);
+            if (!TryHashData(source, destination, out int bytesWritten))
+                throw new ArgumentException(SR.Argument_DestinationTooShort, nameof(destination));
+
+            return bytesWritten;
         }
 
         /// <summary>
@@ -124,7 +133,18 @@ namespace System.Security.Cryptography
         /// </exception>
         public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
-            return HashStatic<HashTrait>.TryHashData(source, destination, out bytesWritten);
+            CheckSha3Support();
+
+            if (destination.Length < HashSizeInBytes)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            bytesWritten = HashProviderDispenser.OneShotHashProvider.HashData(HashAlgorithmNames.SHA3_512, source, destination);
+            Debug.Assert(bytesWritten == HashSizeInBytes);
+
+            return true;
         }
 
         /// <summary>
@@ -151,7 +171,16 @@ namespace System.Security.Cryptography
         /// </exception>
         public static int HashData(Stream source, Span<byte> destination)
         {
-            return HashStatic<HashTrait>.HashData(source, destination);
+            ArgumentNullException.ThrowIfNull(source);
+
+            if (destination.Length < HashSizeInBytes)
+                throw new ArgumentException(SR.Argument_DestinationTooShort, nameof(destination));
+
+            if (!source.CanRead)
+                throw new ArgumentException(SR.Argument_StreamNotReadable, nameof(source));
+
+            CheckSha3Support();
+            return LiteHashProvider.HashStream(HashAlgorithmNames.SHA3_512, source, destination);
         }
 
         /// <summary>
@@ -168,7 +197,16 @@ namespace System.Security.Cryptography
         /// <exception cref="PlatformNotSupportedException">
         /// The platform does not support SHA3-512.
         /// </exception>
-        public static byte[] HashData(Stream source) => HashStatic<HashTrait>.HashData(source);
+        public static byte[] HashData(Stream source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+
+            if (!source.CanRead)
+                throw new ArgumentException(SR.Argument_StreamNotReadable, nameof(source));
+
+            CheckSha3Support();
+            return LiteHashProvider.HashStream(HashAlgorithmNames.SHA3_512, HashSizeInBytes, source);
+        }
 
         /// <summary>
         /// Asynchronously computes the hash of a stream using the SHA3-512 algorithm.
@@ -190,7 +228,13 @@ namespace System.Security.Cryptography
         /// </exception>
         public static ValueTask<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
         {
-            return HashStatic<HashTrait>.HashDataAsync(source, cancellationToken);
+            ArgumentNullException.ThrowIfNull(source);
+
+            if (!source.CanRead)
+                throw new ArgumentException(SR.Argument_StreamNotReadable, nameof(source));
+
+            CheckSha3Support();
+            return LiteHashProvider.HashStreamAsync(HashAlgorithmNames.SHA3_512, source, cancellationToken);
         }
 
         /// <summary>
@@ -224,7 +268,26 @@ namespace System.Security.Cryptography
             Memory<byte> destination,
             CancellationToken cancellationToken = default)
         {
-            return HashStatic<HashTrait>.HashDataAsync(source, destination, cancellationToken);
+            ArgumentNullException.ThrowIfNull(source);
+
+            if (destination.Length < HashSizeInBytes)
+                throw new ArgumentException(SR.Argument_DestinationTooShort, nameof(destination));
+
+            if (!source.CanRead)
+                throw new ArgumentException(SR.Argument_StreamNotReadable, nameof(source));
+
+            CheckSha3Support();
+            return LiteHashProvider.HashStreamAsync(
+                HashAlgorithmNames.SHA3_512,
+                source,
+                destination,
+                cancellationToken);
+        }
+
+        private static void CheckSha3Support()
+        {
+            if (!IsSupported)
+                throw new PlatformNotSupportedException();
         }
 
         private sealed class Implementation : SHA3_512

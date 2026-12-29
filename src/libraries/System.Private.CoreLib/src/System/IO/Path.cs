@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Diagnostics;
@@ -379,7 +379,7 @@ namespace System.IO
         /// </summary>
         /// <param name="paths">A span of parts of the path.</param>
         /// <returns>The combined paths.</returns>
-        public static unsafe string Combine(params ReadOnlySpan<string> paths)
+        public static string Combine(params ReadOnlySpan<string> paths)
         {
             int maxSize = 0;
             int firstComponent = 0;
@@ -537,7 +537,7 @@ namespace System.IO
         /// </summary>
         /// <param name="paths">A span of paths.</param>
         /// <returns>The concatenated path.</returns>
-        public static unsafe string Join(params ReadOnlySpan<string?> paths)
+        public static string Join(params ReadOnlySpan<string?> paths)
         {
             if (paths.IsEmpty)
             {
@@ -650,10 +650,10 @@ namespace System.IO
 
         private static string CombineInternal(string first, string second)
         {
-            if (first.Length == 0)
+            if (string.IsNullOrEmpty(first))
                 return second;
 
-            if (second.Length == 0)
+            if (string.IsNullOrEmpty(second))
                 return first;
 
             if (IsPathRooted(second.AsSpan()))
@@ -664,11 +664,11 @@ namespace System.IO
 
         private static string CombineInternal(string first, string second, string third)
         {
-            if (first.Length == 0)
+            if (string.IsNullOrEmpty(first))
                 return CombineInternal(second, third);
-            if (second.Length == 0)
+            if (string.IsNullOrEmpty(second))
                 return CombineInternal(first, third);
-            if (third.Length == 0)
+            if (string.IsNullOrEmpty(third))
                 return CombineInternal(first, second);
 
             if (IsPathRooted(third.AsSpan()))
@@ -681,13 +681,13 @@ namespace System.IO
 
         private static string CombineInternal(string first, string second, string third, string fourth)
         {
-            if (first.Length == 0)
+            if (string.IsNullOrEmpty(first))
                 return CombineInternal(second, third, fourth);
-            if (second.Length == 0)
+            if (string.IsNullOrEmpty(second))
                 return CombineInternal(first, third, fourth);
-            if (third.Length == 0)
+            if (string.IsNullOrEmpty(third))
                 return CombineInternal(first, second, fourth);
-            if (fourth.Length == 0)
+            if (string.IsNullOrEmpty(fourth))
                 return CombineInternal(first, second, third);
 
             if (IsPathRooted(fourth.AsSpan()))
@@ -856,7 +856,7 @@ namespace System.IO
             return GetRelativePath(relativeTo, path, PathInternal.StringComparison);
         }
 
-        private static unsafe string GetRelativePath(string relativeTo, string path, StringComparison comparisonType)
+        private static string GetRelativePath(string relativeTo, string path, StringComparison comparisonType)
         {
             ArgumentNullException.ThrowIfNull(relativeTo);
             ArgumentNullException.ThrowIfNull(path);

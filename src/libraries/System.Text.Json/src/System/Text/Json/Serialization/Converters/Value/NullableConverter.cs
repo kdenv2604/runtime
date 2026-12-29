@@ -23,15 +23,11 @@ namespace System.Text.Json.Serialization.Converters
             IsInternalConverter = elementConverter.IsInternalConverter;
             IsInternalConverterForNumberType = elementConverter.IsInternalConverterForNumberType;
             ConverterStrategy = elementConverter.ConverterStrategy;
-            SupportsMultipleTokenTypes = elementConverter.SupportsMultipleTokenTypes;
-            RequiresReadAhead = elementConverter.RequiresReadAhead;
         }
 
         internal override bool OnTryRead(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options, scoped ref ReadStack state, out T? value)
         {
-            // IsContinuation can be false when resuming the last suspended frame.
-            if (!state.IsContinuation && reader.TokenType == JsonTokenType.Null &&
-                state.Current.ObjectState == StackFrameObjectState.None)
+            if (!state.IsContinuation && reader.TokenType == JsonTokenType.Null)
             {
                 value = null;
                 return true;
@@ -108,8 +104,5 @@ namespace System.Text.Json.Serialization.Converters
                 _elementConverter.WriteNumberWithCustomHandling(writer, value.Value, handling);
             }
         }
-
-        internal override JsonValueType GetSupportedJsonValueTypes(JsonNumberHandling numberHandling) =>
-            _elementConverter.GetSupportedJsonValueTypes(numberHandling);
     }
 }

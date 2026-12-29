@@ -3,13 +3,18 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
+using static Microsoft.Interop.SyntaxFactoryExtensions;
 
 namespace Microsoft.Interop
 {
     public static class MarshallerHelpers
     {
+        public static readonly TypeSyntax SystemIntPtrType = TypeSyntaxes.System_IntPtr;
+
         public static RefKind GetRefKindForByValueContentsKind(this ByValueContentsMarshalKind byValue)
         {
             return byValue switch
@@ -22,33 +27,39 @@ namespace Microsoft.Interop
             };
         }
 
-        public static string GetCompatibleGenericTypeParameter(this ManagedTypeInfo type)
+        public static TypeSyntax GetCompatibleGenericTypeParameterSyntax(this TypeSyntax type)
         {
-            // Neither data pointers nor function pointers can be generic arguments.
-            return type is PointerTypeInfo
-                ? TypeNames.GlobalAlias + TypeNames.System_IntPtr
-                : type.FullTypeName;
+            TypeSyntax spanElementTypeSyntax = type;
+            if (spanElementTypeSyntax is PointerTypeSyntax)
+            {
+                // Pointers cannot be passed to generics, so use IntPtr for this case.
+                spanElementTypeSyntax = TypeSyntaxes.System_IntPtr;
+            }
+            return spanElementTypeSyntax;
         }
 
 
         /// <summary>
         /// <c>Marshal.SetLastSystemError(<paramref name="errorCode"/>);</c>
         /// </summary>
-        public static string CreateClearLastSystemErrorStatement(int errorCode) =>
-            FormattableString.Invariant($"{TypeNames.GlobalAlias}{TypeNames.System_Runtime_InteropServices_Marshal}.SetLastSystemError({errorCode});");
+        public static StatementSyntax CreateClearLastSystemErrorStatement(int errorCode) =>
+            MethodInvocationStatement(
+                TypeSyntaxes.System_Runtime_InteropServices_Marshal,
+                IdentifierName("SetLastSystemError"),
+                Argument(LiteralExpression(SyntaxKind.NumericLiteralExpression, Literal(errorCode))));
 
         /// <summary>
         /// <code><paramref name="lastErrorIdentifier"/> = Marshal.GetLastSystemError();</code>
         /// </summary>
-        public static string CreateGetLastSystemErrorStatement(string lastErrorIdentifier) =>
-            $"{lastErrorIdentifier} = {TypeNames.GlobalAlias}{TypeNames.System_Runtime_InteropServices_Marshal}.GetLastSystemError();";
+        public static StatementSyntax CreateGetLastSystemErrorStatement(string lastErrorIdentifier) =>
+            AssignmentStatement(IdentifierName(lastErrorIdentifier), MethodInvocation(TypeSyntaxes.System_Runtime_InteropServices_Marshal, IdentifierName("GetLastSystemError")));
 
         //
         /// <summary>
         /// <code>Marshal.SetLastPInvokeError(<paramref name="lastErrorIdentifier"/>);</code>
         /// </summary>
-        public static string CreateSetLastPInvokeErrorStatement(string lastErrorIdentifier) =>
-            $"{TypeNames.GlobalAlias}{TypeNames.System_Runtime_InteropServices_Marshal}.SetLastPInvokeError({lastErrorIdentifier});";
+        public static StatementSyntax CreateSetLastPInvokeErrorStatement(string lastErrorIdentifier) =>
+            MethodInvocationStatement(TypeSyntaxes.System_Runtime_InteropServices_Marshal, IdentifierName("SetLastPInvokeError"), Argument(IdentifierName(lastErrorIdentifier)));
 
         public static string GetMarshallerIdentifier(TypePositionInfo info, StubIdentifierContext context)
         {
@@ -80,12 +91,13 @@ namespace Microsoft.Interop
             return $"__i{i}";
         }
 
-        public static string GetIndexedManagedElementExpression(TypePositionInfo info, StubCodeContext codeContext, StubIdentifierContext context)
+        public static ExpressionSyntax GetIndexedManagedElementExpression(TypePositionInfo info, StubCodeContext codeContext, StubIdentifierContext context)
         {
-            string indexedManagedElement = context.GetIdentifiers(info).managed;
+            ExpressionSyntax indexedManagedElement = IdentifierName(context.GetIdentifiers(info).managed);
             for (int i = 0; i < codeContext.ElementIndirectionLevel; i++)
             {
-                indexedManagedElement += $"[{GetIndexerIdentifier(i)}]";
+                indexedManagedElement = ElementAccessExpression(indexedManagedElement)
+                    .AddArgumentListArguments(Argument(IdentifierName(GetIndexerIdentifier(i))));
             }
             return indexedManagedElement;
         }
@@ -207,17 +219,18 @@ namespace Microsoft.Interop
                 set => _edgeMap[to * NodeCount + from] = value;
             }
 
-            public bool AnyEdges => Array.IndexOf(_edgeMap, true) >= 0;
+            public bool AnyEdges => Array.IndexOf(_edgeMap, true) != -1;
 
             public int NodeCount { get; }
 
             public bool AnyIncomingEdge(int to)
             {
-                return Array.IndexOf(_edgeMap, true, to * NodeCount, NodeCount) >= 0;
+                return Array.IndexOf(_edgeMap, true, to * NodeCount, NodeCount) != -1;
             }
         }
 
-        public static string SkipInitOrDefaultInit(TypePositionInfo info, StubIdentifierContext context)
+        // private static readonly InvocationExpressionSyntax SkipInitInvocation =
+        public static StatementSyntax SkipInitOrDefaultInit(TypePositionInfo info, StubIdentifierContext context)
         {
             if (info.ManagedType is not PointerTypeInfo
                 && info.ManagedType is not ValueTypeInfo { IsByRefLike: true }
@@ -225,19 +238,26 @@ namespace Microsoft.Interop
             {
                 // Use the Unsafe.SkipInit<T> API when available and
                 // managed type is usable as a generic parameter.
-                return $"{TypeNames.GlobalAlias}{TypeNames.System_Runtime_CompilerServices_Unsafe}.SkipInit(out {info.InstanceIdentifier});";
+                return ExpressionStatement(
+                    MethodInvocation(TypeSyntaxes.System_Runtime_CompilerServices_Unsafe, IdentifierName("SkipInit"),
+                                Argument(IdentifierName(info.InstanceIdentifier))
+                                .WithRefOrOutKeyword(Token(SyntaxKind.OutKeyword))));
             }
             else
             {
                 // Assign out params to default
-                return DefaultInit(info, context);
+                return AssignmentStatement(
+                    IdentifierName(info.InstanceIdentifier),
+                    LiteralExpression(SyntaxKind.DefaultLiteralExpression, Token(SyntaxKind.DefaultKeyword)));
             }
         }
 
-        public static string DefaultInit(TypePositionInfo info, StubIdentifierContext context)
+        public static StatementSyntax DefaultInit(TypePositionInfo info, StubIdentifierContext context)
         {
             // Assign out params to default
-            return $"{info.InstanceIdentifier} = default;";
+            return AssignmentStatement(
+                IdentifierName(info.InstanceIdentifier),
+                LiteralExpression(SyntaxKind.DefaultLiteralExpression, Token(SyntaxKind.DefaultKeyword)));
         }
 
         /// <summary>
@@ -257,13 +277,6 @@ namespace Microsoft.Interop
 
             if (context.Direction == MarshalDirection.ManagedToUnmanaged)
             {
-                if (info.IsErrorHandlingPosition)
-                {
-                    return info.RefKind == RefKind.Ref
-                        ? MarshalDirection.Bidirectional
-                        : MarshalDirection.UnmanagedToManaged;
-                }
-
                 if (info.IsManagedReturnPosition)
                 {
                     return MarshalDirection.UnmanagedToManaged;
@@ -367,16 +380,16 @@ namespace Microsoft.Interop
             }
         }
 
-        public static string GetManagedParameterModifiers(TypePositionInfo typeInfo)
+        public static SyntaxTokenList GetManagedParameterModifiers(TypePositionInfo typeInfo)
         {
-            List<string> modifiers = [];
+            SyntaxTokenList tokens = TokenList();
 
             // "out" parameters are implicitly scoped, so we can't put the "scoped" keyword on them.
             // All other cases of explicit parameters are only scoped when the "scoped" keyword is present.
             // When the "scoped" keyword is present, it must be present on all declarations.
             if (typeInfo.ScopedKind != ScopedKind.None && typeInfo.RefKind != RefKind.Out)
             {
-                modifiers.Add("scoped");
+                tokens = tokens.Add(Token(SyntaxKind.ScopedKeyword));
             }
 
             if (typeInfo.IsByRef)
@@ -384,17 +397,18 @@ namespace Microsoft.Interop
                 switch (typeInfo.RefKind)
                 {
                     case RefKind.In:
-                        modifiers.Add("in");
+                        tokens = tokens.Add(Token(SyntaxKind.InKeyword));
                         break;
                     case RefKind.Ref:
-                        modifiers.Add("ref");
+                        tokens = tokens.Add(Token(SyntaxKind.RefKeyword));
                         break;
 
                     case RefKind.Out:
-                        modifiers.Add("out");
+                        tokens = tokens.Add(Token(SyntaxKind.OutKeyword));
                         break;
                     case RefKind.RefReadOnlyParameter:
-                        modifiers.Add("ref readonly");
+                        tokens = tokens.Add(Token(SyntaxKind.RefKeyword));
+                        tokens = tokens.Add(Token(SyntaxKind.ReadOnlyKeyword));
                         break;
                     default:
                         throw new NotImplementedException($"Support for some RefKind: {typeInfo.RefKind}");
@@ -403,21 +417,21 @@ namespace Microsoft.Interop
 
             if (typeInfo.IsExplicitThis)
             {
-                modifiers.Add("this");
+                tokens = tokens.Add(Token(SyntaxKind.ThisKeyword));
             }
 
-            return string.Join(" ", modifiers);
+            return tokens;
         }
 
-        public static string GetManagedArgumentRefKindKeyword(TypePositionInfo typeInfo)
+        public static SyntaxToken GetManagedArgumentRefKindKeyword(TypePositionInfo typeInfo)
         {
             return typeInfo.RefKind switch
             {
-                RefKind.None => string.Empty,
-                RefKind.In => "in",
-                RefKind.Ref => "ref",
-                RefKind.Out => "out",
-                RefKind.RefReadOnlyParameter => "in",
+                RefKind.None => default,
+                RefKind.In => Token(SyntaxKind.InKeyword),
+                RefKind.Ref => Token(SyntaxKind.RefKeyword),
+                RefKind.Out => Token(SyntaxKind.OutKeyword),
+                RefKind.RefReadOnlyParameter => Token(SyntaxKind.InKeyword),
                 _ => throw new NotImplementedException($"Support for some RefKind: {typeInfo.RefKind}")
             };
         }

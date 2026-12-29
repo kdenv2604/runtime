@@ -81,7 +81,7 @@ private:
 // Note: throws
 BOOL CompatibleHostAndTargetPlatforms(HANDLE hTargetProcess)
 {
-#if defined(HOST_UNIX)
+#if defined(TARGET_UNIX)
     return TRUE;
 #else
     // get the platform for the host process
@@ -278,17 +278,17 @@ HRESULT STDMETHODCALLTYPE
 ShimLocalDataTarget::GetPlatform(
         CorDebugPlatform *pPlatform)
 {
-#ifdef HOST_UNIX
+#ifdef TARGET_UNIX
 #error ShimLocalDataTarget is not implemented on PAL systems yet
 #endif
     // Assume that we're running on Windows for now.
-#if defined(HOST_X86)
+#if defined(TARGET_X86)
     *pPlatform = CORDB_PLATFORM_WINDOWS_X86;
-#elif defined(HOST_AMD64)
+#elif defined(TARGET_AMD64)
     *pPlatform = CORDB_PLATFORM_WINDOWS_AMD64;
-#elif defined(HOST_ARM)
+#elif defined(TARGET_ARM)
     *pPlatform = CORDB_PLATFORM_WINDOWS_ARM;
-#elif defined(HOST_ARM64)
+#elif defined(TARGET_ARM64)
     *pPlatform = CORDB_PLATFORM_WINDOWS_ARM64;
 #else
 #error Unknown Processor.
@@ -321,7 +321,7 @@ ShimLocalDataTarget::ReadVirtual(
     {
         // Calculate bytes to read and don't let read cross
         // a page boundary.
-        readSize = minipal_getpagesize() - (ULONG32)(address & (minipal_getpagesize() - 1));
+        readSize = GetOsPageSize() - (ULONG32)(address & (GetOsPageSize() - 1));
         readSize = min(cbRequestSize, readSize);
 
         if (!ReadProcessMemory(m_hProcess, (PVOID)(ULONG_PTR)address,
@@ -380,19 +380,19 @@ ShimLocalDataTarget::GetThreadContext(
 
     HRESULT hr = E_FAIL;
 
-    if ((pContext == NULL) || !CheckContextSizeForFlags(contextSize, contextFlags))
+    if (!CheckContextSizeForBuffer(contextSize, pContext))
     {
         return E_INVALIDARG;
     }
 
-    HandleHolder hThread{ OpenThread(
+    HandleHolder hThread = OpenThread(
         THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION ,
         FALSE, // thread handle is not inheritable.
-        dwThreadID) };
+        dwThreadID);
 
     if (hThread != NULL)
     {
-        T_CONTEXT * pCtx = reinterpret_cast<T_CONTEXT *>(pContext);
+        DT_CONTEXT * pCtx = reinterpret_cast<DT_CONTEXT *>(pContext);
         pCtx->ContextFlags = contextFlags;
 
         if (DbiGetThreadContext(hThread, pCtx))
@@ -421,14 +421,14 @@ ShimLocalDataTarget::SetThreadContext(
     }
 
 
-    HandleHolder hThread{ OpenThread(
+    HandleHolder hThread = OpenThread(
         THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION,
         FALSE, // thread handle is not inheritable.
-        dwThreadID) };
+        dwThreadID);
 
     if (hThread != NULL)
     {
-        if (DbiSetThreadContext(hThread, reinterpret_cast<const T_CONTEXT *>(pContext)))
+        if (DbiSetThreadContext(hThread, reinterpret_cast<const DT_CONTEXT *>(pContext)))
         {
             hr = S_OK;
         }
@@ -462,6 +462,9 @@ ShimLocalDataTarget::ContinueStatusChanged(
 HRESULT STDMETHODCALLTYPE
 ShimLocalDataTarget::VirtualUnwind(DWORD threadId, ULONG32 contextSize, PBYTE context)
 {
+#ifndef TARGET_UNIX
+    _ASSERTE(!"ShimLocalDataTarget::VirtualUnwind NOT IMPLEMENTED");
+#endif
     return E_NOTIMPL;
 }
 

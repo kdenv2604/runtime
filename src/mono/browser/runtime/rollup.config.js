@@ -161,7 +161,7 @@ const typescriptConfigOptions = {
 };
 
 const outputCodePlugins = [consts(envConstants), typescript(typescriptConfigOptions)];
-const externalDependencies = ["module", "process", "url", "fs"];
+const externalDependencies = ["module", "process"];
 
 const loaderConfig = {
     treeshake: !isDebug,

@@ -22,7 +22,6 @@ namespace System.Runtime.InteropServices
         private static IntPtr InternalAllocWithGCTransition(object? value, GCHandleType type)
             => _InternalAllocWithGCTransition(ObjectHandleOnStack.Create(ref value), type);
 
-        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
         [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "GCHandle_InternalAllocWithGCTransition")]
         private static partial IntPtr _InternalAllocWithGCTransition(ObjectHandleOnStack value, GCHandleType type);
 
@@ -39,7 +38,6 @@ namespace System.Runtime.InteropServices
         private static void InternalFreeWithGCTransition(IntPtr dependentHandle)
             => _InternalFreeWithGCTransition(dependentHandle);
 
-        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
         [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "GCHandle_InternalFreeWithGCTransition")]
         private static partial void _InternalFreeWithGCTransition(IntPtr dependentHandle);
 
@@ -59,20 +57,17 @@ namespace System.Runtime.InteropServices
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern bool InternalTryGetBridgeWait(IntPtr handle, ref object? result);
 
-        [ErrorHandler(typeof(QCallExceptionStatusMarshaller), ErrorLocation.HiddenLastParameter)]
         [LibraryImport(RuntimeHelpers.QCall, EntryPoint = "GCHandle_InternalGetBridgeWait")]
         private static partial void InternalGetBridgeWait(IntPtr handle, ObjectHandleOnStack result);
 
 #endif
 #if DEBUG
         // The runtime performs additional checks in debug builds
-        internal static object? InternalGet(IntPtr handle) => InternalGetWithDebugValidation(handle);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        internal static extern object? InternalGet(IntPtr handle);
 #else
         internal static unsafe object? InternalGet(IntPtr handle) => *(object*)handle;
 #endif
-
-        [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern object? InternalGetWithDebugValidation(IntPtr handle);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         internal static extern void InternalSet(IntPtr handle, object? value);

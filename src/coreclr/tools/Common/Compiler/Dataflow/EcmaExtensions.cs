@@ -61,7 +61,7 @@ namespace ILCompiler.Dataflow
                 }
             }
 
-            mdType = mdType.BaseType;
+            mdType = mdType.MetadataBaseType;
             if (mdType != null)
                 return GetProperty(mdType, name, signature);
 

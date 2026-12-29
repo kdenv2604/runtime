@@ -260,17 +260,17 @@ namespace System.Runtime.Serialization
                 case TypeCode.DBNull:
                 case TypeCode.Object:
                 default:
-                    if (valueType == typeof(byte[]))
+                    if (valueType == Globals.TypeOfByteArray)
                         return ReadContentAsBase64();
-                    else if (valueType == typeof(object))
+                    else if (valueType == Globals.TypeOfObject)
                         return new object();
-                    else if (valueType == typeof(TimeSpan))
+                    else if (valueType == Globals.TypeOfTimeSpan)
                         return ReadContentAsTimeSpan();
-                    else if (valueType == typeof(Guid))
+                    else if (valueType == Globals.TypeOfGuid)
                         return ReadContentAsGuid();
-                    else if (valueType == typeof(Uri))
+                    else if (valueType == Globals.TypeOfUri)
                         return ReadContentAsUri();
-                    else if (valueType == typeof(XmlQualifiedName))
+                    else if (valueType == Globals.TypeOfXmlQualifiedName)
                         return ReadContentAsQName();
                     break;
             }
@@ -315,17 +315,17 @@ namespace System.Runtime.Serialization
                 case TypeCode.DBNull:
                 case TypeCode.Object:
                 default:
-                    if (valueType == typeof(byte[]))
+                    if (valueType == Globals.TypeOfByteArray)
                         return new DataNode<byte[]>(ReadContentAsBase64());
-                    else if (valueType == typeof(object))
+                    else if (valueType == Globals.TypeOfObject)
                         return new DataNode<object>(new object());
-                    else if (valueType == typeof(TimeSpan))
+                    else if (valueType == Globals.TypeOfTimeSpan)
                         return new DataNode<TimeSpan>(ReadContentAsTimeSpan());
-                    else if (valueType == typeof(Guid))
+                    else if (valueType == Globals.TypeOfGuid)
                         return new DataNode<Guid>(ReadContentAsGuid());
-                    else if (valueType == typeof(Uri))
+                    else if (valueType == Globals.TypeOfUri)
                         return new DataNode<Uri>(ReadContentAsUri());
-                    else if (valueType == typeof(XmlQualifiedName))
+                    else if (valueType == Globals.TypeOfXmlQualifiedName)
                         return new DataNode<XmlQualifiedName>(ReadContentAsQName());
                     break;
             }

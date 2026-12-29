@@ -17,7 +17,7 @@ namespace Internal.TypeSystem.Ecma
             {
                 try
                 {
-                    return GetName();
+                    return Name;
                 }
                 catch
                 {
@@ -31,7 +31,7 @@ namespace Internal.TypeSystem.Ecma
             {
                 try
                 {
-                    return GetNamespace();
+                    return Namespace;
                 }
                 catch
                 {

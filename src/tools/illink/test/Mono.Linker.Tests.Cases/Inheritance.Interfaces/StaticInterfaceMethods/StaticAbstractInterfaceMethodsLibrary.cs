@@ -9,7 +9,7 @@ using Mono.Linker.Tests.Cases.Expectations.Metadata;
 
 namespace Mono.Linker.Tests.Cases.Inheritance.Interfaces.StaticInterfaceMethods
 {
-    [SetupLinkerArgument("-a", "test", "library")]
+    [SetupLinkerArgument("-a", "test.exe", "library")]
     public static class StaticAbstractInterfaceMethodsLibrary
     {
         public static void Main()
@@ -947,3 +947,4 @@ namespace Mono.Linker.Tests.Cases.Inheritance.Interfaces.StaticInterfaceMethods
         }
     }
 }
+

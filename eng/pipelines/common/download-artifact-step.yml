@@ -4,16 +4,17 @@ parameters:
   artifactFileName: ''
   artifactName: ''
   displayName: ''
-  overwriteExistingFiles: false
 
 steps:
   # Download artifact
-  - task: DownloadPipelineArtifact@2
+  - task: DownloadBuildArtifacts@0
     displayName: 'Download ${{ parameters.displayName }}'
     inputs:
       buildType: current
+      downloadType: single
+      downloadPath: '$(Build.SourcesDirectory)/__download__'
       artifactName: '${{ parameters.artifactName }}'
-      targetPath: '$(Build.SourcesDirectory)/__download__/${{ parameters.artifactName }}'
+      checkDownloadedFiles: true
 
   # Unzip artifact
   - task: ExtractFiles@1
@@ -22,4 +23,3 @@ steps:
       archiveFilePatterns: $(Build.SourcesDirectory)/__download__/${{ parameters.artifactName }}/**/${{ parameters.artifactFileName }}
       destinationFolder: ${{ parameters.unpackFolder }}
       cleanDestinationFolder: ${{ parameters.cleanUnpackFolder }}
-      overwriteExistingFiles: ${{ parameters.overwriteExistingFiles }}

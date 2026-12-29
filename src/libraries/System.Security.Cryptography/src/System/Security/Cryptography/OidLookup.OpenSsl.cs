@@ -3,7 +3,6 @@
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.Marshalling;
 
 namespace System.Security.Cryptography
 {
@@ -16,18 +15,18 @@ namespace System.Security.Cryptography
             return true;
         }
 
-        private static unsafe string? NativeOidToFriendlyName(string oid, OidGroup oidGroup, bool fallBackToAllGroups)
+        private static string? NativeOidToFriendlyName(string oid, OidGroup oidGroup, bool fallBackToAllGroups)
         {
-            byte* friendlyNamePtr = null;
+            IntPtr friendlyNamePtr = IntPtr.Zero;
             int result = Interop.Crypto.LookupFriendlyNameByOid(oid, ref friendlyNamePtr);
 
             switch (result)
             {
                 case 1: /* Success */
-                    Debug.Assert(friendlyNamePtr != null);
+                    Debug.Assert(friendlyNamePtr != IntPtr.Zero);
 
                     // The pointer is to a shared string, so marshalling it out is all that's required.
-                    return Utf8StringMarshaller.ConvertToManaged(friendlyNamePtr);
+                    return Marshal.PtrToStringUTF8(friendlyNamePtr);
                 case -1: /* OpenSSL internal error */
                     throw Interop.Crypto.CreateOpenSslCryptographicException();
                 default:

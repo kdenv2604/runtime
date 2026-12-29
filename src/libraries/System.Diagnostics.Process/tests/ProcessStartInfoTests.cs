@@ -210,66 +210,38 @@ namespace System.Diagnostics.Tests
             });
         }
 
-        [Fact]
-        public void EnvironmentVariableContainingNull_ThrowsArgumentException()
-        {
-            const string InvalidKey = "Name\0Suffix";
-            const string InvalidValue = "Value\0Suffix";
-            ProcessStartInfo psi = new ProcessStartInfo();
-            IDictionary environment = (IDictionary)psi.Environment;
-            ICollection<KeyValuePair<string, string>> environmentCollection = psi.Environment;
-
-            AssertExtensions.Throws<ArgumentException>("key", () => psi.Environment[InvalidKey] = "value");
-            AssertExtensions.Throws<ArgumentException>("key", () => environment[InvalidKey] = "value");
-            AssertExtensions.Throws<ArgumentException>("key", () => psi.Environment.Add(InvalidKey, "value"));
-            AssertExtensions.Throws<ArgumentException>("key", () => environmentCollection.Add(new KeyValuePair<string, string>(InvalidKey, "value")));
-            AssertExtensions.Throws<ArgumentException>("key", () => environment.Add(InvalidKey, "value"));
-
-            AssertExtensions.Throws<ArgumentException>("value", () => psi.Environment["key"] = InvalidValue);
-            AssertExtensions.Throws<ArgumentException>("value", () => environment["key"] = InvalidValue);
-            AssertExtensions.Throws<ArgumentException>("value", () => psi.Environment.Add("key", InvalidValue));
-            AssertExtensions.Throws<ArgumentException>("value", () => environmentCollection.Add(new KeyValuePair<string, string>("key", InvalidValue)));
-            AssertExtensions.Throws<ArgumentException>("value", () => environment.Add("key", InvalidValue));
-        }
-
         [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
         public void TestSetEnvironmentOnChildProcess()
         {
-            RemoteExecutor.Invoke(static () =>
+            const string name = "b5a715d3-d74f-465d-abb7-2abe844750c9";
+            Environment.SetEnvironmentVariable(name, "parent-process-value");
+
+            Process p = CreateProcess(() =>
             {
-                using var tests = new ProcessStartInfoTests();
-                const string name = "b5a715d3-d74f-465d-abb7-2abe844750c9";
-                Environment.SetEnvironmentVariable(name, "parent-process-value");
+                if (Environment.GetEnvironmentVariable(name) != "child-process-value")
+                    return 1;
 
-                Process p = tests.CreateProcess(() =>
-                {
-                    if (Environment.GetEnvironmentVariable(name) != "child-process-value")
-                        return 1;
+                return RemoteExecutor.SuccessExitCode;
+            });
+            p.StartInfo.Environment.Add(name, "child-process-value");
+            p.Start();
 
-                    return RemoteExecutor.SuccessExitCode;
-                });
-                p.StartInfo.Environment.Add(name, "child-process-value");
-                p.Start();
-
-                Assert.True(p.WaitForExit(WaitInMS));
-                Assert.Equal(RemoteExecutor.SuccessExitCode, p.ExitCode);
-            }).Dispose();
+            Assert.True(p.WaitForExit(WaitInMS));
+            Assert.Equal(RemoteExecutor.SuccessExitCode, p.ExitCode);
         }
 
         [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
         public void TestEnvironmentOfChildProcess()
         {
-            RemoteExecutor.Invoke(static () =>
+            const string ExtraEnvVar = "TestEnvironmentOfChildProcess_SpecialStuff";
+            Environment.SetEnvironmentVariable(ExtraEnvVar, "\x1234" + Environment.NewLine + "\x5678"); // ensure some Unicode characters and newlines are in the output
+            const string EmptyEnvVar = "TestEnvironmentOfChildProcess_Empty";
+            Environment.SetEnvironmentVariable(EmptyEnvVar, "");
+            try
             {
-                using var tests = new ProcessStartInfoTests();
-                const string ExtraEnvVar = "TestEnvironmentOfChildProcess_SpecialStuff";
-                Environment.SetEnvironmentVariable(ExtraEnvVar, "\x1234" + Environment.NewLine + "\x5678"); // ensure some Unicode characters and newlines are in the output
-                const string EmptyEnvVar = "TestEnvironmentOfChildProcess_Empty";
-                Environment.SetEnvironmentVariable(EmptyEnvVar, "");
-
                 // Schedule a process to see what env vars it gets.  Have it write out those variables
                 // to its output stream so we can read them.
-                Process p = tests.CreateProcess(() =>
+                Process p = CreateProcess(() =>
                 {
                     Console.Write(string.Join(ItemSeparator, Environment.GetEnvironmentVariables().Cast<DictionaryEntry>().Select(e => Convert.ToBase64String(Encoding.UTF8.GetBytes(e.Key + "=" + e.Value)))));
                     return RemoteExecutor.SuccessExitCode;
@@ -300,19 +272,22 @@ namespace System.Diagnostics.Tests
                         string.Join(", ", envEnv.Except(actualEnv)),
                         Environment.NewLine,
                         string.Join(", ", actualEnv.Except(envEnv))));
-            }).Dispose();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(ExtraEnvVar, null);
+                Environment.SetEnvironmentVariable(EmptyEnvVar, null);
+            }
         }
 
         [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
         public void EnvironmentNullValue()
         {
-            RemoteExecutor.Invoke(static () =>
+            const string NullEnvVar = "TestEnvironmentOfChildProcess_Null";
+            Environment.SetEnvironmentVariable(NullEnvVar, "");
+            try
             {
-                using var tests = new ProcessStartInfoTests();
-                const string NullEnvVar = "TestEnvironmentOfChildProcess_Null";
-                Environment.SetEnvironmentVariable(NullEnvVar, "");
-
-                Process p = tests.CreateProcess(() =>
+                Process p = CreateProcess(() =>
                 {
                     // Verify that setting the value to null in StartInfo is going to remove the process environment.
                     Assert.Null(Environment.GetEnvironmentVariable(NullEnvVar));
@@ -322,7 +297,11 @@ namespace System.Diagnostics.Tests
                 Assert.Null(p.StartInfo.Environment[NullEnvVar]);
                 p.Start();
                 Assert.True(p.WaitForExit(WaitInMS));
-            }).Dispose();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(NullEnvVar, null);
+            }
         }
 
         [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
@@ -412,7 +391,8 @@ namespace System.Diagnostics.Tests
             // To mimic this behaviour, we can't use Environment.SetEnvironmentVariable here as it's case-insensitive on Windows.
             // We also can't use p.StartInfo.Environment as it's comparer is set to OrdinalIgnoreCAse.
             // But we can overwrite it using reflection to mimic the CreateProcess behaviour and avoid having this test call CreateProcess directly.
-            Type.GetType("System.Collections.Specialized.DictionaryWrapper, System.Diagnostics.Process")!
+            p.StartInfo.Environment
+                .GetType()
                 .GetField("_contents", Reflection.BindingFlags.NonPublic | Reflection.BindingFlags.Instance)
                 .SetValue(p.StartInfo.Environment, envVars);
 
@@ -455,46 +435,6 @@ namespace System.Diagnostics.Tests
             Assert.Throws<InvalidOperationException>(() => p.Start());
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNotWindowsNanoServer))]
-        [PlatformSpecific(TestPlatforms.Windows)]
-        public void UseShellExecute_EnvironmentReadButNotModified_DoesNotThrowInvalidOperationException()
-        {
-            ProcessStartInfo psi = new ProcessStartInfo
-            {
-                UseShellExecute = true,
-                FileName = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".exe")
-            };
-
-            Assert.NotEmpty(psi.Environment);
-            Assert.NotEmpty(psi.EnvironmentVariables);
-
-            // Validation passes, so the failure comes from ShellExecuteEx not finding the file.
-            Assert.Throws<Win32Exception>(() => Process.Start(psi));
-        }
-
-        [Theory]
-        [PlatformSpecific(TestPlatforms.Windows)]
-        [InlineData("set")]
-        [InlineData("remove")]
-        [InlineData("clear")]
-        public void UseShellExecute_EnvironmentModified_ThrowsInvalidOperationException(string modification)
-        {
-            ProcessStartInfo psi = new ProcessStartInfo
-            {
-                UseShellExecute = true,
-                FileName = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".exe")
-            };
-
-            switch (modification)
-            {
-                case "set": psi.Environment["NewVariable"] = "value"; break;
-                case "remove": Assert.True(psi.Environment.Remove(psi.Environment.Keys.First())); break;
-                case "clear": psi.Environment.Clear(); break;
-            }
-
-            Assert.Throws<InvalidOperationException>(() => Process.Start(psi));
-        }
-
         [Fact]
         public void TestArgumentsProperty()
         {
@@ -506,17 +446,6 @@ namespace System.Diagnostics.Tests
 
             psi.Arguments = "-arg3 -arg4";
             Assert.Equal("-arg3 -arg4", psi.Arguments);
-        }
-
-        [Fact]
-        public void TestArgumentsNullProperty()
-        {
-            string? args = null;
-            ProcessStartInfo psi = new ProcessStartInfo("filename", args);
-            Assert.Equal(string.Empty, psi.Arguments);
-
-            psi.Arguments = null;
-            Assert.Equal(string.Empty, psi.Arguments);
         }
 
         [ConditionalTheory(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported)), InlineData(true), InlineData(false)]
@@ -560,17 +489,14 @@ namespace System.Diagnostics.Tests
             }, workingDirectory, new RemoteInvokeOptions { StartInfo = psi }).Dispose();
         }
 
-        [ConditionalTheory(typeof(ProcessStartInfoTests), nameof(IsAdmin_IsNotNano_RemoteExecutorIsSupported))] // Nano has no "netapi32.dll", Admin rights are required
+        [ConditionalFact(nameof(IsAdmin_IsNotNano_RemoteExecutorIsSupported))] // Nano has no "netapi32.dll", Admin rights are required
         [PlatformSpecific(TestPlatforms.Windows)]
         [OuterLoop("Requires admin privileges")]
         [ActiveIssue("https://github.com/dotnet/runtime/issues/80019", TestRuntimes.Mono)]
-        [InlineData(true)]
-        [InlineData(false)]
-        public void TestUserCredentialsPropertiesOnWindows(bool killOnParentExit)
+        public void TestUserCredentialsPropertiesOnWindows()
         {
             using Process longRunning = CreateProcessLong();
             longRunning.StartInfo.LoadUserProfile = true;
-            longRunning.StartInfo.KillOnParentExit = killOnParentExit;
 
             using TestProcessState testAccountCleanup = CreateUserAndExecute(longRunning, Setup, Cleanup);
 
@@ -1506,17 +1432,6 @@ namespace System.Diagnostics.Tests
                     Assert.False(process != null, $"Process started despite incompatible options {nameof(info.LoadUserProfile)} and {nameof(info.UseCredentialsForNetworkingOnly)} were enabled");
                 }
             });
-        }
-
-        [ConditionalFact(typeof(RemoteExecutor), nameof(RemoteExecutor.IsSupported))]
-        [SkipOnPlatform(TestPlatforms.iOS | TestPlatforms.tvOS | TestPlatforms.MacCatalyst, "Process.Start is not supported on iOS, tvOS, and MacCatalyst.")]
-        public void UserNameCantBeCombinedWithInheritedHandles()
-        {
-            using Process longRunning = CreateProcessLong();
-            longRunning.StartInfo.UserName = nameof(ProcessStartInfo.UserName);
-            longRunning.StartInfo.InheritedHandles = [];
-
-            Assert.Throws<InvalidOperationException>(() => longRunning.Start());
         }
 
         private static TestProcessState CreateUserAndExecute(

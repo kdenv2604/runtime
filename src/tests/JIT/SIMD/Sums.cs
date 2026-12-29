@@ -5,7 +5,7 @@ using System.Collections.Generic;
 using Point = System.Numerics.Vector4;
 using Xunit;
 
-namespace SIMDTests.SumsTests
+namespace VectorMathTests
 {
     public class Program
     {
@@ -45,8 +45,7 @@ namespace SIMDTests.SumsTests
             System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
             clock.Start();
             Random random = new Random(Seed);
-            // WASM-TODO: active issue https://github.com/dotnet/runtime/issues/124218
-            int N = TestLibrary.PlatformDetection.IsWasm ? 1000 : 10000;
+            int N = 10000;
             Point[] arr = new Point[N];
             for (int i = 0; i < N; ++i)
             {

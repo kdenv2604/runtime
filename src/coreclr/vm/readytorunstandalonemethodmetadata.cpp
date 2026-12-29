@@ -3,16 +3,6 @@
 #include "openum.h"
 
 #ifdef FEATURE_READYTORUN
-// Values of the byte that follows the EH clauses. Must match CrossGen2.
-enum : uint8_t
-{
-    ILBodyLocalsNotInitialized = 0,
-    ILBodyLocalsInitialized = 1,
-    ILBodyNoLocals = 2,
-    ILBodyAsyncImplFlag = 4,
-    ILBodySynchronizedImplFlag = 8,
-};
-
 // Alternate form of metadata that represents a single method. Self contained except for type references
 // The behavior of this code must exactly match that of the ReadyToRunStandaloneMethodMetadata class in CrossGen2
 // That code can be found in src\coreclr\tools\aot\ILCompiler.ReadyToRun\Compiler\ReadyToRunStandaloneMethodMetadata.cs
@@ -29,7 +19,6 @@ class ReadyToRunStandaloneMethodMetadataHelper
     MapSHash<uint32_t, uint32_t> alternateTokens;
     Module* pModule;
     IMDInternalImport* pMDImport;
-    DWORD dwImplFlags;
 
 public:
 
@@ -38,11 +27,8 @@ public:
         currentILStreamIterator(0),
         pTypeRefTokenStream(pTypeRefTokenStreamInput),
         pModule(pMD->GetModule()),
-        pMDImport(pMD->GetMDImport()),
-        dwImplFlags(0)
+        pMDImport(pMD->GetMDImport())
     {
-        IfFailThrow(pMDImport->GetMethodImplProps(pMD->GetMemberDef(), NULL, &dwImplFlags));
-
         {
             // Fill IL stream with initial data
             byte* ilStreamData = ilStream.OpenRawBuffer(header.CodeSize);
@@ -77,17 +63,13 @@ public:
             }
         }
 
-        // Impl flags that change how the same IL executes are part of the IL body identity.
-        uint8_t localsAndImplFlags = (header.cbLocalVarSig == 0) ? ILBodyNoLocals :
-            ((header.Flags & CorILMethod_InitLocals) ? ILBodyLocalsInitialized : ILBodyLocalsNotInitialized);
-        if (IsMiAsync(dwImplFlags))
-            localsAndImplFlags |= ILBodyAsyncImplFlag;
-        if (IsMiSynchronized(dwImplFlags))
-            localsAndImplFlags |= ILBodySynchronizedImplFlag;
-        nonCodeAlternateBlob.AppendByte(localsAndImplFlags);
-
-        if (header.cbLocalVarSig != 0)
+        if (header.cbLocalVarSig == 0)
         {
+            nonCodeAlternateBlob.AppendByte(2);
+        }
+        else
+        {
+            nonCodeAlternateBlob.AppendByte((header.Flags & CorILMethod_InitLocals) ? 1 : 0);
             SigParser localSigParser(header.LocalVarSig, header.cbLocalVarSig);
             StandaloneSigTranslator sigTranslator(&localSigParser, &nonCodeAlternateBlob, this);
             sigTranslator.ParseLocalsSignature();
@@ -277,7 +259,7 @@ public:
                         newTokenType = mdtString;
                         LPCWSTR wszUserString;
                         DWORD cchString;
-                        IfFailThrow(pMDImport->GetUserString(inputToken, &cchString, &wszUserString));
+                        IfFailThrow(pMDImport->GetUserString(inputToken, &cchString, NULL, &wszUserString));
                         blob.AppendData(cchString);
                         blob.AppendBlob((void * const)wszUserString, sizeof(WCHAR) * cchString);
                         // TODO: consider encoding via wtf-8, or possibly utf-8
@@ -684,10 +666,6 @@ ReadyToRunStandaloneMethodMetadata* GetReadyToRunStandaloneMethodMetadata(Method
 {
     ReadyToRunStandaloneMethodMetadata* retVal;
 
-    // Thunks, such as the task-returning variant of a runtime-async method, have no IL body to compare.
-    if (!pMD->HasILHeader())
-        return NULL;
-
     {
         CrstHolder lock(&s_csReadyToRunStandaloneMethodMetadata);
         if (s_methodMetadata->Lookup(pMD, &retVal))
@@ -696,7 +674,7 @@ ReadyToRunStandaloneMethodMetadata* GetReadyToRunStandaloneMethodMetadata(Method
         }
     }
 
-    NewHolder<ReadyToRunStandaloneMethodMetadata> newMethodBlock(new ReadyToRunStandaloneMethodMetadata());
+    NewHolder<ReadyToRunStandaloneMethodMetadata> newMethodBlock = new ReadyToRunStandaloneMethodMetadata();
     GenerateReadyToRunStandaloneMethodMetadata(pMD, newMethodBlock);
 
     {
@@ -707,7 +685,7 @@ ReadyToRunStandaloneMethodMetadata* GetReadyToRunStandaloneMethodMetadata(Method
         }
 
         s_methodMetadata->Add(pMD, newMethodBlock);
-        retVal = newMethodBlock.Detach();
+        retVal = newMethodBlock.Extract();
     }
     return retVal;
 }

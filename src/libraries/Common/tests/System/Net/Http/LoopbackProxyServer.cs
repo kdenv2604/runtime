@@ -34,7 +34,6 @@ namespace System.Net.Test.Common
         private readonly Uri _uri;
         private readonly AuthenticationSchemes _authSchemes;
         private readonly bool _connectionCloseAfter407;
-        private readonly bool _killConnectionAfterAuth;
         private readonly bool _addViaRequestHeader;
         private readonly ManualResetEvent _serverStopped;
         private readonly List<ReceivedRequest> _requests;
@@ -55,7 +54,6 @@ namespace System.Net.Test.Common
             _uri = new Uri($"http://{ep.Address}:{ep.Port}/");
             _authSchemes = options.AuthenticationSchemes;
             _connectionCloseAfter407 = options.ConnectionCloseAfter407;
-            _killConnectionAfterAuth = options.KillConnectionAfterAuth;
             _addViaRequestHeader = options.AddViaRequestHeader;
             _serverStopped = new ManualResetEvent(false);
 
@@ -137,7 +135,7 @@ namespace System.Net.Test.Common
             string method = null;
             string line = null;
 
-            line = await reader.ReadLineAsync().ConfigureAwait(false);
+            line = reader.ReadLine();
             if (line == null)
             {
                 // Connection has been closed by client.
@@ -156,7 +154,7 @@ namespace System.Net.Test.Common
             string[] requestTokens = request.RequestLine.Split(' ');
             method = requestTokens[0];
             url = requestTokens[1];
-            while (!string.IsNullOrEmpty(line = await reader.ReadLineAsync().ConfigureAwait(false)))
+            while (!string.IsNullOrEmpty(line = reader.ReadLine()))
             {
                 string[] headerParts = line.Split(':');
                 headers.Add(headerParts[0].Trim(), headerParts[1].Trim());
@@ -172,14 +170,10 @@ namespace System.Net.Test.Common
                 {
                     request.AuthorizationHeaderValueToken = authTokens[1];
                 }
-                if (_killConnectionAfterAuth)
-                {
-                    return false;
-                }
             }
             else if (_authSchemes != AuthenticationSchemes.None)
             {
-                await Send407ResponseAsync(writer).ConfigureAwait(false);
+                Send407Response(writer);
                 return !_connectionCloseAfter407;
             }
 
@@ -190,7 +184,7 @@ namespace System.Net.Test.Common
                 string remoteHost = tokens[0];
                 int remotePort = int.Parse(tokens[1]);
 
-                await Send200ResponseAsync(writer).ConfigureAwait(false);
+                Send200Response(writer);
                 await ProcessConnectMethod(clientSocket, (NetworkStream)reader.BaseStream, remoteHost, remotePort).ConfigureAwait(false);
 
                 return false; // connection can't be used for any more requests
@@ -229,11 +223,11 @@ namespace System.Net.Test.Common
                     sb.Append($"{header.Key}: {string.Join(", ", header.Value)}\r\n");
                 }
                 sb.Append("\r\n");
-                await writer.WriteAsync(sb.ToString()).ConfigureAwait(false);
+                writer.Write(sb.ToString());
 
                 // Forward the response body from the server to the client.
                 string responseBody = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                await writer.WriteAsync(responseBody).ConfigureAwait(false);
+                writer.Write(responseBody);
 
                 return true;
             }
@@ -311,16 +305,16 @@ namespace System.Net.Test.Common
             }
         }
 
-        private static Task Send200ResponseAsync(StreamWriter writer)
+        private void Send200Response(StreamWriter writer)
         {
             string response =
                 "HTTP/1.1 200 OK\r\n" +
                 $"Date: {DateTimeOffset.UtcNow:R}\r\n" +
                 "Content-Length: 0\r\n\r\n";
-            return writer.WriteAsync(response);
+            writer.Write(response);
         }
 
-        private Task Send407ResponseAsync(StreamWriter writer)
+        private void Send407Response(StreamWriter writer)
         {
             string proxyAuthenticateHeaders = string.Empty;
             if ((_authSchemes & AuthenticationSchemes.Basic) != 0)
@@ -349,7 +343,7 @@ namespace System.Net.Test.Common
                 proxyAuthenticateHeaders +
                 (_connectionCloseAfter407 ? "Connection: close\r\n" : "") +
                 "Content-Length: 0\r\n\r\n";
-            return writer.WriteAsync(response);
+            writer.Write(response);
         }
 
         public static LoopbackProxyServer Create(Options options = null)
@@ -367,12 +361,7 @@ namespace System.Net.Test.Common
             if (!_disposed)
             {
                 _listener.Dispose();
-
-                // Blocking can't complete without another thread running the server loop.
-                if (PlatformDetection.IsMultithreadingSupported)
-                {
-                    _serverStopped.WaitOne();
-                }
+                _serverStopped.WaitOne();
                 _disposed = true;
             }
         }
@@ -390,7 +379,6 @@ namespace System.Net.Test.Common
         {
             public AuthenticationSchemes AuthenticationSchemes { get; set; } = AuthenticationSchemes.None;
             public bool ConnectionCloseAfter407 { get; set; } = false;
-            public bool KillConnectionAfterAuth { get; set; } = false;
             public bool AddViaRequestHeader { get; set; } = false;
         }
     }

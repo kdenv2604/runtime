@@ -51,12 +51,26 @@ void Compiler::optBlockCopyPropPopStacks(BasicBlock* block, LclNumToLiveDefsMap*
                 continue;
             }
 
-            auto visitDef = [=](const auto& def) {
-                popDef(def.GetLclNum(), def.GetSsaNum(this));
+            auto visitDef = [=](GenTreeLclVarCommon* lcl) {
+                if (lcl->HasCompositeSsaName())
+                {
+                    LclVarDsc* varDsc = lvaGetDesc(lcl);
+                    assert(varDsc->lvPromoted);
+
+                    for (unsigned index = 0; index < varDsc->lvFieldCnt; index++)
+                    {
+                        popDef(varDsc->lvFieldLclStart + index, lcl->GetSsaNum(this, index));
+                    }
+                }
+                else
+                {
+                    popDef(lcl->GetLclNum(), lcl->GetSsaNum());
+                }
+
                 return GenTree::VisitResult::Continue;
             };
 
-            tree->VisitLogicalLocalDefs(this, visitDef);
+            tree->VisitLocalDefNodes(this, visitDef);
         }
     }
 }
@@ -191,25 +205,11 @@ bool Compiler::optCopyProp(
             continue;
         }
 
-        // It may not be profitable to propagate a local if that changes its expected enregister status.
+        // It may not be profitable to propagate a 'doNotEnregister' lclVar to an existing use of an
+        // enregisterable lclVar.
         LclVarDsc* const newLclVarDsc = lvaGetDesc(newLclNum);
-        bool enregOld = !varDsc->lvDoNotEnregister && (!varDsc->IsLiveInOutOfHandler() || IsEHVarARegCandidate(varDsc));
-        bool enregNew = !newLclVarDsc->lvDoNotEnregister &&
-                        (!newLclVarDsc->IsLiveInOutOfHandler() || IsEHVarARegCandidate(newLclVarDsc));
-        if (enregOld != enregNew)
+        if (varDsc->lvDoNotEnregister != newLclVarDsc->lvDoNotEnregister)
         {
-            continue;
-        }
-
-        // Avoid having to DNER an otherwise enregisterable local
-        if (tree->OperIs(GT_LCL_FLD) && !newLclVarDsc->lvDoNotEnregister)
-        {
-            continue;
-        }
-
-        if (varDsc->lvOnlyUsedOnSynchronousPath || newLclVarDsc->lvOnlyUsedOnSynchronousPath)
-        {
-            // Do not touch these -- it will likely cause us to unnecessarily save state to the continuation.
             continue;
         }
 
@@ -271,10 +271,6 @@ bool Compiler::optCopyProp(
 
         tree->AsLclVarCommon()->SetLclNum(newLclNum);
         tree->AsLclVarCommon()->SetSsaNum(newSsaNum);
-        if (newLclVarDsc->RequiresGlobRefFlag())
-        {
-            tree->gtFlags |= GTF_GLOB_REF;
-        }
 
         // Update VN to match, and propagate up through any enclosing commas.
         // (we could in principle try updating through other parents, but
@@ -312,44 +308,63 @@ bool Compiler::optCopyProp(
 }
 
 //------------------------------------------------------------------------------
-// optCopyPropPushDef: Push the new live SSA def on the stack.
+// optCopyPropPushDef: Push the new live SSA def on the stack for "lclNode".
 //
 // Arguments:
 //    lclNode    - The local tree representing "the def"
-//    lclNum     - The logical local being defined
-//    ssaNum     - The SSA number of the definition
 //    curSsaName - The map of local numbers to stacks of their defs
 //
-void Compiler::optCopyPropPushDef(GenTreeLclVarCommon* lclNode,
-                                  unsigned             lclNum,
-                                  unsigned             ssaNum,
-                                  LclNumToLiveDefsMap* curSsaName)
+void Compiler::optCopyPropPushDef(GenTreeLclVarCommon* lclNode, LclNumToLiveDefsMap* curSsaName)
 {
+    unsigned lclNum = lclNode->GetLclNum();
+
     // Shadowed parameters are special: they will (at most) have one use, as values in a store
     // to their shadow, and we must not substitute them anywhere. So we'll not push any defs.
-    unsigned nodeLclNum = lclNode->GetLclNum();
-    if ((gsShadowVarInfo != nullptr) && lvaGetDesc(nodeLclNum)->lvIsParam &&
-        (gsShadowVarInfo[nodeLclNum].shadowCopy != BAD_VAR_NUM))
+    if ((gsShadowVarInfo != nullptr) && lvaGetDesc(lclNum)->lvIsParam &&
+        (gsShadowVarInfo[lclNum].shadowCopy != BAD_VAR_NUM))
     {
-        assert(!curSsaName->Lookup(nodeLclNum));
+        assert(!curSsaName->Lookup(lclNum));
         return;
     }
 
-    if (ssaNum == SsaConfig::RESERVED_SSA_NUM)
+    auto pushDef = [=](unsigned defLclNum, unsigned defSsaNum) {
+        // The default is "not available".
+        LclSsaVarDsc* ssaDef = nullptr;
+
+        if (defSsaNum != SsaConfig::RESERVED_SSA_NUM)
+        {
+            ssaDef = lvaGetDesc(defLclNum)->GetPerSsaData(defSsaNum);
+        }
+
+        CopyPropSsaDefStack* defStack;
+        if (!curSsaName->Lookup(defLclNum, &defStack))
+        {
+            defStack = new (curSsaName->GetAllocator()) CopyPropSsaDefStack(curSsaName->GetAllocator());
+            curSsaName->Set(defLclNum, defStack);
+        }
+
+        defStack->Push(CopyPropSsaDef(ssaDef, lclNode));
+    };
+
+    if (lclNode->HasCompositeSsaName())
     {
-        return;
+        LclVarDsc* varDsc = lvaGetDesc(lclNum);
+        assert(varDsc->lvPromoted);
+
+        for (unsigned index = 0; index < varDsc->lvFieldCnt; index++)
+        {
+            unsigned ssaNum = lclNode->GetSsaNum(this, index);
+            if (ssaNum != SsaConfig::RESERVED_SSA_NUM)
+            {
+                pushDef(varDsc->lvFieldLclStart + index, ssaNum);
+            }
+        }
     }
-
-    LclSsaVarDsc* ssaDef = lvaGetDesc(lclNum)->GetPerSsaData(ssaNum);
-
-    CopyPropSsaDefStack* defStack;
-    if (!curSsaName->Lookup(lclNum, &defStack))
+    else if (lclNode->HasSsaName())
     {
-        defStack = new (curSsaName->GetAllocator()) CopyPropSsaDefStack(curSsaName->GetAllocator());
-        curSsaName->Set(lclNum, defStack);
+        unsigned ssaNum = lclNode->GetSsaNum();
+        pushDef(lclNum, ssaNum);
     }
-
-    defStack->Push(CopyPropSsaDef(ssaDef, lclNode));
 }
 
 //------------------------------------------------------------------------------
@@ -389,16 +404,16 @@ bool Compiler::optBlockCopyProp(BasicBlock* block, LclNumToLiveDefsMap* curSsaNa
         // SSA renaming process.
         for (GenTree* const tree : stmt->TreeList())
         {
-            treeLifeUpdater.UpdateLife<false>(tree);
+            treeLifeUpdater.UpdateLife(tree);
 
             if (tree->OperIsSsaDef())
             {
-                auto visitDef = [=](const auto& def) {
-                    optCopyPropPushDef(def.GetDefNode(), def.GetLclNum(), def.GetSsaNum(this), curSsaName);
+                auto visitDef = [=](GenTreeLclVarCommon* lcl) {
+                    optCopyPropPushDef(lcl, curSsaName);
                     return GenTree::VisitResult::Continue;
                 };
 
-                tree->VisitLogicalLocalDefs(this, visitDef);
+                tree->VisitLocalDefNodes(this, visitDef);
             }
             else if (tree->OperIs(GT_LCL_VAR, GT_LCL_FLD) && tree->AsLclVarCommon()->HasSsaName())
             {
@@ -408,11 +423,11 @@ bool Compiler::optBlockCopyProp(BasicBlock* block, LclNumToLiveDefsMap* curSsaNa
                 // live definition. Since they are always live, we'll do it only once.
                 if ((lvaGetDesc(lclNum)->lvIsParam || (lclNum == info.compThisArg)) && !curSsaName->Lookup(lclNum))
                 {
-                    optCopyPropPushDef(tree->AsLclVarCommon(), lclNum, tree->AsLclVarCommon()->GetSsaNum(), curSsaName);
+                    optCopyPropPushDef(tree->AsLclVarCommon(), curSsaName);
                 }
 
                 // TODO-Review: EH successor/predecessor iteration seems broken.
-                if (block->CatchTypeIs(BBCT_FINALLY, BBCT_FAULT))
+                if ((block->bbCatchTyp == BBCT_FINALLY) || (block->bbCatchTyp == BBCT_FAULT))
                 {
                     continue;
                 }

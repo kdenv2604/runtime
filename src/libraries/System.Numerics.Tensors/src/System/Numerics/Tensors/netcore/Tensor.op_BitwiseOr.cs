@@ -14,7 +14,7 @@ namespace System.Numerics.Tensors
         public static Tensor<T> BitwiseOr<T>(in ReadOnlyTensorSpan<T> x, in ReadOnlyTensorSpan<T> y)
             where T : IBitwiseOperators<T, T, T>
         {
-            TensorOperation.ValidateCompatibility(x, y, out Tensor<T> destination);
+            Tensor<T> destination = CreateFromShapeUninitialized<T>(x.Lengths);
             TensorOperation.Invoke<TensorOperation.BitwiseOr<T>, T, T>(x, y, destination);
             return destination;
         }

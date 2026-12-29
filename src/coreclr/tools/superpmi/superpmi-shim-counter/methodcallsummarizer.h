@@ -4,21 +4,19 @@
 #ifndef _MethodCallSummarizer
 #define _MethodCallSummarizer
 
-#include <string>
-#include <map>
-
 class MethodCallSummarizer
 {
 public:
-    MethodCallSummarizer(const std::string& name);
-    void AddCall(const char* name);
+    MethodCallSummarizer(WCHAR* name);
     ~MethodCallSummarizer();
+    void AddCall(const char* name);
+    void SaveTextFile();
 
 private:
-    std::map<std::string, int> namesAndCounts;
-    std::string                dataFileName;
-
-    void SaveTextFile();
+    char**        names;
+    unsigned int* counts;
+    int           numNames;
+    WCHAR*        dataFileName;
 };
 
 #endif

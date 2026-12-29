@@ -10,8 +10,8 @@
 #include <sys/time.h>
 #endif
 
-#include <minipal/utf8.h>
 #include <minipal/time.h>
+#include <minipal/utf8.h>
 
 #include <eventpipe/ep-rt-config.h>
 #ifdef ENABLE_PERFTRACING
@@ -482,23 +482,6 @@ ep_rt_config_value_get_circular_mb (void)
 
 static
 inline
-uint32_t
-ep_rt_config_value_get_buffering_mode (void)
-{
-    STATIC_CONTRACT_NOTHROW;
-
-    uint64_t value;
-    if (RhConfig::Environment::TryGetIntegerValue("EventPipeBufferingMode", &value))
-    {
-        EP_ASSERT(value <= UINT32_MAX);
-        return static_cast<uint32_t>(value);
-    }
-
-    return 0;
-}
-
-static
-inline
 bool
 ep_rt_config_value_get_output_streaming (void)
 {
@@ -590,14 +573,6 @@ static
 inline
 void
 ep_rt_notify_profiler_provider_created (EventPipeProvider *provider)
-{
-    // Following mono's path of no-op
-}
-
-static
-inline
-void
-ep_rt_session_stopping (void)
 {
     // Following mono's path of no-op
 }
@@ -800,19 +775,9 @@ EP_RT_DEFINE_THREAD_FUNC (ep_rt_thread_aot_start_session_or_sampling_thread)
 
     ep_rt_thread_params_t* thread_params = reinterpret_cast<ep_rt_thread_params_t *>(data);
 
-    if (thread_params->thread_type == EP_THREAD_TYPE_SESSION) {
-        // The session drain thread runs a purely native drain loop whose blocking primitives (minipal_sleep,
-        // CLREventStatic::Wait, CrstStatic::Enter) all tolerate a thread with no runtime Thread, so - like the
-        // CoreCLR native drain thread - it does not attach to the ThreadStore. That lets it start during
-        // diagnostic-port startup suspension, before RuntimeInstance/ThreadStore is initialized, without
-        // AttachCurrentThread dereferencing a not-yet-created RuntimeInstance.
-        thread_params->thread = NULL;
-    } else if (thread_params->thread_type == EP_THREAD_TYPE_SAMPLING) {
-        // The sampling thread's callback walks managed stacks, so it attaches to the ThreadStore via
-        // ep_rt_aot_setup_thread (ThreadStore::AttachCurrentThread).
-        extern ep_rt_thread_handle_t ep_rt_aot_setup_thread (void);
-        thread_params->thread = ep_rt_aot_setup_thread ();
-    }
+    // We will create a new thread. cannot call ep_rt_aot_thread_get_handle since that will return null
+    extern ep_rt_thread_handle_t ep_rt_aot_setup_thread (void);
+    thread_params->thread = ep_rt_aot_setup_thread ();
 
     size_t result = thread_params->thread_func (thread_params);
     delete thread_params;
@@ -1121,10 +1086,15 @@ ep_rt_temp_path_get (
     EP_ASSERT (buffer != NULL);
     EP_ASSERT (buffer_len > 0);
 
-    // Must match the out-of-process clients that compute the same names (Path.GetTempPath() rules).
     const ep_char8_t *path = getenv ("TMPDIR");
-    if (path == NULL || path[0] == '\0')
-        path = "/tmp/";
+    if (path == NULL){
+        path = getenv ("TMP");
+        if (path == NULL){
+            path = getenv ("TEMP");
+            if (path == NULL)
+                path = "/tmp/";
+        }
+    }
 
     int32_t result = snprintf (buffer, buffer_len, path[strlen(path) - 1] == '/' ? "%s" : "%s/", path);
     if (result <= 0 || (uint32_t)result >= buffer_len)

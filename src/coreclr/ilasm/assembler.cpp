@@ -373,7 +373,7 @@ mdToken Assembler::MakeTypeRef(mdToken tkResScope, LPCUTF8 pszFullClassName)
         if(*pc)
         {
             // convert name to widechar
-            minipal_convert_utf8_to_utf16(pc,strlen(pc)+1,(CHAR16_T*)wzUniBuf,dwUniBuf,0);
+            MultiByteToWideChar(g_uCodePage,0,pc,-1,wzUniBuf,dwUniBuf);
             if(FAILED(m_pEmitter->DefineTypeRefByName(tkResScope, wzUniBuf, &tkRet))) tkRet = mdTokenNil;
         }
     }
@@ -386,7 +386,9 @@ DWORD Assembler::CheckClassFlagsIfNested(Class* pEncloser, DWORD attr)
     DWORD wasAttr = attr;
     if(pEncloser && (!IsTdNested(attr)))
     {
-        if(!OnErrGo)
+        if(OnErrGo)
+            report->error("Nested class has non-nested visibility (0x%08X)\n",attr);
+        else
         {
             attr &= ~tdVisibilityMask;
             attr |= (IsTdPublic(wasAttr) ? tdNestedPublic : tdNestedPrivate);
@@ -395,7 +397,9 @@ DWORD Assembler::CheckClassFlagsIfNested(Class* pEncloser, DWORD attr)
     }
     else if((pEncloser==NULL) && IsTdNested(attr))
     {
-        if(!OnErrGo)
+        if(OnErrGo)
+            report->error("Non-nested class has nested visibility (0x%08X)\n",attr);
+        else
         {
             attr &= ~tdVisibilityMask;
             attr |= (IsTdNestedPublic(wasAttr) ? tdPublic : tdNotPublic);
@@ -529,7 +533,8 @@ void Assembler::AddClass()
         {
             if(!IsTdSealed(attr))
             {
-                if(!OnErrGo)
+                if(OnErrGo) report->error("Non-sealed value class\n");
+                else
                 {
                     report->warn("Non-sealed value class, made sealed\n");
                     m_pCurClass->m_Attr |= tdSealed;
@@ -621,7 +626,8 @@ void Assembler::StartMethod(_In_ __nullterminated char* name, BinStr* sig, CorMe
         *(sig->ptr()) |= IMAGE_CEE_CS_CALLCONV_HASTHIS;
     else if(*(sig->ptr()) & (IMAGE_CEE_CS_CALLCONV_HASTHIS | IMAGE_CEE_CS_CALLCONV_EXPLICITTHIS))
     {
-        if(!OnErrGo)
+        if(OnErrGo) report->error("Method '%s' -- both static and instance\n", name);
+        else
         {
             report->warn("Method '%s' -- both static and instance, set to static\n", name);
             *(sig->ptr()) &= ~(IMAGE_CEE_CS_CALLCONV_HASTHIS | IMAGE_CEE_CS_CALLCONV_EXPLICITTHIS);
@@ -707,7 +713,8 @@ void Assembler::StartMethod(_In_ __nullterminated char* name, BinStr* sig, CorMe
         {
             if(IsMdAbstract(flags))
             {
-                if(!OnErrGo)
+                if(OnErrGo) report->error("Global method '%s' can't be abstract\n",name);
+                else
                 {
                     report->warn("Global method '%s' can't be abstract, flag removed\n",name);
                     flags = (CorMethodAttr)(((int) flags) &~mdAbstract);
@@ -715,7 +722,8 @@ void Assembler::StartMethod(_In_ __nullterminated char* name, BinStr* sig, CorMe
             }
             if(!IsMdStatic(flags))
             {
-                if(!OnErrGo)
+                if(OnErrGo) report->error("Non-static global method '%s'\n",name);
+                else
                 {
                     report->warn("Non-static global method '%s', made static\n",name);
                     flags = (CorMethodAttr)(flags | mdStatic);
@@ -834,7 +842,8 @@ void Assembler::AddField(__inout_z __inout char* name, BinStr* sig, CorFieldAttr
         }
         if(!IsFdStatic(flags))
         {
-            if(!OnErrGo)
+            if(OnErrGo) report->error("Non-static global field\n");
+            else
             {
                 report->warn("Non-static global field, made static\n");
                 flags = (CorFieldAttr)(flags | fdStatic);
@@ -910,7 +919,7 @@ BOOL Assembler::EmitField(FieldDescriptor* pFD)
     cSig = pFD->m_pbsSig->length();
     mySig = (COR_SIGNATURE*)(pFD->m_pbsSig->ptr());
 
-    minipal_convert_utf8_to_utf16(pFD->m_szName,strlen(pFD->m_szName)+1,(CHAR16_T*)wzFieldName,dwUniBuf,0); //int)cFieldNameLength);
+    MultiByteToWideChar(g_uCodePage,0,pFD->m_szName,-1,wzFieldName,dwUniBuf); //int)cFieldNameLength);
     if(IsFdPrivateScope(pFD->m_dwAttr))
     {
         WCHAR* p = (WCHAR*)u16_strstr(wzFieldName,W("$PST04"));
@@ -1368,7 +1377,7 @@ void Assembler::EmitDataString(BinStr* str)
 
         if(UnicodeString)
         {
-            minipal_convert_utf8_to_utf16(pb,strlen(pb)+1,(CHAR16_T*)UnicodeString,DataLen,0);
+            MultiByteToWideChar(g_uCodePage,0,pb,-1,UnicodeString,DataLen);
             EmitData(UnicodeString,DataLen*sizeof(WCHAR));
             if(DataLen >= dwUniBuf) delete [] UnicodeString;
         }
@@ -1777,7 +1786,7 @@ mdToken Assembler::MakeMemberRef(mdToken cr, _In_ __nullterminated char* pszMemb
     }
     else
     {
-        minipal_convert_utf8_to_utf16(pszMemberName,strlen(pszMemberName)+1,(CHAR16_T*)wzUniBuf,dwUniBuf,0);
+        MultiByteToWideChar(g_uCodePage,0,pszMemberName,-1,wzUniBuf,dwUniBuf);
 
         if(cr == mdTokenNil) cr = mdTypeRefNil;
         if(TypeFromToken(cr) == mdtAssemblyRef)
@@ -1998,8 +2007,7 @@ void Assembler::SetPropMethod(int MethodCode, mdToken tk)
 /**************************************************************************/
 void Assembler::EmitInstrStringLiteral(Instr* instr, BinStr* literal, BOOL ConvertToUnicode, BOOL Swap /*=FALSE*/)
 {
-    DWORD   DataLen = literal->length();
-    size_t  L;
+    DWORD   DataLen = literal->length(),L;
     uint8_t *pb = literal->ptr();
     HRESULT hr = S_OK;
     mdToken tk;
@@ -2015,7 +2023,7 @@ void Assembler::EmitInstrStringLiteral(Instr* instr, BinStr* literal, BOOL Conve
         literal->appendInt8(0);
         pb = literal->ptr();
         // convert string to Unicode
-        L = UnicodeString ? minipal_convert_utf8_to_utf16((char*)pb,strlen((char*)pb)+1,(CHAR16_T*)UnicodeString,DataLen+1,0) : 0;
+        L = UnicodeString ? MultiByteToWideChar(g_uCodePage,0,(char*)pb,-1,UnicodeString,DataLen+1) : 0;
         if(L == 0)
         {
             const char* sz=NULL;
@@ -2052,7 +2060,7 @@ void Assembler::EmitInstrStringLiteral(Instr* instr, BinStr* literal, BOOL Conve
     // Add the string data to the metadata, which will fold dupes.
     hr = m_pEmitter->DefineUserString(
         UnicodeString,
-        (ULONG)L,
+        L,
         &tk
     );
     if (FAILED(hr))
@@ -2413,7 +2421,7 @@ void Assembler::SetPdbFileName(_In_ __nullterminated char* szName)
         if (*szName)
         {
             strcpy_s(m_szPdbFileName, MAX_FILENAME_LENGTH * 3 + 1, szName);
-            minipal_convert_utf8_to_utf16(szName, strlen(szName) + 1, (CHAR16_T*)m_wzPdbFileName, MAX_FILENAME_LENGTH, 0);
+            MultiByteToWideChar(g_uCodePage, 0, szName, -1, m_wzPdbFileName, MAX_FILENAME_LENGTH);
         }
     }
 }
@@ -2530,22 +2538,6 @@ void Assembler::CheckAddGenericParamConstraint(GenericParamConstraintList* pGPCL
             {
                 match = true;
                 break;
-            }
-            else if (isParamDirective && TypeFromToken(curTypeConstraint) == mdtTypeSpec && TypeFromToken(tkTypeConstraint) == mdtTypeSpec)
-            {
-                // When isParamDirective is true, typespecs created without the cache due to TyParFixups
-                // may not be unique, so we need to compare the signature bytes as well
-                PCCOR_SIGNATURE pSig1, pSig2;
-                ULONG cSig1, cSig2;
-                if (SUCCEEDED(m_pImporter->GetTypeSpecFromToken(curTypeConstraint, &pSig1, &cSig1)) &&
-                    SUCCEEDED(m_pImporter->GetTypeSpecFromToken(tkTypeConstraint, &pSig2, &cSig2)))
-                {
-                    if (cSig1 == cSig2 && memcmp(pSig1, pSig2, cSig1) == 0)
-                    {
-                        match = true;
-                        break;
-                    }
-                }
             }
         }
     }
@@ -2748,12 +2740,6 @@ void Assembler::EmitGenericParamConstraints(int numTyPars, TyParDescr* pTyPars, 
         EmitCustomAttributes(tkOwnerOfCA, pGPC->CAList());
     }
 
-    for (paramIndex = 0; paramIndex < numTyPars; paramIndex++)
-    {
-        delete[] pConstraintsArr[paramIndex];
-        delete[] pGPConstraintsArr[paramIndex];
-    }
-    
     delete[] nConstraintsArr;
     delete[] nConstraintIndexArr;
     delete[] pConstraintsArr;

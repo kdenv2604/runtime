@@ -3,7 +3,6 @@
 
 using System;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.Marshalling;
 
 internal static partial class Interop
 {
@@ -180,7 +179,7 @@ internal static partial class Interop
                 message = buffer;
             }
 
-            return Utf8StringMarshaller.ConvertToManaged(message)!;
+            return Marshal.PtrToStringUTF8((IntPtr)message)!;
         }
 
 #if SERIAL_PORTS

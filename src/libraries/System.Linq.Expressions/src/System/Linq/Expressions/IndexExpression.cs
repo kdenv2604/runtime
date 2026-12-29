@@ -520,7 +520,10 @@ namespace System.Linq.Expressions
                             newArgs[j] = arguments[j];
                         }
                     }
-                    newArgs?[i] = arg;
+                    if (newArgs != null)
+                    {
+                        newArgs[i] = arg;
+                    }
                 }
                 if (newArgs != null)
                 {

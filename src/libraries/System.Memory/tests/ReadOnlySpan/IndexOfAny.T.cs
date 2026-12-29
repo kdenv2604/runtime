@@ -495,7 +495,8 @@ namespace System.SpanTests
 
             for (int length = 0; length < byte.MaxValue; length++)
             {
-                string[] a = Array.CreateFilled(length, "");
+                var a = new string[length];
+                Array.Fill(a, "");
 
                 string[] targets = { "", "99" };
 
@@ -633,8 +634,9 @@ namespace System.SpanTests
 
             for (int length = 0; length < byte.MaxValue; length++)
             {
-                string[] a = Array.CreateFilled(length, "");
-                
+                var a = new string[length];
+                Array.Fill(a, "");
+
                 string[] targets = { "", "99", "98" };
 
                 for (int i = 0; i < length; i++)
@@ -780,8 +782,9 @@ namespace System.SpanTests
         {
             for (int length = 0; length < byte.MaxValue; length++)
             {
-                string[] a = Array.CreateFilled(length, "");
-                
+                var a = new string[length];
+                Array.Fill(a, "");
+
                 var values = new string[] { "", "99", "98", "0" };
 
                 for (int i = 0; i < length; i++)

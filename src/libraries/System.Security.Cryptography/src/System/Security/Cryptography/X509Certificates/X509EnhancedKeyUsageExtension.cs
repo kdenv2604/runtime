@@ -30,7 +30,7 @@ namespace System.Security.Cryptography.X509Certificates
             {
                 if (!_decoded)
                 {
-                    _enhancedKeyUsages = DecodeX509EnhancedKeyUsageExtension(RawData);
+                    DecodeX509EnhancedKeyUsageExtension(RawData, out _enhancedKeyUsages);
                     _decoded = true;
                 }
 
@@ -77,7 +77,7 @@ namespace System.Security.Cryptography.X509Certificates
             return writer.Encode();
         }
 
-        private static OidCollection DecodeX509EnhancedKeyUsageExtension(byte[] encoded)
+        private static void DecodeX509EnhancedKeyUsageExtension(byte[] encoded, out OidCollection usages)
         {
             // https://tools.ietf.org/html/rfc5924#section-4.1
             //
@@ -87,17 +87,15 @@ namespace System.Security.Cryptography.X509Certificates
 
             try
             {
-                ValueAsnReader reader = new(encoded, AsnEncodingRules.BER);
-                ValueAsnReader sequenceReader = reader.ReadSequence();
+                AsnReader reader = new AsnReader(encoded, AsnEncodingRules.BER);
+                AsnReader sequenceReader = reader.ReadSequence();
                 reader.ThrowIfNotEmpty();
-                OidCollection usages = new();
+                usages = new OidCollection();
 
                 while (sequenceReader.HasData)
                 {
                     usages.Add(new Oid(sequenceReader.ReadObjectIdentifier(), null));
                 }
-
-                return usages;
             }
             catch (AsnContentException e)
             {

@@ -15,7 +15,6 @@ using System.Runtime.InteropServices;
 using System;
 using Xunit;
 
-namespace box_unbox_generics034;
 public class NullableTest
 {
     private static bool BoxUnboxToNQ<T>(T o)
@@ -29,7 +28,6 @@ public class NullableTest
     }
 
     [Fact]
-    [OuterLoop]
     public static int TestEntryPoint()
     {
         ExplicitFieldOffsetStruct? s = Helper.Create(default(ExplicitFieldOffsetStruct));

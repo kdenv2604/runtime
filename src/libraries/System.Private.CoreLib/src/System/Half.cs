@@ -6,11 +6,8 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Numerics;
-using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics.Arm;
-using System.Runtime.Intrinsics.X86;
 
 namespace System
 {
@@ -19,7 +16,6 @@ namespace System
     /// <summary>
     /// Represents a half-precision floating-point number.
     /// </summary>
-    [Intrinsic]
     [StructLayout(LayoutKind.Sequential)]
     public readonly struct Half
         : IComparable,
@@ -90,19 +86,19 @@ namespace System
 
         // Well-defined and commonly used values
 
-        public static Half Epsilon { [Intrinsic] get => new Half(EpsilonBits); }                        //  5.9604645E-08
+        public static Half Epsilon => new Half(EpsilonBits);                        //  5.9604645E-08
 
-        public static Half PositiveInfinity { [Intrinsic] get => new Half(PositiveInfinityBits); }      //  1.0 / 0.0;
+        public static Half PositiveInfinity => new Half(PositiveInfinityBits);      //  1.0 / 0.0;
 
-        public static Half NegativeInfinity { [Intrinsic] get => new Half(NegativeInfinityBits); }      // -1.0 / 0.0
+        public static Half NegativeInfinity => new Half(NegativeInfinityBits);      // -1.0 / 0.0
 
-        public static Half NaN { [Intrinsic] get => new Half(NegativeQNaNBits); }                       //  0.0 / 0.0
+        public static Half NaN => new Half(NegativeQNaNBits);                       //  0.0 / 0.0
 
         /// <inheritdoc cref="IMinMaxValue{TSelf}.MinValue" />
-        public static Half MinValue { [Intrinsic] get => new Half(MinValueBits); }                      // -65504
+        public static Half MinValue => new Half(MinValueBits);                      // -65504
 
         /// <inheritdoc cref="IMinMaxValue{TSelf}.MaxValue" />
-        public static Half MaxValue { [Intrinsic] get => new Half(MaxValueBits); }                      //  65504
+        public static Half MaxValue => new Half(MaxValueBits);                      //  65504
 
         internal readonly ushort _value;
 
@@ -158,15 +154,8 @@ namespace System
         }
 
         /// <inheritdoc cref="IComparisonOperators{TSelf, TOther, TResult}.op_LessThan(TSelf, TOther)" />
-        [Intrinsic]
         public static bool operator <(Half left, Half right)
         {
-            if (Avx2.IsSupported || ArmBase.Arm64.IsSupported)
-            {
-                // (float)Half lowers to a hardware conversion here, so comparing as float is cheaper.
-                return (float)left < (float)right;
-            }
-
             if (IsNaN(left) || IsNaN(right))
             {
                 // IEEE defines that NaN is unordered with respect to everything, including itself.
@@ -187,22 +176,14 @@ namespace System
         }
 
         /// <inheritdoc cref="IComparisonOperators{TSelf, TOther, TResult}.op_GreaterThan(TSelf, TOther)" />
-        [Intrinsic]
         public static bool operator >(Half left, Half right)
         {
             return right < left;
         }
 
         /// <inheritdoc cref="IComparisonOperators{TSelf, TOther, TResult}.op_LessThanOrEqual(TSelf, TOther)" />
-        [Intrinsic]
         public static bool operator <=(Half left, Half right)
         {
-            if (Avx2.IsSupported || ArmBase.Arm64.IsSupported)
-            {
-                // (float)Half lowers to a hardware conversion here, so comparing as float is cheaper.
-                return (float)left <= (float)right;
-            }
-
             if (IsNaN(left) || IsNaN(right))
             {
                 // IEEE defines that NaN is unordered with respect to everything, including itself.
@@ -223,14 +204,12 @@ namespace System
         }
 
         /// <inheritdoc cref="IComparisonOperators{TSelf, TOther, TResult}.op_GreaterThanOrEqual(TSelf, TOther)" />
-        [Intrinsic]
         public static bool operator >=(Half left, Half right)
         {
             return right <= left;
         }
 
         /// <inheritdoc cref="IEqualityOperators{TSelf, TOther, TResult}.op_Equality(TSelf, TOther)" />
-        [Intrinsic]
         public static bool operator ==(Half left, Half right)
         {
             if (IsNaN(left) || IsNaN(right))
@@ -244,7 +223,6 @@ namespace System
         }
 
         /// <inheritdoc cref="IEqualityOperators{TSelf, TOther, TResult}.op_Inequality(TSelf, TOther)" />
-        [Intrinsic]
         public static bool operator !=(Half left, Half right)
         {
             return !(left == right);
@@ -413,7 +391,13 @@ namespace System
         public static bool TryParse([NotNullWhen(true)] string? s, NumberStyles style, IFormatProvider? provider, out Half result)
         {
             NumberFormatInfo.ValidateParseStyleFloatingPoint(style);
-            return Number.TryParseFloat(s.AsSpan(), style, NumberFormatInfo.GetInstance(provider), out result, out _);
+
+            if (s == null)
+            {
+                result = Zero;
+                return false;
+            }
+            return Number.TryParseFloat(s.AsSpan(), style, NumberFormatInfo.GetInstance(provider), out result);
         }
 
         /// <summary>
@@ -427,7 +411,7 @@ namespace System
         public static bool TryParse(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out Half result)
         {
             NumberFormatInfo.ValidateParseStyleFloatingPoint(style);
-            return Number.TryParseFloat(s, style, NumberFormatInfo.GetInstance(provider), out result, out _);
+            return Number.TryParseFloat(s, style, NumberFormatInfo.GetInstance(provider), out result);
         }
 
         private static bool AreZero(Half left, Half right)
@@ -458,10 +442,19 @@ namespace System
         /// <returns>A value less than zero if this is less than <paramref name="other"/>, zero if this is equal to <paramref name="other"/>, or a value greater than zero if this is greater than <paramref name="other"/>.</returns>
         public int CompareTo(Half other)
         {
-            if (Avx2.IsSupported || ArmBase.Arm64.IsSupported)
+            if (this < other)
             {
-                // (float)Half lowers to a hardware conversion here, so comparing as float is cheaper.
-                return ((float)this).CompareTo((float)other);
+                return -1;
+            }
+
+            if (this > other)
+            {
+                return 1;
+            }
+
+            if (this == other)
+            {
+                return 0;
             }
 
             if (IsNaN(this))
@@ -469,20 +462,8 @@ namespace System
                 return IsNaN(other) ? 0 : -1;
             }
 
-            if (IsNaN(other))
-            {
-                return 1;
-            }
-
-            // Neither value is NaN, so map the sign-magnitude bits to a monotonic ordering.
-            return GetCompareKey(_value) - GetCompareKey(other._value);
-        }
-
-        private static int GetCompareKey(ushort bits)
-        {
-            // Positive maps to 0x8000 + bits and negative maps to 0x8000 - magnitude, so both zeros
-            // collapse to 0x8000 while the ordering stays monotonic across the finite and infinite range.
-            return ((bits & SignMask) == 0) ? (SignMask + bits) : (SignMask - (bits & ~SignMask));
+            Debug.Assert(IsNaN(other));
+            return 1;
         }
 
         /// <summary>
@@ -582,12 +563,11 @@ namespace System
         /// <summary>Explicitly converts a <see cref="decimal" /> value to its nearest representable half-precision floating-point value.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable half-precision floating-point value.</returns>
-        public static explicit operator Half(decimal value) => decimal.VarHalfFromDec(in value);
+        public static explicit operator Half(decimal value) => (Half)(float)value;
 
         /// <summary>Explicitly converts a <see cref="double" /> value to its nearest representable half-precision floating-point value.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable half-precision floating-point value.</returns>
-        [Intrinsic]
         public static explicit operator Half(double value)
         {
             const int DoubleMaxExponent = 0x7FF;
@@ -622,13 +602,11 @@ namespace System
         /// <summary>Explicitly converts a <see cref="int" /> value to its nearest representable half-precision floating-point value.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable half-precision floating-point value.</returns>
-        [Intrinsic]
         public static explicit operator Half(int value) => (Half)(float)value;
 
         /// <summary>Explicitly converts a <see cref="long" /> value to its nearest representable half-precision floating-point value.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable half-precision floating-point value.</returns>
-        [Intrinsic]
         public static explicit operator Half(long value) => (Half)(float)value;
 
         /// <summary>Explicitly converts a <see cref="nint" /> value to its nearest representable half-precision floating-point value.</summary>
@@ -639,7 +617,6 @@ namespace System
         /// <summary>Explicitly converts a <see cref="float" /> value to its nearest representable half-precision floating-point value.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable half-precision floating-point value.</returns>
-        [Intrinsic]
         public static explicit operator Half(float value)
         {
             #region Explanation of this algorithm
@@ -761,7 +738,7 @@ namespace System
             const uint SingleBiasedExponentMask = float.BiasedExponentMask;
             // Exponent displacement #2
             const uint Exponent13 = 0x0680_0000u;
-            // The maximum infinitely precise value that will round down to MaxValue
+            // Maximum value that is not Infinity in Half
             const float MaxHalfValueBelowInfinity = 65520.0f;
             // Mask for exponent bits in Half
             const uint ExponentMask = BiasedExponentMask;
@@ -813,14 +790,12 @@ namespace System
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable half-precision floating-point value.</returns>
         [CLSCompliant(false)]
-        [Intrinsic]
         public static explicit operator Half(uint value) => (Half)(float)value;
 
         /// <summary>Explicitly converts a <see cref="ulong" /> value to its nearest representable half-precision floating-point value.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable half-precision floating-point value.</returns>
         [CLSCompliant(false)]
-        [Intrinsic]
         public static explicit operator Half(ulong value) => (Half)(float)value;
 
         /// <summary>Explicitly converts a <see cref="nuint" /> value to its nearest representable half-precision floating-point value.</summary>
@@ -874,7 +849,6 @@ namespace System
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="int" /> value.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable <see cref="int" /> value.</returns>
-        [Intrinsic]
         public static explicit operator int(Half value) => (int)(float)value;
 
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="int" /> value, throwing an overflow exception for any values that fall outside the representable range.</summary>
@@ -886,7 +860,6 @@ namespace System
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="long" /> value.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable <see cref="long" /> value.</returns>
-        [Intrinsic]
         public static explicit operator long(Half value) => (long)(float)value;
 
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="long" /> value, throwing an overflow exception for any values that fall outside the representable range.</summary>
@@ -947,7 +920,6 @@ namespace System
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable <see cref="uint" /> value.</returns>
         [CLSCompliant(false)]
-        [Intrinsic]
         public static explicit operator uint(Half value) => (uint)(float)value;
 
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="uint" /> value, throwing an overflow exception for any values that fall outside the representable range.</summary>
@@ -961,7 +933,6 @@ namespace System
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable <see cref="ulong" /> value.</returns>
         [CLSCompliant(false)]
-        [Intrinsic]
         public static explicit operator ulong(Half value) => (ulong)(float)value;
 
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="ulong" /> value, throwing an overflow exception for any values that fall outside the representable range.</summary>
@@ -1019,7 +990,6 @@ namespace System
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="double" /> value.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable <see cref="double" /> value.</returns>
-        [Intrinsic]
         public static explicit operator double(Half value)
         {
             bool sign = IsNegative(value);
@@ -1045,13 +1015,12 @@ namespace System
                 exp -= 1;
             }
 
-            return double.CreateDouble(sign, (ushort)(exp + 0x3F0), (ulong)sig << 42);
+            return CreateDouble(sign, (ushort)(exp + 0x3F0), (ulong)sig << 42);
         }
 
         /// <summary>Explicitly converts a half-precision floating-point value to its nearest representable <see cref="float" /> value.</summary>
         /// <param name="value">The value to convert.</param>
         /// <returns><paramref name="value" /> converted to its nearest representable <see cref="float" /> value.</returns>
-        [Intrinsic]
         public static explicit operator float(Half value)
         {
             #region Explanation of this algorithm
@@ -1208,6 +1177,10 @@ namespace System
             return BitConverter.UInt64BitsToDouble(signInt | NaNBits | sigInt);
         }
 
+        private static float CreateSingle(bool sign, byte exp, uint sig) => BitConverter.UInt32BitsToSingle(((sign ? 1U : 0U) << float.SignShift) + ((uint)exp << float.BiasedExponentShift) + sig);
+
+        private static double CreateDouble(bool sign, ushort exp, ulong sig) => BitConverter.UInt64BitsToDouble(((sign ? 1UL : 0UL) << double.SignShift) + ((ulong)exp << double.BiasedExponentShift) + sig);
+
         #endregion
 
         //
@@ -1215,7 +1188,6 @@ namespace System
         //
 
         /// <inheritdoc cref="IAdditionOperators{TSelf, TOther, TResult}.op_Addition(TSelf, TOther)" />
-        [Intrinsic]
         public static Half operator +(Half left, Half right) => (Half)((float)left + (float)right);
 
         //
@@ -1297,7 +1269,6 @@ namespace System
         //
 
         /// <inheritdoc cref="IDecrementOperators{TSelf}.op_Decrement(TSelf)" />
-        [Intrinsic]
         public static Half operator --(Half value)
         {
             var tmp = (float)value;
@@ -1310,7 +1281,6 @@ namespace System
         //
 
         /// <inheritdoc cref="IDivisionOperators{TSelf, TOther, TResult}.op_Division(TSelf, TOther)" />
-        [Intrinsic]
         public static Half operator /(Half left, Half right) => (Half)((float)left / (float)right);
 
         //
@@ -1340,25 +1310,20 @@ namespace System
         //
 
         /// <inheritdoc cref="IFloatingPoint{TSelf}.Ceiling(TSelf)" />
-        [Intrinsic]
         public static Half Ceiling(Half x) => (Half)MathF.Ceiling((float)x);
 
         /// <inheritdoc cref="IFloatingPoint{TSelf}.ConvertToInteger{TInteger}(TSelf)" />
-        [SuppressReadyToRunCanonicalRooting]
         public static TInteger ConvertToInteger<TInteger>(Half value)
             where TInteger : IBinaryInteger<TInteger> => TInteger.CreateSaturating(value);
 
         /// <inheritdoc cref="IFloatingPoint{TSelf}.ConvertToIntegerNative{TInteger}(TSelf)" />
-        [SuppressReadyToRunCanonicalRooting]
         public static TInteger ConvertToIntegerNative<TInteger>(Half value)
             where TInteger : IBinaryInteger<TInteger> => TInteger.CreateSaturating(value);
 
         /// <inheritdoc cref="IFloatingPoint{TSelf}.Floor(TSelf)" />
-        [Intrinsic]
         public static Half Floor(Half x) => (Half)MathF.Floor((float)x);
 
         /// <inheritdoc cref="IFloatingPoint{TSelf}.Round(TSelf)" />
-        [Intrinsic]
         public static Half Round(Half x) => (Half)MathF.Round((float)x);
 
         /// <inheritdoc cref="IFloatingPoint{TSelf}.Round(TSelf, int)" />
@@ -1371,7 +1336,6 @@ namespace System
         public static Half Round(Half x, int digits, MidpointRounding mode) => (Half)MathF.Round((float)x, digits, mode);
 
         /// <inheritdoc cref="IFloatingPoint{TSelf}.Truncate(TSelf)" />
-        [Intrinsic]
         public static Half Truncate(Half x) => (Half)MathF.Truncate((float)x);
 
         /// <inheritdoc cref="IFloatingPoint{TSelf}.GetExponentByteCount()" />
@@ -1396,7 +1360,7 @@ namespace System
         int IFloatingPoint<Half>.GetSignificandByteCount() => sizeof(ushort);
 
         /// <inheritdoc cref="IFloatingPoint{TSelf}.GetSignificandBitLength()" />
-        int IFloatingPoint<Half>.GetSignificandBitLength() => SignificandLength;
+        int IFloatingPoint<Half>.GetSignificandBitLength() => 11;
 
         /// <inheritdoc cref="IFloatingPoint{TSelf}.TryWriteExponentBigEndian(Span{byte}, out int)" />
         bool IFloatingPoint<Half>.TryWriteExponentBigEndian(Span<byte> destination, out int bytesWritten)
@@ -1545,17 +1509,7 @@ namespace System
         }
 
         /// <inheritdoc cref="IFloatingPointIeee754{TSelf}.FusedMultiplyAdd(TSelf, TSelf, TSelf)" />
-        [Intrinsic]
-        public static Half FusedMultiplyAdd(Half left, Half right, Half addend)
-        {
-            // The intermediate has to be wide enough that rounding it down to Half matches rounding
-            // the exact result directly. float isn't: for `1.5 * 0x3956 + Half.Epsilon` the exact
-            // result sits exactly half a float ulp above a Half midpoint, so the float rounding lands
-            // on the midpoint and the subsequent ties-to-even then goes the wrong way. x*y+z is always
-            // a multiple of 2^-48, which is far enough below double's granularity that the same
-            // collision can't happen, so a double intermediate is correctly rounded.
-            return (Half)Math.FusedMultiplyAdd((double)left, (double)right, (double)addend);
-        }
+        public static Half FusedMultiplyAdd(Half left, Half right, Half addend) => (Half)MathF.FusedMultiplyAdd((float)left, (float)right, (float)addend);
 
         /// <inheritdoc cref="IFloatingPointIeee754{TSelf}.Ieee754Remainder(TSelf, TSelf)" />
         public static Half Ieee754Remainder(Half left, Half right) => (Half)MathF.IEEERemainder((float)left, (float)right);
@@ -1582,7 +1536,7 @@ namespace System
                 }
 
                 Debug.Assert(IsSubnormal(x));
-                return MinExponent - (ushort.LeadingZeroCount(x.TrailingSignificand) - BiasedExponentLength);
+                return MinExponent - (BitOperations.LeadingZeroCount(x.TrailingSignificand) - BiasedExponentLength);
             }
 
             return x.Exponent;
@@ -1592,11 +1546,9 @@ namespace System
         public static Half Lerp(Half value1, Half value2, Half amount) => (Half)float.Lerp((float)value1, (float)value2, (float)amount);
 
         /// <inheritdoc cref="IFloatingPointIeee754{TSelf}.ReciprocalEstimate(TSelf)" />
-        [Intrinsic]
         public static Half ReciprocalEstimate(Half x) => (Half)MathF.ReciprocalEstimate((float)x);
 
         /// <inheritdoc cref="IFloatingPointIeee754{TSelf}.ReciprocalSqrtEstimate(TSelf)" />
-        [Intrinsic]
         public static Half ReciprocalSqrtEstimate(Half x) => (Half)MathF.ReciprocalSqrtEstimate((float)x);
 
         /// <inheritdoc cref="IFloatingPointIeee754{TSelf}.ScaleB(TSelf, int)" />
@@ -1632,7 +1584,6 @@ namespace System
         //
 
         /// <inheritdoc cref="IIncrementOperators{TSelf}.op_Increment(TSelf)" />
-        [Intrinsic]
         public static Half operator ++(Half value)
         {
             var tmp = (float)value;
@@ -1681,7 +1632,6 @@ namespace System
         //
 
         /// <inheritdoc cref="IMultiplyOperators{TSelf, TOther, TResult}.op_Multiply(TSelf, TOther)" />
-        [Intrinsic]
         public static Half operator *(Half left, Half right) => (Half)((float)left * (float)right);
 
         //
@@ -1795,20 +1745,19 @@ namespace System
         //
 
         /// <inheritdoc cref="INumberBase{TSelf}.One" />
-        public static Half One { [Intrinsic] get => new Half(PositiveOneBits); }
+        public static Half One => new Half(PositiveOneBits);
 
         /// <inheritdoc cref="INumberBase{TSelf}.Radix" />
         static int INumberBase<Half>.Radix => 2;
 
         /// <inheritdoc cref="INumberBase{TSelf}.Zero" />
-        public static Half Zero { [Intrinsic] get => new Half(PositiveZeroBits); }
+        public static Half Zero => new Half(PositiveZeroBits);
 
         /// <inheritdoc cref="INumberBase{TSelf}.Abs(TSelf)" />
         public static Half Abs(Half value) => new Half((ushort)(value._value & ~SignMask));
 
         /// <inheritdoc cref="INumberBase{TSelf}.CreateChecked{TOther}(TOther)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         public static Half CreateChecked<TOther>(TOther value)
             where TOther : INumberBase<TOther>
         {
@@ -1828,7 +1777,6 @@ namespace System
 
         /// <inheritdoc cref="INumberBase{TSelf}.CreateSaturating{TOther}(TOther)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         public static Half CreateSaturating<TOther>(TOther value)
             where TOther : INumberBase<TOther>
         {
@@ -1848,7 +1796,6 @@ namespace System
 
         /// <inheritdoc cref="INumberBase{TSelf}.CreateTruncating{TOther}(TOther)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         public static Half CreateTruncating<TOther>(TOther value)
             where TOther : INumberBase<TOther>
         {
@@ -1962,7 +1909,6 @@ namespace System
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryConvertFromChecked{TOther}(TOther, out TSelf)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         static bool INumberBase<Half>.TryConvertFromChecked<TOther>(TOther value, out Half result)
         {
             return TryConvertFrom(value, out result);
@@ -1970,7 +1916,6 @@ namespace System
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryConvertFromSaturating{TOther}(TOther, out TSelf)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         static bool INumberBase<Half>.TryConvertFromSaturating<TOther>(TOther value, out Half result)
         {
             return TryConvertFrom(value, out result);
@@ -1978,14 +1923,12 @@ namespace System
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryConvertFromTruncating{TOther}(TOther, out TSelf)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         static bool INumberBase<Half>.TryConvertFromTruncating<TOther>(TOther value, out Half result)
         {
             return TryConvertFrom(value, out result);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         private static bool TryConvertFrom<TOther>(TOther value, out Half result)
             where TOther : INumberBase<TOther>
         {
@@ -2055,7 +1998,6 @@ namespace System
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryConvertToChecked{TOther}(TSelf, out TOther)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         static bool INumberBase<Half>.TryConvertToChecked<TOther>(Half value, [MaybeNullWhen(false)] out TOther result)
         {
             // In order to reduce overall code duplication and improve the inlinabilty of these
@@ -2124,7 +2066,6 @@ namespace System
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryConvertToSaturating{TOther}(TSelf, out TOther)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         static bool INumberBase<Half>.TryConvertToSaturating<TOther>(Half value, [MaybeNullWhen(false)] out TOther result)
         {
             return TryConvertTo(value, out result);
@@ -2132,14 +2073,12 @@ namespace System
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryConvertToTruncating{TOther}(TSelf, out TOther)" />
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         static bool INumberBase<Half>.TryConvertToTruncating<TOther>(Half value, [MaybeNullWhen(false)] out TOther result)
         {
             return TryConvertTo(value, out result);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        [SuppressReadyToRunCanonicalRooting]
         private static bool TryConvertTo<TOther>(Half value, [MaybeNullWhen(false)] out TOther result)
             where TOther : INumberBase<TOther>
         {
@@ -2229,27 +2168,6 @@ namespace System
             }
         }
 
-        /// <inheritdoc cref="INumberBase{TSelf}.TryParsePartial(string, NumberStyles, IFormatProvider?, out TSelf, out int)" />
-        public static bool TryParsePartial([NotNullWhen(true)] string? s, NumberStyles style, IFormatProvider? provider, out Half result, out int charsConsumed)
-        {
-            NumberFormatInfo.ValidateParseStyleFloatingPoint(style);
-            return Number.TryParseFloat(s.AsSpan(), style | Number.AllowTrailingInvalidCharacters, NumberFormatInfo.GetInstance(provider), out result, out charsConsumed);
-        }
-
-        /// <inheritdoc cref="INumberBase{TSelf}.TryParsePartial(ReadOnlySpan{char}, NumberStyles, IFormatProvider?, out TSelf, out int)" />
-        public static bool TryParsePartial(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out Half result, out int charsConsumed)
-        {
-            NumberFormatInfo.ValidateParseStyleFloatingPoint(style);
-            return Number.TryParseFloat(s, style | Number.AllowTrailingInvalidCharacters, NumberFormatInfo.GetInstance(provider), out result, out charsConsumed);
-        }
-
-        /// <inheritdoc cref="INumberBase{TSelf}.TryParsePartial(ReadOnlySpan{byte}, NumberStyles, IFormatProvider?, out TSelf, out int)" />
-        public static bool TryParsePartial(ReadOnlySpan<byte> utf8Text, NumberStyles style, IFormatProvider? provider, out Half result, out int bytesConsumed)
-        {
-            NumberFormatInfo.ValidateParseStyleFloatingPoint(style);
-            return Number.TryParseFloat(utf8Text, style | Number.AllowTrailingInvalidCharacters, NumberFormatInfo.GetInstance(provider), out result, out bytesConsumed);
-        }
-
         //
         // IParsable
         //
@@ -2278,7 +2196,6 @@ namespace System
         public static Half RootN(Half x, int n) => (Half)float.RootN((float)x, n);
 
         /// <inheritdoc cref="IRootFunctions{TSelf}.Sqrt(TSelf)" />
-        [Intrinsic]
         public static Half Sqrt(Half x) => (Half)MathF.Sqrt((float)x);
 
         //
@@ -2303,7 +2220,6 @@ namespace System
         //
 
         /// <inheritdoc cref="ISubtractionOperators{TSelf, TOther, TResult}.op_Subtraction(TSelf, TOther)" />
-        [Intrinsic]
         public static Half operator -(Half left, Half right) => (Half)((float)left - (float)right);
 
         //
@@ -2335,10 +2251,22 @@ namespace System
         public static Half CosPi(Half x) => (Half)float.CosPi((float)x);
 
         /// <inheritdoc cref="ITrigonometricFunctions{TSelf}.DegreesToRadians(TSelf)" />
-        public static Half DegreesToRadians(Half degrees) => (Half)float.DegreesToRadians((float)degrees);
+        public static Half DegreesToRadians(Half degrees)
+        {
+            // NOTE: Don't change the algorithm without consulting the DIM
+            // which elaborates on why this implementation was chosen
+
+            return (Half)float.DegreesToRadians((float)degrees);
+        }
 
         /// <inheritdoc cref="ITrigonometricFunctions{TSelf}.RadiansToDegrees(TSelf)" />
-        public static Half RadiansToDegrees(Half radians) => (Half)float.RadiansToDegrees((float)radians);
+        public static Half RadiansToDegrees(Half radians)
+        {
+            // NOTE: Don't change the algorithm without consulting the DIM
+            // which elaborates on why this implementation was chosen
+
+            return (Half)float.RadiansToDegrees((float)radians);
+        }
 
         /// <inheritdoc cref="ITrigonometricFunctions{TSelf}.Sin(TSelf)" />
         public static Half Sin(Half x) => (Half)MathF.Sin((float)x);
@@ -2387,15 +2315,15 @@ namespace System
         /// <inheritdoc cref="INumberBase{TSelf}.Parse(ReadOnlySpan{byte}, NumberStyles, IFormatProvider?)" />
         public static Half Parse(ReadOnlySpan<byte> utf8Text, NumberStyles style = NumberStyles.Float | NumberStyles.AllowThousands, IFormatProvider? provider = null)
         {
-            NumberFormatInfo.ValidateParseStyleFloatingPoint(style);
+            NumberFormatInfo.ValidateParseStyleInteger(style);
             return Number.ParseFloat<byte, Half>(utf8Text, style, NumberFormatInfo.GetInstance(provider));
         }
 
         /// <inheritdoc cref="INumberBase{TSelf}.TryParse(ReadOnlySpan{byte}, NumberStyles, IFormatProvider?, out TSelf)" />
         public static bool TryParse(ReadOnlySpan<byte> utf8Text, NumberStyles style, IFormatProvider? provider, out Half result)
         {
-            NumberFormatInfo.ValidateParseStyleFloatingPoint(style);
-            return Number.TryParseFloat(utf8Text, style, NumberFormatInfo.GetInstance(provider), out result, out _);
+            NumberFormatInfo.ValidateParseStyleInteger(style);
+            return Number.TryParseFloat(utf8Text, style, NumberFormatInfo.GetInstance(provider), out result);
         }
 
         /// <inheritdoc cref="IUtf8SpanParsable{TSelf}.Parse(ReadOnlySpan{byte}, IFormatProvider?)" />
@@ -2411,7 +2339,7 @@ namespace System
         static int IBinaryFloatParseAndFormatInfo<Half>.NumberBufferLength => Number.HalfNumberBufferLength;
 
         static ulong IBinaryFloatParseAndFormatInfo<Half>.ZeroBits => 0;
-        static ulong IBinaryFloatParseAndFormatInfo<Half>.InfinityBits => PositiveInfinityBits;
+        static ulong IBinaryFloatParseAndFormatInfo<Half>.InfinityBits => 0x7C00;
 
         static ulong IBinaryFloatParseAndFormatInfo<Half>.NormalMantissaMask => (1UL << SignificandLength) - 1;
         static ulong IBinaryFloatParseAndFormatInfo<Half>.DenormalMantissaMask => TrailingSignificandMask;
@@ -2423,18 +2351,18 @@ namespace System
         static int IBinaryFloatParseAndFormatInfo<Half>.MaxDecimalExponent => 5;
 
         static int IBinaryFloatParseAndFormatInfo<Half>.ExponentBias => ExponentBias;
-        static ushort IBinaryFloatParseAndFormatInfo<Half>.ExponentBits => BiasedExponentLength;
+        static ushort IBinaryFloatParseAndFormatInfo<Half>.ExponentBits => 5;
 
         static int IBinaryFloatParseAndFormatInfo<Half>.OverflowDecimalExponent => (MaxExponent + (2 * SignificandLength)) / 3;
-        static int IBinaryFloatParseAndFormatInfo<Half>.InfinityExponent => MaxBiasedExponent;
+        static int IBinaryFloatParseAndFormatInfo<Half>.InfinityExponent => 0x1F;
 
         static ushort IBinaryFloatParseAndFormatInfo<Half>.NormalMantissaBits => SignificandLength;
         static ushort IBinaryFloatParseAndFormatInfo<Half>.DenormalMantissaBits => TrailingSignificandLength;
 
-        static int IBinaryFloatParseAndFormatInfo<Half>.MinFastFloatDecimalExponent => -26;
+        static int IBinaryFloatParseAndFormatInfo<Half>.MinFastFloatDecimalExponent => -8;
         static int IBinaryFloatParseAndFormatInfo<Half>.MaxFastFloatDecimalExponent => 4;
 
-        static int IBinaryFloatParseAndFormatInfo<Half>.MinExponentRoundToEven => -22;
+        static int IBinaryFloatParseAndFormatInfo<Half>.MinExponentRoundToEven => -21;
         static int IBinaryFloatParseAndFormatInfo<Half>.MaxExponentRoundToEven => 5;
 
         static int IBinaryFloatParseAndFormatInfo<Half>.MaxExponentFastPath => 4;

@@ -10,8 +10,7 @@ namespace ILCompiler.IBC
 {
     public class MibcConfig
     {
-        // 1.1: ValueHistogram values are 32-bit
-        public string FormatVersion = "1.1";
+        public string FormatVersion = "1.0";
         public string Os;
         public string Arch;
         public string Runtime;

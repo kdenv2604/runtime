@@ -4,7 +4,6 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.Marshalling;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -17,7 +16,7 @@ internal static partial class Interop
         /// If it has the wrong encoding, or if the interior pointer isn't being shared for some reason, returns NULL
         /// </summary>
         [LibraryImport(Libraries.CoreFoundationLibrary)]
-        private static unsafe partial byte* CFStringGetCStringPtr(
+        private static partial IntPtr CFStringGetCStringPtr(
             SafeCFStringHandle cfString,
             CFStringBuiltInEncodings encoding);
 
@@ -28,7 +27,7 @@ internal static partial class Interop
             CFStringBuiltInEncodings encoding,
             byte lossByte);
 
-        internal static unsafe string CFStringToString(SafeCFStringHandle cfString)
+        internal static string CFStringToString(SafeCFStringHandle cfString)
         {
             Debug.Assert(cfString != null);
             Debug.Assert(!cfString.IsInvalid);
@@ -37,13 +36,13 @@ internal static partial class Interop
             // If the string is already stored internally as UTF-8 we can (usually)
             // get the raw pointer to the data blob, then we can Marshal in the string
             // via pointer semantics, avoiding a copy.
-            byte* interiorPointer = CFStringGetCStringPtr(
+            IntPtr interiorPointer = CFStringGetCStringPtr(
                 cfString,
                 CFStringBuiltInEncodings.kCFStringEncodingUTF8);
 
-            if (interiorPointer != null)
+            if (interiorPointer != IntPtr.Zero)
             {
-                return Utf8StringMarshaller.ConvertToManaged(interiorPointer)!;
+                return Marshal.PtrToStringUTF8(interiorPointer)!;
             }
 
             SafeCFDataHandle cfData = CFStringCreateExternalRepresentation(

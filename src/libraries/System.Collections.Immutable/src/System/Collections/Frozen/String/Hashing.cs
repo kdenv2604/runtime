@@ -4,9 +4,7 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace System.Collections.Frozen
 {
@@ -48,26 +46,27 @@ namespace System.Collections.Frozen
                         return (int)(Hash1Start + (hash2 * Factor));
 
                     case 4:
-                        hash1 = (BitOperations.RotateLeft(Hash1Start, 5) + Hash1Start) ^ Unsafe.ReadUnaligned<uint>(src);
-                        hash2 = (BitOperations.RotateLeft(Hash1Start, 5) + Hash1Start) ^ Unsafe.ReadUnaligned<uint>(src + 2);
+                        hash1 = (BitOperations.RotateLeft(Hash1Start, 5) + Hash1Start) ^ ((uint*)src)[0];
+                        hash2 = (BitOperations.RotateLeft(Hash1Start, 5) + Hash1Start) ^ ((uint*)src)[1];
                         return (int)(hash1 + (hash2 * Factor));
 
                     default:
                         hash1 = Hash1Start;
                         hash2 = hash1;
 
-                        char* ptr = src;
+                        uint* ptrUInt32 = (uint*)src;
                         while (length >= 4)
                         {
-                            hash1 = (BitOperations.RotateLeft(hash1, 5) + hash1) ^ Unsafe.ReadUnaligned<uint>(ptr);
-                            hash2 = (BitOperations.RotateLeft(hash2, 5) + hash2) ^ Unsafe.ReadUnaligned<uint>(ptr + 2);
-                            ptr += 4;
+                            hash1 = (BitOperations.RotateLeft(hash1, 5) + hash1) ^ ptrUInt32[0];
+                            hash2 = (BitOperations.RotateLeft(hash2, 5) + hash2) ^ ptrUInt32[1];
+                            ptrUInt32 += 2;
                             length -= 4;
                         }
 
+                        char* ptrChar = (char*)ptrUInt32;
                         while (length-- > 0)
                         {
-                            hash2 = (BitOperations.RotateLeft(hash2, 5) + hash2) ^ *ptr++;
+                            hash2 = (BitOperations.RotateLeft(hash2, 5) + hash2) ^ *ptrChar++;
                         }
 
                         return (int)(hash1 + (hash2 * Factor));
@@ -78,7 +77,7 @@ namespace System.Collections.Frozen
         // useful if the string only contains ASCII characters
         public static unsafe int GetHashCodeOrdinalIgnoreCaseAscii(ReadOnlySpan<char> s)
         {
-            Debug.Assert(Ascii.IsValid(s));
+            Debug.Assert(KeyAnalyzer.IsAllAscii(s));
 
             // We "normalize to lowercase" every char by ORing with 0x20. This casts
             // a very wide net because it will change, e.g., '^' to '~'. But that should
@@ -111,27 +110,28 @@ namespace System.Collections.Frozen
                         return (int)(Hash1Start + (hash2 * Factor));
 
                     case 4:
-                        hash1 = (BitOperations.RotateLeft(Hash1Start, 5) + Hash1Start) ^ (Unsafe.ReadUnaligned<uint>(src) | LowercaseUInt32);
-                        hash2 = (BitOperations.RotateLeft(Hash1Start, 5) + Hash1Start) ^ (Unsafe.ReadUnaligned<uint>(src + 2) | LowercaseUInt32);
+                        hash1 = (BitOperations.RotateLeft(Hash1Start, 5) + Hash1Start) ^ (((uint*)src)[0] | LowercaseUInt32);
+                        hash2 = (BitOperations.RotateLeft(Hash1Start, 5) + Hash1Start) ^ (((uint*)src)[1] | LowercaseUInt32);
                         return (int)(hash1 + (hash2 * Factor));
 
                     default:
                         hash1 = Hash1Start;
                         hash2 = hash1;
 
-                        char* ptr = src;
+                        uint* ptrUInt32 = (uint*)src;
                         while (length >= 4)
                         {
-                            hash1 = (BitOperations.RotateLeft(hash1, 5) + hash1) ^ (Unsafe.ReadUnaligned<uint>(ptr) | LowercaseUInt32);
-                            hash2 = (BitOperations.RotateLeft(hash2, 5) + hash2) ^ (Unsafe.ReadUnaligned<uint>(ptr + 2) | LowercaseUInt32);
-                            ptr += 4;
+                            hash1 = (BitOperations.RotateLeft(hash1, 5) + hash1) ^ (ptrUInt32[0] | LowercaseUInt32);
+                            hash2 = (BitOperations.RotateLeft(hash2, 5) + hash2) ^ (ptrUInt32[1] | LowercaseUInt32);
+                            ptrUInt32 += 2;
                             length -= 4;
                         }
 
+                        char* ptrChar = (char*)ptrUInt32;
                         while (length-- > 0)
                         {
-                            hash2 = (BitOperations.RotateLeft(hash2, 5) + hash2) ^ (*ptr | LowercaseUInt32);
-                            ptr++;
+                            hash2 = (BitOperations.RotateLeft(hash2, 5) + hash2) ^ (*ptrChar | LowercaseUInt32);
+                            ptrChar++;
                         }
 
                         return (int)(hash1 + (hash2 * Factor));

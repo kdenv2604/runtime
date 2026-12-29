@@ -1,0 +1,45 @@
+{
+  "version": "10.0.16",
+  "rid": "freebsd-ppc64le",
+  "targetFreeBsd": "14.5-RELEASE",
+  "vmrCommit": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+  "vmrArchiveSha256": "bca3b081fa323619f9a567e1f4152e775c370d2f3204a43846e3ee75e39d5910",
+  "runtimeRecipeCommit": "4cdc5c2b030c5f0defb1ed39e2ee02091ddaaa4a",
+  "portsCommit": "41f6cf2f99cd1719726ddb3f77d77bd96ff08462",
+  "portsArchiveSha256": "2cb5e17a458d2e94c6674aa50eb485e95ee890262d9aef40917f2f0fbe9eb044",
+  "runtimePatchReceiptSha256": "cc5490ef7f366c38fdf8256caf4acea04a7127a171b2c6b65bfc3586f84b0026",
+  "aspNetCommit": "da0018c2d2c9d66ceb4a1e4427b1e786c1554d1b",
+  "monoComponentsStatic": true,
+  "monoRuntimeSha256": "df62940837af6ed660e574123b0f86eb1531640560c985ec8068c1e7c2ee7343",
+  "coreHostBuildArchiveSha256": "b7acdd4bb3fa027b9eaf788a897a5fc0b6c1a37e26c65928af97e2ba464a94b7",
+  "nativeDependenciesBuildArchiveSha256": "039f0c0838e81850764f39f5e09c5104a54c3b54a04ed5808c1f92af1481c8f1",
+  "archiveSha256": {
+    "dotnet-runtime-10.0.16-freebsd-ppc64le-r3.tar.gz": "1b870cfef3598257ecea10137513141ba85216fc18f207b060b69d15a5e7c73e",
+    "dotnet-runtime-deps-10.0.16-freebsd-ppc64le-r3.tar.gz": "386bff6d5bb1397863a505fd6df9de320c5144d2522d77ec315062864ba11c55",
+    "aspnetcore-runtime-10.0.16-freebsd-ppc64le-r3.tar.gz": "6cd60f7b2996c8f3934c8cfc79a529c02483024e2326a42fe1975c45cc243815"
+  },
+  "portsTree": "33aa3e47c402d44a53f1659d4e35e431fba567cd",
+  "nativeCoreHostTools": {
+    "clangAndLldVersion": "21.1.8",
+    "linker": "/usr/bin/ld.lld",
+    "symbolReader": "/usr/bin/llvm-readelf",
+    "arcadeVersionSourceOS": "Unix",
+    "arcadeVersionSourceSha256": "b845c24fd8954e352ee4cf4144fa467490bbdfdfcdb756386a3c11268b68829d"
+  },
+  "acceptance": {
+    "os": "FreeBSD 14.5-RELEASE powerpc64le",
+    "exitCode": 0,
+    "mediaSha256": "d720bc2c62a822d58deae6ff23bc8bf42900b22c2ce3075dc9628aff888c6ac0",
+    "evidenceSha256": "c9ec5d409dcff3bab24c1806ff0c2a85c450da5a38da2ab8479fb9c8a260322b",
+    "installerSha256": "a2b79691efc3ac3d74c1306b43c9296d88f0113e20f31ceb66560d44ffbb1173",
+    "checks": [
+      "offline installation and managed startup",
+      "native library load and dependency paths",
+      "embedded Mono components",
+      "file notifications and process APIs",
+      "ICU globalization and managed threads",
+      "GZip and Brotli",
+      "Kestrel HTTPS with certificate validation over TLS 1.2 and TLS 1.3"
+    ]
+  }
+}

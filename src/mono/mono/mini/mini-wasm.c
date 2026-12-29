@@ -453,10 +453,10 @@ G_BEGIN_DECLS
 #ifdef DISABLE_THREADS
 EMSCRIPTEN_KEEPALIVE void mono_wasm_execute_timer (void);
 EMSCRIPTEN_KEEPALIVE void mono_background_exec (void);
-EMSCRIPTEN_KEEPALIVE void SystemJS_ExecuteDiagnosticServerCallback (void);
-extern void SystemJS_ScheduleTimerImpl (int shortestDueTimeMs);
+EMSCRIPTEN_KEEPALIVE void mono_wasm_ds_exec (void);
+extern void mono_wasm_schedule_timer (int shortestDueTimeMs);
 #else
-extern void SystemJS_ScheduleSynchronizationContext(MonoNativeThreadId target_thread);
+extern void mono_target_thread_schedule_synchronization_context(MonoNativeThreadId target_thread);
 #endif // DISABLE_THREADS
 G_END_DECLS
 
@@ -621,13 +621,13 @@ mono_wasm_execute_timer (void)
 }
 
 void
-SystemJS_ScheduleTimer (void *timerHandler, int shortestDueTimeMs)
+mono_wasm_main_thread_schedule_timer (void *timerHandler, int shortestDueTimeMs)
 {
 	// NOTE: here the `timerHandler` callback is [UnmanagedCallersOnly] which wraps it with MONO_ENTER_GC_UNSAFE/MONO_EXIT_GC_UNSAFE
 
 	g_assert (timerHandler);
 	timer_handler = timerHandler;
-    SystemJS_ScheduleTimerImpl (shortestDueTimeMs);
+    mono_wasm_schedule_timer (shortestDueTimeMs);
 }
 #endif
 #endif
@@ -637,10 +637,10 @@ mono_arch_register_icall (void)
 {
 #ifdef HOST_BROWSER
 #ifdef DISABLE_THREADS
-	mono_add_internal_call_internal ("System.Threading.TimerQueue::MainThreadScheduleTimer", SystemJS_ScheduleTimer);
-	mono_add_internal_call_internal ("System.Threading.ThreadPool::MainThreadScheduleBackgroundJob", SystemJS_ScheduleBackgroundJob);
+	mono_add_internal_call_internal ("System.Threading.TimerQueue::MainThreadScheduleTimer", mono_wasm_main_thread_schedule_timer);
+	mono_add_internal_call_internal ("System.Threading.ThreadPool::MainThreadScheduleBackgroundJob", mono_main_thread_schedule_background_job);
 #else
-	mono_add_internal_call_internal ("System.Runtime.InteropServices.JavaScript.JSSynchronizationContext::ScheduleSynchronizationContext", SystemJS_ScheduleSynchronizationContext);
+	mono_add_internal_call_internal ("System.Runtime.InteropServices.JavaScript.JSSynchronizationContext::ScheduleSynchronizationContext", mono_target_thread_schedule_synchronization_context);
 #endif /* DISABLE_THREADS */
 #endif /* HOST_BROWSER */
 }

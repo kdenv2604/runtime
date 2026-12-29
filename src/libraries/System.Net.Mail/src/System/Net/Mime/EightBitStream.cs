@@ -13,9 +13,9 @@ namespace System.Net.Mime
     /// This stream does not encode content, but merely allows the user to declare
     /// that the content does not need encoding.
     ///
-    /// For SMTP transport, this stream implements RFC 5321 Sections 2.3.8 and
-    /// 4.5.2 (normalize line endings and pad leading dots) on the entire message
-    /// so we don't have to implement it on all of the individual components.
+    /// This stream is also used to implement RFC 2821 Section 4.5.2 (pad leading
+    /// dots on a line) on the entire message so we don't have to implement it
+    /// on all of the individual components.
     ///
     /// History: This class used to be called SevenBitStream and was supposed to
     /// validate that outgoing bytes were within the acceptable range of 0 - 127
@@ -26,8 +26,9 @@ namespace System.Net.Mime
     /// </summary>
     internal sealed class EightBitStream : DelegatedStream, IEncodableStream
     {
-        // Apply SMTP line normalization and dot-stuffing only at the outermost
-        // stream, since this stream may also be used recursively.
+        // Should we do RFC 2821 Section 4.5.2 encoding of leading dots on a line?
+        // We make this optional because this stream may be used recursively and
+        // the encoding should only be done once.
         private readonly bool _shouldEncodeLeadingDots;
         private bool _lastWriteEndedWithCr;
 
@@ -91,46 +92,74 @@ namespace System.Net.Mime
 
         // helper methods
 
-        // Normalize line endings to CRLF and escape leading dots (RFC 5321
-        // Sections 2.3.8 and 4.5.2).
+        // Despite not having to encode content, we still have to implement
+        // RFC 2821 Section 4.5.2 about leading dots on a line
         private void EncodeLines(ReadOnlySpan<byte> buffer)
         {
-            WriteStateInfoBase writeState = WriteState;
-
-            while (!buffer.IsEmpty)
+            for (int i = 0; i < buffer.Length; i++)
             {
+                // Note: for legacy reasons we are not enforcing buffer[i] <= 127.
+
                 if (_lastWriteEndedWithCr)
                 {
                     _lastWriteEndedWithCr = false;
 
-                    // The CR already emitted CRLF, so consume a following LF without
-                    // adding another newline, even when CRLF is split across writes.
-                    if (buffer[0] == '\n')
+                    // Detect CRLF line endings
+                    if (buffer[i] == '\n')
                     {
-                        buffer = buffer.Slice(1);
+                        WriteState.AppendCRLF(false); // Resets CurrentLineLength to 0
                         continue;
+                    }
+                    else
+                    {
+                        // Write the delayed CR since it wasn't part of a CRLF sequence
+                        WriteState.Append((byte)'\r');
                     }
                 }
 
-                if (writeState.CurrentLineLength == 0 && buffer[0] == '.')
+                if ((WriteState.CurrentLineLength == 0) && (buffer[i] == '.'))
                 {
-                    // Escape leading dots so a line containing only "." cannot end the SMTP data.
-                    writeState.Append((byte)'.');
+                    // RFC 2821 Section 4.5.2: We must pad leading dots on a line with an extra dot
+                    // This is the only 'encoding' change we make to the data in this method
+                    WriteState.Append((byte)'.');
                 }
 
-                int lineEndingIndex = buffer.IndexOfAny((byte)'\r', (byte)'\n');
-                if (lineEndingIndex < 0)
+                if (buffer[i] == '\r')
                 {
-                    writeState.Append(buffer);
-                    return;
+                    // defer writing CR until we see if it's followed by LF
+                    _lastWriteEndedWithCr = true;
+                    continue;
                 }
 
-                writeState.Append(buffer.Slice(0, lineEndingIndex));
-                // Some SMTP servers accept bare CR or LF as line endings. Normalize
-                // both and reset the line state so subsequent leading dots are escaped.
-                writeState.AppendCRLF(false);
-                _lastWriteEndedWithCr = buffer[lineEndingIndex] == '\r';
-                buffer = buffer.Slice(lineEndingIndex + 1);
+                // Just regular seven bit data
+                WriteState.Append(buffer[i]);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            try
+            {
+                if (disposing && _lastWriteEndedWithCr)
+                {
+                    // write the delayed CR
+                    _lastWriteEndedWithCr = false;
+                    BaseStream.WriteByte((byte)'\r');
+                }
+            }
+            finally
+            {
+                base.Dispose(disposing);
+            }
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            if (_lastWriteEndedWithCr)
+            {
+                // write the delayed CR
+                _lastWriteEndedWithCr = false;
+                await BaseStream.WriteAsync(new byte[] { (byte)'\r' }, CancellationToken.None).ConfigureAwait(false);
             }
         }
 

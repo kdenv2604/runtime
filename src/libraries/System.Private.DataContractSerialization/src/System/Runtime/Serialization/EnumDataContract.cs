@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Xml;
@@ -131,7 +132,7 @@ namespace System.Runtime.Serialization.DataContracts
                 // Setting XmlName might be redundant. But I don't want to miss an edge case.
                 _baseContract.XmlName = baseTypeName;
                 ImportBaseType(baseType);
-                IsFlags = type.IsDefined(typeof(FlagsAttribute), false);
+                IsFlags = type.IsDefined(Globals.TypeOfFlagsAttribute, false);
                 ImportDataMembers();
 
                 XmlDictionary dictionary = new XmlDictionary(2 + Members.Count);
@@ -207,7 +208,7 @@ namespace System.Runtime.Serialization.DataContracts
 
             private void ImportBaseType(Type baseType)
             {
-                _isULong = (baseType == typeof(ulong));
+                _isULong = (baseType == Globals.TypeOfULong);
             }
 
             [MemberNotNull(nameof(_members))]
@@ -225,7 +226,7 @@ namespace System.Runtime.Serialization.DataContracts
                     bool enumMemberValid = false;
                     if (_hasDataContract)
                     {
-                        object[] memberAttributes = field.GetCustomAttributes(typeof(EnumMemberAttribute), false);
+                        object[] memberAttributes = field.GetCustomAttributes(Globals.TypeOfEnumMemberAttribute, false).ToArray();
                         if (memberAttributes != null && memberAttributes.Length > 0)
                         {
                             if (memberAttributes.Length > 1)
@@ -246,7 +247,7 @@ namespace System.Runtime.Serialization.DataContracts
                             enumMemberValid = true;
                         }
 
-                        object[] dataMemberAttributes = field.GetCustomAttributes(typeof(DataMemberAttribute), false);
+                        object[] dataMemberAttributes = field.GetCustomAttributes(Globals.TypeOfDataMemberAttribute, false).ToArray();
                         if (dataMemberAttributes != null && dataMemberAttributes.Length > 0)
                             ThrowInvalidDataContractException(SR.Format(SR.DataMemberOnEnumField, DataContract.GetClrTypeFullName(field.DeclaringType!), field.Name));
                     }
@@ -377,7 +378,7 @@ namespace System.Runtime.Serialization.DataContracts
             for (int i = 0; i < Members.Count; i++)
             {
                 string memberName = Members[i].Name;
-                if (value.AsSpan(index, count).Equals(memberName, StringComparison.Ordinal))
+                if (memberName.Length == count && string.CompareOrdinal(value, index, memberName, 0, count) == 0)
                 {
                     return Values![i];
                 }

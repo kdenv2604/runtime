@@ -132,7 +132,7 @@ HRESULT CeeFileGenWriter::CreateNewInstance(CeeFileGenWriter* & pGenWriter,
 {
     HRESULT hr = S_OK;
     ULONG preallocatedOffset = 0;
-    NewHolder<PEWriter> pPEWriter;
+    NewHolder<PEWriter> pPEWriter(NULL);
     NewHolder<CeeFileGenWriter> pPrivateGenWriter;
     CeeSection *corHeaderSection = NULL;
 
@@ -180,8 +180,9 @@ HRESULT CeeFileGenWriter::CreateNewInstance(CeeFileGenWriter* & pGenWriter,
     // set il RVA to be after the preallocated sections
     pPEWriter->setIlRva(preallocatedOffset);
 
-    pPEWriter.Detach();
-    pGenWriter = pPrivateGenWriter.Detach();
+    pPEWriter.SuppressRelease();
+    pPrivateGenWriter.SuppressRelease();
+    pGenWriter = pPrivateGenWriter;
 
 ErrExit:
     return hr;

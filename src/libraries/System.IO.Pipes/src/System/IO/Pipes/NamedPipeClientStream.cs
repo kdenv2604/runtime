@@ -1,7 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Security;
 using System.Security.Principal;
@@ -89,14 +88,8 @@ namespace System.IO.Pipes
             _accessRights = AccessRightsFromDirection(direction);
         }
 
-        [Obsolete(Obsoletions.NamedPipeClientStreamIsConnectedMessage, DiagnosticId = Obsoletions.NamedPipeClientStreamIsConnectedDiagId, UrlFormat = Obsoletions.SharedUrlFormat)]
-        [EditorBrowsable(EditorBrowsableState.Never)]
+        // Create a NamedPipeClientStream from an existing server pipe handle.
         public NamedPipeClientStream(PipeDirection direction, bool isAsync, bool isConnected, SafePipeHandle safePipeHandle)
-            : this(direction, isAsync, safePipeHandle)
-        {
-        }
-
-        public NamedPipeClientStream(PipeDirection direction, bool isAsync, SafePipeHandle safePipeHandle)
             : base(direction, 0)
         {
             ArgumentNullException.ThrowIfNull(safePipeHandle);
@@ -108,7 +101,10 @@ namespace System.IO.Pipes
             ValidateHandleIsPipe(safePipeHandle);
 
             InitializeHandle(safePipeHandle, true, isAsync);
-            State = PipeState.Connected;
+            if (isConnected)
+            {
+                State = PipeState.Connected;
+            }
         }
 
         ~NamedPipeClientStream()

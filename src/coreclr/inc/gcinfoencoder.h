@@ -43,7 +43,7 @@
     - ReversePInvokeFrameSlot (if any)
     - SizeOfStackOutgoingAndScratchArea (#ifdef FIXED_STACK_PARAMETER_SCRATCH_AREA)
     - NumCallSites (#ifdef PARTIALLY_INTERRUPTIBLE_GC_SUPPORTED)
-    - NumInterruptibleRanges (fat header only; omitted if !HAS_INTERRUPTIBLE_RANGES)
+    - NumInterruptibleRanges
 
  2. Call sites offsets (#ifdef PARTIALLY_INTERRUPTIBLE_GC_SUPPORTED)
  3. Fully-interruptible ranges
@@ -82,14 +82,6 @@
 #ifndef __GCINFOENCODER_H__
 #define __GCINFOENCODER_H__
 
-#ifdef FEATURE_INTERPRETER_DIRECT_CALLS
-class CInterpreterJitInfo;
-using GcInfoJitInfo = CInterpreterJitInfo;
-#else
-class ICorJitInfo;
-using GcInfoJitInfo = ICorJitInfo;
-#endif
-
 #ifdef STANDALONE_BUILD
 #include <wchar.h>
 #include <stdio.h>
@@ -103,6 +95,7 @@ using GcInfoJitInfo = ICorJitInfo;
 #include "iallocator.h"
 #include "gcinfoarraylist.h"
 #include "stdmacros.h"
+#include "eexcp.h"
 #endif
 
 #include "gcinfotypes.h"
@@ -161,7 +154,7 @@ struct GcInfoSize
 };
 #endif
 
-struct GcEncoderSlotDesc
+struct GcSlotDesc
 {
     union
     {
@@ -337,7 +330,7 @@ public:
     typedef void (*NoMemoryFunction)(void);
 
     TGcInfoEncoder(
-            GcInfoJitInfo*              pCorJitInfo,
+            ICorJitInfo*                pCorJitInfo,
             CORINFO_METHOD_INFO*        pMethodInfo,
             IAllocator*                 pJitAllocator,
             NoMemoryFunction            pNoMem = ::ThrowOutOfMemory
@@ -425,7 +418,10 @@ public:
     void SetHasTailCalls();
 #endif // TARGET_AMD64
 
+#ifdef FIXED_STACK_PARAMETER_SCRATCH_AREA
     void SetSizeOfStackOutgoingAndScratchArea( UINT32 size );
+#endif // FIXED_STACK_PARAMETER_SCRATCH_AREA
+
 
     //------------------------------------------------------------------------
     // Encoding
@@ -462,7 +458,7 @@ private:
         UINT32 NormStopOffset;
     };
 
-    GcInfoJitInfo*              m_pCorJitInfo;
+    ICorJitInfo*                m_pCorJitInfo;
     CORINFO_METHOD_INFO*        m_pMethodInfo;
     IAllocator*                 m_pAllocator;
     NoMemoryFunction            m_pNoMem;
@@ -493,18 +489,9 @@ private:
     INT32  m_ReversePInvokeFrameSlot;
     InterruptibleRange* m_pLastInterruptibleRange;
 
-    template <bool isConst, typename T>
-    struct TypeMaybeConst
-    {
-        typedef T type;
-    };
-    template <typename T> 
-    struct TypeMaybeConst<true, T>
-    {
-        typedef const T type;
-    };
-
-    typename TypeMaybeConst<!GcInfoEncoding::HAS_FIXED_STACK_PARAMETER_SCRATCH_AREA, UINT32>::type m_SizeOfStackOutgoingAndScratchArea = -1;
+#ifdef FIXED_STACK_PARAMETER_SCRATCH_AREA
+    UINT32 m_SizeOfStackOutgoingAndScratchArea;
+#endif // FIXED_STACK_PARAMETER_SCRATCH_AREA
 
     void * eeAllocGCInfo (size_t        blockSize);
 
@@ -515,7 +502,7 @@ private:
     static const UINT32 m_SlotTableInitialSize = 32;
     UINT32 m_SlotTableSize;
     UINT32 m_NumSlots;
-    GcEncoderSlotDesc *m_SlotTable;
+    GcSlotDesc *m_SlotTable;
 
 #ifdef PARTIALLY_INTERRUPTIBLE_GC_SUPPORTED
     UINT32* m_pCallSites;

@@ -29,12 +29,7 @@ namespace Internal.TypeSystem.Interop
 
             var mdType = (MetadataType)type;
 
-            if (mdType.IsExtendedLayout)
-            {
-                return mdType.GetClassLayout().Kind is MetadataLayoutKind.CStruct or MetadataLayoutKind.CUnion;
-            }
-
-            if (mdType.IsAutoLayout)
+            if (!mdType.IsSequentialLayout && !mdType.IsExplicitLayout)
             {
                 return false;
             }

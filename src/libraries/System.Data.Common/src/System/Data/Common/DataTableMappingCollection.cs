@@ -54,6 +54,8 @@ namespace System.Data.Common
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public int Count => (null != _items) ? _items.Count : 0;
 
+        private static Type ItemType => typeof(DataTableMapping);
+
         [Browsable(false)]
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public DataTableMapping this[int index]
@@ -307,7 +309,7 @@ namespace System.Data.Common
             }
             else
             {
-                throw ADP.CollectionRemoveInvalidObject(typeof(DataTableMapping), this);
+                throw ADP.CollectionRemoveInvalidObject(ItemType, this);
             }
         }
 
@@ -325,7 +327,7 @@ namespace System.Data.Common
             {
                 throw ADP.TablesAddNullAttempt(nameof(value));
             }
-            else if (!typeof(DataTableMapping).IsInstanceOfType(value))
+            else if (!ItemType.IsInstanceOfType(value))
             {
                 throw ADP.NotADataTableMapping(value);
             }

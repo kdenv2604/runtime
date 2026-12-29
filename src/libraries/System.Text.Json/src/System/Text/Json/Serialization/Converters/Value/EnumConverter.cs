@@ -5,6 +5,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Encodings.Web;
@@ -52,6 +53,7 @@ namespace System.Text.Json.Serialization.Converters
         // This is used to prevent flooding the cache due to exponential bitwise combinations of flags.
         // Since multiple threads can add to the cache, a few more values might be added.
         private const int NameCacheSizeSoftLimit = 64;
+        private const int NameCacheMaxStringLength = 1024;
 
         public EnumConverter(EnumConverterOptions converterOptions, JsonNamingPolicy? namingPolicy, JsonSerializerOptions options)
         {
@@ -75,7 +77,7 @@ namespace System.Text.Json.Serialization.Converters
                 _nameCacheForReading.TryAdd(fieldInfo.JsonName, fieldInfo.Key);
             }
 
-            if (namingPolicy is not null)
+            if (namingPolicy != null)
             {
                 // Additionally populate the field index with the default names of fields that used a naming policy.
                 // This is done to preserve backward compat: default names should still be recognized by the parser.
@@ -204,7 +206,7 @@ namespace System.Text.Json.Serialization.Converters
 
             if (IsDefinedValueOrCombinationOfValues(key))
             {
-                Debug.Assert(s_isFlagsEnum || dictionaryKeyPolicy is not null, "Should only be entered by flags enums or dictionary key policy.");
+                Debug.Assert(s_isFlagsEnum || dictionaryKeyPolicy != null, "Should only be entered by flags enums or dictionary key policy.");
                 string stringValue = FormatEnumAsString(key, value, dictionaryKeyPolicy);
                 if (dictionaryKeyPolicy is null && _nameCacheForWriting.Count < NameCacheSizeSoftLimit)
                 {
@@ -233,7 +235,7 @@ namespace System.Text.Json.Serialization.Converters
             }
         }
 
-        private unsafe bool TryParseEnumFromString(ref Utf8JsonReader reader, out T result)
+        private bool TryParseEnumFromString(ref Utf8JsonReader reader, out T result)
         {
             Debug.Assert(reader.TokenType is JsonTokenType.String or JsonTokenType.PropertyName);
 
@@ -247,7 +249,7 @@ namespace System.Text.Json.Serialization.Converters
 
             int charsWritten = reader.CopyString(charBuffer);
             charBuffer = charBuffer.Slice(0, charsWritten);
-#if NET
+#if NET9_0_OR_GREATER
             ReadOnlySpan<char> source = charBuffer.Trim();
             ConcurrentDictionary<string, ulong>.AlternateLookup<ReadOnlySpan<char>> lookup = _nameCacheForReading.GetAlternateLookup<ReadOnlySpan<char>>();
 #else
@@ -279,13 +281,13 @@ namespace System.Text.Json.Serialization.Converters
                 success = TryParseNamedEnum(source, out result);
             }
 
-            if (success && _nameCacheForReading.Count < NameCacheSizeSoftLimit)
+            if (success && source.Length <= NameCacheMaxStringLength && _nameCacheForReading.Count < NameCacheSizeSoftLimit)
             {
                 lookup.TryAdd(source, ConvertToUInt64(result));
             }
 
         End:
-            if (rentedBuffer is not null)
+            if (rentedBuffer != null)
             {
                 charBuffer.Clear();
                 ArrayPool<char>.Shared.Return(rentedBuffer);
@@ -295,14 +297,14 @@ namespace System.Text.Json.Serialization.Converters
         }
 
         private bool TryParseNamedEnum(
-#if NET
+#if NET9_0_OR_GREATER
             ReadOnlySpan<char> source,
 #else
             string source,
 #endif
             out T result)
         {
-#if NET
+#if NET9_0_OR_GREATER
             Dictionary<string, EnumFieldInfo>.AlternateLookup<ReadOnlySpan<char>> lookup = _enumFieldInfoIndex.GetAlternateLookup<ReadOnlySpan<char>>();
             ReadOnlySpan<char> rest = source;
 #else
@@ -327,7 +329,7 @@ namespace System.Text.Json.Serialization.Converters
                 }
 
                 if (lookup.TryGetValue(
-#if NET
+#if NET9_0_OR_GREATER
                         next,
 #else
                         next.ToString(),
@@ -393,7 +395,7 @@ namespace System.Text.Json.Serialization.Converters
         /// <summary>
         /// Attempt to format the enum value as a comma-separated string of flag values, or returns false if not a valid flag combination.
         /// </summary>
-        private unsafe string FormatEnumAsString(ulong key, T value, JsonNamingPolicy? dictionaryKeyPolicy)
+        private string FormatEnumAsString(ulong key, T value, JsonNamingPolicy? dictionaryKeyPolicy)
         {
             Debug.Assert(IsDefinedValueOrCombinationOfValues(key), "must only be invoked against valid enum values.");
             Debug.Assert(
@@ -434,7 +436,7 @@ namespace System.Text.Json.Serialization.Converters
             }
             else
             {
-                Debug.Assert(dictionaryKeyPolicy is not null);
+                Debug.Assert(dictionaryKeyPolicy != null);
 
                 foreach (EnumFieldInfo enumField in _enumFieldInfo)
                 {
@@ -511,31 +513,19 @@ namespace System.Text.Json.Serialization.Converters
             return new() { Type = JsonSchemaType.Integer };
         }
 
-        internal override JsonValueType GetSupportedJsonValueTypes(JsonNumberHandling _)
-        {
-            EnumConverterOptions converterOptions = _converterOptions;
-            bool allowsString = (converterOptions & EnumConverterOptions.AllowStrings) != 0;
-            bool allowsNumber = (converterOptions & EnumConverterOptions.AllowNumbers) != 0;
-
-            Debug.Assert(allowsString || allowsNumber, "EnumConverter must allow strings, numbers, or both.");
-
-            return (allowsString, allowsNumber) switch
-            {
-                (true, true) => JsonValueType.String | JsonValueType.Number,
-                (true, false) => JsonValueType.String,
-                (false, true) => JsonValueType.Number,
-                _ => JsonValueType.Number, // Defensive: at least one must be true; default to numeric.
-            };
-        }
-
         private static EnumFieldInfo[] ResolveEnumFields(JsonNamingPolicy? namingPolicy)
         {
+#if NET
             string[] names = Enum.GetNames<T>();
             T[] values = Enum.GetValues<T>();
+#else
+            string[] names = Enum.GetNames(typeof(T));
+            T[] values = (T[])Enum.GetValues(typeof(T));
+#endif
             Debug.Assert(names.Length == values.Length);
 
             Dictionary<string, string>? enumMemberAttributes = null;
-            foreach (FieldInfo field in typeof(T).GetFields(BindingFlags.Public | BindingFlags.Static))
+            foreach (FieldInfo field in GetFields())
             {
                 if (field.GetCustomAttribute<JsonStringEnumMemberNameAttribute>() is { } attribute)
                 {
@@ -551,14 +541,14 @@ namespace System.Text.Json.Serialization.Converters
                 ulong key = ConvertToUInt64(value);
                 EnumFieldNameKind kind;
 
-                if (enumMemberAttributes is not null && enumMemberAttributes.TryGetValue(originalName, out string? attributeName))
+                if (enumMemberAttributes != null && enumMemberAttributes.TryGetValue(originalName, out string? attributeName))
                 {
                     originalName = attributeName;
                     kind = EnumFieldNameKind.Attribute;
                 }
                 else
                 {
-                    kind = namingPolicy is not null ? EnumFieldNameKind.NamingPolicy : EnumFieldNameKind.Default;
+                    kind = namingPolicy != null ? EnumFieldNameKind.NamingPolicy : EnumFieldNameKind.Default;
                 }
 
                 string jsonName = ResolveAndValidateJsonName(originalName, namingPolicy, kind);
@@ -573,6 +563,12 @@ namespace System.Text.Json.Serialization.Converters
             }
 
             return enumFields;
+
+#if !NET9_0_OR_GREATER
+            [UnconditionalSuppressMessage("ReflectionAnalysis", "IL2090:UnrecognizedReflectionPattern",
+                Justification = "Enum fields are always preserved by trimming.")]
+#endif
+            static IEnumerable<FieldInfo> GetFields() => typeof(T).GetFields(BindingFlags.Public | BindingFlags.Static);
         }
 
         private static string ResolveAndValidateJsonName(string name, JsonNamingPolicy? namingPolicy, EnumFieldNameKind kind)
@@ -584,13 +580,11 @@ namespace System.Text.Json.Serialization.Converters
                 name = namingPolicy.ConvertName(name);
             }
 
-            if (name is null ||
-                (name.Length > 0 && (char.IsWhiteSpace(name[0]) || char.IsWhiteSpace(name[name.Length - 1]))) ||
-                (s_isFlagsEnum && (name.Length == 0 || name.Contains(','))))
+            if (string.IsNullOrEmpty(name) || char.IsWhiteSpace(name[0]) || char.IsWhiteSpace(name[name.Length - 1]) ||
+                (s_isFlagsEnum && name.AsSpan().IndexOf(',') >= 0))
             {
-                // Reject null strings or strings with leading or trailing whitespace.
-                // In the case of flags additionally reject empty strings or strings containing commas,
-                // both of which would introduce ambiguity in flag value parsing and formatting.
+                // Reject null or empty strings or strings with leading or trailing whitespace.
+                // In the case of flags additionally reject strings containing commas.
                 ThrowHelper.ThrowInvalidOperationException_UnsupportedEnumIdentifier(typeof(T), name);
             }
 
@@ -695,7 +689,7 @@ namespace System.Text.Json.Serialization.Converters
             {
                 // We want values with more bits set to come first so negate the pop count.
                 // Keep the index as a second comparand so that sorting stability is preserved.
-                indices[i] = (-(int)ulong.PopCount(enumFields[i].Key), i);
+                indices[i] = (-PopCount(enumFields[i].Key), i);
             }
 
             Array.Sort(indices);
@@ -709,6 +703,21 @@ namespace System.Text.Json.Serialization.Converters
             }
 
             return sortedFields;
+        }
+
+        private static int PopCount(ulong value)
+        {
+#if NET
+            return (int)ulong.PopCount(value);
+#else
+            int count = 0;
+            while (value != 0)
+            {
+                value &= value - 1;
+                count++;
+            }
+            return count;
+#endif
         }
 
         private enum EnumFieldNameKind

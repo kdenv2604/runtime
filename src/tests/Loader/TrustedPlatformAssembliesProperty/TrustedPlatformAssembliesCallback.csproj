@@ -1,8 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <NativeAotIncompatible>true</NativeAotIncompatible>
-  </PropertyGroup>
-  <ItemGroup>
-    <Compile Include="TrustedPlatformAssemblies.cs" />
-  </ItemGroup>
-</Project>

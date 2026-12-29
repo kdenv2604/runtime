@@ -46,7 +46,7 @@ CordbClass::CordbClass(CordbModule *m, mdTypeDef classMetadataToken)
     HANDLED:
         CordbModule*            m_module; // Assigned w/o AddRef()
         FieldData *m_fields;              // Deleted in ~CordbClass
-        CordbHangingFieldTable  m_hangingFieldsStatic; // by value, owns its storage
+        CordbHangingFieldTable  m_hangingFieldsStatic; // by value, ~CHashTableAndData frees
 */
 
 
@@ -154,7 +154,7 @@ HRESULT CordbClass::GetStaticFieldValue(mdFieldDef fieldDef,
 
 
         // Lookup the field given its metadata token.
-        const FieldData *pFieldData;
+        FieldData *pFieldData;
 
         hr = GetFieldInfo(fieldDef, &pFieldData);
 
@@ -220,7 +220,7 @@ HRESULT CordbClass::GetStaticFieldValue(mdFieldDef fieldDef,
 //   Else some other failure.
 /* static */
 HRESULT CordbClass::GetStaticFieldValue2(CordbModule * pModule,
-                                         const FieldData * pFieldData,
+                                         FieldData * pFieldData,
                                          BOOL fEnCHangingField,
                                          const Instantiation * pInst,
                                          ICorDebugFrame * pFrame,
@@ -245,7 +245,8 @@ HRESULT CordbClass::GetStaticFieldValue2(CordbModule * pModule,
         {
             EX_TRY
             {
-                IfFailThrow(pProcess->GetDAC()->GetCollectibleTypeStaticAddress(pFieldData->m_vmFieldDesc, &pRmtStaticValue));
+                pRmtStaticValue = pProcess->GetDAC()->GetCollectibleTypeStaticAddress(pFieldData->m_vmFieldDesc,
+                                                                                      pModule->GetAppDomain()->GetADToken());
             }
             EX_CATCH_HRESULT(hr);
             if(FAILED(hr))
@@ -286,9 +287,8 @@ HRESULT CordbClass::GetStaticFieldValue2(CordbModule * pModule,
 
             EX_TRY
             {
-                IfFailThrow(pProcess->GetDAC()->GetThreadStaticAddress(pFieldData->m_vmFieldDesc,
-                                                                             pThread->m_vmThreadToken,
-                                                                             &pRmtStaticValue));
+                pRmtStaticValue = pProcess->GetDAC()->GetThreadStaticAddress(pFieldData->m_vmFieldDesc,
+                                                                             pThread->m_vmThreadToken);
             }
             EX_CATCH_HRESULT(hr);
             if(FAILED(hr))
@@ -345,7 +345,6 @@ HRESULT CordbClass::GetStaticFieldValue2(CordbModule * pModule,
                                       remoteValue,
                                       MemoryRange(NULL, 0),
                                       NULL,
-                                      VMPTR_DebuggerExternalMemoryOwner::NullPtr(),
                                       &pValue);  // throws
     }
     EX_CATCH_HRESULT(hr);
@@ -772,31 +771,24 @@ void CordbClass::Init(ClassLoadLevel desiredLoadLevel)
         // basic info load level
         if(desiredLoadLevel >= BasicInfo)
         {
-            IfFailThrow(pDac->GetTypeHandle(m_pModule->GetRuntimeModule(), GetToken(), &vmTypeHandle));
-            BOOL isValueType;
-            IfFailThrow(pDac->IsValueType(vmTypeHandle, &isValueType));
-            SetIsValueClass(isValueType);
-            BOOL hasTypeParams;
-            IfFailThrow(pDac->HasTypeParams(vmTypeHandle, &hasTypeParams));
-            m_fHasTypeParams = !!hasTypeParams;
+            vmTypeHandle = pDac->GetTypeHandle(m_pModule->GetRuntimeModule(), GetToken());
+            SetIsValueClass(pDac->IsValueType(vmTypeHandle));
+            m_fHasTypeParams = !!pDac->HasTypeParams(vmTypeHandle);
             m_loadLevel = BasicInfo;
         }
 
         // full info load level
         if(desiredLoadLevel == FullInfo)
         {
-            CallbackAccumulator<FieldData> acc;
-
-            HRESULT hrEnum = pDac->EnumerateClassFields(vmTypeHandle,
-                                                        &m_classInfo.m_objectSize,
-                                                        &CallbackAccumulator<FieldData>::PushCallback,
-                                                        &acc);
-            if (SUCCEEDED(hrEnum) && FAILED(acc.hrError))
-                hrEnum = acc.hrError;
-            IfFailThrow(hrEnum);
-
-            int fieldCount = (int)acc.items.Size();
-            m_classInfo.m_fieldList.Init(fieldCount > 0 ? &acc.items[0] : NULL, fieldCount);
+            VMPTR_AppDomain vmAppDomain = VMPTR_AppDomain::NullPtr();
+            VMPTR_DomainAssembly vmDomainAssembly = m_pModule->GetRuntimeDomainAssembly();
+            if (!vmDomainAssembly.IsNull())
+            {
+                DomainAssemblyInfo info;
+                pDac->GetDomainAssemblyData(vmDomainAssembly, &info);
+                vmAppDomain = info.vmAppDomain;
+            }
+            pDac->GetClassInfo(vmAppDomain, vmTypeHandle, &m_classInfo);
 
             BOOL fGotUnallocatedStatic = GotUnallocatedStatic(&m_classInfo.m_fieldList);
 
@@ -847,7 +839,7 @@ BOOL CordbClass::GotUnallocatedStatic(DacDbiArrayList<FieldData> * pFieldList)
  *
  */
 HRESULT FieldData::GetFieldSignature(CordbModule *pModule,
-                                                  SigParser *pSigParser) const
+                                                  SigParser *pSigParser)
 {
     CONTRACTL
     {
@@ -949,16 +941,14 @@ void CordbClass::InitEnCFieldInfo(EnCHangingFieldInfo * pEncField,
                         fieldToken,
                         ELEMENT_TYPE_MAX,
                         classToken,
-                        m_pModule->GetRuntimeAssembly());
+                        m_pModule->GetRuntimeDomainAssembly());
     }
     else
     {
         // This is an instance field, we need to pass a bunch of type information back
         _ASSERTE(pObject != NULL);
 
-        VMPTR_Object vmObj;
-        IfFailThrow(pInterface->GetObject(pObject->m_id, &vmObj));
-        pEncField->Init(vmObj,                                          // VMPTR to the object instance of interest.
+        pEncField->Init(pInterface->GetObject(pObject->m_id),      // VMPTR to the object instance of interest.
                         pObject->GetInfo().objOffsetToVars,         // The offset from the beginning of the object
                                                                     // to the beginning of the fields. Fields added
                                                                     // with EnC don't actually reside in the object
@@ -976,7 +966,7 @@ void CordbClass::InitEnCFieldInfo(EnCHangingFieldInfo * pEncField,
                                                                     // This is used only for log messages, and could
                                                                     // be removed.
                         classToken,                                 // metadata token for the class
-                        m_pModule->GetRuntimeAssembly());           // assembly for the class
+                        m_pModule->GetRuntimeDomainAssembly());         // Domain file for the class
     }
 } // CordbClass::InitFieldData
 
@@ -989,14 +979,15 @@ void CordbClass::InitEnCFieldInfo(EnCHangingFieldInfo * pEncField,
 //            fieldToken    - token for the EnC field
 //     output: pointer to an initialized instance of FieldData that has been added to the appropriate table
 //     in our cache
-const FieldData * CordbClass::GetEnCFieldFromDac(BOOL               fStatic,
+FieldData * CordbClass::GetEnCFieldFromDac(BOOL               fStatic,
                                            CordbObjectValue * pObject,
                                            mdFieldDef         fieldToken)
 {
     EnCHangingFieldInfo encField;
     mdTypeDef           metadataToken;
-    FieldData           fieldData;
-    const FieldData *   pInfo = NULL;
+    FieldData           fieldData,
+                      * pInfo = NULL;
+    BOOL                fDacStatic;
     CordbProcess *      pProcess = GetModule()->GetProcess();
 
     _ASSERTE(pProcess != NULL);
@@ -1004,10 +995,10 @@ const FieldData * CordbClass::GetEnCFieldFromDac(BOOL               fStatic,
     InitEnCFieldInfo(&encField, fStatic, pObject, fieldToken, metadataToken);
 
     // Go get this particular field.
-    IfFailThrow(pProcess->GetDAC()->GetEnCHangingFieldInfo(&encField, &fieldData));
-    _ASSERTE((fStatic != 0) == fieldData.m_fFldIsStatic);
+    pProcess->GetDAC()->GetEnCHangingFieldInfo(&encField, &fieldData, &fDacStatic);
+    _ASSERTE(fStatic == fDacStatic);
 
-    // Cache the field data and return a borrowed pointer that may be invalidated by subsequent cache mutations.
+    // Save the field results in our cache and get a stable pointer to the data
     if (fStatic)
     {
         pInfo = m_hangingFieldsStatic.AddFieldInfo(&fieldData);
@@ -1046,7 +1037,7 @@ const FieldData * CordbClass::GetEnCFieldFromDac(BOOL               fStatic,
 //   S_OK on success, failure code otherwise.
 //-----------------------------------------------------------------------------
 HRESULT CordbClass::GetEnCHangingField(mdFieldDef fldToken,
-                                       const FieldData **ppFieldData,
+                                      FieldData **ppFieldData,
                                        CordbObjectValue * pObject)
 {
     FAIL_IF_NEUTERED(this);
@@ -1065,7 +1056,7 @@ HRESULT CordbClass::GetEnCHangingField(mdFieldDef fldToken,
     BOOL fStatic = (pObject == NULL);
 
     // Look for cached field information
-    const FieldData *pInfo = NULL;
+    FieldData *pInfo = NULL;
     if (fStatic)
     {
         // Static fields should _NOT_ be cleared, since they stick around.  Thus
@@ -1114,7 +1105,7 @@ HRESULT CordbClass::GetEnCHangingField(mdFieldDef fldToken,
 // Returns:
 //   S_OK on success. else failure.
 //-----------------------------------------------------------------------------
-HRESULT CordbClass::GetFieldInfo(mdFieldDef fldToken, const FieldData **ppFieldData)
+HRESULT CordbClass::GetFieldInfo(mdFieldDef fldToken, FieldData **ppFieldData)
 {
     INTERNAL_SYNC_API_ENTRY(GetProcess());
 
@@ -1150,7 +1141,7 @@ HRESULT CordbClass::SearchFieldInfo(
     DacDbiArrayList<FieldData> * pFieldList,
     mdTypeDef classToken,
     mdFieldDef fldToken,
-    const FieldData **ppFieldData
+    FieldData **ppFieldData
 )
 {
     unsigned int i;

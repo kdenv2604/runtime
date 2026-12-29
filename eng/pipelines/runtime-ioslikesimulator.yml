@@ -9,7 +9,6 @@ variables:
   - template: /eng/pipelines/common/variables.yml
   - name: enableHelixJobMonitor
     value: true
-  - template: /eng/pipelines/helix-platforms.yml
 
 extends:
   template:  /eng/pipelines/common/templates/pipeline-with-resources.yml
@@ -26,6 +25,7 @@ extends:
 
       - template: /eng/pipelines/extra-platforms/runtime-extra-platforms-ioslikesimulator.yml
         parameters:
+          useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
           isExtraPlatformsBuild: ${{ variables.isExtraPlatformsBuild }}
           isiOSLikeSimulatorOnlyBuild: ${{ variables.isiOSLikeSimulatorOnlyBuild }}
-          useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
+          isRollingBuild: ${{ variables.isRollingBuild }}

@@ -38,6 +38,8 @@ class RegMeta;
 // this list.
 //
 //*********************************************************************
+class UTSemReadWrite;
+
 class LOADEDMODULES : public CDynArray<RegMeta *>
 {
 private:
@@ -48,7 +50,7 @@ private:
 
 public:
     // Named for locking macros - see code:LOCKREAD
-    static minipal_rwlock * m_pReadWriteLock;
+    static UTSemReadWrite * m_pSemReadWrite;
 
     static HRESULT AddModuleToLoadedList(RegMeta *pRegMeta);
     static BOOL RemoveModuleFromLoadedList(RegMeta *pRegMeta);  // true if found and removed.

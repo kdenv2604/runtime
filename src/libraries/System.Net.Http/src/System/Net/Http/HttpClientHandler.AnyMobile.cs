@@ -432,22 +432,16 @@ namespace System.Net.Http
                     switch (value)
                     {
                         case ClientCertificateOption.Manual:
-#if !TARGET_WASI // System.Net.Security isn't supported on WASI
                             ThrowForModifiedManagedSslOptionsIfStarted();
-                            _socketHandler!.SslOptions.LocalCertificateSelectionCallback = (sender, targetHost, localCertificates, remoteCertificate, acceptableIssuers) => CertificateHelper.GetEligibleClientCertificate(ClientCertificates)!;
-#endif
                             _clientCertificateOptions = value;
+                            _socketHandler!.SslOptions.LocalCertificateSelectionCallback = (sender, targetHost, localCertificates, remoteCertificate, acceptableIssuers) => CertificateHelper.GetEligibleClientCertificate(ClientCertificates)!;
                             break;
 
                         case ClientCertificateOption.Automatic:
-#if TARGET_WASI
-                            throw new PlatformNotSupportedException(); // System.Net.Security isn't supported on WASI
-#else
                             ThrowForModifiedManagedSslOptionsIfStarted();
-                            _socketHandler!.SslOptions.LocalCertificateSelectionCallback = (sender, targetHost, localCertificates, remoteCertificate, acceptableIssuers) => CertificateHelper.GetEligibleClientCertificate()!;
                             _clientCertificateOptions = value;
+                            _socketHandler!.SslOptions.LocalCertificateSelectionCallback = (sender, targetHost, localCertificates, remoteCertificate, acceptableIssuers) => CertificateHelper.GetEligibleClientCertificate()!;
                             break;
-#endif
 
                         default:
                             throw new ArgumentOutOfRangeException(nameof(value));
@@ -761,10 +755,14 @@ namespace System.Net.Http
             }
         }
 
-        [UnsupportedOSPlatform("android")]
+        //
+        // Attributes are commented out due to https://github.com/dotnet/arcade/issues/7585
+        // API compat will fail until this is fixed
+        //
+        //[UnsupportedOSPlatform("android")]
         [UnsupportedOSPlatform("browser")]
-        [UnsupportedOSPlatform("ios")]
-        [UnsupportedOSPlatform("tvos")]
+        //[UnsupportedOSPlatform("ios")]
+        //[UnsupportedOSPlatform("tvos")]
         protected internal override HttpResponseMessage Send(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
@@ -795,10 +793,6 @@ namespace System.Net.Http
         [FeatureSwitchDefinition("System.Net.Http.UseNativeHttpHandler")]
         private static bool IsNativeHandlerEnabled => RuntimeSettingParser.QueryRuntimeSettingSwitch(
                 "System.Net.Http.UseNativeHttpHandler",
-#if TARGET_WASI
-                true);
-#else
                 false);
-#endif
     }
 }

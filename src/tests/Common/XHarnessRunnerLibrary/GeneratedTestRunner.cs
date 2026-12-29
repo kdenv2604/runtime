@@ -14,19 +14,22 @@ public sealed class GeneratedTestRunner : TestRunner
 {
     private string _assemblyName;
     private TestFilter.ISearchClause? _filter;
-    private Func<TestFilter?, Task<TestSummary>> _runTestsCallback;
+    private Func<TestFilter?, TestSummary> _runTestsCallback;
+    private Dictionary<string, string> _testExclusionTable;
 
     private readonly Boolean _writeBase64TestResults;
 
     public GeneratedTestRunner(
         LogWriter logger, 
-        Func<TestFilter?, Task<TestSummary>> runTestsCallback,
+        Func<TestFilter?, TestSummary> runTestsCallback, 
         string assemblyName,
+        Dictionary<string, string> testExclusionTable,
         bool writeBase64TestResults)
         : base(logger)
     {
         _assemblyName = assemblyName;
         _runTestsCallback = runTestsCallback;
+        _testExclusionTable = testExclusionTable;
         _writeBase64TestResults = writeBase64TestResults;
 
         ResultsFileName = $"{_assemblyName}.testResults.xml";
@@ -36,14 +39,15 @@ public sealed class GeneratedTestRunner : TestRunner
 
     protected override string ResultsFileName { get; set; }
 
-    public override async Task Run(IEnumerable<TestAssemblyInfo> testAssemblies)
+    public override Task Run(IEnumerable<TestAssemblyInfo> testAssemblies)
     {
-        LastTestRun = await _runTestsCallback(new TestFilter(_filter));
+        LastTestRun = _runTestsCallback(new TestFilter(_filter, _testExclusionTable));
         PassedTests = LastTestRun.PassedTests;
         FailedTests = LastTestRun.FailedTests;
         SkippedTests = LastTestRun.SkippedTests;
         ExecutedTests = PassedTests + FailedTests;
         TotalTests = ExecutedTests + SkippedTests;
+        return Task.CompletedTask;
     }
 
     public override Task<string> WriteResultsToFile(XmlResultJargon xmlResultJargon)

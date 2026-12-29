@@ -79,18 +79,13 @@ namespace System.Net
             _epl = epl;
             _secure = secure;
             _cert = cert;
-            if (!secure)
+            if (secure == false)
             {
                 _stream = new NetworkStream(sock, false);
             }
             else
             {
 #pragma warning disable CA5359
-                // This part is actually never called because LoadCertificateAndKey always returns null
-                // and for managed implementation we never negotiate TLS. If this ever changes we will need to re-think
-                // how we deal with client certs and probably also remove "disable CA5359".
-                // Doing full validation brings its own problems ... like AIA processing and possibly access to untrusted sites.
-                // so that should probably be driven by user configuration.
                 _sslStream = HttpListener.CreateSslStream(new NetworkStream(sock, false), false, (t, c, ch, e) =>
                 {
                     if (c == null)
@@ -244,10 +239,23 @@ namespace System.Net
             return _responseStream;
         }
 
+        /// <summary>
+        /// Issues reads in a loop. The BCL stream types used here (NetworkStream/SslStream) reliably
+        /// set <see cref="IAsyncResult.CompletedSynchronously"/> to true *before* invoking the callback
+        /// when a read completes inline (e.g. data was already buffered). That lets us process such
+        /// completions right here, in a loop, instead of recursing into OnRead -> BeginRead -> OnRead
+        /// -> ..., which could otherwise grow the stack without bound for a client that keeps sending
+        /// data that's always immediately available to read. Truly asynchronous completions are
+        /// handled by <see cref="OnRead"/>, which resumes this loop on a fresh call stack once data
+        /// arrives.
+        /// </summary>
         private void StartReading()
         {
             while (true)
             {
+                // Re-arm per fragment, not just once, so a connection whose client has gone away
+                // or stalled gets cleaned up after _timeout of silence, instead of only ever being
+                // checked against the timeout from the request's very first read.
                 _timer.Change(_timeout, Timeout.Infinite);
 
                 IAsyncResult ares;
@@ -265,6 +273,7 @@ namespace System.Net
 
                 if (!ares.CompletedSynchronously)
                 {
+                    // OnRead will process this once the real read completes.
                     return;
                 }
 
@@ -290,6 +299,9 @@ namespace System.Net
         {
             if (ares.CompletedSynchronously)
             {
+                // The StartReading loop that issued this read is still on the stack and will
+                // process the result itself; returning here (instead of processing again) avoids
+                // double-processing and avoids recursing back into BeginRead from this callback.
                 return;
             }
 
@@ -308,6 +320,11 @@ namespace System.Net
             }
         }
 
+        /// <summary>
+        /// Returns true if the caller (StartReading, either looping itself or via the fresh call
+        /// below) should issue another read; false once this request is done being driven through
+        /// this read loop (bound to a context, or the connection was torn down).
+        /// </summary>
         private bool ProcessRead(IAsyncResult ares)
         {
             int nread;
@@ -477,13 +494,6 @@ namespace System.Net
             {
                 used++;
                 byte b = buffer[i];
-                if (_lineState == LineState.CR && b != 10)
-                {
-                    // A CR must be immediately followed by a LF. Reject a bare CR, as http.sys does,
-                    // rather than dropping it and joining the text on either side of it.
-                    throw new ProtocolViolationException("Missing \\n after \\r");
-                }
-
                 if (b == 13)
                 {
                     _lineState = LineState.CR;

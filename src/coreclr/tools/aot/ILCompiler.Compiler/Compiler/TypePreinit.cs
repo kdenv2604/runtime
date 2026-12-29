@@ -12,10 +12,8 @@ using Internal.IL;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
-using CombinedDependencyList = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.CombinedDependencyList;
-using DependencySink = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.DependencySink;
+using CombinedDependencyList = System.Collections.Generic.List<ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.CombinedDependencyListEntry>;
 using FlowAnnotations = ILLink.Shared.TrimAnalysis.FlowAnnotations;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler
 {
@@ -44,7 +42,6 @@ namespace ILCompiler
         private readonly Dictionary<FieldDesc, Value> _fieldValues = new Dictionary<FieldDesc, Value>();
         private readonly Dictionary<string, StringInstance> _internedStrings = new Dictionary<string, StringInstance>();
         private readonly Dictionary<TypeDesc, RuntimeTypeValue> _internedTypes = new Dictionary<TypeDesc, RuntimeTypeValue>();
-        private readonly Dictionary<AllocationSite, ForeignTypeInstance> _foreignInstances = new Dictionary<AllocationSite, ForeignTypeInstance>();
         private readonly Dictionary<MetadataType, NestedPreinitResult> _nestedPreinitResults = new Dictionary<MetadataType, NestedPreinitResult>();
         private readonly Dictionary<EcmaField, byte[]> _rvaFieldDatas = new Dictionary<EcmaField, byte[]>();
 
@@ -153,16 +150,6 @@ namespace ILCompiler
         {
             if (!_rvaFieldDatas.TryGetValue(field, out byte[] result))
                 _rvaFieldDatas.Add(field, result = field.GetFieldRvaData());
-            return result;
-        }
-
-        private ForeignTypeInstance GetOrCreateForeignInstance(TypeDesc type, AllocationSite allocationSite, ReferenceTypeValue data)
-        {
-            if (!_foreignInstances.TryGetValue(allocationSite, out ForeignTypeInstance result))
-            {
-                _foreignInstances.Add(allocationSite, result = new ForeignTypeInstance(type, allocationSite, data));
-            }
-
             return result;
         }
 
@@ -315,19 +302,12 @@ namespace ILCompiler
                     break;
 
                     case ILOpcode.dup:
-                    {
                         if (stack.Count == 0)
                         {
                             ThrowHelper.ThrowInvalidProgramException();
                         }
-
-                        StackEntry entry = stack.Peek();
-                        if (entry.ValueKind is not StackValueKind.ByRef and not StackValueKind.ObjRef)
-                            entry = new StackEntry(entry.ValueKind, entry.Value.Clone());
-
-                        stack.Push(entry);
+                        stack.Push(stack.Peek());
                         break;
-                    }
 
                     case ILOpcode.pop:
                     {
@@ -447,7 +427,7 @@ namespace ILCompiler
                             && field.OwningType.HasStaticConstructor
                             && _policy.CanPreinitialize(field.OwningType))
                         {
-                            if (!TryGetNestedPreinitResult(methodIL.OwningMethod, field.OwningType, recursionProtect, ref instructionCounter, out NestedPreinitResult nestedPreinitResult))
+                            if (!TryGetNestedPreinitResult(methodIL.OwningMethod, (MetadataType)field.OwningType, recursionProtect, ref instructionCounter, out NestedPreinitResult nestedPreinitResult))
                             {
                                 return Status.Fail(methodIL.OwningMethod, opcode, "Nested cctor failed to preinit");
                             }
@@ -1401,21 +1381,18 @@ namespace ILCompiler
                         StackEntry value1 = stack.Pop();
                         StackEntry value2 = stack.Pop();
 
-                        bool compareResult;
-                        if (value1.ValueKind == StackValueKind.Float && value2.ValueKind == StackValueKind.Float)
+                        if (value1.ValueKind == value2.ValueKind
+                            && Value.TryCompareEquality(value1.Value, value2.Value, out bool compareResult))
                         {
-                            compareResult = value1.Value.AsDouble() == value2.Value.AsDouble();
+                            stack.Push(StackValueKind.Int32,
+                                compareResult
+                                ? ValueTypeValue.FromInt32(1)
+                                : ValueTypeValue.FromInt32(0));
                         }
-                        else if (value1.ValueKind != value2.ValueKind
-                            || !Value.TryCompareEquality(value1.Value, value2.Value, out compareResult))
+                        else
                         {
                             return Status.Fail(methodIL.OwningMethod, opcode);
                         }
-
-                        stack.Push(StackValueKind.Int32,
-                            compareResult
-                            ? ValueTypeValue.FromInt32(1)
-                            : ValueTypeValue.FromInt32(0));
                     }
                     break;
 
@@ -1457,10 +1434,6 @@ namespace ILCompiler
                             if (isDivRem && value2.Value.AsInt32() == 0)
                                 return Status.Fail(methodIL.OwningMethod, opcode, "Division by zero");
 
-                            if ((opcode == ILOpcode.div || opcode == ILOpcode.rem)
-                                && value1.Value.AsInt32() == int.MinValue && value2.Value.AsInt32() == -1)
-                                return Status.Fail(methodIL.OwningMethod, opcode, "Overflow");
-
                             int result = opcode switch
                             {
                                 ILOpcode.or => value1.Value.AsInt32() | value2.Value.AsInt32(),
@@ -1483,14 +1456,9 @@ namespace ILCompiler
                             if (isDivRem && value2.Value.AsInt64() == 0)
                                 return Status.Fail(methodIL.OwningMethod, opcode, "Division by zero");
 
-                            if ((opcode == ILOpcode.div || opcode == ILOpcode.rem)
-                                && value1.Value.AsInt64() == long.MinValue && value2.Value.AsInt64() == -1)
-                                return Status.Fail(methodIL.OwningMethod, opcode, "Overflow");
-
                             long result = opcode switch
                             {
                                 ILOpcode.or => value1.Value.AsInt64() | value2.Value.AsInt64(),
-                                ILOpcode.shl => value1.Value.AsInt64() << (int)value2.Value.AsInt64(),
                                 ILOpcode.add => value1.Value.AsInt64() + value2.Value.AsInt64(),
                                 ILOpcode.sub => value1.Value.AsInt64() - value2.Value.AsInt64(),
                                 ILOpcode.and => value1.Value.AsInt64() & value2.Value.AsInt64(),
@@ -1699,9 +1667,6 @@ namespace ILCompiler
                             if (type.IsNullable)
                                 return Status.Fail(methodIL.OwningMethod, opcode);
 
-                            if (((DefType)type).ContainsGCPointers)
-                                return Status.Fail(methodIL.OwningMethod, opcode, "GC pointers");
-
                             if (type.RequiresAlign8())
                                 return Status.Fail(methodIL.OwningMethod, opcode, "Align8");
 
@@ -1778,16 +1743,29 @@ namespace ILCompiler
                     case ILOpcode.stind_i4:
                     case ILOpcode.stind_i8:
                     {
-                        TypeDesc type = opcode switch
+                        if (opcode == ILOpcode.stobj)
                         {
-                            ILOpcode.stind_i1 => context.GetWellKnownType(WellKnownType.Byte),
-                            ILOpcode.stind_i2 => context.GetWellKnownType(WellKnownType.UInt16),
-                            ILOpcode.stind_i4 => context.GetWellKnownType(WellKnownType.UInt32),
-                            ILOpcode.stind_i8 => context.GetWellKnownType(WellKnownType.UInt64),
-                            ILOpcode.stind_i => context.GetWellKnownType(WellKnownType.UIntPtr),
-                            _ /* stobj */ => (TypeDesc)methodIL.GetObject(reader.ReadILToken()),
+                            TypeDesc type = methodIL.GetObject(reader.ReadILToken()) as TypeDesc;
+                            opcode = type.Category switch
+                            {
+                                TypeFlags.SByte or TypeFlags.Boolean or TypeFlags.Byte => ILOpcode.stind_i1,
+                                TypeFlags.Int16 or TypeFlags.Char or TypeFlags.UInt16 => ILOpcode.stind_i2,
+                                TypeFlags.Int32 or TypeFlags.UInt32 => ILOpcode.stind_i4,
+                                TypeFlags.Int64 or TypeFlags.UInt64 => ILOpcode.stind_i8,
+                                TypeFlags.IntPtr or TypeFlags.UIntPtr => ILOpcode.stind_i,
+                                _ => ILOpcode.stobj,
+                            };
+                        }
+
+                        Value val = opcode switch
+                        {
+                            ILOpcode.stind_i1 => stack.PopIntoLocation(context.GetWellKnownType(WellKnownType.Byte)),
+                            ILOpcode.stind_i2 => stack.PopIntoLocation(context.GetWellKnownType(WellKnownType.UInt16)),
+                            ILOpcode.stind_i4 => stack.PopIntoLocation(context.GetWellKnownType(WellKnownType.UInt32)),
+                            ILOpcode.stind_i8 => stack.PopIntoLocation(context.GetWellKnownType(WellKnownType.UInt64)),
+                            ILOpcode.stind_i => stack.PopIntoLocation(context.GetWellKnownType(WellKnownType.UIntPtr)),
+                            _ => stack.Pop().Value
                         };
-                        Value val = stack.PopIntoLocation(type);
 
                         StackEntry location = stack.Pop();
                         if (location.ValueKind != StackValueKind.ByRef && location.ValueKind != StackValueKind.NativeInt)
@@ -1847,8 +1825,8 @@ namespace ILCompiler
             if (type.IsByRefLike
                 && type is MetadataType maybeSpan
                 && maybeSpan.Module == type.Context.SystemModule
-                && ((isReadOnlySpan && maybeSpan.Name == "ReadOnlySpan`1"u8) || (!isReadOnlySpan && maybeSpan.Name == "Span`1"u8))
-                && maybeSpan.Namespace == "System"u8
+                && ((isReadOnlySpan && maybeSpan.Name == "ReadOnlySpan`1") || (!isReadOnlySpan && maybeSpan.Name == "Span`1"))
+                && maybeSpan.Namespace == "System"
                 && maybeSpan.Instantiation[0] is MetadataType readOnlySpanElementType)
             {
                 elementType = readOnlySpanElementType;
@@ -1891,11 +1869,11 @@ namespace ILCompiler
         {
             retVal = default;
 
-            switch (method.GetName())
+            switch (method.Name)
             {
                 case "InitializeArray":
                     if (method.OwningType is MetadataType mdType
-                        && mdType.Name == "RuntimeHelpers"u8 && mdType.Namespace == "System.Runtime.CompilerServices"u8
+                        && mdType.Name == "RuntimeHelpers" && mdType.Namespace == "System.Runtime.CompilerServices"
                         && mdType.Module == mdType.Context.SystemModule
                         && parameters[0] is ArrayInstance array
                         && parameters[1] is RuntimeFieldHandleValue fieldHandle
@@ -1908,7 +1886,7 @@ namespace ILCompiler
                     return false;
                 case "CreateSpan":
                     if (method.OwningType is MetadataType createSpanType
-                        && createSpanType.Name == "RuntimeHelpers"u8 && createSpanType.Namespace == "System.Runtime.CompilerServices"u8
+                        && createSpanType.Name == "RuntimeHelpers" && createSpanType.Namespace == "System.Runtime.CompilerServices"
                         && createSpanType.Module == createSpanType.Context.SystemModule
                         && parameters[0] is RuntimeFieldHandleValue createSpanFieldHandle
                         && createSpanFieldHandle.Field.IsStatic && createSpanFieldHandle.Field.HasRva
@@ -1917,7 +1895,7 @@ namespace ILCompiler
                     {
                         var elementType = (MetadataType)method.Instantiation[0];
                         int elementSize = elementType.InstanceFieldSize.AsInt;
-                        byte[] rvaData = GetFieldRvaData(createSpanEcmaField);
+                        byte[] rvaData = Internal.TypeSystem.Ecma.EcmaFieldExtensions.GetFieldRvaData(createSpanEcmaField);
                         if (rvaData.Length % elementSize != 0)
                             return false;
                         retVal = new SpanValue(elementType, rvaData, 0, rvaData.Length);
@@ -1948,17 +1926,16 @@ namespace ILCompiler
                 }
                 case "IsReferenceOrContainsReferences" when method.Instantiation.Length == 1
                         && method.OwningType is MetadataType isReferenceOrContainsReferencesType
-                        && isReferenceOrContainsReferencesType.Name == "RuntimeHelpers"u8 && isReferenceOrContainsReferencesType.Namespace == "System.Runtime.CompilerServices"u8
+                        && isReferenceOrContainsReferencesType.Name == "RuntimeHelpers" && isReferenceOrContainsReferencesType.Namespace == "System.Runtime.CompilerServices"
                         && isReferenceOrContainsReferencesType.Module == method.Context.SystemModule:
                 {
-                    bool result = method.Instantiation[0].IsGCPointer
-                        || (method.Instantiation[0] is DefType defType && (defType.ContainsGCPointers || defType.ContainsByRefs));
+                    bool result = method.Instantiation[0].IsGCPointer || (method.Instantiation[0] is DefType defType && defType.ContainsGCPointers);
                     retVal = ValueTypeValue.FromSByte(result ? (sbyte)1 : (sbyte)0);
                     return true;
                 }
                 case "GetArrayDataReference" when method.Instantiation.Length == 1
                         && method.OwningType is MetadataType getArrayDataReferenceType
-                        && getArrayDataReferenceType.Name == "MemoryMarshal"u8 && getArrayDataReferenceType.Namespace == "System.Runtime.InteropServices"u8
+                        && getArrayDataReferenceType.Name == "MemoryMarshal" && getArrayDataReferenceType.Namespace == "System.Runtime.InteropServices"
                         && getArrayDataReferenceType.Module == method.Context.SystemModule
                         && parameters[0] is ArrayInstance arrayData
                         && ((ArrayType)arrayData.Type).ElementType == method.Instantiation[0]:
@@ -1970,7 +1947,7 @@ namespace ILCompiler
 
             static bool IsSystemType(TypeDesc type)
                 => type is MetadataType typeType
-                        && typeType.Name == "Type"u8 && typeType.Namespace == "System"u8
+                        && typeType.Name == "Type" && typeType.Namespace == "System"
                         && typeType.Module == typeType.Context.SystemModule;
 
             return false;
@@ -2235,7 +2212,7 @@ namespace ILCompiler
             TypeDesc Type { get; }
             void WriteContent(ref ObjectDataBuilder builder, ISymbolNode thisNode, NodeFactory factory);
             bool HasConditionalDependencies { get; }
-            void AddConditionalDependencies(DependencySink dependencies, NodeFactory factory);
+            void GetConditionalDependencies(ref CombinedDependencyList dependencies, NodeFactory factory);
             bool IsKnownImmutable { get; }
             int ArrayLength { get; }
         }
@@ -2445,9 +2422,8 @@ namespace ILCompiler
 
             private static bool IsComInterfaceEntryType(TypeDesc type)
                 => type is MetadataType mdType
-                    && mdType.Name == "ComInterfaceEntry"u8
-                    && mdType.ContainingType is MetadataType comWrappersType
-                    && comWrappersType.Name == "ComWrappers"u8 && comWrappersType.Namespace == "System.Runtime.InteropServices"u8
+                    && mdType.Name == "ComInterfaceEntry"
+                    && mdType.ContainingType is MetadataType { Name: "ComWrappers", Namespace: "System.Runtime.InteropServices" } comWrappersType
                     && comWrappersType.Module == comWrappersType.Context.SystemModule;
 
             public static bool IsCompatible(TypeDesc type, out TypeDesc entryType)
@@ -2488,10 +2464,10 @@ namespace ILCompiler
             {
                 for (int i = 0; i < _targetFields.Length; i++)
                 {
-                    Debug.Assert(_entryType.GetField("IID"u8).Offset.AsInt == 0);
+                    Debug.Assert(_entryType.GetField("IID").Offset.AsInt == 0);
                     builder.EmitBytes(_guidBytes[i]);
 
-                    Debug.Assert(_entryType.GetField("Vtable"u8).Offset.AsInt == _guidBytes[i].Length);
+                    Debug.Assert(_entryType.GetField("Vtable").Offset.AsInt == _guidBytes[i].Length);
                     if (_targetFields[i] is not FieldDesc targetField)
                     {
                         builder.EmitZeroPointer();
@@ -2499,7 +2475,7 @@ namespace ILCompiler
                     else
                     {
                         Debug.Assert(targetField.IsStatic && !targetField.HasGCStaticBase && !targetField.IsThreadStatic && !targetField.HasRva);
-                        ISymbolNode nonGcStaticBase = factory.TypeNonGCStaticsSymbol(targetField.OwningType);
+                        ISymbolNode nonGcStaticBase = factory.TypeNonGCStaticsSymbol((MetadataType)targetField.OwningType);
                         builder.EmitPointerReloc(nonGcStaticBase, targetField.Offset.AsInt);
                     }
                 }
@@ -2547,14 +2523,14 @@ namespace ILCompiler
                     if (field.OwningType != _parent._entryType)
                         return false;
 
-                    if (field.Name == "IID"u8
+                    if (field.Name == "IID"
                         && value is ValueTypeValue guidValue
                         && guidValue.Size == _parent._guidBytes[_index].Length)
                     {
                         Array.Copy(guidValue.InstanceBytes, _parent._guidBytes[_index], _parent._guidBytes[_index].Length);
                         return true;
                     }
-                    else if (field.Name == "Vtable"u8
+                    else if (field.Name == "Vtable"
                         && value is ByRefValueBase byrefValue
                         && byrefValue.BackingField != null)
                     {
@@ -2802,7 +2778,7 @@ namespace ILCompiler
                     if (_index + numSlots > _parent._methods.Length)
                         return false;
 
-                    for (int i = _index; i < _index + numSlots; i++)
+                    for (int i = _index; i < numSlots; i++)
                         _parent._methods[i] = null;
 
                     return true;
@@ -2885,7 +2861,7 @@ namespace ILCompiler
             public TypeDesc TypeRepresented { get; }
 
             public RuntimeTypeValue(TypeDesc type)
-                : base(type.Context.SystemModule.GetKnownType("System"u8, "RuntimeType"u8))
+                : base(type.Context.SystemModule.GetKnownType("System", "RuntimeType"))
             {
                 TypeRepresented = type;
             }
@@ -2910,7 +2886,7 @@ namespace ILCompiler
             }
         }
 
-        private sealed class SpanValue : BaseValueTypeValue, IInternalModelingOnlyValue, IAssignableValue
+        private sealed class SpanValue : BaseValueTypeValue, IInternalModelingOnlyValue
         {
             private readonly MetadataType _elementType;
             private byte[] _bytes;
@@ -2957,17 +2933,6 @@ namespace ILCompiler
                 return true;
             }
 
-            bool IAssignableValue.TryAssign(Value value)
-            {
-                if (value is not SpanValue other || other._elementType != _elementType)
-                    return false;
-
-                _bytes = other._bytes;
-                _index = other._index;
-                _length = other._length;
-                return true;
-            }
-
             private sealed class SpanReferenceValue : ByRefValueBase, IHasInstanceFields
             {
                 private readonly SpanValue _value;
@@ -3004,7 +2969,7 @@ namespace ILCompiler
                     if (elementType != _value._elementType)
                         return false;
 
-                    if (field.Name == "_length"u8)
+                    if (field.Name == "_length")
                     {
                         _value._length = value.AsInt32() * _value._elementType.InstanceFieldSize.AsInt;
                         return true;
@@ -3012,7 +2977,7 @@ namespace ILCompiler
 
                     if (value is ByRefValue byref)
                     {
-                        Debug.Assert(field.Name == "_reference"u8);
+                        Debug.Assert(field.Name == "_reference");
                         _value._bytes = byref.PointedToBytes;
                         _value._index = byref.PointedToOffset;
                         return true;
@@ -3031,10 +2996,10 @@ namespace ILCompiler
                     if (elementType != _value._elementType)
                         ThrowHelper.ThrowInvalidProgramException();
 
-                    if (field.Name == "_length"u8)
+                    if (field.Name == "_length")
                         return ValueTypeValue.FromInt32(_value._length / elementType.InstanceFieldSize.AsInt);
 
-                    Debug.Assert(field.Name == "_reference"u8);
+                    Debug.Assert(field.Name == "_reference");
                     return new ByRefValue(_value._bytes, _value._index);
                 }
 
@@ -3198,7 +3163,7 @@ namespace ILCompiler
             public abstract ReferenceTypeValue ToForeignInstance(int baseInstructionCounter, TypePreinit preinitContext);
         }
 
-        private readonly struct AllocationSite : IEquatable<AllocationSite>
+        private struct AllocationSite
         {
             public MetadataType OwningType { get; }
             public int InstructionCounter { get; }
@@ -3208,14 +3173,6 @@ namespace ILCompiler
                 OwningType = type;
                 InstructionCounter = instructionCounter;
             }
-
-            public bool Equals(AllocationSite other) =>
-                OwningType == other.OwningType
-                && InstructionCounter == other.InstructionCounter;
-
-            public override bool Equals(object obj) => obj is AllocationSite other && Equals(other);
-
-            public override int GetHashCode() => HashCode.Combine(OwningType, InstructionCounter);
         }
 
         /// <summary>
@@ -3231,13 +3188,11 @@ namespace ILCompiler
                 AllocationSite = allocationSite;
             }
 
-            public override ReferenceTypeValue ToForeignInstance(int baseInstructionCounter, TypePreinit preinitContext)
-            {
-                AllocationSite foreignAllocationSite = new AllocationSite(
-                    AllocationSite.OwningType,
-                    AllocationSite.InstructionCounter - baseInstructionCounter);
-                return preinitContext.GetOrCreateForeignInstance(Type, foreignAllocationSite, this);
-            }
+            public override ReferenceTypeValue ToForeignInstance(int baseInstructionCounter, TypePreinit preinitContext) =>
+                new ForeignTypeInstance(
+                    Type,
+                    new AllocationSite(AllocationSite.OwningType, AllocationSite.InstructionCounter - baseInstructionCounter),
+                    this);
 
             public override bool GetRawData(NodeFactory factory, out object data)
             {
@@ -3252,7 +3207,7 @@ namespace ILCompiler
 
             public virtual bool HasConditionalDependencies => false;
 
-            public virtual void AddConditionalDependencies(DependencySink dependencies, NodeFactory factory)
+            public virtual void GetConditionalDependencies(ref CombinedDependencyList dependencies, NodeFactory factory)
             {
             }
         }
@@ -3260,13 +3215,13 @@ namespace ILCompiler
         private sealed class DelegateInstance : AllocatedReferenceTypeValue, ISerializableReference
         {
             private readonly MethodDesc _methodPointed;
-            private readonly ReferenceTypeValue _target;
+            private readonly ReferenceTypeValue _firstParameter;
 
             public DelegateInstance(TypeDesc delegateType, MethodDesc methodPointed, ReferenceTypeValue firstParameter, AllocationSite allocationSite)
                 : base(delegateType, allocationSite)
             {
                 _methodPointed = methodPointed;
-                _target = firstParameter;
+                _firstParameter = firstParameter;
             }
 
             private DelegateCreationInfo GetDelegateCreationInfo(NodeFactory factory)
@@ -3279,18 +3234,19 @@ namespace ILCompiler
 
             public override bool HasConditionalDependencies => true;
 
-            public override void AddConditionalDependencies(DependencySink dependencies, NodeFactory factory)
+            public override void GetConditionalDependencies(ref CombinedDependencyList dependencies, NodeFactory factory)
             {
+                dependencies ??= new CombinedDependencyList();
 
                 DelegateCreationInfo creationInfo = GetDelegateCreationInfo(factory);
 
                 MethodDesc targetMethod = creationInfo.PossiblyUnresolvedTargetMethod.GetCanonMethodTarget(CanonicalFormKind.Specific);
-                factory.MetadataManager.GetConditionalDependenciesDueToDelegateCreation(dependencies, factory, creationInfo.DelegateType, targetMethod);
+                factory.MetadataManager.GetDependenciesDueToDelegateCreation(ref dependencies, factory, creationInfo.DelegateType, targetMethod);
             }
 
             public void WriteContent(ref ObjectDataBuilder builder, ISymbolNode thisNode, NodeFactory factory)
             {
-                Debug.Assert(_methodPointed.Signature.IsStatic == (_target == null));
+                Debug.Assert(_methodPointed.Signature.IsStatic == (_firstParameter == null));
 
                 DelegateCreationInfo creationInfo = GetDelegateCreationInfo(factory);
 
@@ -3303,36 +3259,36 @@ namespace ILCompiler
 
                 if (_methodPointed.Signature.IsStatic)
                 {
-                    Debug.Assert(creationInfo.Constructor.Method.Name == "InitializeOpenStaticThunk"u8);
+                    Debug.Assert(creationInfo.Constructor.Method.Name == "InitializeOpenStaticThunk");
+
+                    // _firstParameter
+                    builder.EmitPointerReloc(thisNode);
 
                     // _helperObject
                     builder.EmitZeroPointer();
 
-                    // _target
-                    builder.EmitPointerReloc(thisNode);
-
-                    // _methodPtr
-                    Debug.Assert(creationInfo.Thunk != null);
-                    builder.EmitPointerReloc(creationInfo.Thunk);
-
                     // _extraFunctionPointerOrData
                     builder.EmitPointerReloc(creationInfo.GetTargetNode(factory));
+
+                    // _functionPointer
+                    Debug.Assert(creationInfo.Thunk != null);
+                    builder.EmitPointerReloc(creationInfo.Thunk);
                 }
                 else
                 {
-                    Debug.Assert(creationInfo.Constructor.Method.Name == "InitializeClosedInstance"u8);
+                    Debug.Assert(creationInfo.Constructor.Method.Name == "InitializeClosedInstance");
+
+                    // _firstParameter
+                    _firstParameter.WriteFieldData(ref builder, factory);
 
                     // _helperObject
                     builder.EmitZeroPointer();
 
-                    // _target
-                    _target.WriteFieldData(ref builder, factory);
-
-                    // _methodPtr
-                    builder.EmitPointerReloc(creationInfo.GetTargetNode(factory));
-
                     // _extraFunctionPointerOrData
                     builder.EmitZeroPointer();
+
+                    // _functionPointer
+                    builder.EmitPointerReloc(creationInfo.GetTargetNode(factory));
                 }
             }
 
@@ -3392,7 +3348,7 @@ namespace ILCompiler
 
             public bool TryLoadElement(int index, out Value value)
             {
-                if ((uint)index >= (uint)Length)
+                if ((uint)index > (uint)Length)
                 {
                     value = null;
                     return false;
@@ -3463,10 +3419,7 @@ namespace ILCompiler
                 }
             }
 
-            public override ReferenceTypeValue ToForeignInstance(int baseInstructionCounter, TypePreinit preinitContext)
-            {
-                return preinitContext.GetOrCreateForeignInstance(Type, AllocationSite, Data);
-            }
+            public override ReferenceTypeValue ToForeignInstance(int baseInstructionCounter, TypePreinit preinitContext) => this;
         }
 
         private sealed class StringInstance : ReferenceTypeValue, IHasInstanceFields
@@ -3477,7 +3430,7 @@ namespace ILCompiler
             {
                 get
                 {
-                    FieldDesc firstCharField = Type.GetField("_firstChar"u8);
+                    FieldDesc firstCharField = Type.GetField("_firstChar");
                     int startOffset = firstCharField.Offset.AsInt;
                     int length = _value.Length - startOffset - sizeof(char) /* terminating null */;
                     return new string(MemoryMarshal.Cast<byte, char>(
@@ -3499,13 +3452,13 @@ namespace ILCompiler
                     + (value.Length * sizeof(char)) /* bytes */
                     + sizeof(char) /* null terminator */];
 
-                FieldDesc lengthField = stringType.GetField("_stringLength"u8);
+                FieldDesc lengthField = stringType.GetField("_stringLength");
                 Debug.Assert(lengthField.FieldType.IsWellKnownType(WellKnownType.Int32)
                     && lengthField.Offset.AsInt == pointerSize);
                 bool success = new FieldAccessor(bytes).TrySetField(lengthField, ValueTypeValue.FromInt32(value.Length));
                 Debug.Assert(success);
 
-                FieldDesc firstCharField = stringType.GetField("_firstChar"u8);
+                FieldDesc firstCharField = stringType.GetField("_firstChar");
                 Debug.Assert(firstCharField.FieldType.IsWellKnownType(WellKnownType.Char)
                     && firstCharField.Offset.AsInt == pointerSize + sizeof(int) /* length */);
 
@@ -3606,26 +3559,7 @@ namespace ILCompiler
                 builder.EmitBytes(_data, pointerSize, _data.Length - pointerSize);
             }
 
-            public bool IsKnownImmutable
-            {
-                get
-                {
-                    // Are there any instance fields?
-                    if (Type.IsValueType)
-                    {
-                        // For value types, look at the actual fields.
-                        foreach (FieldDesc f in Type.GetFields())
-                            if (!f.IsStatic)
-                                return false;
-
-                        return true;
-                    }
-
-                    // For reference types, check if the unaligned size == MethodTable pointer
-                    // since we always have at least that field in the hierarchy.
-                    return ((DefType)Type).InstanceByteCountUnaligned == Type.Context.Target.LayoutPointerSize;
-                }
-            }
+            public bool IsKnownImmutable => !Type.GetFields().GetEnumerator().MoveNext();
 
             public int ArrayLength => throw new NotSupportedException();
         }
@@ -3839,6 +3773,7 @@ namespace ILCompiler
         }
     }
 
+#pragma warning disable SA1400 // Element 'Extensions' should declare an access modifier
     file static class Extensions
     {
         public static StackValueKind WithNormalizedNativeInt(this StackValueKind kind, TypeSystemContext context)

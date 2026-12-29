@@ -15,7 +15,6 @@ using System.Runtime.InteropServices;
 using System;
 using Xunit;
 
-namespace box_unbox_null025;
 public class NullableTest
 {
     private static bool BoxUnboxToNQGen<T>(T o)
@@ -39,7 +38,6 @@ public class NullableTest
     }
 
     [Fact]
-    [OuterLoop]
     public static int TestEntryPoint()
     {
         NotEmptyStructQA? s = null;

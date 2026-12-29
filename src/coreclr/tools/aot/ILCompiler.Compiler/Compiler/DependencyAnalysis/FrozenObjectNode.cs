@@ -7,7 +7,6 @@ using Internal.Text;
 using Internal.TypeSystem;
 
 using Debug = System.Diagnostics.Debug;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -44,19 +43,24 @@ namespace ILCompiler.DependencyAnalysis
             Debug.Assert(dataBuilder.CountBytes == sizeBefore + ContentSize);
         }
 
-        public sealed override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public sealed override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
             var builder = new ObjectDataBuilder(factory, relocsOnly: true);
             EncodeData(ref builder, factory, relocsOnly: true);
             Relocation[] relocs = builder.ToObjectData().Relocs;
 
+            DependencyList dependencies = null;
+
             if (relocs != null)
             {
+                dependencies = new DependencyList();
                 foreach (Relocation reloc in relocs)
                 {
-                    sink.Add(reloc.Target, "reloc");
+                    dependencies.Add(reloc.Target, "reloc");
                 }
             }
+
+            return dependencies;
         }
 
         public abstract void EncodeContents(ref ObjectDataBuilder dataBuilder, NodeFactory factory, bool relocsOnly);

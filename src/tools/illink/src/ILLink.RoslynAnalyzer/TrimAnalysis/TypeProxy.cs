@@ -23,7 +23,7 @@ namespace ILLink.Shared.TypeSystemProxy
                 builder.Add(new GenericParameterProxy(typeParameter));
             }
 
-            return builder.MoveToImmutable();
+            return builder.ToImmutableArray();
         }
 
         public readonly ITypeSymbol Type;

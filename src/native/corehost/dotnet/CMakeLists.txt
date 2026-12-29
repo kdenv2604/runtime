@@ -16,8 +16,8 @@ if(CLR_CMAKE_TARGET_WIN32)
 endif()
 
 list(APPEND SOURCES
-    hostfxr_resolver.cpp
-    dotnet.cpp
+    ../apphost/standalone/hostfxr_resolver.cpp
+    ../corehost.cpp
 )
 
 add_executable(dotnet ${SOURCES})

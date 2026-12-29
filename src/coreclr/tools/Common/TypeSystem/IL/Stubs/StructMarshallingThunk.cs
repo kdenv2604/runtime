@@ -4,13 +4,9 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-
 using ILCompiler;
-
-using Internal.Text;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Interop;
-
 using Debug = System.Diagnostics.Debug;
 
 namespace Internal.IL.Stubs
@@ -106,30 +102,30 @@ namespace Internal.IL.Stubs
             }
         }
 
-        private Utf8Span NamePrefix
+        private string NamePrefix
         {
             get
             {
                 switch (ThunkType)
                 {
                     case StructMarshallingThunkType.ManagedToNative:
-                        return "ManagedToNative"u8;
+                        return "ManagedToNative";
                     case StructMarshallingThunkType.NativeToManaged:
-                        return "NativeToManaged"u8;
+                        return "NativeToManaged";
                     case StructMarshallingThunkType.Cleanup:
-                        return "Cleanup"u8;
+                        return "Cleanup";
                     default:
                         Debug.Fail("Unexpected Struct marshalling thunk type");
-                        return Array.Empty<byte>();
+                        return string.Empty;
                 }
             }
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return NamePrefix.Append("__"u8, ManagedType.Name);
+                return NamePrefix + "__" + ((MetadataType)ManagedType).Name;
             }
         }
 
@@ -137,7 +133,7 @@ namespace Internal.IL.Stubs
         {
             get
             {
-                return GetName();
+                return NamePrefix + "__" + ManagedType.DiagnosticName;
             }
         }
 
@@ -311,7 +307,7 @@ namespace Internal.IL.Stubs
             }
             catch (NotSupportedException)
             {
-                string message = "Struct '" + ((MetadataType)ManagedType).GetName() +
+                string message = "Struct '" + ((MetadataType)ManagedType).Name +
                     "' requires marshalling that is not yet supported by this compiler.";
                 return MarshalHelpers.EmitExceptionBody(message, this);
             }

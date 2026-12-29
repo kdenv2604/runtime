@@ -25,97 +25,46 @@ bool MethodDesc::TryGenerateAsyncThunk(DynamicResolver** resolver, COR_ILMETHOD_
         return false;
     }
 
-    MethodDesc* pThunkTarget = nullptr;
-    if (!IsAsyncMethod())
-    {
-        // a non-async thunk is implemented in terms of the async variant which has user code
-        pThunkTarget = this->GetAsyncVariant();
-    }
-    else if (IsCovariantForwardingThunk())
-    {
-        // this is an async variant of a method that covariantly returns a type derived from
-        // Task/Task<T>. It calls the ordinary variant, which has user code, and awaits the result.
-        pThunkTarget = this->GetOrdinaryVariant();
-    }
-    else
-    {
-        _ASSERTE(IsReturnDroppingThunk());
-        // this is a special void-returning async variant that calls
-        // the normal async variant and drops the result
-        pThunkTarget = this->GetAsyncVariant();
-    }
-
-    _ASSERTE(!IsWrapperStub() && !pThunkTarget->IsWrapperStub());
+    MethodDesc *pAsyncOtherVariant = this->GetAsyncOtherVariant();
+    _ASSERTE(!IsWrapperStub() && !pAsyncOtherVariant->IsWrapperStub());
 
     MetaSig msig(this);
 
-    SigTypeContext sigContext(pThunkTarget);
+    SigTypeContext sigContext(pAsyncOtherVariant);
     ILStubLinker sl(
         GetModule(),
         GetSignature(),
         &sigContext,
-        pThunkTarget,
+        pAsyncOtherVariant,
         (ILStubLinkerFlags)ILSTUB_LINKER_FLAG_NONE);
 
-    if (!IsAsyncMethod())
+    if (IsAsyncMethod())
     {
-        EmitTaskReturningThunk(pThunkTarget, msig, &sl);
-    }
-    else if (IsCovariantForwardingThunk())
-    {
-        EmitCovariantForwardingThunk(pThunkTarget, msig, &sl);
+        EmitAsyncMethodThunk(pAsyncOtherVariant, msig, &sl);
     }
     else
     {
-        _ASSERTE(IsReturnDroppingThunk());
-        EmitReturnDroppingThunk(pThunkTarget, msig, &sl);
+        EmitTaskReturningThunk(pAsyncOtherVariant, msig, &sl);
     }
 
-    NewHolder<ILStubResolver> ilResolver{ new ILStubResolver() };
+    NewHolder<ILStubResolver> ilResolver = new ILStubResolver();
     // Initialize the resolver target details.
     ilResolver->SetStubMethodDesc(this);
-    ilResolver->SetStubTargetMethodDesc(pThunkTarget);
+    ilResolver->SetStubTargetMethodDesc(pAsyncOtherVariant);
 
     // Generate all IL associated data for JIT
     *methodILDecoder = ilResolver->FinalizeILStub(&sl);
-    *resolver = ilResolver.Detach();
+    *resolver = ilResolver.Extract();
     return true;
 }
 
-// Provided an async method, emits a Task-returning wrapper.
-// The emitted code matches method EmitTaskReturningThunk in the Managed Type System.
-void MethodDesc::EmitTaskReturningThunk(MethodDesc* pAsyncCallVariant, MetaSig& thunkMsig, ILStubLinker* pSL)
+void MethodDesc::EmitTaskReturningThunk(MethodDesc* pAsyncOtherVariant, MetaSig& thunkMsig, ILStubLinker* pSL)
 {
-    _ASSERTE(!pAsyncCallVariant->IsAsyncThunkMethod());
-
-    // Emits roughly the following code:
-    //
-    // RuntimeAsyncStackState stackState;
-    // ref RuntimeAsyncAwaitState awaitState = ref AsyncHelpers.t_runtimeAsyncAwaitState;
-    // awaitState.Push(&stackState);
-    //
-    // try
-    // {
-    //   try
-    //   {
-    //     T result = Inner(args);
-    //     // call an intrisic to see if the call above produced a continuation
-    //     if (AsyncHelpers.AsyncCallContinuation() == null)
-    //       return Task.FromResult(result);
-    //
-    //     return CreateRuntimeAsyncTask(ref awaitState);
-    //   }
-    //   catch (Exception ex)
-    //   {
-    //     return TaskFromException(ex);
-    //   }
-    // }
-    // finally
-    // {
-    //   awaitState.Pop();
-    // }
+    _ASSERTE(!pAsyncOtherVariant->IsAsyncThunkMethod());
 
     ILCodeStream* pCode = pSL->NewCodeStream(ILStubLinker::kDispatch);
+
+    unsigned continuationLocal = pCode->NewLocal(LocalDesc(CoreLibBinder::GetClass(CLASS__CONTINUATION)));
 
     TypeHandle thTaskRet = thunkMsig.GetRetTypeHandleThrowing();
 
@@ -131,24 +80,15 @@ void MethodDesc::EmitTaskReturningThunk(MethodDesc* pAsyncCallVariant, MetaSig& 
 
     LocalDesc returnLocalDesc(thTaskRet);
     DWORD returnTaskLocal = pCode->NewLocal(returnLocalDesc);
-
-    LocalDesc stackStateLocalDesc(TypeHandle(CoreLibBinder::GetClass(CLASS__RUNTIME_ASYNC_STACK_STATE)));
-    DWORD stackStateLocal = pCode->NewLocal(stackStateLocalDesc);
-
-    LocalDesc refAwaitStateLocalDesc(TypeHandle(CoreLibBinder::GetClass(CLASS__RUNTIME_ASYNC_AWAIT_STATE)));
-    refAwaitStateLocalDesc.MakeByRef();
-    DWORD refAwaitStateLocal = pCode->NewLocal(refAwaitStateLocalDesc);
+    LocalDesc executionAndSyncBlockStoreLocalDesc(CoreLibBinder::GetClass(CLASS__EXECUTIONANDSYNCBLOCKSTORE));
+    DWORD executionAndSyncBlockStoreLocal = pCode->NewLocal(executionAndSyncBlockStoreLocalDesc);
 
     ILCodeLabel* returnTaskLabel = pCode->NewCodeLabel();
     ILCodeLabel* suspendedLabel = pCode->NewCodeLabel();
     ILCodeLabel* finishedLabel = pCode->NewCodeLabel();
 
-    pCode->EmitLDSFLDA(pCode->GetToken(CoreLibBinder::GetField(FIELD__ASYNC_HELPERS__TLS_RUNTIME_ASYNC_AWAIT_STATE)));
-    pCode->EmitSTLOC(refAwaitStateLocal);
-
-    pCode->EmitLDLOC(refAwaitStateLocal);
-    pCode->EmitLDLOCA(stackStateLocal);
-    pCode->EmitCALL(METHOD__RUNTIME_ASYNC_AWAIT_STATE__PUSH, 2, 0);
+    pCode->EmitLDLOCA(executionAndSyncBlockStoreLocal);
+    pCode->EmitCALL(pCode->GetToken(CoreLibBinder::GetMethod(METHOD__EXECUTIONANDSYNCBLOCKSTORE__PUSH)), 1, 0);
 
     {
         pCode->BeginTryBlock();
@@ -167,13 +107,68 @@ void MethodDesc::EmitTaskReturningThunk(MethodDesc* pAsyncCallVariant, MetaSig& 
                 pCode->EmitLDARG(localArg++);
             }
 
-            int token = GetTokenForThunkTarget(pCode, pAsyncCallVariant);
+            int token;
+            _ASSERTE(!pAsyncOtherVariant->IsWrapperStub());
+            if (pAsyncOtherVariant->HasClassOrMethodInstantiation())
+            {
+                // For generic code emit generic signatures.
+                int typeSigToken = mdTokenNil;
+                if (pAsyncOtherVariant->HasClassInstantiation())
+                {
+                    SigBuilder typeSigBuilder;
+                    typeSigBuilder.AppendElementType(ELEMENT_TYPE_GENERICINST);
+                    typeSigBuilder.AppendElementType(ELEMENT_TYPE_INTERNAL);
+                    // TODO: (async) Encoding potentially shared method tables in
+                    // signatures of tokens seems odd, but this hits assert
+                    // with the typical method table.
+                    typeSigBuilder.AppendPointer(pAsyncOtherVariant->GetMethodTable());
+                    DWORD numClassTypeArgs = pAsyncOtherVariant->GetNumGenericClassArgs();
+                    typeSigBuilder.AppendData(numClassTypeArgs);
+                    for (DWORD i = 0; i < numClassTypeArgs; ++i)
+                    {
+                        typeSigBuilder.AppendElementType(ELEMENT_TYPE_VAR);
+                        typeSigBuilder.AppendData(i);
+                    }
+
+                    DWORD typeSigLen;
+                    PCCOR_SIGNATURE typeSig = (PCCOR_SIGNATURE)typeSigBuilder.GetSignature(&typeSigLen);
+                    typeSigToken = pCode->GetSigToken(typeSig, typeSigLen);
+                }
+
+                if (pAsyncOtherVariant->HasMethodInstantiation())
+                {
+                    SigBuilder methodSigBuilder;
+                    DWORD numMethodTypeArgs = pAsyncOtherVariant->GetNumGenericMethodArgs();
+                    methodSigBuilder.AppendByte(IMAGE_CEE_CS_CALLCONV_GENERICINST);
+                    methodSigBuilder.AppendData(numMethodTypeArgs);
+                    for (DWORD i = 0; i < numMethodTypeArgs; ++i)
+                    {
+                        methodSigBuilder.AppendElementType(ELEMENT_TYPE_MVAR);
+                        methodSigBuilder.AppendData(i);
+                    }
+
+                    DWORD sigLen;
+                    PCCOR_SIGNATURE sig = (PCCOR_SIGNATURE)methodSigBuilder.GetSignature(&sigLen);
+                    int methodSigToken = pCode->GetSigToken(sig, sigLen);
+                    token = pCode->GetToken(pAsyncOtherVariant, typeSigToken, methodSigToken);
+                }
+                else
+                {
+                    token = pCode->GetToken(pAsyncOtherVariant, typeSigToken);
+                }
+            }
+            else
+            {
+                token = pCode->GetToken(pAsyncOtherVariant);
+            }
 
             pCode->EmitCALL(token, localArg, logicalResultLocal != UINT_MAX ? 1 : 0);
 
             if (logicalResultLocal != UINT_MAX)
                 pCode->EmitSTLOC(logicalResultLocal);
-            pCode->EmitCALL(METHOD__ASYNC_HELPERS__ASYNC_CALL_CONTINUATION, 0, 1);
+            pCode->EmitCALL(METHOD__STUBHELPERS__ASYNC_CALL_CONTINUATION, 0, 1);
+            pCode->EmitSTLOC(continuationLocal);
+            pCode->EmitLDLOC(continuationLocal);
             pCode->EmitBRFALSE(finishedLabel);
 
             pCode->EmitLEAVE(suspendedLabel);
@@ -213,24 +208,24 @@ void MethodDesc::EmitTaskReturningThunk(MethodDesc* pAsyncCallVariant, MetaSig& 
             {
                 MethodDesc* fromExceptionMD;
                 if (isValueTask)
-                    fromExceptionMD = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__VALUETASK_FROM_EXCEPTION_1);
+                    fromExceptionMD = CoreLibBinder::GetMethod(METHOD__VALUETASK__FROM_EXCEPTION_1);
                 else
-                    fromExceptionMD = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__TASK_FROM_EXCEPTION_1);
+                    fromExceptionMD = CoreLibBinder::GetMethod(METHOD__TASK__FROM_EXCEPTION_1);
 
                 fromExceptionMD = FindOrCreateAssociatedMethodDesc(fromExceptionMD, fromExceptionMD->GetMethodTable(), FALSE, Instantiation(&thLogicalRetType, 1), FALSE);
+
                 fromExceptionToken = GetTokenForGenericMethodCallWithAsyncReturnType(pCode, fromExceptionMD);
             }
             else
             {
-                MethodDesc* md;
+                MethodDesc* fromExceptionMD;
                 if (isValueTask)
-                    md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__VALUETASK_FROM_EXCEPTION);
+                    fromExceptionMD = CoreLibBinder::GetMethod(METHOD__VALUETASK__FROM_EXCEPTION);
                 else
-                    md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__TASK_FROM_EXCEPTION);
+                    fromExceptionMD = CoreLibBinder::GetMethod(METHOD__TASK__FROM_EXCEPTION);
 
-                fromExceptionToken = pCode->GetToken(md);
+                fromExceptionToken = pCode->GetToken(fromExceptionMD);
             }
-
             pCode->EmitCALL(fromExceptionToken, 1, 1);
             pCode->EmitSTLOC(returnTaskLocal);
             pCode->EmitLEAVE(returnTaskLabel);
@@ -239,29 +234,29 @@ void MethodDesc::EmitTaskReturningThunk(MethodDesc* pAsyncCallVariant, MetaSig& 
 
         pCode->EmitLabel(suspendedLabel);
 
-        int createRuntimeAsyncTaskToken;
+        int finalizeTaskReturningThunkToken;
         if (logicalResultLocal != UINT_MAX)
         {
             MethodDesc* md;
             if (isValueTask)
-                md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__CREATE_RUNTIME_ASYNC_VALUE_TASK_1);
+                md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__FINALIZE_VALUETASK_RETURNING_THUNK_1);
             else
-                md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__CREATE_RUNTIME_ASYNC_TASK_1);
+                md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__FINALIZE_TASK_RETURNING_THUNK_1);
 
             md = FindOrCreateAssociatedMethodDesc(md, md->GetMethodTable(), FALSE, Instantiation(&thLogicalRetType, 1), FALSE);
-            createRuntimeAsyncTaskToken = GetTokenForGenericMethodCallWithAsyncReturnType(pCode, md);
+            finalizeTaskReturningThunkToken = GetTokenForGenericMethodCallWithAsyncReturnType(pCode, md);
         }
         else
         {
             MethodDesc* md;
             if (isValueTask)
-                md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__CREATE_RUNTIME_ASYNC_VALUE_TASK);
+                md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__FINALIZE_VALUETASK_RETURNING_THUNK);
             else
-                md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__CREATE_RUNTIME_ASYNC_TASK);
-            createRuntimeAsyncTaskToken = pCode->GetToken(md);
+                md = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__FINALIZE_TASK_RETURNING_THUNK);
+            finalizeTaskReturningThunkToken = pCode->GetToken(md);
         }
-        pCode->EmitLDLOC(refAwaitStateLocal);
-        pCode->EmitCALL(createRuntimeAsyncTaskToken, 1, 1);
+        pCode->EmitLDLOC(continuationLocal);
+        pCode->EmitCALL(finalizeTaskReturningThunkToken, 1, 1);
         pCode->EmitSTLOC(returnTaskLocal);
         pCode->EmitLEAVE(returnTaskLabel);
 
@@ -270,8 +265,8 @@ void MethodDesc::EmitTaskReturningThunk(MethodDesc* pAsyncCallVariant, MetaSig& 
     //
     {
         pCode->BeginFinallyBlock();
-        pCode->EmitLDLOC(refAwaitStateLocal);
-        pCode->EmitCALL(METHOD__RUNTIME_ASYNC_AWAIT_STATE__POP, 1, 0);
+        pCode->EmitLDLOCA(executionAndSyncBlockStoreLocal);
+        pCode->EmitCALL(pCode->GetToken(CoreLibBinder::GetMethod(METHOD__EXECUTIONANDSYNCBLOCKSTORE__POP)), 1, 0);
         pCode->EmitENDFINALLY();
         pCode->EndFinallyBlock();
     }
@@ -343,148 +338,19 @@ SigPointer MethodDesc::GetAsyncThunkResultTypeSig()
     return SigPointer(returnTypeSig, (DWORD)(returnTypeSigEnd - returnTypeSig));
 }
 
-// Given a method Foo<T>, return a MethodSpec token for Foo<T> instantiated
-// with the result type from the current async method's return type. For
-// example, if "this" represents Task<List<T>> Foo<T>(), and "md" is
-// Task.FromResult<T>, this returns a MethodSpec representing
-// Task.FromResult<List<T>>.
-int MethodDesc::GetTokenForGenericMethodCallWithAsyncReturnType(ILCodeStream* pCode, MethodDesc* md)
+bool MethodDesc::IsValueTaskAsyncThunk()
 {
-    return GetTokenForGenericMethodCall(pCode, md, GetAsyncThunkResultTypeSig());
-}
-
-// Given a method Foo<T>, return a MethodSpec token for Foo<T> instantiated with the type
-// described by typeArgSig.
-int MethodDesc::GetTokenForGenericMethodCall(ILCodeStream* pCode, MethodDesc* md, SigPointer typeArgSig)
-{
-    if (!md->HasClassOrMethodInstantiation())
+    _ASSERTE(IsAsyncThunkMethod());
+    PCCOR_SIGNATURE pSigRaw;
+    DWORD cSig;
+    if (FAILED(GetMDImport()->GetSigOfMethodDef(GetMemberDef(), &cSig, &pSigRaw)))
     {
-        return pCode->GetToken(md);
+        _ASSERTE(!"Loaded MethodDesc should not fail to get signature");
+        pSigRaw = NULL;
+        cSig = 0;
     }
 
-    // We never get here with a class instantiation currently.
-    _ASSERTE(!md->HasClassInstantiation());
-
-    SigBuilder methodSigBuilder;
-    methodSigBuilder.AppendByte(IMAGE_CEE_CS_CALLCONV_GENERICINST);
-    methodSigBuilder.AppendData(1);
-    PCCOR_SIGNATURE retTypeSigRaw;
-    uint32_t retTypeSigLen;
-    typeArgSig.GetSignature(&retTypeSigRaw, &retTypeSigLen);
-    methodSigBuilder.AppendBlob((const PVOID)retTypeSigRaw, retTypeSigLen);
-
-    DWORD methodSigLen;
-    PCCOR_SIGNATURE methodSig = (PCCOR_SIGNATURE)methodSigBuilder.GetSignature(&methodSigLen);
-    int methodSigToken = pCode->GetSigToken(methodSig, methodSigLen);
-
-    return pCode->GetToken(md, mdTokenNil, methodSigToken);
-}
-
-int MethodDesc::GetTokenForThunkTarget(ILCodeStream* pCode, MethodDesc* md)
-{
-    _ASSERTE(!md->IsWrapperStub());
-
-    if (!md->HasClassOrMethodInstantiation())
-    {
-        return pCode->GetToken(md);
-    }
-
-    // Emit trivial forwarding class/method instantiations. For tokens
-    // ILStubResolver::ResolveToken returns the MethodDesc* and its
-    // MethodTable* directly, without doing any instantiation. Here we match
-    // the instantiation that MemberLoader::GetMethodDescFromMethodSpec would
-    // apply when handling a normal MethodSpec from metadata specifying this
-    // trivial forwarding instantiation.
-    md = FindOrCreateAssociatedMethodDesc(
-        md,
-        md->GetMethodTable(),
-        /* forceBoxedEntryPoint */ FALSE,
-        md->GetMethodInstantiation(),
-        /* allowInstParam */ FALSE);
-
-    int typeSigToken = mdTokenNil;
-    if (md->HasClassInstantiation())
-    {
-        SigBuilder typeSigBuilder;
-        typeSigBuilder.AppendElementType(ELEMENT_TYPE_GENERICINST);
-        typeSigBuilder.AppendElementType(ELEMENT_TYPE_INTERNAL);
-
-        // Like above we want the preinstantiated method table here to get the
-        // instantiation that does not happen for ILStubResolver's resolution.
-        typeSigBuilder.AppendPointer(md->GetMethodTable());
-        DWORD numClassTypeArgs = md->GetNumGenericClassArgs();
-        typeSigBuilder.AppendData(numClassTypeArgs);
-        for (DWORD i = 0; i < numClassTypeArgs; ++i)
-        {
-            typeSigBuilder.AppendElementType(ELEMENT_TYPE_VAR);
-            typeSigBuilder.AppendData(i);
-        }
-
-        DWORD typeSigLen;
-        PCCOR_SIGNATURE typeSig = (PCCOR_SIGNATURE)typeSigBuilder.GetSignature(&typeSigLen);
-        typeSigToken = pCode->GetSigToken(typeSig, typeSigLen);
-    }
-
-    if (!md->HasMethodInstantiation())
-    {
-        return pCode->GetToken(md, typeSigToken);
-    }
-
-    SigBuilder methodSigBuilder;
-    DWORD numMethodTypeArgs = md->GetNumGenericMethodArgs();
-    methodSigBuilder.AppendByte(IMAGE_CEE_CS_CALLCONV_GENERICINST);
-    methodSigBuilder.AppendData(numMethodTypeArgs);
-    for (DWORD i = 0; i < numMethodTypeArgs; ++i)
-    {
-        methodSigBuilder.AppendElementType(ELEMENT_TYPE_MVAR);
-        methodSigBuilder.AppendData(i);
-    }
-
-    DWORD sigLen;
-    PCCOR_SIGNATURE sig = (PCCOR_SIGNATURE)methodSigBuilder.GetSignature(&sigLen);
-    int methodSigToken = pCode->GetSigToken(sig, sigLen);
-    return pCode->GetToken(md, typeSigToken, methodSigToken);
-}
-
-// Provided an async variant, emits an async wrapper that drops the returned value.
-// Used in the covariant return scenario.
-// The emitted code matches EmitReturnDroppingThunk in the Managed Type System.
-void MethodDesc::EmitReturnDroppingThunk(MethodDesc* pAsyncOtherVariant, MetaSig& msig, ILStubLinker* pSL)
-{
-    _ASSERTE(pAsyncOtherVariant->IsAsyncVariantMethod());
-
-    _ASSERTE(!pAsyncOtherVariant->IsVoid());
-    _ASSERTE(pAsyncOtherVariant->IsVirtual());
-    _ASSERTE(this->IsVoid());
-    _ASSERTE(this->IsVirtual());
-
-    // Implement IL that is effectively the following:
-    // {
-    //    this.other(arg); // CALLVIRT
-    //    return;
-    // }
-    ILCodeStream* pCode = pSL->NewCodeStream(ILStubLinker::kDispatch);
-    int token = GetTokenForThunkTarget(pCode, pAsyncOtherVariant);
-
-    DWORD localArg = 0;
-    pCode->EmitLDARG(localArg++);
-    for (UINT iArg = 0; iArg < msig.NumFixedArgs(); iArg++)
-    {
-        pCode->EmitLDARG(localArg++);
-    }
-
-    // other(arg)
-    pCode->EmitCALLVIRT(token, localArg, 1);
-    // return;
-    pCode->EmitPOP();
-    pCode->EmitRET();
-}
-
-// Returns a SigPointer to the return type in the given signature.
-// For example, for "int Foo(string)" this returns the signature representing (int).
-static SigPointer GetReturnTypeSig(Signature signature)
-{
-    SigPointer pSig(signature.GetRawSig(), signature.GetRawSigLen());
+    SigPointer pSig(pSigRaw, cSig);
     uint32_t callConvInfo;
     IfFailThrow(pSig.GetCallingConvInfo(&callConvInfo));
 
@@ -497,75 +363,294 @@ static SigPointer GetReturnTypeSig(Signature signature)
     // ParamCount
     IfFailThrow(pSig.GetData(NULL));
 
-    // ReturnType comes now. Skip the modifiers (like modreqs in async signatures).
+    // ReturnType comes now. Skip the modifiers.
     IfFailThrow(pSig.SkipCustomModifiers());
 
-    PCCOR_SIGNATURE retTypeSig;
-    uint32_t tailLength;
-    pSig.GetSignature(&retTypeSig, &tailLength);
+    // here we should have something Task, ValueTask, Task<retType> or ValueTask<retType>
+    BYTE bElementType;
+    IfFailThrow(pSig.GetByte(&bElementType));
 
-    // Skip to the end of the return type so we can get the length.
-    IfFailThrow(pSig.SkipExactlyOne());
+    // skip ELEMENT_TYPE_GENERICINST
+    if (bElementType == ELEMENT_TYPE_GENERICINST)
+        IfFailThrow(pSig.GetByte(&bElementType));
 
-    PCCOR_SIGNATURE retTypeSigEnd;
-    pSig.GetSignature(&retTypeSigEnd, &tailLength);
-
-    return SigPointer(retTypeSig, (DWORD)(retTypeSigEnd - retTypeSig));
+    _ASSERTE(bElementType == ELEMENT_TYPE_VALUETYPE || bElementType == ELEMENT_TYPE_CLASS);
+    return bElementType == ELEMENT_TYPE_VALUETYPE;
 }
 
-// Provided an ordinary variant that covariantly returns a type derived from Task/Task<T>,
-// emits an async variant that calls the ordinary variant and awaits the returned Task.
-// A thunk is used (rather than an "async version" of this method's own IL) so that only
-// methods that covariantly override a task-returning method need an extra variant; other
-// overrides of the same slot keep being treated as ordinary, non-task-returning methods.
-void MethodDesc::EmitCovariantForwardingThunk(MethodDesc* pOrdinaryVariant, MetaSig& msig, ILStubLinker* pSL)
+// Given a method Foo<T>, return a MethodSpec token for Foo<T> instantiated
+// with the result type from the current async method's return type. For
+// example, if "this" represents Task<List<T>> Foo<T>(), and "md" is
+// Task.FromResult<T>, this returns a MethodSpec representing
+// Task.FromResult<List<T>>.
+int MethodDesc::GetTokenForGenericMethodCallWithAsyncReturnType(ILCodeStream* pCode, MethodDesc* md)
 {
-    _ASSERTE(IsAsyncMethod() && IsAsyncVariantMethod() && IsCovariantForwardingThunk());
-    _ASSERTE(!pOrdinaryVariant->IsAsyncVariantMethod());
-    _ASSERTE(!IsAsyncVariantForValueTaskReturningMethod());
+    if (!md->HasClassOrMethodInstantiation())
+    {
+        return pCode->GetToken(md);
+    }
 
-    _ASSERTE(this->IsVirtual());
-    _ASSERTE(pOrdinaryVariant->IsVirtual());
-    _ASSERTE(msig.HasThis());
+    // We never get here with a class instantiation currently.
+    _ASSERTE(!md->HasClassInstantiation());
 
-    // Implement IL that is effectively the following:
-    // {
-    //    return await this.ordinary(arg); // CALLVIRT + TransparentAwait
-    // }
+    SigBuilder methodSigBuilder;
+    methodSigBuilder.AppendByte(IMAGE_CEE_CS_CALLCONV_GENERICINST);
+    methodSigBuilder.AppendData(1);
+    SigPointer retTypeSig = GetAsyncThunkResultTypeSig();
+    PCCOR_SIGNATURE retTypeSigRaw;
+    uint32_t retTypeSigLen;
+    retTypeSig.GetSignature(&retTypeSigRaw, &retTypeSigLen);
+    methodSigBuilder.AppendBlob((const PVOID)retTypeSigRaw, retTypeSigLen);
+
+    DWORD methodSigLen;
+    PCCOR_SIGNATURE methodSig = (PCCOR_SIGNATURE)methodSigBuilder.GetSignature(&methodSigLen);
+    int methodSigToken = pCode->GetSigToken(methodSig, methodSigLen);
+
+    return pCode->GetToken(md, mdTokenNil, methodSigToken);
+}
+
+// Given a method Bar<T>.Foo, return a MethodSpec token for Bar<T>.Foo
+// instantiated with the result type from the current async method's return
+// type. For example, if "this" represents Task<List<T>> Foo<T>(), and
+// "md" is TaskAwaiter<T>.GetResult(), this returns a MethodSpec representing
+// TaskAwaiter<List<T>>.GetResult().
+int MethodDesc::GetTokenForGenericTypeMethodCallWithAsyncReturnType(ILCodeStream* pCode, MethodDesc* md)
+{
+    if (!md->HasClassOrMethodInstantiation())
+    {
+        return pCode->GetToken(md);
+    }
+
+    // We never get here with a method instantiation currently.
+    _ASSERTE(!md->HasMethodInstantiation());
+
+    SigBuilder typeSigBuilder;
+    typeSigBuilder.AppendData(ELEMENT_TYPE_GENERICINST);
+    typeSigBuilder.AppendData(ELEMENT_TYPE_INTERNAL);
+    // TODO: (async) Encoding potentially shared method tables in
+    // signatures of tokens seems odd, but this hits assert
+    // with the typical method table.
+    typeSigBuilder.AppendPointer(md->GetMethodTable());
+    typeSigBuilder.AppendData(1);
+
+    SigPointer retTypeSig = GetAsyncThunkResultTypeSig();
+    PCCOR_SIGNATURE retTypeSigRaw;
+    uint32_t retTypeSigLen;
+    retTypeSig.GetSignature(&retTypeSigRaw, &retTypeSigLen);
+
+    typeSigBuilder.AppendBlob((const PVOID)retTypeSigRaw, retTypeSigLen);
+
+    DWORD typeSigLen;
+    PCCOR_SIGNATURE typeSig = (PCCOR_SIGNATURE)typeSigBuilder.GetSignature(&typeSigLen);
+    int typeSigToken = pCode->GetSigToken(typeSig, typeSigLen);
+
+    return pCode->GetToken(md, typeSigToken);
+}
+
+void MethodDesc::EmitAsyncMethodThunk(MethodDesc* pAsyncOtherVariant, MetaSig& msig, ILStubLinker* pSL)
+{
+    _ASSERTE(!pAsyncOtherVariant->IsAsyncThunkMethod());
+    _ASSERTE(!pAsyncOtherVariant->IsVoid());
+
+    // TODO: (async) we may now be able to just do "AsyncHelpers.Await(other(arg))",
+    //       but would need to make sure it is not "optimized" back to calling this same thunk.
+
+    // Implement IL that is effectively the following
+    /*
+    {
+        TaskAwaiter<RetType> awaiter = other(arg).GetAwaiter();
+        if (!awaiter.IsCompleted)
+        {
+            // Magic function which will suspend the current run of async methods
+            AsyncHelpers.UnsafeAwaitAwaiter<TaskAwaiter<RetType>>(awaiter);
+        }
+        return awaiter.GetResult();
+    }
+    */
     ILCodeStream* pCode = pSL->NewCodeStream(ILStubLinker::kDispatch);
-    int token = GetTokenForThunkTarget(pCode, pOrdinaryVariant);
+
+    TypeHandle thTaskAwaiter;
+    MethodTable* pMTTask;
+    MethodDesc* mdGetAwaiter;
+    MethodDesc* mdIsCompleted;
+    MethodDesc* mdGetResult;
+
+    bool isValueTask = IsValueTaskAsyncThunk();
+
+    if (msig.IsReturnTypeVoid())
+    {
+        pMTTask = CoreLibBinder::GetClass(isValueTask ? CLASS__VALUETASK : CLASS__TASK);
+        thTaskAwaiter = CoreLibBinder::GetClass(isValueTask ? CLASS__VALUETASK_AWAITER : CLASS__TASK_AWAITER);
+        mdGetAwaiter = CoreLibBinder::GetMethod(isValueTask ? METHOD__VALUETASK__GET_AWAITER : METHOD__TASK__GET_AWAITER);
+        mdIsCompleted = CoreLibBinder::GetMethod(isValueTask ? METHOD__VALUETASK_AWAITER__GET_ISCOMPLETED : METHOD__TASK_AWAITER__GET_ISCOMPLETED);
+        mdGetResult = CoreLibBinder::GetMethod(isValueTask ? METHOD__VALUETASK_AWAITER__GET_RESULT : METHOD__TASK_AWAITER__GET_RESULT);
+    }
+    else
+    {
+        TypeHandle thLogicalRetType = msig.GetRetTypeHandleThrowing();
+        MethodTable* pMTTaskOpen = CoreLibBinder::GetClass(isValueTask ? CLASS__VALUETASK_1 : CLASS__TASK_1);
+        pMTTask = ClassLoader::LoadGenericInstantiationThrowing(pMTTaskOpen->GetModule(), pMTTaskOpen->GetCl(), Instantiation(&thLogicalRetType, 1)).GetMethodTable();
+        MethodTable* pMTTaskAwaiterOpen = CoreLibBinder::GetClass(isValueTask ? CLASS__VALUETASK_AWAITER_1 : CLASS__TASK_AWAITER_1);
+
+        thTaskAwaiter = ClassLoader::LoadGenericInstantiationThrowing(pMTTaskAwaiterOpen->GetModule(), pMTTaskAwaiterOpen->GetCl(), Instantiation(&thLogicalRetType, 1));
+
+        mdGetAwaiter = CoreLibBinder::GetMethod(isValueTask ? METHOD__VALUETASK_1__GET_AWAITER : METHOD__TASK_1__GET_AWAITER);
+        mdGetAwaiter = MethodDesc::FindOrCreateAssociatedMethodDesc(mdGetAwaiter, pMTTask, FALSE, Instantiation(), FALSE);
+
+        mdIsCompleted = CoreLibBinder::GetMethod(isValueTask ? METHOD__VALUETASK_AWAITER_1__GET_ISCOMPLETED : METHOD__TASK_AWAITER_1__GET_ISCOMPLETED);
+        mdIsCompleted = MethodDesc::FindOrCreateAssociatedMethodDesc(mdIsCompleted, thTaskAwaiter.GetMethodTable(), FALSE, Instantiation(), FALSE);
+
+        mdGetResult = CoreLibBinder::GetMethod(isValueTask ? METHOD__VALUETASK_AWAITER_1__GET_RESULT : METHOD__TASK_AWAITER_1__GET_RESULT);
+        mdGetResult = MethodDesc::FindOrCreateAssociatedMethodDesc(mdGetResult, thTaskAwaiter.GetMethodTable(), FALSE, Instantiation(), FALSE);
+    }
 
     DWORD localArg = 0;
-    pCode->EmitLDARG(localArg++);
+    ILCodeLabel* pGetResultLabel = pCode->NewCodeLabel();
+
+    LocalDesc awaiterLocalDesc(thTaskAwaiter);
+    DWORD awaiterLocal = pCode->NewLocal(awaiterLocalDesc);
+
+    if (msig.HasThis())
+    {
+        pCode->EmitLDARG(localArg++);
+    }
     for (UINT iArg = 0; iArg < msig.NumFixedArgs(); iArg++)
     {
         pCode->EmitLDARG(localArg++);
     }
 
-    // ordinary(arg)
-    // The returned type derives from Task or Task<T>, so it can be passed to the
-    // matching TransparentAwait overload as-is.
-    pCode->EmitCALLVIRT(token, localArg, 1);
-
-    // The await below is in tail position ("return await ...").
-    pCode->EmitCALL(METHOD__ASYNC_HELPERS__TAIL_AWAIT, 0, 0);
-
-    // await the returned Task
-    bool returnsVoid = msig.IsReturnTypeVoid();
-    int awaitToken;
-    if (returnsVoid)
+    int token;
+    _ASSERTE(!pAsyncOtherVariant->IsWrapperStub());
+    if (pAsyncOtherVariant->HasClassOrMethodInstantiation())
     {
-        awaitToken = pCode->GetToken(CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__TRANSPARENT_AWAIT_TASK));
+        // For generic code emit generic signatures.
+        int typeSigToken = mdTokenNil;
+        if (pAsyncOtherVariant->HasClassInstantiation())
+        {
+            SigBuilder typeSigBuilder;
+            typeSigBuilder.AppendElementType(ELEMENT_TYPE_GENERICINST);
+            typeSigBuilder.AppendElementType(ELEMENT_TYPE_INTERNAL);
+            // TODO: (async) Encoding potentially shared method tables in
+            // signatures of tokens seems odd, but this hits assert
+            // with the typical method table.
+            typeSigBuilder.AppendPointer(pAsyncOtherVariant->GetMethodTable());
+            DWORD numClassTypeArgs = pAsyncOtherVariant->GetNumGenericClassArgs();
+            typeSigBuilder.AppendData(numClassTypeArgs);
+            for (DWORD i = 0; i < numClassTypeArgs; ++i)
+            {
+                typeSigBuilder.AppendElementType(ELEMENT_TYPE_VAR);
+                typeSigBuilder.AppendData(i);
+            }
+
+            DWORD typeSigLen;
+            PCCOR_SIGNATURE typeSig = (PCCOR_SIGNATURE)typeSigBuilder.GetSignature(&typeSigLen);
+            typeSigToken = pCode->GetSigToken(typeSig, typeSigLen);
+        }
+
+        if (pAsyncOtherVariant->HasMethodInstantiation())
+        {
+            SigBuilder methodSigBuilder;
+            DWORD numMethodTypeArgs = pAsyncOtherVariant->GetNumGenericMethodArgs();
+            methodSigBuilder.AppendByte(IMAGE_CEE_CS_CALLCONV_GENERICINST);
+            methodSigBuilder.AppendData(numMethodTypeArgs);
+            for (DWORD i = 0; i < numMethodTypeArgs; ++i)
+            {
+                methodSigBuilder.AppendElementType(ELEMENT_TYPE_MVAR);
+                methodSigBuilder.AppendData(i);
+            }
+
+            DWORD sigLen;
+            PCCOR_SIGNATURE sig = (PCCOR_SIGNATURE)methodSigBuilder.GetSignature(&sigLen);
+            int methodSigToken = pCode->GetSigToken(sig, sigLen);
+            token = pCode->GetToken(pAsyncOtherVariant, typeSigToken, methodSigToken);
+        }
+        else
+        {
+            token = pCode->GetToken(pAsyncOtherVariant, typeSigToken);
+        }
     }
     else
     {
-        MethodDesc* pAwaitMD = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__TRANSPARENT_AWAIT_TASK_OF_T);
-        TypeHandle thRetType = msig.GetRetTypeHandleThrowing();
-        pAwaitMD = FindOrCreateAssociatedMethodDesc(pAwaitMD, pAwaitMD->GetMethodTable(), FALSE, Instantiation(&thRetType, 1), FALSE);
-        awaitToken = GetTokenForGenericMethodCall(pCode, pAwaitMD, GetReturnTypeSig(GetSignature()));
+        token = pCode->GetToken(pAsyncOtherVariant);
     }
 
-    pCode->EmitCALL(awaitToken, 1, returnsVoid ? 0 : 1);
-    // return;
+    pCode->EmitCALL(token, localArg, 1);
+
+    int getAwaiterToken;
+    int getIsCompletedToken;
+    int getResultToken;
+    if (!msig.IsReturnTypeVoid())
+    {
+        getAwaiterToken = GetTokenForGenericTypeMethodCallWithAsyncReturnType(pCode, mdGetAwaiter);
+        getIsCompletedToken = GetTokenForGenericTypeMethodCallWithAsyncReturnType(pCode, mdIsCompleted);
+        getResultToken = GetTokenForGenericTypeMethodCallWithAsyncReturnType(pCode, mdGetResult);
+    }
+    else
+    {
+        getAwaiterToken = pCode->GetToken(mdGetAwaiter);
+        getIsCompletedToken = pCode->GetToken(mdIsCompleted);
+        getResultToken = pCode->GetToken(mdGetResult);
+    }
+
+    if (isValueTask)
+    {
+        LocalDesc valuetaskLocalDesc(pMTTask);
+        DWORD valuetaskLocal = pCode->NewLocal(valuetaskLocalDesc);
+        pCode->EmitSTLOC(valuetaskLocal);
+        pCode->EmitLDLOCA(valuetaskLocal);
+        pCode->EmitCALL(getAwaiterToken, 1, 1);
+    }
+    else
+    {
+        pCode->EmitCALLVIRT(getAwaiterToken, 1, 1);
+    }
+
+    pCode->EmitSTLOC(awaiterLocal);
+    pCode->EmitLDLOCA(awaiterLocal);
+    pCode->EmitCALL(getIsCompletedToken, 1, 1);
+    pCode->EmitBRTRUE(pGetResultLabel);
+    pCode->EmitLDLOC(awaiterLocal);
+
+    int awaitAwaiterToken = GetTokenForAwaitAwaiterInstantiatedOverTaskAwaiterType(pCode, thTaskAwaiter);
+    pCode->EmitCALL(awaitAwaiterToken, 1, 0);
+    pCode->EmitLabel(pGetResultLabel);
+
+    pCode->EmitLDLOCA(awaiterLocal);
+    pCode->EmitCALL(getResultToken, 1, mdGetResult->IsVoid() ? 0 : 1);
+
     pCode->EmitRET();
+}
+
+// Get a token for AsyncHelpers.UnsafeAwaitAwaiter<TaskAwaiter<T>>()
+// with T substituted by the return type of the async method.
+int MethodDesc::GetTokenForAwaitAwaiterInstantiatedOverTaskAwaiterType(ILCodeStream* pCode, TypeHandle taskAwaiterType)
+{
+    MethodDesc* awaitAwaiter = CoreLibBinder::GetMethod(METHOD__ASYNC_HELPERS__UNSAFE_AWAIT_AWAITER_1);
+    TypeHandle thInstantiations[]{ taskAwaiterType };
+    awaitAwaiter = FindOrCreateAssociatedMethodDesc(awaitAwaiter, awaitAwaiter->GetMethodTable(), FALSE, Instantiation(thInstantiations, 1), FALSE);
+
+    if (!taskAwaiterType.IsSharedByGenericInstantiations())
+    {
+        return pCode->GetToken(awaitAwaiter);
+    }
+
+    SigBuilder methodSigBuilder;
+    methodSigBuilder.AppendByte(IMAGE_CEE_CS_CALLCONV_GENERICINST);
+    methodSigBuilder.AppendData(1);
+    SigPointer retTypeSig = GetAsyncThunkResultTypeSig();
+    PCCOR_SIGNATURE retTypeSigRaw;
+    uint32_t retTypeSigLen;
+    retTypeSig.GetSignature(&retTypeSigRaw, &retTypeSigLen);
+
+    methodSigBuilder.AppendElementType(ELEMENT_TYPE_GENERICINST);
+    methodSigBuilder.AppendElementType(ELEMENT_TYPE_INTERNAL);
+    methodSigBuilder.AppendPointer(taskAwaiterType.GetMethodTable());
+    methodSigBuilder.AppendData(1);
+    methodSigBuilder.AppendBlob((const PVOID)retTypeSigRaw, retTypeSigLen);
+
+    DWORD methodSigLen;
+    PCCOR_SIGNATURE methodSig = (PCCOR_SIGNATURE)methodSigBuilder.GetSignature(&methodSigLen);
+    int methodSigToken = pCode->GetSigToken(methodSig, methodSigLen);
+
+    return pCode->GetToken(awaitAwaiter, mdTokenNil, methodSigToken);
 }

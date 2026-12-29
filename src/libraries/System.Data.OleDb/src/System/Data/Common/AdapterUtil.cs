@@ -209,18 +209,26 @@ namespace System.Data.Common
             }
         }
 
+        // only StackOverflowException & ThreadAbortException are sealed classes
+        private static readonly Type StackOverflowType = typeof(StackOverflowException);
+        private static readonly Type OutOfMemoryType = typeof(OutOfMemoryException);
+        private static readonly Type ThreadAbortType = typeof(ThreadAbortException);
+        private static readonly Type NullReferenceType = typeof(NullReferenceException);
+        private static readonly Type AccessViolationType = typeof(AccessViolationException);
+        private static readonly Type SecurityType = typeof(SecurityException);
+
         internal static bool IsCatchableExceptionType(Exception e)
         {
             // a 'catchable' exception is defined by what it is not.
             Debug.Assert(e != null, "Unexpected null exception!");
             Type type = e.GetType();
 
-            return ((type != typeof(StackOverflowException)) &&
-                     (type != typeof(OutOfMemoryException)) &&
-                     (type != typeof(ThreadAbortException)) &&
-                     (type != typeof(NullReferenceException)) &&
-                     (type != typeof(AccessViolationException)) &&
-                     !typeof(SecurityException).IsAssignableFrom(type));
+            return ((type != StackOverflowType) &&
+                     (type != OutOfMemoryType) &&
+                     (type != ThreadAbortType) &&
+                     (type != NullReferenceType) &&
+                     (type != AccessViolationType) &&
+                     !SecurityType.IsAssignableFrom(type));
         }
 
         internal static bool IsCatchableOrSecurityExceptionType(Exception e)
@@ -235,11 +243,11 @@ namespace System.Data.Common
             Debug.Assert(e != null, "Unexpected null exception!");
             Type type = e.GetType();
 
-            return ((type != typeof(StackOverflowException)) &&
-                     (type != typeof(OutOfMemoryException)) &&
-                     (type != typeof(ThreadAbortException)) &&
-                     (type != typeof(NullReferenceException)) &&
-                     (type != typeof(AccessViolationException)));
+            return ((type != StackOverflowType) &&
+                     (type != OutOfMemoryType) &&
+                     (type != ThreadAbortType) &&
+                     (type != NullReferenceType) &&
+                     (type != AccessViolationType));
         }
 
         // Invalid Enumeration
@@ -978,13 +986,13 @@ namespace System.Data.Common
         internal static string BuildQuotedString(string quotePrefix, string quoteSuffix, string unQuotedString)
         {
             StringBuilder resultString = new StringBuilder();
-            if (!ADP.IsEmpty(quotePrefix))
+            if (ADP.IsEmpty(quotePrefix) == false)
             {
                 resultString.Append(quotePrefix);
             }
 
             // Assuming that the suffix is escaped by doubling it. i.e. foo"bar becomes "foo""bar".
-            if (!ADP.IsEmpty(quoteSuffix))
+            if (ADP.IsEmpty(quoteSuffix) == false)
             {
                 resultString.Append(unQuotedString.Replace(quoteSuffix, quoteSuffix + quoteSuffix));
                 resultString.Append(quoteSuffix);
@@ -1006,7 +1014,7 @@ namespace System.Data.Common
 
             foreach (char currentChar in unescapedString)
             {
-                if (specialCharacters.Contains(currentChar))
+                if (specialCharacters.IndexOf(currentChar) >= 0)
                 {
                     escapedString.Append('\\');
                 }
@@ -1220,7 +1228,7 @@ namespace System.Data.Common
             // is the prefix present?
             if (prefixLength > 0)
             {
-                if (!quotedString.StartsWith(quotePrefix!, StringComparison.Ordinal))
+                if (quotedString.StartsWith(quotePrefix!, StringComparison.Ordinal) == false)
                 {
                     unquotedString = quotedString;
                     return false;
@@ -1230,7 +1238,7 @@ namespace System.Data.Common
             // is the suffix present?
             if (suffixLength > 0)
             {
-                if (!quotedString.EndsWith(quoteSuffix!, StringComparison.Ordinal))
+                if (quotedString.EndsWith(quoteSuffix!, StringComparison.Ordinal) == false)
                 {
                     unquotedString = quotedString;
                     return false;

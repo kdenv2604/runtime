@@ -4,7 +4,6 @@
 using System.Diagnostics;
 using Internal.Text;
 using Internal.TypeSystem;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -43,11 +42,14 @@ namespace ILCompiler.DependencyAnalysis
         public override bool IsShareable => true;
         public override bool StaticDependenciesAreComputed => true;
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
             ISymbolDefinitionNode node = _inlinedThreadStatics ?? factory.TypeThreadStaticsSymbol(_type);
 
-            sink.Add(node, "Thread static storage");
+            return new DependencyList
+            {
+                new DependencyListEntry(node, "Thread static storage")
+            };
         }
 
         protected override ObjectData GetDehydratableData(NodeFactory factory, bool relocsOnly = false)

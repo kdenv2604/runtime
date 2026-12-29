@@ -44,7 +44,7 @@ static void DynPtrArrayUninit(DynPtrArray* da)
     if (da->capacity == 0)
         return;
 
-    delete[] reinterpret_cast<void**>(da->data);
+    free(da->data);
     da->data = NULL;
 }
 
@@ -72,7 +72,7 @@ static void DynPtrArrayEnsureCapacity(DynPtrArray* da, int capacity)
     assert(newData);
     memcpy(newData, da->data, sizeof(void*) * da->size);
     if (oldCapacity > 0)
-        delete[] reinterpret_cast<void**>(da->data);
+        free(da->data);
     da->data = newData;
 }
 
@@ -261,7 +261,6 @@ static DynPtrArray g_scanStack, g_loopStack;
 // Objects from crossref handles registered with RegisterBridgeObject
 static DynPtrArray g_registeredBridges;
 static DynPtrArray g_registeredBridgesContexts;
-static DynPtrArray g_registeredBridgeHandles;
 
 // As we traverse the graph, which ColorData objects are accessible from our current position?
 static DynPtrArray g_colorMergeArray;
@@ -1087,12 +1086,10 @@ static void BridgeFinish()
 #endif
 }
 
-void BridgeResetData(bool resetPendingBridgeHandles)
+void BridgeResetData()
 {
     DynPtrArrayEmpty(&g_registeredBridges);
     DynPtrArrayEmpty(&g_registeredBridgesContexts);
-    if (resetPendingBridgeHandles)
-        DynPtrArrayEmpty(&g_registeredBridgeHandles);
     DynPtrArrayEmpty(&g_scanStack);
     DynPtrArrayEmpty(&g_loopStack);
     EmptyObjectBuckets();
@@ -1108,28 +1105,10 @@ void RegisterBridgeObject(Object* object, uintptr_t context)
     DynPtrArrayAdd(&g_registeredBridgesContexts, (void*)context);
 }
 
-void RegisterPendingBridgeHandle(uintptr_t handle)
-{
-    DynPtrArrayAdd(&g_registeredBridgeHandles, (void*)handle);
-}
-
-uintptr_t* GetPendingBridgeHandles(size_t* count)
-{
-    *count = (size_t)DynPtrArraySize(&g_registeredBridgeHandles);
-    return (uintptr_t*)g_registeredBridgeHandles.data;
-}
-
 uint8_t** GetRegisteredBridges(size_t* pNumBridges)
 {
     *pNumBridges = (size_t)g_registeredBridges.size;
     return (uint8_t**)g_registeredBridges.data;
-}
-
-bool ShouldProcessBridgeObjects()
-{
-    // The client discards any set of cross references handed to it while it is still
-    // processing a previous one, so computing it would be pure waste.
-    return !GCToEEInterface::IsClientBridgeProcessingActive();
 }
 
 static bool TarjanSccAlgorithm()
@@ -1311,12 +1290,6 @@ MarkCrossReferencesArgs* ProcessBridgeObjects()
     MarkCrossReferencesArgs* args = BuildSccCallbackData();
 
     ResetObjectsHeader();
-
-    for (int i = 0; i < DynPtrArraySize(&g_registeredBridges); i++)
-    {
-        Object* object = (Object*)DynPtrArrayGet(&g_registeredBridges, i);
-        object->GetHeader()->SetBit(BIT_SBLK_BRIDGE_PENDING);
-    }
 
     BridgeFinish();
 

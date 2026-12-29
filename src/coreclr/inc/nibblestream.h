@@ -149,7 +149,12 @@ public:
 
     void WriteUnencodedU32(uint32_t x)
     {
-        WRAPPER_NO_CONTRACT;
+        CONTRACTL
+        {
+            THROWS;
+            GC_NOTRIGGER;
+        }
+        CONTRACTL_END;
 
         for (int i = 0; i < 8; i++)
         {

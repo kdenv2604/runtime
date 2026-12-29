@@ -51,69 +51,83 @@ namespace Internal.StackTraceMetadata
             return formatter._outputBuilder.ToString();
         }
 
-        public static (string, string, string, string) FormatMethodName(MetadataReader metadataReader, Handle owningType, ConstantStringValueHandle name, MethodSignatureHandle signature, ConstantStringArrayHandle genericArguments)
+        public static string FormatMethodName(MetadataReader metadataReader, Handle owningType, ConstantStringValueHandle name, MethodSignatureHandle signature, ConstantStringArrayHandle genericArguments)
         {
             MethodNameFormatter formatter = new MethodNameFormatter(metadataReader, SigTypeContext.FromMethod(metadataReader, owningType, genericArguments));
             formatter.EmitTypeName(owningType, Flags.NamespaceQualify);
+            formatter._outputBuilder.Append('.');
+            formatter.EmitString(name);
 
-            string owningTypeString = formatter._outputBuilder.ToString();
-            formatter._outputBuilder.Clear();
-
-            string methodName = metadataReader.GetString(name);
-            string genericArgs = null;
             if (!genericArguments.IsNil)
             {
                 var args = metadataReader.GetConstantStringArray(genericArguments);
                 bool first = true;
-                foreach (ConstantStringValueHandle handle in args.Value)
+                foreach (Handle handle in args.Value)
                 {
-                    if (!first)
-                        formatter._outputBuilder.Append(',');
-                    else
+                    if (first)
+                    {
                         first = false;
-                    formatter.EmitString(handle);
+                        formatter._outputBuilder.Append('[');
+                    }
+                    else
+                    {
+                        formatter._outputBuilder.Append(',');
+                    }
+                    formatter.EmitString(handle.ToConstantStringValueHandle(metadataReader));
                 }
-                genericArgs = formatter._outputBuilder.ToString();
-                formatter._outputBuilder.Clear();
+                if (!first)
+                {
+                    formatter._outputBuilder.Append(']');
+                }
             }
 
-            formatter.EmitTypeVector(metadataReader.GetMethodSignature(signature).Parameters);
-            string signatureString = formatter._outputBuilder.ToString();
+            formatter.EmitMethodParameters(metadataReader.GetMethodSignature(signature));
 
-            return (owningTypeString, genericArgs, methodName, signatureString);
+            return formatter._outputBuilder.ToString();
         }
 
-        public static (string, string, string, string) FormatMethodName(MetadataReader metadataReader, TypeDefinitionHandle enclosingTypeHandle, MethodHandle methodHandle)
+        public static string FormatMethodName(MetadataReader metadataReader, TypeDefinitionHandle enclosingTypeHandle, MethodHandle methodHandle)
         {
             MethodNameFormatter formatter = new MethodNameFormatter(metadataReader, SigTypeContext.FromMethod(metadataReader, enclosingTypeHandle, methodHandle));
 
             Method method = metadataReader.GetMethod(methodHandle);
             formatter.EmitTypeName(enclosingTypeHandle, Flags.NamespaceQualify);
+            formatter._outputBuilder.Append('.');
+            formatter.EmitString(method.Name);
 
-            string owningTypeString = formatter._outputBuilder.ToString();
-            formatter._outputBuilder.Clear();
-
-            string methodName = metadataReader.GetString(method.Name);
-            string genericArgs = null;
-            if (method.GenericParameters.Count > 0)
+            bool first = true;
+            foreach (GenericParameterHandle handle in method.GenericParameters)
             {
-                bool first = true;
-                foreach (GenericParameterHandle handle in method.GenericParameters)
+                if (first)
                 {
-                    if (first)
-                        first = false;
-                    else
-                        formatter._outputBuilder.Append(',');
-                    formatter.EmitTypeName(handle, Flags.None);
+                    first = false;
+                    formatter._outputBuilder.Append('[');
                 }
-                genericArgs = formatter._outputBuilder.ToString();
-                formatter._outputBuilder.Clear();
+                else
+                {
+                    formatter._outputBuilder.Append(',');
+                }
+                formatter.EmitTypeName(handle, Flags.None);
+            }
+            if (!first)
+            {
+                formatter._outputBuilder.Append(']');
             }
 
             formatter.EmitMethodParameters(methodHandle);
-            string signatureString = formatter._outputBuilder.ToString();
 
-            return (owningTypeString, genericArgs, methodName, signatureString);
+            return formatter._outputBuilder.ToString();
+        }
+
+        /// <summary>
+        /// Emit parenthesized method argument type list.
+        /// </summary>
+        /// <param name="methodSignature">Method signature to use for parameter formatting</param>
+        private void EmitMethodParameters(MethodSignature methodSignature)
+        {
+            _outputBuilder.Append('(');
+            EmitTypeVector(methodSignature.Parameters);
+            _outputBuilder.Append(')');
         }
 
         /// <summary>
@@ -139,6 +153,8 @@ namespace Internal.StackTraceMetadata
                 hasParameter = TryGetNextParameter(ref parameters, out parameter);
             }
 
+            _outputBuilder.Append('(');
+
             uint typeIndex = 0;
             foreach (Handle type in typeVector)
             {
@@ -161,6 +177,8 @@ namespace Internal.StackTraceMetadata
                     }
                 }
             }
+
+            _outputBuilder.Append(')');
         }
 
         /// <summary>
@@ -258,12 +276,28 @@ namespace Internal.StackTraceMetadata
         private void EmitNamespaceReferenceName(NamespaceReferenceHandle namespaceRefHandle)
         {
             NamespaceReference namespaceRef = _metadataReader.GetNamespaceReference(namespaceRefHandle);
+            if (!namespaceRef.ParentScopeOrNamespace.IsNil &&
+                namespaceRef.ParentScopeOrNamespace.HandleType == HandleType.NamespaceReference)
+            {
+                int charsWritten = _outputBuilder.Length;
+                EmitNamespaceReferenceName(namespaceRef.ParentScopeOrNamespace.ToNamespaceReferenceHandle(_metadataReader));
+                if (_outputBuilder.Length - charsWritten > 0)
+                    _outputBuilder.Append('.');
+            }
             EmitString(namespaceRef.Name);
         }
 
         private void EmitNamespaceDefinitionName(NamespaceDefinitionHandle namespaceDefHandle)
         {
             NamespaceDefinition namespaceDef = _metadataReader.GetNamespaceDefinition(namespaceDefHandle);
+            if (!namespaceDef.ParentScopeOrNamespace.IsNil &&
+                namespaceDef.ParentScopeOrNamespace.HandleType == HandleType.NamespaceDefinition)
+            {
+                int charsWritten = _outputBuilder.Length;
+                EmitNamespaceDefinitionName(namespaceDef.ParentScopeOrNamespace.ToNamespaceDefinitionHandle(_metadataReader));
+                if (_outputBuilder.Length - charsWritten > 0)
+                    _outputBuilder.Append('.');
+            }
             EmitString(namespaceDef.Name);
         }
 
@@ -273,12 +307,12 @@ namespace Internal.StackTraceMetadata
         private void EmitTypeReferenceName(TypeReferenceHandle typeRefHandle, Flags flags)
         {
             TypeReference typeRef = _metadataReader.GetTypeReference(typeRefHandle);
-            if (!typeRef.NamespaceOrEnclosingType.IsNil)
+            if (!typeRef.ParentNamespaceOrType.IsNil)
             {
-                if (typeRef.NamespaceOrEnclosingType.HandleType != HandleType.NamespaceReference)
+                if (typeRef.ParentNamespaceOrType.HandleType != HandleType.NamespaceReference)
                 {
                     // Nested type
-                    EmitTypeName(typeRef.NamespaceOrEnclosingType, flags);
+                    EmitTypeName(typeRef.ParentNamespaceOrType, flags);
                     if ((flags & Flags.ReflectionFormat) != 0)
                         _outputBuilder.Append('+');
                     else
@@ -287,7 +321,7 @@ namespace Internal.StackTraceMetadata
                 else if ((flags & Flags.NamespaceQualify) != 0)
                 {
                     int charsWritten = _outputBuilder.Length;
-                    EmitNamespaceReferenceName(typeRef.NamespaceOrEnclosingType.ToNamespaceReferenceHandle(_metadataReader));
+                    EmitNamespaceReferenceName(typeRef.ParentNamespaceOrType.ToNamespaceReferenceHandle(_metadataReader));
                     if (_outputBuilder.Length - charsWritten > 0)
                         _outputBuilder.Append('.');
                 }
@@ -298,20 +332,19 @@ namespace Internal.StackTraceMetadata
         private void EmitTypeDefinitionName(TypeDefinitionHandle typeDefHandle, Flags flags)
         {
             TypeDefinition typeDef = _metadataReader.GetTypeDefinition(typeDefHandle);
-            Handle namespaceOrEnclosingType = typeDef.NamespaceOrEnclosingType;
-            if (namespaceOrEnclosingType.HandleType == HandleType.TypeDefinition)
+            if (!typeDef.EnclosingType.IsNil)
             {
                 // Nested type
-                EmitTypeName(namespaceOrEnclosingType, flags);
+                EmitTypeName(typeDef.EnclosingType, flags);
                 if ((flags & Flags.ReflectionFormat) != 0)
                     _outputBuilder.Append('+');
                 else
                     _outputBuilder.Append('.');
             }
-            else if (namespaceOrEnclosingType.HandleType == HandleType.NamespaceDefinition && (flags & Flags.NamespaceQualify) != 0)
+            else if ((flags & Flags.NamespaceQualify) != 0)
             {
                 int charsWritten = _outputBuilder.Length;
-                EmitNamespaceDefinitionName(namespaceOrEnclosingType.ToNamespaceDefinitionHandle(_metadataReader));
+                EmitNamespaceDefinitionName(typeDef.NamespaceDefinition);
                 if (_outputBuilder.Length - charsWritten > 0)
                     _outputBuilder.Append('.');
             }
@@ -456,21 +489,9 @@ namespace Internal.StackTraceMetadata
 
             public Handle GetMethodVariable(int index)
             {
-                if (_methodContext is ConstantStringValueHandleCollection strings)
-                {
-                    foreach (ConstantStringValueHandle handle in strings)
-                    {
-                        if (index-- == 0)
-                            return handle;
-                    }
-
-                    Debug.Assert(false);
-                    return default;
-                }
-
-                return _methodContext is GenericParameterHandleCollection parameters
-                    ? GetHandleAt(parameters, index)
-                    : GetHandleAt((HandleCollection)_methodContext, index);
+                return _methodContext is GenericParameterHandleCollection ?
+                    GetHandleAt((GenericParameterHandleCollection)_methodContext, index) :
+                    GetHandleAt((HandleCollection)_methodContext, index);
             }
 
             private static object GetTypeContext(MetadataReader metadataReader, Handle handle)

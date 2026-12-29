@@ -120,7 +120,10 @@ namespace System.Dynamic.Utils
                         newArgs[j] = arguments[j];
                     }
                 }
-                newArgs?[i] = arg;
+                if (newArgs != null)
+                {
+                    newArgs[i] = arg;
+                }
             }
             if (newArgs != null)
             {

@@ -61,11 +61,9 @@ namespace System.Reflection.Runtime.General
 #endif
         }
 
-        internal Type GetModifiedType(Type unmodifiedType)
+        internal Type GetModifiedType(TypeContext typeContext)
         {
-            return Reader is null
-                ? ModifiedType.Create(unmodifiedType)
-                : ModifiedType.Create(unmodifiedType, (global::Internal.Metadata.NativeFormat.MetadataReader)Reader, _handle);
+            return ModifiedType.Create(Resolve(typeContext).ToType(), (global::Internal.Metadata.NativeFormat.MetadataReader)Reader, _handle);
         }
     }
 }

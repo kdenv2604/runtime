@@ -1,5 +1,10 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
+// --------------------------------------------------------------------------------
+// PEImage.inl
+//
+
+// --------------------------------------------------------------------------------
 
 #ifndef PEIMAGE_INL_
 #define PEIMAGE_INL_
@@ -9,15 +14,15 @@
 
 inline ULONG PEImage::AddRef()
 {
-    CONTRACTL
+    CONTRACT(ULONG)
     {
         PRECONDITION(m_refCount>0 && m_refCount < COUNT_T_MAX);
         NOTHROW;
         GC_NOTRIGGER;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
-    return static_cast<ULONG>(InterlockedIncrement(&m_refCount));
+    RETURN (static_cast<ULONG>(InterlockedIncrement(&m_refCount)));
 }
 
 inline const SString &PEImage::GetPath()
@@ -160,11 +165,7 @@ inline BOOL PEImage::HasLoadedLayout()
 {
     LIMITED_METHOD_CONTRACT;
     SUPPORTS_DAC;
-#ifdef PEIMAGE_FLAT_LAYOUT_ONLY
-    return m_pLayouts[IMAGE_FLAT]!=NULL;
-#else
     return m_pLayouts[IMAGE_LOADED]!=NULL;
-#endif
 }
 
 inline PTR_PEImageLayout PEImage::GetLoadedLayout()
@@ -194,11 +195,28 @@ inline BOOL PEImage::IsOpened()
     return m_pLayouts[IMAGE_LOADED]!=NULL || m_pLayouts[IMAGE_FLAT] !=NULL;
 }
 
-inline BOOL PEImage::HasHeaders()
+
+inline BOOL PEImage::IsReferenceAssembly()
 {
-    WRAPPER_NO_CONTRACT;
-    return GetOrCreateLayout(PEImageLayout::LAYOUT_ANY)->HasHeaders();
+    CONTRACTL
+    {
+        PRECONDITION(HasCorHeader());
+    }
+    CONTRACTL_END;
+
+    IMDInternalImport* mdImport = this->GetMDImport();
+    HRESULT hr = mdImport->GetCustomAttributeByName(TokenFromRid(1, mdtAssembly),
+                                           g_ReferenceAssemblyAttribute,
+                                           NULL,
+                                           NULL);
+    IfFailThrow(hr);
+    if (hr == S_OK) {
+        return TRUE;
+    }
+    _ASSERTE(hr == S_FALSE);
+    return FALSE;
 }
+
 
 inline BOOL PEImage::HasNTHeaders()
 {
@@ -328,7 +346,7 @@ inline PTR_PEImage PEImage::OpenImage(LPCWSTR pPath, MDInternalImportFlags flags
     {
         PEImageHolder pImage(new PEImage{pPath});
         pImage->Init(probeExtensionResult);
-        return dac_cast<PTR_PEImage>(pImage.Detach());
+        return dac_cast<PTR_PEImage>(pImage.Extract());
     }
 
     CrstHolder holder(&s_hashLock);
@@ -346,7 +364,7 @@ inline PTR_PEImage PEImage::OpenImage(LPCWSTR pPath, MDInternalImportFlags flags
         pImage->Init(probeExtensionResult);
 
         pImage->AddToHashMap();
-        return dac_cast<PTR_PEImage>(pImage.Detach());
+        return dac_cast<PTR_PEImage>(pImage.Extract());
     }
 
     found->AddRef();

@@ -31,7 +31,7 @@ namespace Internal.IL.Stubs
 
             // This helper field is needed to generate proper GC tracking. There is no direct way
             // to create interior pointer.
-            _helperFieldToken = _emitter.NewToken(_method.Context.GetWellKnownType(WellKnownType.Object).GetKnownField("m_pEEType"u8));
+            _helperFieldToken = _emitter.NewToken(_method.Context.GetWellKnownType(WellKnownType.Object).GetKnownField("m_pEEType"));
         }
 
         private void EmitLoadInteriorAddress(ILCodeStream codeStream, int offset)
@@ -94,7 +94,7 @@ namespace Internal.IL.Stubs
                 if (_method.Kind == ArrayMethodKind.Set)
                 {
                     MethodDesc checkArrayStore =
-                        context.SystemModule.GetKnownType("System.Runtime"u8, "RuntimeImports"u8).GetKnownMethod("RhCheckArrayStore"u8, null);
+                        context.SystemModule.GetKnownType("System.Runtime", "RuntimeImports").GetKnownMethod("RhCheckArrayStore", null);
 
                     codeStream.EmitLdArg(0);
                     codeStream.EmitLdArg(_rank + argStartOffset);
@@ -104,7 +104,7 @@ namespace Internal.IL.Stubs
                 else if (_method.Kind == ArrayMethodKind.AddressWithHiddenArg)
                 {
                     TypeDesc objectType = context.GetWellKnownType(WellKnownType.Object);
-                    TypeDesc eetypeType = context.SystemModule.GetKnownType("Internal.Runtime"u8, "MethodTable"u8);
+                    TypeDesc eetypeType = context.SystemModule.GetKnownType("Internal.Runtime", "MethodTable");
 
                     typeMismatchExceptionLabel = _emitter.NewCodeLabel();
 
@@ -119,14 +119,14 @@ namespace Internal.IL.Stubs
 
                     // MethodTable* actualElementType = this.m_pEEType->RelatedParameterType; // ArrayElementType
                     codeStream.EmitLdArg(0);
-                    codeStream.Emit(ILOpcode.ldfld, _emitter.NewToken(objectType.GetKnownField("m_pEEType"u8)));
+                    codeStream.Emit(ILOpcode.ldfld, _emitter.NewToken(objectType.GetKnownField("m_pEEType")));
                     codeStream.Emit(ILOpcode.call,
-                        _emitter.NewToken(eetypeType.GetKnownMethod("get_RelatedParameterType"u8, null)));
+                        _emitter.NewToken(eetypeType.GetKnownMethod("get_RelatedParameterType", null)));
 
                     // MethodTable* expectedElementType = hiddenArg->RelatedParameterType; // ArrayElementType
                     codeStream.EmitLdArg(hiddenArg);
                     codeStream.Emit(ILOpcode.call,
-                        _emitter.NewToken(eetypeType.GetKnownMethod("get_RelatedParameterType"u8, null)));
+                        _emitter.NewToken(eetypeType.GetKnownMethod("get_RelatedParameterType", null)));
 
                     // if (expectedElementType != actualElementType)
                     //     ThrowHelpers.ThrowArrayTypeMismatchException();
@@ -143,12 +143,12 @@ namespace Internal.IL.Stubs
             if (_rank == 1)
             {
                 TypeDesc objectType = context.GetWellKnownType(WellKnownType.Object);
-                TypeDesc eetypeType = context.SystemModule.GetKnownType("Internal.Runtime"u8, "MethodTable"u8);
+                TypeDesc eetypeType = context.SystemModule.GetKnownType("Internal.Runtime", "MethodTable");
 
                 codeStream.EmitLdArg(0);
-                codeStream.Emit(ILOpcode.ldfld, _emitter.NewToken(objectType.GetKnownField("m_pEEType"u8)));
+                codeStream.Emit(ILOpcode.ldfld, _emitter.NewToken(objectType.GetKnownField("m_pEEType")));
                 codeStream.Emit(ILOpcode.call,
-                    _emitter.NewToken(eetypeType.GetKnownMethod("get_IsSzArray"u8, null)));
+                    _emitter.NewToken(eetypeType.GetKnownMethod("get_IsSzArray", null)));
 
                 ILCodeLabel notSzArrayLabel = _emitter.NewCodeLabel();
                 codeStream.Emit(ILOpcode.brfalse, notSzArrayLabel);
@@ -238,13 +238,13 @@ namespace Internal.IL.Stubs
             codeStream.EmitLabel(rangeExceptionLabel); // Assumes that there is one "int" pushed on the stack
             codeStream.Emit(ILOpcode.pop);
 
-            MethodDesc throwHelper = context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowIndexOutOfRangeException"u8);
+            MethodDesc throwHelper = context.GetHelperEntryPoint("ThrowHelpers", "ThrowIndexOutOfRangeException");
             codeStream.EmitCallThrowHelper(_emitter, throwHelper);
 
             if (typeMismatchExceptionLabel != null)
             {
                 codeStream.EmitLabel(typeMismatchExceptionLabel);
-                codeStream.EmitCallThrowHelper(_emitter, context.GetHelperEntryPoint("ThrowHelpers"u8, "ThrowArrayTypeMismatchException"u8));
+                codeStream.EmitCallThrowHelper(_emitter, context.GetHelperEntryPoint("ThrowHelpers", "ThrowArrayTypeMismatchException"));
             }
         }
     }

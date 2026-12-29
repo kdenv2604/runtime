@@ -13,13 +13,7 @@ namespace DotnetFuzzing;
 
 public static class Program
 {
-    public static void Main(string[] args)
-    {
-        // Fuzzer constructors can run instrumented code before the libFuzzer loop initializes tracing.
-        Fuzzer.Run(_ => MainAsync(args).GetAwaiter().GetResult());
-    }
-
-    private static async Task MainAsync(string[] args)
+    public static async Task Main(string[] args)
     {
         IFuzzer[] fuzzers = typeof(Program).Assembly.GetTypes()
             .Where(t => t.IsClass && !t.IsAbstract)
@@ -70,15 +64,6 @@ public static class Program
             return;
         }
 
-        if (args.ElementAtOrDefault(1) == "--get-instrumented-assemblies")
-        {
-            foreach ((string assembly, string? prefixes) in GetInstrumentationTargets(fuzzer))
-            {
-                Console.WriteLine($"{assembly} {prefixes}");
-            }
-            return;
-        }
-
         RunFuzzer(fuzzer, inputFiles: args.Length > 1 ? args[1] : null);
     }
 
@@ -86,9 +71,6 @@ public static class Program
     {
         if (!string.IsNullOrEmpty(inputFiles))
         {
-            Console.WriteLine($"PID: {Environment.ProcessId}");
-            Console.WriteLine();
-
             string[] files = Directory.Exists(inputFiles)
                 ? Directory.GetFiles(inputFiles)
                 : [inputFiles];
@@ -119,15 +101,6 @@ public static class Program
         if (dictionaries.FirstOrDefault(dict => !fuzzers.Any(f => f.Dictionary == dict)) is { } unusedDictionary)
         {
             throw new Exception($"Dictionary '{unusedDictionary}' is not referenced by any fuzzer.");
-        }
-
-        string[] corpora = Directory.GetDirectories(Path.Combine(publishDirectory, "Corpora"))
-            .Select(Path.GetFileName)
-            .ToArray()!;
-
-        if (corpora.FirstOrDefault(corpus => !fuzzers.Any(f => f.Corpus == corpus)) is { } unusedCorpus)
-        {
-            throw new Exception($"Corpus '{unusedCorpus}' is not referenced by any fuzzer.");
         }
 
         Directory.CreateDirectory(outputDirectory);
@@ -181,20 +154,6 @@ public static class Program
                 File.Copy(Path.Combine(publishDirectory, "Dictionaries", dict), Path.Combine(fuzzerDirectory, "dictionary"), overwrite: true);
             }
 
-            if (fuzzer.Corpus is string corpus)
-            {
-                if (!corpora.Contains(corpus, StringComparer.Ordinal))
-                {
-                    throw new Exception($"Fuzzer '{fuzzer.Name}' is referencing a corpus '{fuzzer.Corpus}' that does not exist in the publish directory.");
-                }
-
-                Directory.CreateDirectory(Path.Combine(fuzzerDirectory, "corpus"));
-                foreach (string file in Directory.EnumerateFiles(Path.Combine(publishDirectory, "Corpora", corpus), "*", SearchOption.TopDirectoryOnly))
-                {
-                    File.Copy(file, Path.Combine(fuzzerDirectory, "corpus", Path.GetFileName(file)), overwrite: true);
-                }
-            }
-
             InstrumentAssemblies(fuzzer, fuzzerDirectory);
 
             File.WriteAllText(Path.Combine(fuzzerDirectory, "OneFuzzConfig.json"), GenerateOneFuzzConfigJson(fuzzer));
@@ -206,9 +165,12 @@ public static class Program
 
     private static IEnumerable<(string Assembly, string? Prefixes)> GetInstrumentationTargets(IFuzzer fuzzer)
     {
-        yield return ("DotnetFuzzing.dll", "DotnetFuzzing.Fuzzers. System.");
-
         bool instrumentCoreLib = fuzzer.TargetCoreLibPrefixes.Length > 0;
+
+        if (!instrumentCoreLib && fuzzer.TargetAssemblies.Length == 0)
+        {
+            throw new Exception($"Specify at least one target in {nameof(IFuzzer.TargetAssemblies)} or {nameof(IFuzzer.TargetCoreLibPrefixes)}.");
+        }
 
         foreach (string assembly in fuzzer.TargetAssemblies)
         {
@@ -228,7 +190,7 @@ public static class Program
                 continue;
             }
 
-            yield return (path, null);
+            yield return (path, fuzzer.TargetAssemblyPrefixes.Length > 0 ? string.Join(' ', fuzzer.TargetAssemblyPrefixes) : null);
         }
 
         if (instrumentCoreLib)
@@ -404,19 +366,8 @@ public static class Program
             script += " -dict=%~dp0dictionary";
         }
 
-        script += " -timeout=60";
-
         // Pass any additional arguments to the fuzzer.
         script += " %*";
-
-        // multiple corpus directories can be passed to the fuzzer, new test
-        // inputs are then added to the first one. We put the seed corpus after
-        // additional args so that if user specifies additional corpus dirs, the
-        // new inputs get added there instead.
-        if (fuzzer.Corpus is not null)
-        {
-            script += " %~dp0/corpus";
-        }
 
         return script;
     }

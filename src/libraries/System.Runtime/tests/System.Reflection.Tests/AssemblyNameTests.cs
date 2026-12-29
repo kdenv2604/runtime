@@ -303,7 +303,8 @@ namespace System.Reflection.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsFileLockingEnabled))]
+        [Fact]
+        [SkipOnPlatform(TestPlatforms.Browser, "File locking is not respected")]
         public static void GetAssemblyName_LockedFile()
         {
             using (var tempFile = new TempFile(Path.GetTempFileName(), 100))

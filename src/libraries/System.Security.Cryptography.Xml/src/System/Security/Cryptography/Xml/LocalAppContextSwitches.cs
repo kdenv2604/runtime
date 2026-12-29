@@ -7,7 +7,7 @@ namespace System
 {
     internal static partial class LocalAppContextSwitches
     {
-        internal const int DefaultMaxRecursionDepth = 64;
+        internal const int DefaultMaxDecryptionDepth = 64;
         internal const int DefaultMaxCanonicalizationAttributesPerElement = 512;
         internal const int DefaultMaxCount = 256;
         internal const string DangerousMaxRecursionDepthAppContextSwitch = "System.Security.Cryptography.Xml.DangerousMaxRecursionDepth";
@@ -23,9 +23,13 @@ namespace System
         internal const int DefaultMaxTransformsPerChain = 20;
         internal const int DefaultMaxDecryptedDataElements = 100;
 
-        // 0 disables the limit for compatibility. Negative values fall back to the default.
+        /// <summary>
+        /// Gets the maximum recursion depth for recursive XML operations.
+        /// Configurable via AppContext data "System.Security.Cryptography.Xml.DangerousMaxRecursionDepth".
+        /// Default value is 64. A value of 0 means infinite (no limit).
+        /// </summary>
         internal static int DangerousMaxRecursionDepth { get; } =
-            GetInt32Config(DangerousMaxRecursionDepthAppContextSwitch, DefaultMaxRecursionDepth, allowNegative: false);
+            GetInt32Config(DangerousMaxRecursionDepthAppContextSwitch, DefaultMaxDecryptionDepth, allowNegative: false);
 
         /// <summary>
         /// Gets the maximum number of attributes, and separately of namespace declarations, that
@@ -88,14 +92,11 @@ namespace System
         /// <summary>
         /// Gets the maximum number of <c>EncryptedData</c> references that may be processed during a single
         /// <see cref="System.Security.Cryptography.Xml.XmlDecryptionTransform"/> operation.
-        /// Configurable via AppContext data "System.Security.Cryptography.Xml.MaxDecryptedDataElements".
+        /// Configurable via AppContext data "System.Security.Cryptography.Xml.MaxEncryptedDataReferences".
         /// Default value is 100. A value of 0 means infinite (no limit).
         /// </summary>
         internal static int MaxDecryptedDataElements { get; } =
             GetInt32Config(MaxDecryptedDataElementsAppContextSwitch, DefaultMaxDecryptedDataElements, allowNegative: false);
-
-        internal static int MaxReferencesPerSignedInfo { get; } =
-            GetInt32Config("System.Security.Cryptography.MaxReferencesPerSignedInfo", defaultValue: 100);
 
         /// <summary>
         /// Gets the maximum number of encrypted elements processed during a decryption operation.
@@ -113,6 +114,13 @@ namespace System
         internal static bool AllowUnsafeTruncatedHmacSignatureVerification { get; } =
             GetBooleanConfig(AllowUnsafeTruncatedHmacSignatureVerificationAppContextSwitch, defaultValue: false);
 
+        /// <summary>
+        /// Gets an integer configuration value from AppContext data.
+        /// </summary>
+        /// <param name="appContextName">The AppContext data key name.</param>
+        /// <param name="defaultValue">The default value if not configured or invalid.</param>
+        /// <param name="allowNegative">Whether to allow negative values.</param>
+        /// <returns>The configured value or the default.</returns>
         private static int GetInt32Config(string appContextName, int defaultValue, bool allowNegative = true)
         {
             object? data = AppContext.GetData(appContextName);
@@ -136,6 +144,12 @@ namespace System
             return (allowNegative || value >= 0) ? value : defaultValue;
         }
 
+        /// <summary>
+        /// Gets a boolean configuration value from AppContext switch.
+        /// </summary>
+        /// <param name="appContextName">The AppContext switch name.</param>
+        /// <param name="defaultValue">The default value if not configured or invalid.</param>
+        /// <returns>The configured value or the default.</returns>
         private static bool GetBooleanConfig(string appContextName, bool defaultValue)
         {
             if (AppContext.TryGetSwitch(appContextName, out bool isEnabled))

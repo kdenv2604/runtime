@@ -7,7 +7,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection.Metadata.Ecma335;
-using ILCompiler.ReadyToRun.TypeSystem;
+
 using Internal;
 using Internal.JitInterface;
 using Internal.NativeFormat;
@@ -37,9 +37,6 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                 {
                     foreach (MethodWithGCInfo method in _factory.EnumerateCompiledMethods(null, CompiledMethodCategory.Instantiated))
                     {
-                        if (method.Method is AsyncResumptionStub)
-                            continue;
-
                         BuildSignatureForMethod(method, _factory);
                     }
                 }
@@ -56,7 +53,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
         public static byte[] BuildSignatureForMethodDefinedInModule(MethodDesc method, NodeFactory factory)
         {
-            EcmaMethod typicalMethod = (EcmaMethod)method.GetPrimaryMethodDesc().GetTypicalMethodDefinition();
+            EcmaMethod typicalMethod = (EcmaMethod)method.GetTypicalMethodDefinition();
 
             ModuleToken moduleToken;
             if (factory.CompilationModuleGroup.VersionsWithMethodBody(typicalMethod))
@@ -66,18 +63,14 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             else
             {
                 MutableModule manifestMetadata = factory.ManifestMetadataTable._mutableModule;
-                var handle = manifestMetadata.TryGetExistingEntityHandle(typicalMethod);
+                var handle = manifestMetadata.TryGetExistingEntityHandle(method.GetTypicalMethodDefinition());
                 Debug.Assert(handle.HasValue);
                 moduleToken = new ModuleToken(factory.ManifestMetadataTable._mutableModule, handle.Value);
             }
 
-            CompilerTypeSystemContext context = (CompilerTypeSystemContext)method.Context;
-            bool isUnboxStub = context.IsUnboxingThunk(method);
-            MethodDesc signatureMethod = isUnboxStub ? context.GetTargetOfUnboxingThunk(method) : method;
-
             ArraySignatureBuilder signatureBuilder = new ArraySignatureBuilder();
             signatureBuilder.EmitMethodSignature(
-                new MethodWithToken(signatureMethod, moduleToken, constrainedType: null, unboxing: isUnboxStub, genericContextObject: null),
+                new MethodWithToken(method, moduleToken, constrainedType: null, unboxing: false, context: null),
                 enforceDefEncoding: true,
                 enforceOwningType: moduleToken.Module is EcmaModule ? factory.CompilationModuleGroup.EnforceOwningType((EcmaModule)moduleToken.Module) : true,
                 factory.SignatureContext,
@@ -109,16 +102,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
             foreach (MethodWithGCInfo method in factory.EnumerateCompiledMethods(null, CompiledMethodCategory.Instantiated))
             {
-                // Resumption stubs are discovered via READYTORUN_FIXUP_ResumptionStubEntryPoint fixups
-                // on their parent async variant methods, so they do not need entries in the InstanceEntryPointTable.
-                if (method.Method is AsyncResumptionStub)
-                    continue;
-
-                CompilerTypeSystemContext context = (CompilerTypeSystemContext)method.Method.Context;
-                bool isUnboxingThunk = context.IsUnboxingThunk(method.Method);
-
-                Debug.Assert(method.Method.HasInstantiation || method.Method.OwningType.HasInstantiation || method.Method.IsAsyncVariant() ||
-                    isUnboxingThunk);
+                Debug.Assert(method.Method.HasInstantiation || method.Method.OwningType.HasInstantiation);
 
                 int methodIndex = factory.RuntimeFunctionsTable.GetIndex(method);
 
@@ -140,12 +124,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
                 EntryPointVertex entryPointVertex = new EntryPointWithBlobVertex((uint)methodIndex, fixupBlob, signatureBlob);
                 hashtableSection.Place(entryPointVertex);
-                // The runtime probes this table using GetVersionResilientMethodHashCode of the method it is
-                // looking for. It has no notion of the synthetic boxed type a thunk lives on, so key unboxing
-                // thunks by their target. The resulting collision with the regular entry is resolved by
-                // SigMatchesMethodDesc, since the signature records whether the entry is an unboxing one.
-                MethodDesc hashtableKeyMethod = isUnboxingThunk ? context.GetTargetOfUnboxingThunk(method.Method) : method.Method;
-                vertexHashtable.Append(unchecked((uint)hashtableKeyMethod.GetHashCode()), entryPointVertex);
+                vertexHashtable.Append(unchecked((uint)VersionResilientHashCode.MethodHashCode(method.Method)), entryPointVertex);
             }
 
             MemoryStream hashtableContent = new MemoryStream();

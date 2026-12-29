@@ -26,90 +26,11 @@
 #include "corsym.h"
 #include "generics.h"
 #include "stackwalk.h"
-#include "hostinformation.h"
-#include "externalmemoryhandle.h"
-#include "loaderallocator.hpp"
 
 #define PORTABLE_PDB_MINOR_VERSION              20557
 #define IMAGE_DEBUG_TYPE_EMBEDDED_PORTABLE_PDB  17
 
 #ifndef DACCESS_COMPILE
-
-#ifdef TARGET_BROWSER
-static void TryLoadInMemorySymbols(Module* pModule)
-{
-    STANDARD_VM_CONTRACT;
-
-    PEAssembly* pAssembly = pModule->GetPEAssembly();
-    if (!HostInformation::HasExternalProbe() || !pAssembly->HasLoadedPEImage())
-        return;
-
-    PEImageLayout* pLayout = pAssembly->GetLoadedLayout();
-    if (!pLayout->HasDirectoryEntry(IMAGE_DIRECTORY_ENTRY_DEBUG))
-        return;
-
-    COUNT_T debugDirectorySize = 0;
-    IMAGE_DEBUG_DIRECTORY* entries = reinterpret_cast<IMAGE_DEBUG_DIRECTORY*>(
-        pLayout->GetDirectoryEntryData(IMAGE_DIRECTORY_ENTRY_DEBUG, &debugDirectorySize));
-    if (entries == nullptr || debugDirectorySize % sizeof(IMAGE_DEBUG_DIRECTORY) != 0)
-        return;
-
-    for (COUNT_T i = 0; i < debugDirectorySize / sizeof(IMAGE_DEBUG_DIRECTORY); i++)
-    {
-        const IMAGE_DEBUG_DIRECTORY& entry = entries[i];
-        if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry.MinorVersion != PORTABLE_PDB_MINOR_VERSION)
-            continue;
-
-        RVA rva = entry.AddressOfRawData != 0 ? entry.AddressOfRawData : pLayout->OffsetToRva(entry.PointerToRawData);
-        if (entry.SizeOfData <= offsetof(CV_INFO_PDB70, path) || !pLayout->CheckRva(rva, entry.SizeOfData))
-            return;
-
-        const CV_INFO_PDB70* codeView = reinterpret_cast<const CV_INFO_PDB70*>(pLayout->GetRvaData(rva));
-        if (codeView->magic != CV_SIGNATURE_RSDS)
-            return;
-
-        size_t pathSize = entry.SizeOfData - offsetof(CV_INFO_PDB70, path);
-        size_t pathLength = strnlen(codeView->path, pathSize);
-        if (pathLength == pathSize)
-            return;
-
-        // CodeView paths can come from either Windows or Unix, regardless of the runtime platform.
-        const char* fileName = codeView->path;
-        for (size_t j = 0; j < pathLength; j++)
-        {
-            if (codeView->path[j] == '/' || codeView->path[j] == '\\')
-                fileName = codeView->path + j + 1;
-        }
-
-        if (*fileName == '\0')
-            return;
-
-        StackSString pdbPath;
-        const SString& assemblyPath = pAssembly->GetIdentityPath();
-        SString::CIterator directoryEnd = assemblyPath.End();
-        if (assemblyPath.FindBack(directoryEnd, DIRECTORY_SEPARATOR_CHAR_W))
-        {
-            directoryEnd++;
-            pdbPath.Set(assemblyPath, assemblyPath.Begin(), directoryEnd);
-        }
-        pdbPath.AppendUTF8(fileName);
-
-        void* pdbData = nullptr;
-        int64_t pdbSize = 0;
-        if (!HostInformation::ExternalAssemblyProbe(pdbPath, &pdbData, &pdbSize))
-            return;
-
-        if (pdbData == nullptr || pdbSize <= 0 || pdbSize > INT32_MAX)
-            COMPlusThrowHR(COR_E_BADIMAGEFORMAT);
-
-        GCX_PREEMP();
-        ReleaseHolder<CGrowableStream> symbolStream(new CGrowableStream(1.0f, 1));
-        IfFailThrow(symbolStream->Write(pdbData, static_cast<ULONG>(pdbSize), nullptr));
-        pModule->SetInMemorySymbolStream(symbolStream);
-        return;
-    }
-}
-#endif // TARGET_BROWSER
 
 //
 // Notes:
@@ -117,7 +38,7 @@ static void TryLoadInMemorySymbols(Module* pModule)
 //    Else if a native debugger is attached, this should send a native break event (kernel32!DebugBreak)
 //    Else, this should invoke Watson.
 //
-extern "C" void QCALLTYPE DebugDebugger_Break(QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE DebugDebugger_Break()
 {
     QCALL_CONTRACT;
 
@@ -159,8 +80,6 @@ extern "C" void QCALLTYPE DebugDebugger_Break(QCallExceptionStatus* qcallError)
     }
 
     END_QCALL;
-#else
-    *qcallError = 0;
 #endif // DEBUGGING_SUPPORTED
 }
 
@@ -273,13 +192,8 @@ static StackWalkAction GetStackFramesCallback(CrawlFrame* pCf, VOID* data)
     //        NOT AT ALL!!!, but we can assume it's a function
     //                       because we asked the stackwalker for it!
     MethodDesc* pFunc = pCf->GetFunction();
+
     DebugStackTrace::GetStackFramesData* pData = (DebugStackTrace::GetStackFramesData*)data;
-
-    if (pFunc != nullptr && pFunc == g_pEnvironmentCallEntryPointMethodDesc)
-    {
-        return SWA_CONTINUE;
-    }
-
     if (pData->cElements >= pData->cElementsAllocated)
     {
         DebugStackTrace::Element* pTemp = new (nothrow) DebugStackTrace::Element[2*pData->cElementsAllocated];
@@ -370,39 +284,10 @@ static void GetStackFrames(DebugStackTrace::GetStackFramesData *pData)
     }
 }
 
-extern "C" void QCALLTYPE AsyncHelpers_AddContinuationToExInternal(
-    void* diagnosticIP,
-    QCall::ObjectHandleOnStack exception,
-    QCallExceptionStatus* qcallError)
-{
-    QCALL_CONTRACT;
-
-    BEGIN_QCALL;
-
-    GCX_COOP();
-
-    OBJECTREF pException = (OBJECTREF)exception.Get();
-    _ASSERTE(pException != NULL);
-
-    // populate exception with information from the continuation object
-    EECodeInfo codeInfo((PCODE)diagnosticIP);
-    _ASSERTE(codeInfo.IsValid());
-    MethodDesc* methodDesc = codeInfo.GetMethodDesc();
-    StackTraceInfo::AppendElement(
-        pException,
-        (UINT_PTR)diagnosticIP,
-        0,
-        methodDesc,
-        NULL);
-
-    END_QCALL;
-}
-
 extern "C" void QCALLTYPE StackTrace_GetStackFramesInternal(
     QCall::ObjectHandleOnStack stackFrameHelper,
     BOOL fNeedFileInfo,
-    QCall::ObjectHandleOnStack exception,
-    QCallExceptionStatus* qcallError)
+    QCall::ObjectHandleOnStack exception)
 {
     QCALL_CONTRACT;
 
@@ -644,15 +529,15 @@ extern "C" void QCALLTYPE StackTrace_GetStackFramesInternal(
                 // limitations (doesn't support in-memory or embedded PDBs).
                 if (pModule->GetPEAssembly()->HasLoadedPEImage())
                 {
-                    PEImageLayout* pe = pModule->GetPEAssembly()->GetLoadedLayout();
-                    if (pe->HasDirectoryEntry(IMAGE_DIRECTORY_ENTRY_DEBUG))
+                    PEDecoder* pe = pModule->GetPEAssembly()->GetLoadedLayout();
+                    IMAGE_DATA_DIRECTORY* debugDirectoryEntry = pe->GetDirectoryEntry(IMAGE_DIRECTORY_ENTRY_DEBUG);
+                    if (debugDirectoryEntry != nullptr)
                     {
-                        COUNT_T debugDirSize = 0;
-                        IMAGE_DEBUG_DIRECTORY* debugDirectory = (IMAGE_DEBUG_DIRECTORY*)(TADDR)pe->GetDirectoryEntryData(IMAGE_DIRECTORY_ENTRY_DEBUG, &debugDirSize);
+                        IMAGE_DEBUG_DIRECTORY* debugDirectory = (IMAGE_DEBUG_DIRECTORY*)pe->GetDirectoryData(debugDirectoryEntry);
                         if (debugDirectory != nullptr)
                         {
                             size_t nbytes = 0;
-                            while (nbytes < debugDirSize)
+                            while (nbytes < debugDirectoryEntry->Size)
                             {
                                 if ((debugDirectory->Type == IMAGE_DEBUG_TYPE_CODEVIEW && debugDirectory->MinorVersion == PORTABLE_PDB_MINOR_VERSION) ||
                                     (debugDirectory->Type == IMAGE_DEBUG_TYPE_EMBEDDED_PORTABLE_PDB))
@@ -870,13 +755,6 @@ extern "C" void QCALLTYPE StackTrace_GetStackFramesInternal(
 
                     // If there is a in memory symbol stream
                     CGrowableStream* stream = pModule->GetInMemorySymbolStream();
-#ifdef TARGET_BROWSER
-                    if (stream == nullptr)
-                    {
-                        TryLoadInMemorySymbols(pModule);
-                        stream = pModule->GetInMemorySymbolStream();
-                    }
-#endif // TARGET_BROWSER
                     if (stream != NULL)
                     {
                         MemoryRange range = stream->GetRawBuffer();
@@ -888,14 +766,6 @@ extern "C" void QCALLTYPE StackTrace_GetStackFramesInternal(
                         CLR_I4 *pInMemoryPdbSize = (CLR_I4 *)((I4ARRAYREF)gc.pStackFrameHelper->rgiInMemoryPdbSize)->GetDirectPointerToNonObjectElements();
                         pInMemoryPdbSize[iNumValidFrames] = (CLR_I4)range.Size();
                     }
-#ifdef TARGET_BROWSER
-                    else if (pPEAssembly->HasLoadedPEImage() && pPEAssembly->GetLoadedLayout()->IsWebcilFormat())
-                    {
-                        // PEReader cannot read Webcil. A failed lookup must not prevent symbol lookup for other frames.
-                        CLR_I4* methodTokens = (CLR_I4*)((I4ARRAYREF)gc.pStackFrameHelper->rgiMethodToken)->GetDirectPointerToNonObjectElements();
-                        methodTokens[iNumValidFrames] = 0;
-                    }
-#endif // TARGET_BROWSER
                     else
                     {
                         // Set the pdb path (assembly file name)
@@ -920,7 +790,7 @@ extern "C" void QCALLTYPE StackTrace_GetStackFramesInternal(
     END_QCALL;
 }
 
-extern "C" MethodDesc* QCALLTYPE StackFrame_GetMethodDescFromNativeIP(LPVOID ip, QCallExceptionStatus* qcallError)
+extern "C" MethodDesc* QCALLTYPE StackFrame_GetMethodDescFromNativeIP(LPVOID ip)
 {
     QCALL_CONTRACT;
 
@@ -942,20 +812,20 @@ extern "C" MethodDesc* QCALLTYPE StackFrame_GetMethodDescFromNativeIP(LPVOID ip,
     return pResult;
 }
 
+FORCEINLINE void HolderDestroyStrongHandle(OBJECTHANDLE h) { if (h != NULL) DestroyStrongHandle(h); }
+typedef Wrapper<OBJECTHANDLE, DoNothing<OBJECTHANDLE>, HolderDestroyStrongHandle, 0> StrongHandleHolder;
+
 // receives a custom notification object from the target and sends it to the RS via
 // code:Debugger::SendCustomDebuggerNotification
 // Argument: dataUNSAFE - a pointer the custom notification object being sent
-extern "C" void QCALLTYPE DebugDebugger_CustomNotification(QCall::ObjectHandleOnStack data, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE DebugDebugger_CustomNotification(QCall::ObjectHandleOnStack data)
 {
     QCALL_CONTRACT;
 
 #ifdef DEBUGGING_SUPPORTED
     // Send notification only if the debugger is attached
     if (!CORDebuggerAttached())
-    {
-        *qcallError = 0;
         return;
-    }
 
     BEGIN_QCALL;
 
@@ -964,14 +834,14 @@ extern "C" void QCALLTYPE DebugDebugger_CustomNotification(QCall::ObjectHandleOn
     Thread * pThread = GetThread();
     AppDomain * pAppDomain = AppDomain::GetCurrentDomain();
 
-    StrongHandleHolder objHandle(pAppDomain->CreateStrongHandle(data.Get()));
+    StrongHandleHolder objHandle = pAppDomain->CreateStrongHandle(data.Get());
     MethodTable* pMT = data.Get()->GetGCSafeMethodTable();
     Module* pModule = pMT->GetModule();
-    Assembly* pAssembly = pModule->GetAssembly();
+    DomainAssembly* pDomainAssembly = pModule->GetDomainAssembly();
     mdTypeDef classToken = pMT->GetCl();
 
     pThread->SetThreadCurrNotification(objHandle);
-    g_pDebugInterface->SendCustomDebuggerNotification(pThread, pAssembly, classToken);
+    g_pDebugInterface->SendCustomDebuggerNotification(pThread, pDomainAssembly, classToken);
     pThread->ClearThreadCurrNotification();
 
     if (pThread->IsAbortRequested())
@@ -980,8 +850,6 @@ extern "C" void QCALLTYPE DebugDebugger_CustomNotification(QCall::ObjectHandleOn
     }
 
     END_QCALL;
-#else
-    *qcallError = 0;
 #endif // DEBUGGING_SUPPORTED
 }
 
@@ -1009,99 +877,6 @@ extern "C" BOOL QCALLTYPE DebugDebugger_IsManagedDebuggerAttached()
     return FALSE;
 #endif
 }
-
-#ifdef DEBUGGING_SUPPORTED
-// Function evaluation entrypoints require an active debugger-owned evaluation.
-extern "C" void QCALLTYPE DebugDebugger_PrepareFuncEvalResult(
-    DebuggerFuncEvalContext* pContext, QCall::TypeHandle type,
-    QCallExceptionStatus* qcallError)
-{
-    QCALL_CONTRACT;
-    BEGIN_QCALL;
-    _ASSERTE(g_pDebugInterface != nullptr);
-    TypeHandle resultType = type.AsTypeHandle();
-    {
-        GCX_COOP();
-        g_pDebugInterface->SetFuncEvalResultType(pContext->pEval, resultType);
-        if (resultType.IsByRefLike())
-        {
-            if ((pContext->flags & FuncEvalExternalResult) == 0)
-            {
-                resultType.GetMethodTable()->EnsureInstanceActive();
-                pContext->pResultData =
-                    g_pDebugInterface->AllocateFuncEvalExternalResult(pContext->pEval, resultType);
-                pContext->flags |= FuncEvalExternalResult;
-            }
-        }
-        else if (pContext->kind != DebuggerFuncEvalKind::NewObjectNoConstructor &&
-                 (resultType.GetSignatureCorElementType() == ELEMENT_TYPE_VALUETYPE ||
-                  ((pContext->flags & FuncEvalNewObject) != 0 && resultType.IsValueType())))
-        {
-            // No-constructor value types are allocated as objects directly, preserving true Nullable<T> boxes.
-            // This scratch space is only needed for invocation results that are boxed afterward.
-            MethodTable* pMT = resultType.GetMethodTable();
-            pMT->EnsureInstanceActive();
-            SIZE_T size = pMT->GetNumInstanceFieldBytes();
-            NewArrayHolder<BYTE> memory(new BYTE[size]);
-            memset(memory, 0, size);
-            ExternalMemoryHandle* handle = ExternalMemoryHandle::Add(resultType, memory);
-            pContext->pResultData = memory.Detach();
-            pContext->pTemporaryResult = handle;
-            pContext->flags |= FuncEvalValueTypeResult;
-        }
-        if (resultType.IsByRef())
-        {
-            g_pDebugInterface->ProtectFuncEvalByRefResult(pContext->pEval, resultType);
-        }
-    }
-    END_QCALL;
-}
-
-extern "C" BOOL QCALLTYPE DebugDebugger_ReadFuncEvalPrimitiveRegister(
-    DebuggerFuncEvalContext* pContext, UINT32 index, UINT64* pValue)
-{
-    QCALL_CONTRACT_NO_GC_TRANSITION;
-    _ASSERTE(g_pDebugInterface != nullptr);
-    return g_pDebugInterface->ReadFuncEvalPrimitiveRegister(pContext->pEval, index, pValue);
-}
-
-extern "C" void QCALLTYPE DebugDebugger_WriteFuncEvalObjectRegister(
-    DebuggerFuncEvalContext* pContext, UINT32 index, QCall::ObjectHandleOnStack value,
-    QCallExceptionStatus* qcallError)
-{
-    QCALL_CONTRACT;
-    BEGIN_QCALL;
-    _ASSERTE(g_pDebugInterface != nullptr);
-    {
-        GCX_COOP();
-        _ASSERTE(index < pContext->argumentCount);
-        OBJECTREF object = value.Get();
-        GCPROTECT_BEGIN(object);
-        SIZE_T bits = static_cast<SIZE_T>(ObjToArgSlot(object));
-        g_pDebugInterface->WriteFuncEvalRegister(pContext->pEval, index, &bits, sizeof(bits));
-        GCPROTECT_END();
-    }
-    END_QCALL;
-}
-
-extern "C" void QCALLTYPE DebugDebugger_WriteFuncEvalRegister(
-    DebuggerFuncEvalContext* pContext, UINT32 index, void* pValue, UINT32 size,
-    QCallExceptionStatus* qcallError)
-{
-    QCALL_CONTRACT;
-    BEGIN_QCALL;
-    _ASSERTE(g_pDebugInterface != nullptr);
-    {
-        GCX_COOP();
-        _ASSERTE(index < pContext->argumentCount);
-        _ASSERTE(size <= sizeof(DebuggerFuncEvalCapturedArgument));
-        _ASSERTE(!CorTypeInfo::IsObjRef_NoThrow((CorElementType)pContext->pArguments[index].elementType));
-        g_pDebugInterface->WriteFuncEvalRegister(pContext->pEval, index, pValue, size);
-    }
-    END_QCALL;
-}
-#endif // DEBUGGING_SUPPORTED
-
 #endif // !DACCESS_COMPILE
 
 void DebugStackTrace::GetStackFramesFromException(OBJECTREF * e,
@@ -1176,37 +951,25 @@ void DebugStackTrace::GetStackFramesFromException(OBJECTREF * e,
                 // push frames and the method body is therefore non-contiguous.
                 // Currently such methods always return an IP of 0, so they're easy
                 // to spot.
-                DWORD dwNativeOffset = 0;
-                UINT_PTR ip = cur.ip;
-                if (cur.flags & STEF_CONTINUATION)
-                {
-                    EECodeInfo codeInfo((PCODE)ip);
-                    if (codeInfo.IsValid())
-                    {
-                        PCODE startAddress = codeInfo.GetStartAddress();
-                        dwNativeOffset = (DWORD)(ip - startAddress);
-                    }
-                }
+                DWORD dwNativeOffset;
 
+                UINT_PTR ip = cur.ip;
+#if defined(DACCESS_COMPILE) && defined(TARGET_AMD64)
+                // Compensate for a bug in the old EH that for a frame that faulted
+                // has the ip pointing to an address before the faulting instruction
+                if ((i == 0) && ((cur.flags & STEF_IP_ADJUSTED) == 0))
+                {
+                    ip -= 1;
+                }
+#endif // DACCESS_COMPILE && TARGET_AMD64
+                if (ip)
+                {
+                    EECodeInfo codeInfo(ip);
+                    dwNativeOffset = codeInfo.GetRelOffset();
+                }
                 else
                 {
-#if defined(DACCESS_COMPILE) && defined(TARGET_AMD64)
-                    // Compensate for a bug in the old EH that for a frame that faulted
-                    // has the ip pointing to an address before the faulting instruction
-                    if ((i == 0) && ((cur.flags & STEF_IP_ADJUSTED) == 0))
-                    {
-                        ip -= 1;
-                    }
-#endif // DACCESS_COMPILE && TARGET_AMD64
-                    if (ip)
-                    {
-                        EECodeInfo codeInfo(ip);
-                        dwNativeOffset = codeInfo.GetRelOffset();
-                    }
-                    else
-                    {
-                        dwNativeOffset = 0;
-                    }
+                    dwNativeOffset = 0;
                 }
 
                 pData->pElements[i].InitPass1(
@@ -1281,7 +1044,7 @@ bool CheckNativeToILCacheCore(void* ip, bool fAdjustOffset, uint32_t* pILOffset)
     // Check the cache for the IP
     int hashCode = MixPointerIntoHash(ip);
     StackWalkNativeToILCacheEntry* cacheTable = VolatileLoad(&s_stackWalkCache);
-
+    
     if (cacheTable == NULL)
     {
         // Cache is not initialized
@@ -1342,8 +1105,6 @@ void InsertIntoNativeToILCache(void* ip, bool fAdjustOffset, uint32_t dwILOffset
     CONTRACTL
     {
         THROWS;
-        GC_TRIGGERS;
-        MODE_COOPERATIVE;
     }
     CONTRACTL_END;
 
@@ -1356,7 +1117,7 @@ void InsertIntoNativeToILCache(void* ip, bool fAdjustOffset, uint32_t dwILOffset
     }
 
     // Insert the IP and IL offset into the cache
-
+    
     LONG versionStart = VolatileLoadWithoutBarrier(&s_stackWalkNativeToILCacheVersion);
     if ((versionStart & 1) == 1)
     {
@@ -1488,7 +1249,7 @@ size_t WalkILOffsetsCallback(ICorDebugInfo::OffsetMapping *pOffsetMapping, void 
             // We are looking for an IL offset, and all IL offsets are are about portions of the method that are after the native offset we were passed initially.
             // Treat this like a PROLOG and set the IL offset to 0
             pWalkData->dwFinalILOffset = 0;
-            return 1;
+            return 1; 
         }
         pWalkData->dwILOffsetFound = pOffsetMapping->ilOffset;
     }
@@ -1501,7 +1262,7 @@ size_t WalkILOffsetsCallback(ICorDebugInfo::OffsetMapping *pOffsetMapping, void 
             if (pWalkData->skipPrologCase)
             {
                 if (pWalkData->prevILOffsetFound != (DWORD)ICorDebugInfo::NO_MAPPING &&
-                    pWalkData->prevILOffsetFound != (DWORD)ICorDebugInfo::PROLOG &&
+                    pWalkData->prevILOffsetFound != (DWORD)ICorDebugInfo::PROLOG && 
                     pWalkData->prevILOffsetFound != (DWORD)ICorDebugInfo::EPILOG)
                 {
                     // We found a valid IL offset after the prolog, so set the final IL offset to the one we found
@@ -1591,19 +1352,19 @@ void ValidateILOffset(MethodDesc *pFunc, uint8_t* ip)
 
     DWORD dwILOffsetDebugInterface = 0;
     DWORD dwILOffsetWalk = 0;
-
+    
     bool bResGetILOffsetFromNative = g_pDebugInterface->GetILOffsetFromNative(
         pFunc,
         (LPCBYTE)ip,
         dwNativeOffset,
         &dwILOffsetDebugInterface);
-
+        
     WalkILOffsetsData data(dwNativeOffset);
     TADDR startAddress = codeInfo.GetStartAddress();
     DebugInfoRequest request;
     request.InitFromStartingAddr(codeInfo.GetMethodDesc(), startAddress);
     bool bWalkILOffsets;
-
+    
     if (pFunc->IsDynamicMethod())
     {
         bWalkILOffsets = false;
@@ -1793,7 +1554,7 @@ void DebugStackTrace::Element::InitPass2()
 
     bool bRes = false;
 
-    bool fAdjustOffset = (this->flags & STEF_IP_ADJUSTED) == 0 && this->dwOffset > 0 && !(this->flags & STEF_CONTINUATION);
+    bool fAdjustOffset = (this->flags & STEF_IP_ADJUSTED) == 0 && this->dwOffset > 0;
 
     // Check the cache!
     uint32_t dwILOffsetFromCache;
@@ -1849,7 +1610,7 @@ int32_t ILToNativeMapArrays::CompareILOffsets(uint32_t ilOffsetA, uint32_t ilOff
 {
     if (ilOffsetA == ilOffsetB)
     {
-        return 0;
+        return 0; 
     }
 
     if (ilOffsetA == (uint32_t)ICorDebugInfo::PROLOG)
@@ -1941,7 +1702,7 @@ int32_t ILToNativeMapArrays::Partition(uint32_t* rguiNativeOffset, uint32_t *rgu
 {
     LIMITED_METHOD_CONTRACT;
 
-    // Choose the pivot as the middle element and
+    // Choose the pivot as the middle element and 
     // pull the pivot the the end of the array.
     Swap(rguiNativeOffset, rguiILOffset, low + (high - low) / 2, high);
 
@@ -2003,7 +1764,7 @@ void ILToNativeMapArrays::AddEntry(ICorDebugInfo::OffsetMapping *pOffsetMapping)
         if (callInstrSequence < 2)
         {
             // Check to see if we should prefer to drop this mapping in favor of a future mapping.
-            if ((m_rguiILOffset.GetCount() > 0) &&
+            if ((m_rguiILOffset.GetCount() > 0) && 
                 (m_rguiILOffset[m_rguiILOffset.GetCount() - 1] == pOffsetMapping->ilOffset))
             {
                 callInstrSequence = 0;

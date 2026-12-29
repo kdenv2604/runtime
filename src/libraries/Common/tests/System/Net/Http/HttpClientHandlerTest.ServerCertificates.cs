@@ -307,7 +307,7 @@ namespace System.Net.Http.Functional.Tests
 
 #if WINHTTPHANDLER_TEST
         [OuterLoop("Uses external servers")]
-        [ConditionalFact(typeof(HttpClientHandler_ServerCertificates_Test), nameof(ClientSupportsDHECipherSuites))]
+        [ConditionalFact(nameof(ClientSupportsDHECipherSuites))]
         [ActiveIssue("https://github.com/dotnet/runtime/issues/106634", typeof(PlatformDetection), nameof(PlatformDetection.IsAlpine))]
         public async Task NoCallback_RevokedCertificate_NoRevocationChecking_Succeeds()
         {

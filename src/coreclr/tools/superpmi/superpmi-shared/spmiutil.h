@@ -8,12 +8,6 @@
 #define _SPMIUtil
 
 #include "methodcontext.h"
-#ifdef TARGET_WINDOWS
-#define GET_PROC_ADDRESS ::GetProcAddress
-#else
-#include <dlfcn.h>
-#define GET_PROC_ADDRESS ::dlsym
-#endif
 
 bool BreakOnDebugBreakorAV();
 void SetBreakOnDebugBreakOrAV(bool value);
@@ -27,15 +21,13 @@ char* GetEnvironmentVariableWithDefaultA(const char* envVarName, const char* def
 
 WCHAR* GetEnvironmentVariableWithDefaultW(const WCHAR* envVarName, const WCHAR* defaultValue = nullptr);
 
-const char* GetEnvWithDefault(const char* envVarName, const char* defaultValue = nullptr);
+#ifdef TARGET_UNIX
+LPSTR GetCommandLineA();
+#endif // TARGET_UNIX
 
-std::string GetProcessCommandLine();
+bool LoadRealJitLib(HMODULE& realJit, WCHAR* realJitPath);
 
-bool LoadRealJitLib(HMODULE& realJit, const std::string& realJitPath);
-
-std::string GetResultFileName(const std::string& folderPath,
-                              const std::string& fileName,
-                              const std::string& extension);
+WCHAR* GetResultFileName(const WCHAR* folderPath, const WCHAR* fileName, const WCHAR* extension);
 
 // SuperPMI stores handles as unsigned 64-bit integers, no matter the platform the collection happens on
 // (32 or 64 bit). Handles are defined as pointers. We need to be careful when converting from a handle
@@ -63,8 +55,7 @@ enum SPMI_TARGET_ARCHITECTURE
     SPMI_TARGET_ARCHITECTURE_ARM64,
     SPMI_TARGET_ARCHITECTURE_ARM,
     SPMI_TARGET_ARCHITECTURE_LOONGARCH64,
-    SPMI_TARGET_ARCHITECTURE_RISCV64,
-    SPMI_TARGET_ARCHITECTURE_WASM32,
+    SPMI_TARGET_ARCHITECTURE_RISCV64
 };
 
 SPMI_TARGET_ARCHITECTURE GetSpmiTargetArchitecture();
@@ -73,8 +64,7 @@ void SetSpmiTargetArchitecture(SPMI_TARGET_ARCHITECTURE spmiTargetArchitecture);
 inline bool IsSpmiTarget32Bit()
 {
     return (GetSpmiTargetArchitecture() == SPMI_TARGET_ARCHITECTURE_X86) ||
-           (GetSpmiTargetArchitecture() == SPMI_TARGET_ARCHITECTURE_ARM) ||
-           (GetSpmiTargetArchitecture() == SPMI_TARGET_ARCHITECTURE_WASM32);
+           (GetSpmiTargetArchitecture() == SPMI_TARGET_ARCHITECTURE_ARM);
 }
 
 inline bool IsSpmiTarget64Bit()
@@ -93,7 +83,6 @@ inline size_t SpmiTargetPointerSize()
 void PutArm64Rel28(UINT32* pCode, INT32 imm28);
 void PutArm64Rel21(UINT32* pCode, INT32 imm21);
 void PutArm64Rel12(UINT32* pCode, INT32 imm12);
-void PutArm64Rel12Ldr(UINT32* pCode, INT32 imm12);
 
 void PutThumb2Mov32(UINT16* p, UINT32 imm32);
 void PutThumb2BlRel24(UINT16* p, INT32 imm24);
@@ -108,8 +97,8 @@ bool Is32BitThumb2Instruction(UINT16* p);
 UINT32 ExtractArm32MovImm(UINT32 instr);
 void PutArm32MovtConstant(UINT32* p, unsigned con);
 
-INT64 GetRiscV64AuipcCombo(UINT32 * pCode, bool isStype);
-void PutRiscV64AuipcCombo(UINT32 * pCode, INT64 offset, bool isStype);
+INT64 GetRiscV64AuipcItype(UINT32 * pCode);
+void PutRiscV64AuipcItype(UINT32 * pCode, INT64 offset);
 
 template <typename T, int size>
 inline constexpr unsigned ArrLen(T (&)[size])

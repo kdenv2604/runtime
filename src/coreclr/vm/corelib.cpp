@@ -13,7 +13,7 @@
 // Headers for all ECall entrypoints
 //
 #include "arraynative.h"
-#include "dllimport.h"
+#include "objectnative.h"
 #include "comdelegate.h"
 #include "customattribute.h"
 #include "comdynamic.h"
@@ -23,10 +23,16 @@
 #include "commodule.h"
 #include "marshalnative.h"
 #include "nativelibrarynative.h"
+#include "system.h"
 #include "comutilnative.h"
 #include "comsynchronizable.h"
+#include "floatdouble.h"
+#include "floatsingle.h"
+#include "divmodint.h"
+#include "comdatetime.h"
 #include "debugdebugger.h"
 #include "assemblynative.hpp"
+#include "comwaithandle.h"
 
 #include "proftoeeinterfaceimpl.h"
 
@@ -41,7 +47,7 @@
 #include "mlinfo.h"
 
 #ifdef FEATURE_COMINTEROP
-#include "olevariant.h"
+#include "variant.h"
 #endif // FEATURE_COMINTEROP
 
 #if defined(FEATURE_COMWRAPPERS)
@@ -70,7 +76,6 @@
 #endif //FEATURE_PERFTRACING
 
 #include "tailcallhelp.h"
-#include "interpexec.h"
 
 ///////////////////////////////////////////////////////////////////////////////
 //
@@ -183,7 +188,7 @@ enum _gsigc {
 // it is zero. An assertion failure results in error C2118: negative subscript.
 #define DEFINE_METASIG(body)            body
 #define DEFINE_METASIG_T(body)
-#define METASIG_BODY(varname, types)    static_assert(types 0 == 0);
+#define METASIG_BODY(varname, types)    C_ASSERT(types 0 == 0);
 #define METASIG_ATOM(x)                 0+
 #define METASIG_RECURSE                 1
 #define C(x)                            1+
@@ -199,7 +204,7 @@ enum _gsigc {
 // it is non zero. An assertion failure results in error C2118: negative subscript.
 #define DEFINE_METASIG(body)
 #define DEFINE_METASIG_T(body)          body
-#define METASIG_BODY(varname, types)    static_assert(types 0 != 0);
+#define METASIG_BODY(varname, types)    C_ASSERT(types 0 != 0);
 #define METASIG_ATOM(x)                 0+
 #define METASIG_RECURSE                 1
 #define C(x)                            1+
@@ -255,3 +260,44 @@ const CoreLibFieldDescription c_rgCoreLibFieldDescriptions[] =
     #include "corelib.h"
 };
 const USHORT c_nCoreLibFieldDescriptions = ARRAY_SIZE(c_rgCoreLibFieldDescriptions) + 1;
+
+///////////////////////////////////////////////////////////////////////////////
+//
+// ECalls
+//
+
+// When compiling crossgen, we only need the target version of the ecall tables
+
+#define FCFuncFlags(dynamicID) \
+    (BYTE*)( (((BYTE)dynamicID) << 24) )
+
+#define FCFuncElement(name, impl) FCFuncFlags(ECall::InvalidDynamicFCallId), \
+    (LPVOID)GetEEFuncEntryPoint(impl), (LPVOID)name,
+
+#define FCFuncElementSig(name,sig,impl) \
+    FCFuncFlag_HasSignature + FCFuncElement(name, impl) (LPVOID)sig,
+
+#define FCDynamic(name,dynamicID) FCFuncFlags(dynamicID), \
+    NULL, (LPVOID)name,
+
+#define FCDynamicSig(name,sig,dynamicID) \
+    FCFuncFlag_HasSignature + FCDynamic(name,dynamicID) (LPVOID)sig,
+
+#define FCUnreferenced FCFuncFlag_Unreferenced +
+
+#define FCFuncStart(name) static const LPVOID name[] = {
+#define FCFuncEnd() FCFuncFlag_EndOfArray + FCFuncFlags(ECall::InvalidDynamicFCallId) };
+
+#include "ecalllist.h"
+
+// Extern definitions so that ecall.cpp can see these tables
+extern const ECClass c_rgECClasses[];
+extern const int c_nECClasses;
+
+const ECClass c_rgECClasses[] =
+{
+#define FCClassElement(name,namespace,funcs) {name, namespace, funcs},
+#include "ecalllist.h"
+};  // c_rgECClasses[]
+
+const int c_nECClasses = ARRAY_SIZE(c_rgECClasses);

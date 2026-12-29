@@ -2,46 +2,26 @@
 rem
 rem This file invokes cmake and generates the build system for windows.
 
-set __argCount=0
-for %%x in (%*) do set /A __argCount+=1
+setlocal
 
-if %__argCount% lss 4 goto :USAGE
-if %1=="/?" goto :USAGE
+set argC=0
+for %%x in (%*) do Set /A argC+=1
 
-set __Os=%5
+if %argC% lss 4 GOTO :USAGE
+if %1=="/?" GOTO :USAGE
+
+setlocal enabledelayedexpansion
 set "__repoRoot=%~dp0..\.."
 :: normalize
 for %%i in ("%__repoRoot%") do set "__repoRoot=%%~fi"
 
-:: Set up the EMSDK environment before setlocal so that it propagates to the caller.
-:: Written without a parenthesized block so that %WASM_TOOL_CACHE_RESULT% expands without
-:: delayed expansion, which cannot be enabled here without discarding emsdk_env's variables.
-if /i not "%__Os%" == "browser" goto :AfterEmsdkEnv
-if not "%EMSDK_PATH%" == "" goto :CallEmsdkEnv
-
-call "%__repoRoot%\eng\wasm\wasm-tool-cache.cmd" emscripten "%__repoRoot%\src\mono\browser\emscripten-version.txt" "%__repoRoot%"
-if "%WASM_TOOL_CACHE_RESULT%" == "" (
-    echo Error: Should set EMSDK_PATH environment variable pointing to emsdk root.
-    exit /B 1
-)
-set "EMSDK_PATH=%WASM_TOOL_CACHE_RESULT%"
-
-:CallEmsdkEnv
-set "EMSDK_QUIET=1"
-call "%EMSDK_PATH%\emsdk_env.cmd"
-
-:AfterEmsdkEnv
-
-setlocal enabledelayedexpansion
-
 set __SourceDir=%1
 set __IntermediatesDir=%2
-set "__IntermediatesDirPath=%~2"
-set "__CompilerInputs=CMAKE_TOOLCHAIN_FILE=!CMAKE_TOOLCHAIN_FILE!;CC=!CC!;CXX=!CXX!;VCToolsInstallDir=!VCToolsInstallDir!"
 set __VSVersion=%3
 set __Arch=%4
+set __Os=%5
 set __CmakeGenerator=Visual Studio
-set __ExtraCmakeParams=
+set __UseEmcmake=0
 if /i "%__Ninja%" == "1" (
     set __CmakeGenerator=Ninja
 ) else (
@@ -59,29 +39,35 @@ if /i "%__Ninja%" == "1" (
 )
 
 if /i "%__Arch%" == "wasm" (
+
     if "%__Os%" == "" (
         echo Error: Please add target OS parameter
         exit /B 1
     )
     if /i "%__Os%" == "browser" (
-        rem emcmake may be a batch file; call it so that control returns to this script.
-        set "CMakeToolPrefix=call emcmake"
-        for %%i in (emcmake.exe emcmake.bat) do set "__CompilerInputs=!__CompilerInputs!;%%i=%%~$PATH:i"
-        rem Use WASM-specific tryrun cache to speed up CMake configure
-        set __ExtraCmakeParams="-C %__repoRoot%/eng/native/tryrun.browser.cmake" !__ExtraCmakeParams!
+        if "%EMSDK_PATH%" == "" (
+            echo Error: Should set EMSDK_PATH environment variable pointing to emsdk root.
+            exit /B 1
+        )
+
+        set CMakeToolPrefix=emcmake
     )
     if /i "%__Os%" == "wasi" (
+        set "__repoRoot=!__repoRoot:\=/!"
+        if not "!__repoRoot:~-1!" == "/" set "__repoRoot=!__repoRoot!/"
         if "%WASI_SDK_PATH%" == "" (
-            call "%__repoRoot%\eng\wasm\wasm-tool-cache.cmd" wasi-sdk "%__repoRoot%\eng\wasm\wasi-sdk-version.txt" "%__repoRoot%"
-            if "!WASM_TOOL_CACHE_RESULT!" == "" (
+            if not exist "%__repoRoot%\src\mono\wasi\wasi-sdk" (
                 echo Error: Should set WASI_SDK_PATH environment variable pointing to WASI SDK root.
                 exit /B 1
             )
-            set "WASI_SDK_PATH=!WASM_TOOL_CACHE_RESULT!"
+
+            set "WASI_SDK_PATH=%__repoRoot%\src\mono\wasi\wasi-sdk"
         )
+        :: replace backslash with forward slash and append last slash
+        set "WASI_SDK_PATH=!WASI_SDK_PATH:\=/!"
+        if not "!WASI_SDK_PATH:~-1!" == "/" set "WASI_SDK_PATH=!WASI_SDK_PATH!/"
         set __CmakeGenerator=Ninja
-        set "__CompilerInputs=!__CompilerInputs!;-DCMAKE_TOOLCHAIN_FILE=!WASI_SDK_PATH!/share/cmake/wasi-sdk-p2.cmake"
-        set __ExtraCmakeParams=%__ExtraCmakeParams% -DCLR_CMAKE_TARGET_OS=wasi "-DCMAKE_TOOLCHAIN_FILE=!WASI_SDK_PATH!/share/cmake/wasi-sdk-p2.cmake"
+        set __ExtraCmakeParams=%__ExtraCmakeParams% -DCLR_CMAKE_TARGET_OS=wasi -DCLR_CMAKE_TARGET_ARCH=wasm "-DWASI_SDK_PREFIX=!WASI_SDK_PATH!" "-DCMAKE_TOOLCHAIN_FILE=!WASI_SDK_PATH!/share/cmake/wasi-sdk-p2.cmake" "-DCMAKE_SYSROOT=!WASI_SDK_PATH!share/wasi-sysroot" "-DCMAKE_CROSSCOMPILING_EMULATOR=node --experimental-wasm-bigint --experimental-wasi-unstable-preview1"
     )
 ) else (
     set __ExtraCmakeParams=%__ExtraCmakeParams%  "-DCMAKE_SYSTEM_VERSION=10.0"
@@ -89,7 +75,7 @@ if /i "%__Arch%" == "wasm" (
 
 if /i "%__Os%" == "android" (
     :: Keep in sync with $(AndroidApiLevelMin) in Directory.Build.props in the repository rooot
-    set __ANDROID_API_LEVEL=24
+    set __ANDROID_API_LEVEL=21
     if "%ANDROID_NDK_ROOT%" == "" (
         echo Error: You need to set the ANDROID_NDK_ROOT environment variable pointing to the Android NDK root.
         exit /B 1
@@ -111,15 +97,11 @@ if /i "%__Os%" == "android" (
         set __ExtraCmakeParams=!__ExtraCmakeParams! "-DANDROID_ABI=armeabi-v7a"
     )
 
-    set "__CompilerInputs=!__CompilerInputs!;-DCMAKE_TOOLCHAIN_FILE=%ANDROID_NDK_ROOT%/build/cmake/android.toolchain.cmake"
     set __ExtraCmakeParams=!__ExtraCmakeParams! "-DCMAKE_TOOLCHAIN_FILE='%ANDROID_NDK_ROOT:\=/%/build/cmake/android.toolchain.cmake'" "-C %__repoRoot%/eng/native/tryrun.cmake"
 )
 
 :loop
 if [%6] == [] goto end_loop
-set "__CurrentArg=%~6"
-if /i "!__CurrentArg:~0,23!" == "-DCMAKE_TOOLCHAIN_FILE=" set "__CompilerInputs=!__CompilerInputs!;!__CurrentArg!"
-if /i "!__CurrentArg:~0,23!" == "-DCMAKE_TOOLCHAIN_FILE:" set "__CompilerInputs=!__CompilerInputs!;!__CurrentArg!"
 set __ExtraCmakeParams=%__ExtraCmakeParams% %6
 shift
 goto loop
@@ -127,30 +109,9 @@ goto loop
 
 set __ExtraCmakeParams="-DCMAKE_INSTALL_PREFIX=%__CMakeBinDir%" "-DCLR_CMAKE_HOST_ARCH=%__Arch%" %__ExtraCmakeParams%
 
-rem CMake detects the compiler only on a build directory's first configure. Later configures keep the
-rem cached compiler even when the toolchain file, CC/CXX, the MSVC toolset or emcmake now select a
-rem different one, for example a new SDK version in the versioned wasm tool cache. Record those inputs
-rem next to the cache and reconfigure from scratch when they change.
-set "__CompilerInputs=!__CompilerInputs:"=!"
-set "__CompilerInputsFile=!__IntermediatesDirPath!\cmake_compiler_inputs.txt"
-set __CMakeFreshArg=
-if exist "!__IntermediatesDirPath!\CMakeCache.txt" (
-    >"!__CompilerInputsFile!.new" echo(!__CompilerInputs!
-    rem fc also fails when there is no record yet.
-    fc /b "!__CompilerInputsFile!" "!__CompilerInputsFile!.new" >nul 2>&1
-    if errorlevel 1 (
-        echo CMake compiler inputs changed since !__IntermediatesDirPath! was last configured; reconfiguring from scratch.
-        set __CMakeFreshArg=--fresh
-        rem Also delete the previous compiler's outputs: the build tool rebuilds an object only when its command
-        rem line changes, which it doesn't when the compiler at the same path is replaced (e.g. a VS update).
-        if exist "!__CompilerInputsFile!" "%CMakePath%" --build "!__IntermediatesDirPath!" --target clean
-    )
-    del "!__CompilerInputsFile!.new" 2>nul
-)
-
 set __CmdLineOptionsUpToDateFile=%__IntermediatesDir%\cmake_cmd_line.txt
 set __CMakeCmdLineCache=
-if not "%__ConfigureOnly%" == "1" if "%__CMakeFreshArg%" == "" (
+if not "%__ConfigureOnly%" == "1" (
     REM MSBuild can't reload from a CMake reconfigure during build correctly, so only do this
     REM command-line up to date check for non-VS generators.
     if "%__CmakeGenerator:Visual Studio=%" == "%__CmakeGenerator%" (
@@ -167,12 +128,11 @@ if not "%__ConfigureOnly%" == "1" if "%__CMakeFreshArg%" == "" (
     )
 )
 
-echo %CMakeToolPrefix% "%CMakePath% %__CMakeFreshArg% %__ExtraCmakeParams% --no-warn-unused-cli -G %__CmakeGenerator% -B %__IntermediatesDir% -S %__SourceDir%"
-%CMakeToolPrefix% "%CMakePath%" %__CMakeFreshArg% %__ExtraCmakeParams% --no-warn-unused-cli -G "%__CmakeGenerator%" -B %__IntermediatesDir% -S %__SourceDir%
+echo %CMakeToolPrefix% "%CMakePath% %__ExtraCmakeParams% --no-warn-unused-cli -G %__CmakeGenerator% -B %__IntermediatesDir% -S %__SourceDir%"
+%CMakeToolPrefix% "%CMakePath%" %__ExtraCmakeParams% --no-warn-unused-cli -G "%__CmakeGenerator%" -B %__IntermediatesDir% -S %__SourceDir%
 
 if "%errorlevel%" == "0" (
     echo %__ExtraCmakeParams% > %__CmdLineOptionsUpToDateFile%
-    >"!__CompilerInputsFile!" echo(!__CompilerInputs!
 )
 
 endlocal
@@ -181,6 +141,6 @@ exit /B %errorlevel%
 :USAGE
   echo "Usage..."
   echo "gen-buildsys.cmd <path to top level CMakeLists.txt> <path to location for intermediate files> <VSVersion> <arch> <os>"
-  echo "Specify the path to the top level CMake file"
-  echo "Specify the VSVersion to be used, e. g. 17.0 for VS2022"
+  echo "Specify the path to the top level CMake file - <ProjectK>/src/NDP"
+  echo "Specify the VSVersion to be used - VS2017 or VS2019"
   EXIT /B 1

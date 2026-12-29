@@ -11,7 +11,7 @@ import { type RuntimeAPI } from "./types";
 
 import { Module, exportedRuntimeAPI, loaderHelpers, passEmscriptenInternals, runtimeHelpers, setRuntimeGlobals, } from "./globals";
 import { GlobalObjects, RuntimeHelpers } from "./types/internal";
-import { configureEmscriptenStartup, configureRuntimeStartup, configureWorkerStartup, SystemJS_GetCurrentProcessId } from "./startup";
+import { configureEmscriptenStartup, configureRuntimeStartup, configureWorkerStartup, mono_wasm_process_current_pid } from "./startup";
 
 import { create_weak_ref } from "./weak-ref";
 import { export_internal } from "./exports-internal";
@@ -42,9 +42,9 @@ function initializeExports (globalObjects: GlobalObjects): RuntimeAPI {
         jiterpreter_dump_stats,
         forceDisposeProxies,
         utf8ToString,
-        SystemJS_GetCurrentProcessId,
+        mono_wasm_process_current_pid,
         mono_background_exec: () => tcwraps.mono_background_exec(),
-        SystemJS_ExecuteDiagnosticServerCallback: () => tcwraps.SystemJS_ExecuteDiagnosticServerCallback(),
+        mono_wasm_ds_exec: () => tcwraps.mono_wasm_ds_exec(),
     };
     if (WasmEnableThreads) {
         rh.dumpThreads = mono_wasm_dump_threads;

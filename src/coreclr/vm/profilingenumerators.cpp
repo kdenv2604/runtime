@@ -238,7 +238,8 @@ HRESULT IterateAppDomains(CallbackObject * callbackObj,
 //---------------------------------------------------------------------------------------
 //
 // Iterates through exactly those Modules that should be visible to the profiler, and
-// calls a caller-supplied function to operate on each iterated Module.
+// calls a caller-supplied function to operate on each iterated Module.  Any module that
+// is loaded domain-neutral is skipped.
 //
 // Arguments:
 //    * pAppDomain - Only unshared modules loaded into this AppDomain will be iterated
@@ -257,7 +258,7 @@ HRESULT IterateAppDomains(CallbackObject * callbackObj,
 //
 
 template<typename CallbackObject>
-HRESULT IterateModules(AppDomain * pAppDomain,
+HRESULT IterateUnsharedModules(AppDomain * pAppDomain,
                                CallbackObject * callbackObj,
                                HRESULT (CallbackObject:: * callbackMethod)(Module *))
 {
@@ -287,7 +288,7 @@ HRESULT IterateModules(AppDomain * pAppDomain,
     //             enumerable.
     //
     // Note: To determine what happens in a given load stage of a module or assembly,
-    // look at the switch statement in code:Assembly::DoIncrementalLoad, and keep in
+    // look at the switch statement in code:DomainAssembly::DoIncrementalLoad, and keep in
     // mind that it takes cases on the *next* load stage; in other words, the actions
     // that appear in a case for a given load stage are actually executed as we attempt
     // to transition TO that load stage, and thus they actually execute while the module
@@ -301,9 +302,9 @@ HRESULT IterateModules(AppDomain * pAppDomain,
     AppDomain::AssemblyIterator assemblyIterator =
         pAppDomain->IterateAssembliesEx(
             (AssemblyIterationFlags) (kIncludeAvailableToProfilers | kIncludeExecution));
-    CollectibleAssemblyHolder pAssembly;
+    CollectibleAssemblyHolder<Assembly *> pAssembly;
 
-    while (assemblyIterator.Next(&pAssembly))
+    while (assemblyIterator.Next(pAssembly.This()))
     {
         _ASSERTE(pAssembly != NULL);
 
@@ -361,7 +362,7 @@ HRESULT ProfilerModuleEnum::AddUnsharedModulesFromAppDomain(AppDomain * pAppDoma
     }
     CONTRACTL_END;
 
-    return IterateModules<ProfilerModuleEnum>(
+    return IterateUnsharedModules<ProfilerModuleEnum>(
         pAppDomain,
         this,
         &ProfilerModuleEnum::AddUnsharedModule);
@@ -370,7 +371,7 @@ HRESULT ProfilerModuleEnum::AddUnsharedModulesFromAppDomain(AppDomain * pAppDoma
 
 //---------------------------------------------------------------------------------------
 //
-// Callback passed to IterateModules, that takes the currently iterated unshared
+// Callback passed to IterateUnsharedModules, that takes the currently iterated unshared
 // Module, and adds it to the enumerator. See code:ProfilerModuleEnum::Init for how this
 // gets used.
 //
@@ -427,6 +428,18 @@ HRESULT ProfilerModuleEnum::Init()
     CONTRACTL_END;
 
     HRESULT hr = S_OK;
+
+    // When an assembly is loaded into an AppDomain, a DomainAssembly is
+    // created (one per pairing of the AppDomain with the assembly). This means
+    // that we'll create multiple DomainAssemblys for the same module if it is loaded
+    // domain-neutral (i.e., "shared"). The profiling API callbacks shield the profiler
+    // from this, and only report a given module the first time it's loaded. So a
+    // profiler sees only one ModuleLoadFinished for a module loaded domain-neutral, even
+    // though the module may be used by multiple AppDomains. The module enumerator must
+    // mirror the behavior of the profiling API callbacks, by avoiding duplicate Modules
+    // in the module list we return to the profiler. So first add unshared modules (non
+    // domain-neutral) to the enumerator, and then separately add any shared modules that
+    // were loaded into at least one AD.
 
     // First, iterate through all ADs. For each one, call
     // AddUnsharedModulesFromAppDomain, which iterates through all UNSHARED modules and
@@ -549,11 +562,11 @@ HRESULT ProfilerThreadEnum::Init()
     // Because the thread enumeration status need to change before the ThreadCreated/ThreadDestroyed
     // callback, we need to:
     // 1. Include Thread::TS_FullyInitialized threads for ThreadCreated
-    // 2. Exclude Thread::TS_Dead | Thread::TS_Stopped for ThreadDestroyed
+    // 2. Exclude Thread::TS_Dead | Thread::TS_ReportDead for ThreadDestroyed
     //
     while ((pThread = ThreadStore::GetAllThreadList(
         pThread,
-        Thread::TS_Dead | Thread::TS_Stopped | Thread::TS_FullyInitialized,
+        Thread::TS_Dead | Thread::TS_ReportDead | Thread::TS_FullyInitialized,
         Thread::TS_FullyInitialized
         )))
     {

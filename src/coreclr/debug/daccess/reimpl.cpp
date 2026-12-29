@@ -49,7 +49,7 @@ DacGetThread(ULONG32 osThread)
         return NULL;
     }
 
-    Thread* thread = ThreadStore::GetAllThreadList(NULL, 0, 0);
+    Thread* thread = ThreadStore::s_pThreadStore->m_ThreadList.GetHead();
     while (thread)
     {
         if (thread->GetOSThreadId() == osThread)
@@ -57,13 +57,13 @@ DacGetThread(ULONG32 osThread)
             return thread;
         }
 
-        thread = ThreadStore::GetAllThreadList(thread, 0, 0);
+        thread = ThreadStore::s_pThreadStore->m_ThreadList.GetNext(thread);
     }
 
     return NULL;
 }
 
-Thread* GetThread() noexcept
+Thread* GetThread()
 {
     // In dac mode it's unlikely that the thread calling dac
     // is actually the same "current thread" that the runtime cares
@@ -75,7 +75,7 @@ Thread* GetThread() noexcept
     return NULL;
 }
 
-Thread* GetThreadNULLOk() noexcept
+Thread* GetThreadNULLOk()
 {
     return GetThread();
 }
@@ -116,3 +116,4 @@ DacGetThreadContext(Thread* thread, T_CONTEXT* context)
 
     return TRUE;
 }
+

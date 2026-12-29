@@ -12,11 +12,9 @@ using System.Threading.Tasks;
 
 namespace System.Net.NetworkInformation
 {
-    // Linux, FreeBSD and OpenBSD implementation of NetworkChange
+    // Linux implementation of NetworkChange
     public partial class NetworkChange
     {
-        public static partial bool IsSupported => OperatingSystem.IsLinux() || OperatingSystem.IsFreeBSD() || OperatingSystem.IsOpenBSD();
-
         private static Socket? s_socket;
 
         private static Socket? Socket
@@ -48,16 +46,10 @@ namespace System.Net.NetworkInformation
 
         [UnsupportedOSPlatform("illumos")]
         [UnsupportedOSPlatform("solaris")]
-        [UnsupportedOSPlatform("haiku")]
         public static event NetworkAddressChangedEventHandler? NetworkAddressChanged
         {
             add
             {
-                if (!IsSupported)
-                {
-                    throw new PlatformNotSupportedException();
-                }
-
                 if (value != null)
                 {
                     lock (s_gate)
@@ -73,11 +65,6 @@ namespace System.Net.NetworkInformation
             }
             remove
             {
-                if (!IsSupported)
-                {
-                    throw new PlatformNotSupportedException();
-                }
-
                 if (value != null)
                 {
                     lock (s_gate)
@@ -101,16 +88,10 @@ namespace System.Net.NetworkInformation
 
         [UnsupportedOSPlatform("illumos")]
         [UnsupportedOSPlatform("solaris")]
-        [UnsupportedOSPlatform("haiku")]
         public static event NetworkAvailabilityChangedEventHandler? NetworkAvailabilityChanged
         {
             add
             {
-                if (!IsSupported)
-                {
-                    throw new PlatformNotSupportedException();
-                }
-
                 if (value != null)
                 {
                     lock (s_gate)
@@ -135,11 +116,6 @@ namespace System.Net.NetworkInformation
             }
             remove
             {
-                if (!IsSupported)
-                {
-                    throw new PlatformNotSupportedException();
-                }
-
                 if (value != null)
                 {
                     lock (s_gate)

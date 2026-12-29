@@ -27,52 +27,6 @@ namespace System.Text.Json
             Debug.Assert(state.Current.ObjectState == StackFrameObjectState.StartToken);
             Debug.Assert(state.Current.CanContainMetadata);
 
-            // Custom classifier branch: runs BEFORE normal metadata scanning.
-            // When a TypeClassifier is configured, it replaces discriminator-based type resolution.
-            PolymorphicTypeResolver? polymorphicResolver = jsonTypeInfo.PolymorphicTypeResolver;
-            if (polymorphicResolver is not null && jsonTypeInfo.TypeClassifier is { } typeClassifier)
-            {
-                // Ensure the entire object is buffered (for streaming scenarios).
-                if (!reader.IsFinalBlock)
-                {
-                    Utf8JsonReader bufferCheck = reader;
-                    if (!bufferCheck.TrySkipPartial())
-                    {
-                        return false;
-                    }
-                }
-
-                // If reference handling is configured and the payload is a $ref-only object,
-                // defer to the normal metadata loop so the reference resolver can return the
-                // previously-deserialized instance instead of asking the classifier to identify
-                // a type from a metadata-only payload that does not describe one.
-                bool isRefOnlyPayload = false;
-                if (state.ReferenceResolver is not null)
-                {
-                    Utf8JsonReader peek = reader;
-                    if (peek.Read() &&
-                        peek.TokenType == JsonTokenType.PropertyName &&
-                        peek.GetUnescapedSpan().SequenceEqual(s_refPropertyName))
-                    {
-                        isRefOnlyPayload = true;
-                    }
-                }
-
-                if (!isRefOnlyPayload)
-                {
-                    // Classify using a struct copy; the original reader stays at the object start.
-                    Utf8JsonReader classifierCopy = reader;
-                    Type? resolvedType = typeClassifier(ref classifierCopy);
-
-                    if (resolvedType is null)
-                    {
-                        ThrowHelper.ThrowJsonException(SR.PolymorphicTypeClassifierReturnedNull);
-                    }
-
-                    state.PolymorphicResolvedType = resolvedType;
-                }
-            }
-
             Utf8JsonReader checkpoint;
             bool allowOutOfOrderMetadata = jsonTypeInfo.Options.AllowOutOfOrderMetadataProperties;
             bool isReadingAheadOfNonMetadataProperties = false;
@@ -178,7 +132,7 @@ namespace System.Text.Json
                                 // Found a $type property in a type that doesn't support polymorphism
                                 ThrowHelper.ThrowJsonException_MetadataUnexpectedProperty(propertyName, ref state);
                             }
-                            if (state.PolymorphicTypeDiscriminator is not null)
+                            if (state.PolymorphicTypeDiscriminator != null)
                             {
                                 // Found a duplicate $type property.
                                 ThrowHelper.ThrowJsonException_DuplicateMetadataProperty(state.Current.JsonPropertyName);
@@ -222,6 +176,12 @@ namespace System.Text.Json
                                     ThrowHelper.ThrowJsonException_MetadataInvalidPropertyInArrayMetadata(ref state, jsonTypeInfo.Type, reader);
                                 }
 
+                                if (IsMetadataPropertyName(propertyName, resolver: null))
+                                {
+                                    // properties starting with '$' are reserved for metadata
+                                    ThrowHelper.ThrowUnexpectedMetadataException(propertyName, ref reader, ref state);
+                                }
+
                                 break;
                             }
                             else
@@ -256,7 +216,7 @@ namespace System.Text.Json
                             ThrowHelper.ThrowJsonException_MetadataValueWasNotString(reader.TokenType);
                         }
 
-                        if (state.ReferenceId is not null)
+                        if (state.ReferenceId != null)
                         {
                             ThrowHelper.ThrowNotSupportedException_ObjectWithParameterizedCtorRefMetadataNotSupported(s_refPropertyName, ref reader, ref state);
                         }
@@ -270,7 +230,7 @@ namespace System.Text.Json
                             ThrowHelper.ThrowJsonException_MetadataValueWasNotString(reader.TokenType);
                         }
 
-                        if (state.ReferenceId is not null)
+                        if (state.ReferenceId != null)
                         {
                             ThrowHelper.ThrowNotSupportedException_ObjectWithParameterizedCtorRefMetadataNotSupported(s_refPropertyName, ref reader, ref state);
                         }
@@ -279,7 +239,7 @@ namespace System.Text.Json
                         break;
 
                     case MetadataPropertyName.Type:
-                        Debug.Assert(state.PolymorphicTypeDiscriminator is null);
+                        Debug.Assert(state.PolymorphicTypeDiscriminator == null);
 
                         switch (reader.TokenType)
                         {
@@ -352,7 +312,9 @@ namespace System.Text.Json
 
         internal static bool IsMetadataPropertyName(ReadOnlySpan<byte> propertyName, PolymorphicTypeResolver? resolver)
         {
-            return GetMetadataPropertyName(propertyName, resolver) != MetadataPropertyName.None;
+            return
+                (propertyName.Length > 0 && propertyName[0] == '$') ||
+                (resolver?.CustomTypeDiscriminatorPropertyNameUtf8?.AsSpan().SequenceEqual(propertyName) == true);
         }
 
         internal static MetadataPropertyName GetMetadataPropertyName(ReadOnlySpan<byte> propertyName, PolymorphicTypeResolver? resolver)
@@ -406,7 +368,7 @@ namespace System.Text.Json
                     }
                     else if (property.EscapedNameEquals(s_idPropertyName))
                     {
-                        if (state.ReferenceId is not null)
+                        if (state.ReferenceId != null)
                         {
                             ThrowHelper.ThrowNotSupportedException_ObjectWithParameterizedCtorRefMetadataNotSupported(s_refPropertyName, ref reader, ref state);
                         }
@@ -423,7 +385,7 @@ namespace System.Text.Json
                     }
                     else if (property.EscapedNameEquals(s_refPropertyName))
                     {
-                        if (state.ReferenceId is not null)
+                        if (state.ReferenceId != null)
                         {
                             ThrowHelper.ThrowNotSupportedException_ObjectWithParameterizedCtorRefMetadataNotSupported(s_refPropertyName, ref reader, ref state);
                         }
@@ -470,7 +432,7 @@ namespace System.Text.Json
                     }
                     else if (property.Key == "$id")
                     {
-                        if (state.ReferenceId is not null)
+                        if (state.ReferenceId != null)
                         {
                             ThrowHelper.ThrowNotSupportedException_ObjectWithParameterizedCtorRefMetadataNotSupported(s_refPropertyName, ref reader, ref state);
                         }
@@ -482,7 +444,7 @@ namespace System.Text.Json
                     }
                     else if (property.Key == "$ref")
                     {
-                        if (state.ReferenceId is not null)
+                        if (state.ReferenceId != null)
                         {
                             ThrowHelper.ThrowNotSupportedException_ObjectWithParameterizedCtorRefMetadataNotSupported(s_refPropertyName, ref reader, ref state);
                         }
@@ -554,7 +516,7 @@ namespace System.Text.Json
         internal static T ResolveReferenceId<T>(ref ReadStack state)
         {
             Debug.Assert(!typeof(T).IsValueType);
-            Debug.Assert(state.ReferenceId is not null);
+            Debug.Assert(state.ReferenceId != null);
 
             string referenceId = state.ReferenceId;
             object value = state.ReferenceResolver.ResolveReference(referenceId);

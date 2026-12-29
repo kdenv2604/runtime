@@ -180,7 +180,7 @@ namespace ILCompiler
             foreach (var m in containingType.GetMethods())
             {
                 var method = m;
-                if (method.GetName() != methodName)
+                if (method.Name != methodName)
                     continue;
 
                 if (instArgs.Count != method.Instantiation.Length)

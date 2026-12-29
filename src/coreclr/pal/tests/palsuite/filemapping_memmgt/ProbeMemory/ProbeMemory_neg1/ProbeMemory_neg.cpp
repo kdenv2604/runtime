@@ -11,9 +11,6 @@
 **
 **============================================================*/
 #include <palsuite.h>
-#include <sys/mman.h>
-#include <stdlib.h>
-
 
 #define REGIONSIZE 1024
 
@@ -30,11 +27,17 @@ PALTEST(filemapping_memmgt_ProbeMemory_ProbeMemory_neg1_paltest_probememory_prob
         return FAIL;
     }
     
-    lpProcessAddress = mmap(NULL, REGIONSIZE, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    /*allocate the virtual memory*/
+    lpProcessAddress = VirtualAlloc(
+            NULL,            /*system determine where to allocate the region*/
+            REGIONSIZE,      /*specify the size*/
+            MEM_RESERVE,     /*allocation type*/
+            PAGE_READONLY);  /*access protection*/
 
-    if (lpProcessAddress == MAP_FAILED)
+    if(NULL == lpProcessAddress)
     {
-        Fail("\nFailed to allocate inaccessible memory for ProbeMemory test.\n");
+        Fail("\nFailed to call VirtualAlloc API to allocate "
+                "virtual memory, error code=%u\n", GetLastError());
     }
 
     /*try to probe the unreadable memory area*/
@@ -48,7 +51,13 @@ PALTEST(filemapping_memmgt_ProbeMemory_ProbeMemory_neg1_paltest_probememory_prob
     {
         Trace("\nProbeMemory for read didn't FAILED\n");
 
-        munmap(lpProcessAddress, REGIONSIZE);
+        /*decommit the specified region*/
+        err = VirtualFree(lpProcessAddress, REGIONSIZE, MEM_DECOMMIT);
+        if(0 == err)
+        {
+            Fail("\nFailed to call VirtualFree API, error code=%u\n", GetLastError());
+        }
+
         Fail("");
     }
 
@@ -63,11 +72,22 @@ PALTEST(filemapping_memmgt_ProbeMemory_ProbeMemory_neg1_paltest_probememory_prob
     {
         Trace("\nProbeMemory for write didn't FAILED\n");
 
-        munmap(lpProcessAddress, REGIONSIZE);
+        /*decommit the specified region*/
+        err = VirtualFree(lpProcessAddress, REGIONSIZE, MEM_DECOMMIT);
+        if(0 == err)
+        {
+            Fail("\nFailed to call VirtualFree API, error code=%u\n", GetLastError());
+        }
+
         Fail("");
     }
 
-    munmap(lpProcessAddress, REGIONSIZE);
+    /*decommit the specified region*/
+    err = VirtualFree(lpProcessAddress, REGIONSIZE, MEM_DECOMMIT);
+    if(0 == err)
+    {
+        Fail("\nFailed to call VirtualFree API, error code=%u\n", GetLastError());
+    }
 
     PAL_Terminate();
     return PASS;

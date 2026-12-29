@@ -9,7 +9,7 @@ namespace Mono.Linker.Tests.Cases.Inheritance.Interfaces.StaticInterfaceMethods
 {
     [SetupCompileBefore("library.dll", new[] { "Dependencies/Library.cs" })]
     [SetupLinkerAction("skip", "library")]
-    [SetupLinkerArgument("-a", "test", "library")]
+    [SetupLinkerArgument("-a", "test.exe", "library")]
     public static class StaticVirtualInterfaceMethodsLibrary
     {
         [Kept]
@@ -56,3 +56,4 @@ namespace Mono.Linker.Tests.Cases.Inheritance.Interfaces.StaticInterfaceMethods
         }
     }
 }
+

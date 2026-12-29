@@ -245,6 +245,7 @@ namespace System.Runtime.InteropServices.Marshalling
 #endif
         }
 
+#pragma warning disable CS0618 // We support the obsolete CurrencyWrapper type
         /// <summary>
         /// Create an <see cref="ComVariant"/> instance from the specified value.
         /// </summary>
@@ -366,6 +367,7 @@ namespace System.Runtime.InteropServices.Marshalling
             // We do not map VT_BYREF automatically, nor do we map any of the array types.
             return variant;
         }
+#pragma warning restore CS0618
 
         /// <summary>
         /// Create a <see cref="ComVariant"/> with the given type and provided value.
@@ -422,16 +424,17 @@ namespace System.Runtime.InteropServices.Marshalling
         /// <summary>
         /// A <see cref="ComVariant"/> instance that represents a null value with <see cref="VarEnum.VT_NULL"/> type.
         /// </summary>
-        public static ComVariant Null => new() { VarType = VarEnum.VT_NULL };
+        public static ComVariant Null { get; } = new() { VarType = VarEnum.VT_NULL };
 
-        private readonly void ThrowIfNotVarType(params ReadOnlySpan<VarEnum> requiredType)
+        private readonly void ThrowIfNotVarType(params VarEnum[] requiredType)
         {
-            if (!requiredType.Contains(VarType))
+            if (Array.IndexOf(requiredType, VarType) == -1)
             {
-                throw new InvalidOperationException(SR.Format(SR.ComVariant_TypeIsNotSupportedType, VarType, string.Join(", ", requiredType.ToArray())));
+                throw new InvalidOperationException(SR.Format(SR.ComVariant_TypeIsNotSupportedType, VarType, string.Join(", ", requiredType)));
             }
         }
 
+#pragma warning disable CS0618 // Type or member is obsolete
         /// <summary>
         /// Create a managed value based on the value in the <see cref="ComVariant"/> instance.
         /// </summary>
@@ -549,6 +552,7 @@ namespace System.Runtime.InteropServices.Marshalling
             }
             throw new ArgumentException(SR.UnsupportedType, nameof(T));
         }
+#pragma warning restore CS0618 // Type or member is obsolete
 
         /// <summary>
         /// The type of the data stored in this <see cref="ComVariant"/>.

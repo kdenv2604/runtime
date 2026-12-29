@@ -102,8 +102,7 @@ CMiniMd::Impl_GetStringW(
     ULONG *pcchBuffer)
 {
     LPCSTR  szString;       // Single byte version.
-    size_t  cchString;      // Length of the single byte version, including the terminator.
-    size_t  iSize;          // Size of resulting string, in wide chars.
+    int     iSize;          // Size of resulting string, in wide chars.
     HRESULT hr = NOERROR;
 
     IfFailGo(getString(ix, &szString));
@@ -117,19 +116,19 @@ CMiniMd::Impl_GetStringW(
             *pcchBuffer = 0;
         goto ErrExit;
     }
-    cchString = strlen(szString) + 1;
-    if (cchBuffer == 0)
-        iSize = minipal_get_length_utf8_to_utf16(szString, cchString, 0);
-    else
-        iSize = szOut != NULL ? minipal_convert_utf8_to_utf16(szString, cchString, (CHAR16_T*)szOut, cchBuffer, 0) : 0;
+    iSize = ::MultiByteToWideChar(CP_UTF8, 0, szString, -1, szOut, cchBuffer);
     if (iSize == 0)
     {
+        // What was the problem?
+        DWORD dwNT = GetLastError();
+
+        // Not truncation?
+        if (dwNT != ERROR_INSUFFICIENT_BUFFER)
+            IfFailGo(HRESULT_FROM_NT(dwNT));
+
         // Truncation error; get the size required.
         if (pcchBuffer != NULL)
-        {
-            size_t cchNeeded = minipal_get_length_utf8_to_utf16(szString, cchString, 0);
-            *pcchBuffer = (ULONG)cchNeeded;
-        }
+            *pcchBuffer = ::MultiByteToWideChar(CP_UTF8, 0, szString, -1, NULL, 0);
 
         if ((szOut != NULL) && (cchBuffer > 0))
         {   // null-terminate the truncated output string
@@ -140,7 +139,7 @@ CMiniMd::Impl_GetStringW(
         goto ErrExit;
     }
     if (pcchBuffer != NULL)
-        *pcchBuffer = (ULONG)iSize;
+        *pcchBuffer = iSize;
 
 ErrExit:
     return hr;

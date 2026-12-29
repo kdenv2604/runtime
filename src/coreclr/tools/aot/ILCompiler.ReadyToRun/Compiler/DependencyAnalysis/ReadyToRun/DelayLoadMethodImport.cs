@@ -6,11 +6,10 @@ using System.Collections.Generic;
 using Internal.JitInterface;
 using Internal.TypeSystem;
 using Internal.ReadyToRunConstants;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
-    public class DelayLoadMethodImport : DelayLoadHelperImport, IMethodCodeNodeWithTypeSignature
+    public class DelayLoadMethodImport : DelayLoadHelperImport, IMethodNode
     {
         private readonly MethodWithGCInfo _localMethod;
 
@@ -41,11 +40,14 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
         public override int ClassCode => 459923351;
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            base.AddStaticDependencies(sink, factory);
+            foreach (DependencyListEntry entry in base.GetStaticDependencies(factory))
+            {
+                yield return entry;
+            }
             if (_localMethod != null)
-                sink.Add(_localMethod, "Local method import");
+                yield return new DependencyListEntry(_localMethod, "Local method import");
         }
 
         public override int CompareToImpl(ISortableNode other, CompilerComparer comparer)

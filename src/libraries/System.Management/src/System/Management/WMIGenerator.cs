@@ -479,7 +479,7 @@ namespace System.Management
         private bool GenerateAndWriteCode(CodeLanguage lang)
         {
 
-            if (!InitializeCodeGenerator(lang))
+            if (InitializeCodeGenerator(lang) == false)
             {
                 return false;
             }
@@ -787,7 +787,7 @@ namespace System.Management
             bool bCollision = true;
             int k = -1;
             string strToAdd = "";
-            if (!bCheckthisFirst)
+            if (bCheckthisFirst == false)
             {
                 k++;
                 strTemp = strTemp + strToAdd + k.ToString((IFormatProvider)CultureInfo.InvariantCulture.GetFormat(typeof(int)));
@@ -870,7 +870,7 @@ namespace System.Management
             }
 
             // Check if the name of the class starts with a charachter. If not add "C" to the beginning of the name
-            if (!char.IsLetter(strClass[0]))
+            if (char.IsLetter(strClass[0]) == false)
             {
                 strClass = "C" + strClass;
             }
@@ -1251,7 +1251,7 @@ namespace System.Management
                 string description = ProcessPropertyQualifiers(prop, ref bRead, ref bWrite, ref bStatic, bDynamicClass, out bNullable);
 
                 // If the property is not readable and not writable then don't generate the property
-                if (!bRead && !bWrite)
+                if (bRead == false && bWrite == false)
                 {
                     continue;
                 }
@@ -1276,7 +1276,7 @@ namespace System.Management
 
                 if (bRead)
                 {
-                    if (IsPropertyValueType(prop.Type) && !prop.IsArray)
+                    if (IsPropertyValueType(prop.Type) && prop.IsArray == false)
                     {
 
                         /*
@@ -1610,7 +1610,7 @@ namespace System.Management
                 }
                 else if (string.Equals(q.Name, "read", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!(bool)q.Value)
+                    if ((bool)q.Value == false)
                     {
                         bRead = false;
                     }
@@ -1633,7 +1633,7 @@ namespace System.Management
                 }
                 // check for ValueMap/Values and BitMap/BitValues pair and create
                 // Enum Accordingly
-                else if (string.Equals(q.Name, "ValueMap", StringComparison.OrdinalIgnoreCase) && !bMapsFailed)
+                else if (string.Equals(q.Name, "ValueMap", StringComparison.OrdinalIgnoreCase) && bMapsFailed == false)
                 {
                     try
                     {
@@ -1669,7 +1669,7 @@ namespace System.Management
                         ValueMap.Clear();
                     }
                 }
-                else if (string.Equals(q.Name, "Values", StringComparison.OrdinalIgnoreCase) && !bMapsFailed)
+                else if (string.Equals(q.Name, "Values", StringComparison.OrdinalIgnoreCase) && bMapsFailed == false)
                 {
                     try
                     {
@@ -1702,7 +1702,7 @@ namespace System.Management
                     }
 
                 }
-                else if (string.Equals(q.Name, "BitMap", StringComparison.OrdinalIgnoreCase) && !bMapsFailed)
+                else if (string.Equals(q.Name, "BitMap", StringComparison.OrdinalIgnoreCase) && bMapsFailed == false)
                 {
                     try
                     {
@@ -1731,7 +1731,7 @@ namespace System.Management
                         BitMap.Clear();
                     }
                 }
-                else if (string.Equals(q.Name, "BitValues", StringComparison.OrdinalIgnoreCase) && !bMapsFailed)
+                else if (string.Equals(q.Name, "BitValues", StringComparison.OrdinalIgnoreCase) && bMapsFailed == false)
                 {
                     try
                     {
@@ -1839,7 +1839,7 @@ namespace System.Management
                         long test = System.Convert.ToInt64(ValueMap[i], (IFormatProvider)CultureInfo.InvariantCulture.GetFormat(typeof(ulong)));
                         if (test > maxValue) maxValue = test;
 
-                        if (!bZeroFieldInEnum)
+                        if (bZeroFieldInEnum == false)
                         {
                             if (System.Convert.ToInt64(
                                 ValueMap[i],
@@ -1954,7 +1954,7 @@ namespace System.Management
                         bitValue <<= 1;
                     }
 
-                    if (!bZeroFieldInEnum)
+                    if (bZeroFieldInEnum == false)
                     {
                         if ((System.Convert.ToInt64(BitMap[i], (IFormatProvider)CultureInfo.InvariantCulture.GetFormat(typeof(ulong))) == 0))
                         {
@@ -3105,7 +3105,7 @@ namespace System.Management
 
 
                                 //Now for each out params generate the statement if it is an embedded instance
-                                if (prop.Type == CimType.DateTime && !prop.IsArray)
+                                if (prop.Type == CimType.DateTime && prop.IsArray == false)
                                 {
                                     if (bIsCimDateTimeInterval)
                                     {
@@ -3128,7 +3128,7 @@ namespace System.Management
 
                                 }
                                 else
-                                    if (IsPropertyValueType(prop.Type) && !prop.IsArray)
+                                    if (IsPropertyValueType(prop.Type) && prop.IsArray == false)
                                 {
                                     cmie2 = new CodeMethodInvokeExpression();
                                     cmie2.Parameters.Add(new CodePrimitiveExpression(0));
@@ -3147,7 +3147,7 @@ namespace System.Management
                     }
                 }
 
-                if (!bInvoke)
+                if (bInvoke == false)
                 {
                     //Now there is no out parameters to invoke the function
                     //So just call Invoke.
@@ -4241,12 +4241,11 @@ namespace System.Management
             string strObjectCollection = "privColObj";
             string strobjCollection = "objCollection";
 
-            //public class ServiceCollection : ICollection, IDisposable
+            //public class ServiceCollection : ICollection, IEnumerable
             ccc = new CodeTypeDeclaration(PrivateNamesUsed["CollectionClass"].ToString());
 
             ccc.BaseTypes.Add("System.Object");
             ccc.BaseTypes.Add("ICollection");
-            ccc.BaseTypes.Add("System.IDisposable");
             ccc.TypeAttributes = TypeAttributes.NestedPublic;
 
             cf = new CodeMemberField();
@@ -4270,22 +4269,6 @@ namespace System.Management
             cctor.Statements.Add(new CodeAssignStatement(new CodeVariableReferenceExpression(strObjectCollection),
                 new CodeVariableReferenceExpression(strobjCollection)));
             ccc.Members.Add(cctor);
-
-            //public void Dispose()
-            //{
-            //    privColObj.Dispose();
-            //}
-
-            cmm = new CodeMemberMethod();
-            cmm.Attributes = MemberAttributes.Public | MemberAttributes.Final | MemberAttributes.Override;
-            cmm.Name = "Dispose";
-            cmm.ImplementationTypes.Add("System.IDisposable");
-            cmie = new CodeMethodInvokeExpression(
-                new CodeVariableReferenceExpression(strObjectCollection),
-                "Dispose"
-                );
-            cmm.Statements.Add(new CodeExpressionStatement(cmie));
-            ccc.Members.Add(cmm);
 
 
             //public Int32 Count {
@@ -4437,13 +4420,12 @@ namespace System.Management
             string strManagementObjectCollectionType = "ManagementObjectCollection";
             string strobjEnum = "objEnum";
 
-            //public class ServiceEnumerator : IEnumerator, IDisposable
+            //public class ServiceEnumerator : IEnumerator
             ecc = new CodeTypeDeclaration(PrivateNamesUsed["EnumeratorClass"].ToString());
             ecc.TypeAttributes = TypeAttributes.NestedPublic;
 
             ecc.BaseTypes.Add("System.Object");
             ecc.BaseTypes.Add("System.Collections.IEnumerator");
-            ecc.BaseTypes.Add("System.IDisposable");
 
             //private ManagementObjectCollection.ManagementObjectEnumerator ObjectEnumerator;
             cf = new CodeMemberField();
@@ -4469,22 +4451,6 @@ namespace System.Management
             cctor.Statements.Add(new CodeAssignStatement(new CodeVariableReferenceExpression(strObjectEnumerator),
                 new CodeVariableReferenceExpression(strobjEnum)));
             ecc.Members.Add(cctor);
-
-            //public void Dispose()
-            //{
-            //    privObjEnum.Dispose();
-            //}
-
-            cmm = new CodeMemberMethod();
-            cmm.Attributes = MemberAttributes.Public | MemberAttributes.Final | MemberAttributes.Override;
-            cmm.Name = "Dispose";
-            cmm.ImplementationTypes.Add("System.IDisposable");
-            cmie = new CodeMethodInvokeExpression(
-                new CodeVariableReferenceExpression(strObjectEnumerator),
-                "Dispose"
-                );
-            cmm.Statements.Add(new CodeExpressionStatement(cmie));
-            ecc.Members.Add(cmm);
 
             //public Service Current {
             //get {
@@ -4593,7 +4559,7 @@ namespace System.Management
                     }
                 case CimType.UInt16:
                     {
-                        if (!bUnsignedSupported)
+                        if (bUnsignedSupported == false)
                         {
                             strType = "System.Int16";
                         }
@@ -4610,7 +4576,7 @@ namespace System.Management
                     }
                 case CimType.UInt32:
                     {
-                        if (!bUnsignedSupported)
+                        if (bUnsignedSupported == false)
                         {
                             strType = "System.Int32";
                         }
@@ -4627,7 +4593,7 @@ namespace System.Management
                     }
                 case CimType.UInt64:
                     {
-                        if (!bUnsignedSupported)
+                        if (bUnsignedSupported == false)
                         {
                             strType = "System.Int64";
                         }
@@ -4765,7 +4731,7 @@ namespace System.Management
 
             char[] arrString = str.ToCharArray();
             // First character
-            if (!char.IsLetter(arrString[0]))
+            if (char.IsLetter(arrString[0]) == false)
             {
                 strRet = "Val_";
                 strToAdd = "l";
@@ -4774,7 +4740,7 @@ namespace System.Management
             for (int i = 0; i < str.Length; i++)
             {
                 bAdd = true;
-                if (!char.IsLetterOrDigit(arrString[i]))
+                if (char.IsLetterOrDigit(arrString[i]) == false)
                 {
                     // if the previous character added is "_" then
                     // don't add that to the output string again
@@ -5081,7 +5047,7 @@ namespace System.Management
                     break;
 
                 case CimType.UInt16:
-                    if (!bUnsignedSupported)
+                    if (bUnsignedSupported == false)
                     {
                         retFunctionName = "ToInt16";
                     }
@@ -5098,7 +5064,7 @@ namespace System.Management
 
                 case CimType.UInt32:
                     {
-                        if (!bUnsignedSupported)
+                        if (bUnsignedSupported == false)
                         {
                             retFunctionName = "ToInt32";
                         }
@@ -5115,7 +5081,7 @@ namespace System.Management
                     }
                 case CimType.UInt64:
                     {
-                        if (!bUnsignedSupported)
+                        if (bUnsignedSupported == false)
                         {
                             retFunctionName = "ToInt64";
                         }
@@ -5622,7 +5588,7 @@ namespace System.Management
         private void GenerateCodeForRefAndDateTimeTypes(CodeIndexerExpression prop, bool bArray, CodeStatementCollection statColl, string strType, CodeVariableReferenceExpression varToAssign, bool bIsValueProprequired)
         {
 
-            if (!bArray)
+            if (bArray == false)
             {
 
                 CodeConditionStatement cis1 = new CodeConditionStatement();
@@ -5811,7 +5777,7 @@ namespace System.Management
         {
             varValue ??= new CodeVariableReferenceExpression("value");
 
-            if (!bArray)
+            if (bArray == false)
             {
                 statColl.Add(new CodeAssignStatement(prop,
                     ConvertPropertyToString(strType, varValue)));
@@ -6179,7 +6145,7 @@ namespace System.Management
 
             if (isTimeInterval)
             {
-                if (!bTimeSpanConversionFunctionsAdded)
+                if (bTimeSpanConversionFunctionsAdded == false)
                 {
                     cc.Comments.Add(new CodeCommentStatement(SR.CommentTimeSpanConversionFunction));
                     bTimeSpanConversionFunctionsAdded = true;
@@ -6189,7 +6155,7 @@ namespace System.Management
             }
             else
             {
-                if (!bDateConversionFunctionsAdded)
+                if (bDateConversionFunctionsAdded == false)
                 {
                     cc.Comments.Add(new CodeCommentStatement(SR.CommentDateConversionFunction));
                     bDateConversionFunctionsAdded = true;

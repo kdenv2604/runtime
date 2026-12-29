@@ -34,9 +34,7 @@ namespace System.Net.Quic.Tests
 
         public CertificateSetup()
         {
-            _pkiHolder = Configuration.Certificates.GenerateCertificates("localhost", nameof(MsQuicTests), longChain: true,
-                // [ActiveIssue("https://github.com/dotnet/runtime/issues/119641")]
-                forceRsaCertificate: !PlatformDetection.IsWindows);
+            _pkiHolder = Configuration.Certificates.GenerateCertificates("localhost", nameof(MsQuicTests), longChain: true);
         }
 
         public SslStreamCertificateContext CreateSslStreamCertificateContext() => _pkiHolder.CreateSslStreamCertificateContext();
@@ -48,7 +46,7 @@ namespace System.Net.Quic.Tests
     }
 
     [Collection(nameof(QuicTestCollection))]
-    [ConditionalClass(typeof(QuicTestBase), nameof(QuicTestBase.IsSupported), nameof(QuicTestBase.IsNotArm32CoreClrStressTest), nameof(QuicTestBase.IsNotOSXMono))]
+    [ConditionalClass(typeof(QuicTestBase), nameof(QuicTestBase.IsSupported), nameof(QuicTestBase.IsNotArm32CoreClrStressTest), nameof(QuicTestBase.IsNotAzureLinux3VM))]
     public class MsQuicTests : QuicTestBase, IClassFixture<CertificateSetup>
     {
         private static byte[] s_data = "Hello world!"u8.ToArray();
@@ -60,7 +58,6 @@ namespace System.Net.Quic.Tests
         }
 
         [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNotMonoRuntime))]
-        [SkipOnCoreClr("Object lifetime assertions are unreliable under JIT stress", RuntimeTestModes.JitStress | RuntimeTestModes.JitStressRegs)]
         public async Task QuicRootedObjectGetReleased()
         {
             async Task<(WeakReference<QuicListener>, WeakReference<QuicConnection>, WeakReference<QuicConnection>, WeakReference<QuicStream>, WeakReference<QuicStream>)> GetWeakReferencesAsync()
@@ -323,7 +320,7 @@ namespace System.Net.Quic.Tests
 
             await using QuicListener listener = await CreateQuicListener(listenerOptions);
             QuicClientConnectionOptions clientOptions = CreateQuicClientOptions(listener.LocalEndPoint);
-            clientOptions.ClientAuthenticationOptions.ClientCertificateContext = QuicTestCollection.ClientCertificateContext;
+            clientOptions.ClientAuthenticationOptions.ClientCertificates = new X509CertificateCollection() { ClientCertificate };
             Task<QuicConnection> clientTask = CreateQuicConnection(clientOptions).AsTask();
 
             // This will propagate the AuthenticationException since the client certificate is not trusted.
@@ -403,7 +400,6 @@ namespace System.Net.Quic.Tests
                 ConnectionOptionsCallback = (_, _, _) =>
                 {
                     var serverOptions = CreateQuicServerOptions();
-                    serverOptions.ServerAuthenticationOptions.ServerCertificateContext = null;
                     serverOptions.ServerAuthenticationOptions.ServerCertificate = null;
                     serverOptions.ServerAuthenticationOptions.ServerCertificateSelectionCallback = (sender, hostName) =>
                     {
@@ -477,7 +473,6 @@ namespace System.Net.Quic.Tests
                 ConnectionOptionsCallback = (_, _, _) =>
                 {
                     var serverOptions = CreateQuicServerOptions();
-                    serverOptions.ServerAuthenticationOptions.ServerCertificateContext = null;
                     serverOptions.ServerAuthenticationOptions.ServerCertificate = null;
                     serverOptions.ServerAuthenticationOptions.ServerCertificateSelectionCallback = (sender, hostName) =>
                     {
@@ -511,7 +506,6 @@ namespace System.Net.Quic.Tests
                 ConnectionOptionsCallback = (_, _, _) =>
                 {
                     var serverOptions = CreateQuicServerOptions();
-                    serverOptions.ServerAuthenticationOptions.ServerCertificateContext = null;
                     serverOptions.ServerAuthenticationOptions.ServerCertificate = certificate;
                     return ValueTask.FromResult(serverOptions);
                 }
@@ -545,7 +539,6 @@ namespace System.Net.Quic.Tests
                 ConnectionOptionsCallback = (_, _, _) =>
                 {
                     var serverOptions = CreateQuicServerOptions();
-                    serverOptions.ServerAuthenticationOptions.ServerCertificateContext = null;
                     serverOptions.ServerAuthenticationOptions.ServerCertificate = certificate;
                     return ValueTask.FromResult(serverOptions);
                 }
@@ -579,53 +572,34 @@ namespace System.Net.Quic.Tests
                 throw new SkipTestException("IPv6 is not available on this platform");
             }
 
-            using Configuration.Certificates.PkiHolder pkiHolder = Configuration.Certificates.GenerateCertificates(expectsError ? "badhost" : "localhost",
-                // [ActiveIssue("https://github.com/dotnet/runtime/issues/119641")]
-                forceRsaCertificate: !PlatformDetection.IsWindows);
+            using Configuration.Certificates.PkiHolder pkiHolder = Configuration.Certificates.GenerateCertificates(expectsError ? "badhost" : "localhost");
             X509Certificate2 certificate = pkiHolder.EndEntity;
-            SslStreamCertificateContext serverContext = SslStreamCertificateContext.Create(certificate, pkiHolder.IssuerChain, offline: true);
-            try
-            {
-                var listenerOptions = new QuicListenerOptions()
-                {
-                    ListenEndPoint = new IPEndPoint(ipAddress, 0),
-                    ApplicationProtocols = new List<SslApplicationProtocol>() { ApplicationProtocol },
-                    ConnectionOptionsCallback = (_, _, _) =>
-                    {
-                        var serverOptions = CreateQuicServerOptions();
-                        serverOptions.ServerAuthenticationOptions.ServerCertificate = null;
-                        serverOptions.ServerAuthenticationOptions.ServerCertificateContext = serverContext;
-                        return ValueTask.FromResult(serverOptions);
-                    }
-                };
 
-                // Use whatever endpoint, it'll get overwritten in CreateConnectedQuicConnection.
-                QuicClientConnectionOptions clientOptions = CreateQuicClientOptions(listenerOptions.ListenEndPoint);
-                clientOptions.ClientAuthenticationOptions.RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
-                {
-                    Assert.Equal(certificate.Subject, cert.Subject);
-                    Assert.Equal(certificate.Issuer, cert.Issuer);
-                    Assert.Equal(expectsError ? SslPolicyErrors.RemoteCertificateNameMismatch : SslPolicyErrors.None, errors & SslPolicyErrors.RemoteCertificateNameMismatch);
-                    return true;
-                };
-
-                (QuicConnection clientConnection, QuicConnection serverConnection) = await CreateConnectedQuicConnection(clientOptions, listenerOptions);
-                try
-                {
-                    await clientConnection.DisposeAsync();
-                }
-                finally
-                {
-                    await serverConnection.DisposeAsync();
-                }
-            }
-            finally
+            var listenerOptions = new QuicListenerOptions()
             {
-                foreach (X509Certificate2 intermediate in serverContext.IntermediateCertificates)
+                ListenEndPoint = new IPEndPoint(ipAddress, 0),
+                ApplicationProtocols = new List<SslApplicationProtocol>() { ApplicationProtocol },
+                ConnectionOptionsCallback = (_, _, _) =>
                 {
-                    intermediate.Dispose();
+                    var serverOptions = CreateQuicServerOptions();
+                    serverOptions.ServerAuthenticationOptions.ServerCertificate = certificate;
+                    return ValueTask.FromResult(serverOptions);
                 }
-            }
+            };
+
+            // Use whatever endpoint, it'll get overwritten in CreateConnectedQuicConnection.
+            QuicClientConnectionOptions clientOptions = CreateQuicClientOptions(listenerOptions.ListenEndPoint);
+            clientOptions.ClientAuthenticationOptions.RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
+            {
+                Assert.Equal(certificate.Subject, cert.Subject);
+                Assert.Equal(certificate.Issuer, cert.Issuer);
+                Assert.Equal(expectsError ? SslPolicyErrors.RemoteCertificateNameMismatch : SslPolicyErrors.None, errors & SslPolicyErrors.RemoteCertificateNameMismatch);
+                return true;
+            };
+
+            (QuicConnection clientConnection, QuicConnection serverConnection) = await CreateConnectedQuicConnection(clientOptions, listenerOptions);
+            await clientConnection.DisposeAsync();
+            await serverConnection.DisposeAsync();
         }
 
         public enum ClientCertSource
@@ -689,7 +663,7 @@ namespace System.Net.Quic.Tests
                     break;
 
                 case ClientCertSource.CertificateContext:
-                    clientOptions.ClientAuthenticationOptions.ClientCertificateContext = QuicTestCollection.ClientCertificateContext;
+                    clientOptions.ClientAuthenticationOptions.ClientCertificateContext = SslStreamCertificateContext.Create(ClientCertificate, null);
                     break;
             }
             (QuicConnection clientConnection, QuicConnection serverConnection) = await CreateConnectedQuicConnection(clientOptions, listener);
@@ -1387,61 +1361,27 @@ namespace System.Net.Quic.Tests
                     serverOptions.MaxInboundBidirectionalStreams = 1;
                     serverOptions.MaxInboundUnidirectionalStreams = 1;
                     serverOptions.IdleTimeout = TimeSpan.FromSeconds(1);
-                    serverOptions.KeepAliveInterval = TimeSpan.FromMilliseconds(100);
                     return ValueTask.FromResult(serverOptions);
                 }
             };
             (QuicConnection clientConnection, QuicConnection serverConnection) = await CreateConnectedQuicConnection(null, listenerOptions);
 
-            Task<QuicStream>? acceptTask = null;
-            Task<int>? readTask = null;
-            Task? assertionTask = null;
-            try
+            await using (clientConnection)
+            await using (serverConnection)
             {
-                await using (clientConnection)
-                await using (serverConnection)
-                {
-                    using CancellationTokenSource setupCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                    // Exercise setup inactivity longer than the configured idle timeout.
-                    await Task.Delay(TimeSpan.FromSeconds(3), setupCts.Token);
-                    using QuicStream clientStream = await clientConnection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, setupCts.Token);
-                    await clientStream.WriteAsync(new byte[1], setupCts.Token);
-                    using QuicStream serverStream = await serverConnection.AcceptInboundStreamAsync(setupCts.Token);
-                    Assert.Equal(1, await serverStream.ReadAsync(new byte[1], setupCts.Token));
+                using QuicStream clientStream = await clientConnection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional);
+                await clientStream.WriteAsync(new byte[1]);
+                using QuicStream serverStream = await serverConnection.AcceptInboundStreamAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                await serverStream.ReadAsync(new byte[1]);
 
-                    acceptTask = serverConnection.AcceptInboundStreamAsync().AsTask();
-                    readTask = serverStream.ReadAsync(new byte[10]).AsTask();
-                    Assert.False(acceptTask.IsCompleted);
-                    Assert.False(readTask.IsCompleted);
+                ValueTask<QuicStream> acceptTask = serverConnection.AcceptInboundStreamAsync();
 
-                    // Protect setup from inactivity, then let the native idle timer terminate the pending operations.
-                    Microsoft.Quic.QUIC_SETTINGS settings = QuicTestCollection.DisableConnectionKeepAlive(serverConnection);
-                    Assert.Equal(0u, settings.KeepAliveIntervalMs);
-                    Assert.Equal(1000ul, settings.IdleTimeoutMs);
+                // read attempts should block until idle timeout
+                await AssertThrowsQuicExceptionAsync(QuicError.ConnectionIdle, async () => await serverStream.ReadAsync(new byte[10])).WaitAsync(TimeSpan.FromSeconds(10));
 
-                    assertionTask = AssertThrowsQuicExceptionAsync(QuicError.ConnectionIdle, async () => await readTask);
-                    await assertionTask.WaitAsync(TimeSpan.FromSeconds(10));
-                    assertionTask = AssertThrowsQuicExceptionAsync(QuicError.ConnectionIdle, async () => await serverStream.WriteAsync(new byte[10]));
-                    await assertionTask.WaitAsync(TimeSpan.FromSeconds(10));
-                    assertionTask = AssertThrowsQuicExceptionAsync(QuicError.ConnectionIdle, async () => await acceptTask);
-                    await assertionTask.WaitAsync(TimeSpan.FromSeconds(10));
-                }
-            }
-            finally
-            {
-                // Observe even delayed faults after disposal without replacing the original failure.
-                if (readTask is not null)
-                {
-                    await ((Task)readTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                }
-                if (acceptTask is not null)
-                {
-                    await ((Task)acceptTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                }
-                if (assertionTask is not null)
-                {
-                    await assertionTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                }
+                // write and accept should throw as well
+                await AssertThrowsQuicExceptionAsync(QuicError.ConnectionIdle, async () => await serverStream.WriteAsync(new byte[10])).WaitAsync(TimeSpan.FromSeconds(10));
+                await AssertThrowsQuicExceptionAsync(QuicError.ConnectionIdle, async () => await acceptTask).WaitAsync(TimeSpan.FromSeconds(10));
             }
         }
 

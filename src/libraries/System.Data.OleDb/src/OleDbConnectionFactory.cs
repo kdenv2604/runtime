@@ -133,7 +133,10 @@ namespace System.Data.OleDb
         internal override void SetConnectionPoolGroup(DbConnection outerConnection, DbConnectionPoolGroup poolGroup)
         {
             OleDbConnection? c = (outerConnection as OleDbConnection);
-            c?.PoolGroup = poolGroup;
+            if (null != c)
+            {
+                c.PoolGroup = poolGroup;
+            }
         }
 
         internal override void SetInnerConnectionEvent(DbConnection owningObject, DbConnectionInternal to)

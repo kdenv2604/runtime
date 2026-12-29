@@ -73,7 +73,7 @@ void SpinLock::Init(LOCK_TYPE type, bool RequireCoopGC)
         }
         else
         {
-            minipal_sleep(10);
+            __SwitchToThread(10, CALLER_LIMITS_SPINNING);
         }
     }
 
@@ -247,7 +247,7 @@ SpinLock::SpinToAcquire()
         }
 
         //backoff
-        minipal_switch_to_thread(backoffs++);
+        __SwitchToThread(0, backoffs++);
     }
 
 #ifdef _DEBUG

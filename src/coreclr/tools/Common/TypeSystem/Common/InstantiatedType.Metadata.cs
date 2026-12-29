@@ -1,16 +1,23 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-
-using Internal.Text;
 
 namespace Internal.TypeSystem
 {
     public sealed partial class InstantiatedType : MetadataType
     {
+        public override MetadataType MetadataBaseType
+        {
+            get
+            {
+                if (_baseType == this)
+                    return InitializeBaseType();
+                return _baseType;
+            }
+        }
+
         // Properties that are passed through from the type definition
         public override ClassLayoutMetadata GetClassLayout()
         {
@@ -30,22 +37,6 @@ namespace Internal.TypeSystem
             get
             {
                 return _typeDef.IsSequentialLayout;
-            }
-        }
-
-        public override bool IsExtendedLayout
-        {
-            get
-            {
-                return _typeDef.IsExtendedLayout;
-            }
-        }
-
-        public override bool IsAutoLayout
-        {
-            get
-            {
-                return _typeDef.IsAutoLayout;
             }
         }
 
@@ -95,7 +86,12 @@ namespace Internal.TypeSystem
             return _typeDef.HasCustomAttribute(attributeNamespace, attributeName);
         }
 
-        public override MetadataType GetNestedType(Utf8Span name)
+        public override int GetInlineArrayLength()
+        {
+            return _typeDef.GetInlineArrayLength();
+        }
+
+        public override MetadataType GetNestedType(string name)
         {
             // Return the result from the typical type definition.
             return _typeDef.GetNestedType(name);

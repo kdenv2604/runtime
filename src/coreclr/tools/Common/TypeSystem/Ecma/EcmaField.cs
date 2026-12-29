@@ -5,11 +5,7 @@ using System;
 using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Metadata;
-using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
-using System.Threading;
-
-using Internal.Text;
 
 namespace Internal.TypeSystem.Ecma
 {
@@ -35,15 +31,19 @@ namespace Internal.TypeSystem.Ecma
         private FieldDefinitionHandle _handle;
 
         // Cached values
-        private unsafe volatile byte* _namePointer;
-        private int _nameLength;
         private ThreadSafeFlags _fieldFlags;
         private TypeDesc _fieldType;
+        private string _name;
 
         internal EcmaField(EcmaType type, FieldDefinitionHandle handle)
         {
             _type = type;
             _handle = handle;
+
+#if DEBUG
+            // Initialize name eagerly in debug builds for convenience
+            InitializeName();
+#endif
         }
 
         EntityHandle EcmaModule.IEntityHandleObject.Handle
@@ -63,7 +63,7 @@ namespace Internal.TypeSystem.Ecma
             }
         }
 
-        public override EcmaType OwningType
+        public override DefType OwningType
         {
             get
             {
@@ -75,7 +75,7 @@ namespace Internal.TypeSystem.Ecma
         {
             get
             {
-                return _type.Module;
+                return _type.EcmaModule;
             }
         }
 
@@ -261,24 +261,20 @@ namespace Internal.TypeSystem.Ecma
             }
         }
 
-        public unsafe ReadOnlySpan<byte> InitializeName()
+        private string InitializeName()
         {
-            StringHandle handle = MetadataReader.GetFieldDefinition(_handle).Name;
-            _nameLength = MetadataReader.GetStringBytes(handle).Length;
-            _namePointer = MetadataReader.MetadataPointer + MetadataReader.GetHeapMetadataOffset(HeapIndex.String) + MetadataReader.GetHeapOffset(handle);
-            return new ReadOnlySpan<byte>(_namePointer, _nameLength);
+            var metadataReader = MetadataReader;
+            var name = metadataReader.GetString(metadataReader.GetFieldDefinition(_handle).Name);
+            return (_name = name);
         }
 
-        public override unsafe Utf8Span Name
+        public override string Name
         {
             get
             {
-                byte* namePointer = _namePointer;
-                if (namePointer != null)
-                {
-                    return new ReadOnlySpan<byte>(namePointer, _nameLength);
-                }
-                return InitializeName();
+                if (_name == null)
+                    return InitializeName();
+                return _name;
             }
         }
 
@@ -295,7 +291,7 @@ namespace Internal.TypeSystem.Ecma
             if ((definition.Attributes & FieldAttributes.HasFieldMarshal) != 0)
             {
                 BlobReader marshalAsReader = reader.GetBlobReader(definition.GetMarshallingDescriptor());
-                EcmaSignatureParser parser = new EcmaSignatureParser(_type.Module, marshalAsReader, NotFoundBehavior.Throw);
+                EcmaSignatureParser parser = new EcmaSignatureParser(_type.EcmaModule, marshalAsReader, NotFoundBehavior.Throw);
                 return parser.ParseMarshalAsDescriptor();
             }
 
@@ -330,13 +326,16 @@ namespace Internal.TypeSystem.Ecma
         {
             Debug.Assert(field.HasRva);
             int addr = field.MetadataReader.GetFieldDefinition(field.Handle).GetRelativeVirtualAddress();
-            var memBlock = field.Module.PEReader.GetSectionData(addr);
+            var memBlock = field.Module.PEReader.GetSectionData(addr).GetContent();
 
             int size = field.FieldType.GetElementSize().AsInt;
             if (size > memBlock.Length)
                 throw new BadImageFormatException();
 
-            return memBlock.GetReader(0, size).ReadBytes(size);
+            byte[] result = new byte[size];
+            memBlock.CopyTo(0, result, 0, size);
+
+            return result;
         }
     }
 }

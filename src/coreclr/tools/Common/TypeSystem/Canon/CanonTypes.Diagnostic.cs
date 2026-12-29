@@ -9,14 +9,14 @@ namespace Internal.TypeSystem
         {
             get
             {
-                return GetName();
+                return _Name;
             }
         }
         public override string DiagnosticNamespace
         {
             get
             {
-                return GetNamespace();
+                return _Namespace;
             }
         }
     }
@@ -27,14 +27,14 @@ namespace Internal.TypeSystem
         {
             get
             {
-                return GetName();
+                return _Name;
             }
         }
         public override string DiagnosticNamespace
         {
             get
             {
-                return GetNamespace();
+                return _Namespace;
             }
         }
     }

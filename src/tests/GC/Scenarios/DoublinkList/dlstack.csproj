@@ -7,13 +7,9 @@
     <ReferenceXUnitWrapperGenerator>false</ReferenceXUnitWrapperGenerator>
 
     <GCStressIncompatible>true</GCStressIncompatible>
-
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="dlstack.cs" />
-  </ItemGroup>
-  <ItemGroup>
-    <ProjectReference Include="$(TestLibraryProjectPath)" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="DoubLinkList.csproj" />

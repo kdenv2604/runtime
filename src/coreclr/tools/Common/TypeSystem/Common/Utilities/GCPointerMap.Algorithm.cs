@@ -33,7 +33,7 @@ namespace Internal.TypeSystem
             int repeat = 1;
             if (type.IsInlineArray)
             {
-                repeat = type.GetClassLayout().InlineArrayLength;
+                repeat = ((MetadataType)type).GetInlineArrayLength();
             }
 
             foreach (FieldDesc field in type.GetFields())

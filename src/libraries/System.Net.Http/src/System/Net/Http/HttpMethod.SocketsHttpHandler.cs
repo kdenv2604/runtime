@@ -60,7 +60,10 @@ namespace System.Net.Http
                 Ascii.FromUtf16(method, bytes, out _);
                 bytes[^1] = (byte)' ';
 
-                knownMethod?._http1EncodedBytes = bytes;
+                if (knownMethod is not null)
+                {
+                    knownMethod._http1EncodedBytes = bytes;
+                }
             }
 
             _http1EncodedBytes = bytes;
@@ -81,7 +84,10 @@ namespace System.Net.Http
                     _ => HPackEncoder.EncodeLiteralHeaderFieldWithoutIndexingToAllocatedArray(H2StaticTable.MethodGet, knownMethod?.Method ?? Method)
                 };
 
-                knownMethod?._http2EncodedBytes = bytes;
+                if (knownMethod is not null)
+                {
+                    knownMethod._http2EncodedBytes = bytes;
+                }
             }
 
             _http2EncodedBytes = bytes;
@@ -99,7 +105,10 @@ namespace System.Net.Http
                     ? QPackEncoder.EncodeStaticIndexedHeaderFieldToArray(_http3Index)
                     : QPackEncoder.EncodeLiteralHeaderFieldWithStaticNameReferenceToArray(H3StaticTable.MethodGet, knownMethod?.Method ?? Method);
 
-                knownMethod?._http3EncodedBytes = bytes;
+                if (knownMethod is not null)
+                {
+                    knownMethod._http3EncodedBytes = bytes;
+                }
             }
 
             _http3EncodedBytes = bytes;

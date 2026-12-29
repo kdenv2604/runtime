@@ -319,9 +319,9 @@ namespace System.Runtime.Serialization
                 typeCode == TypeCode.DateTime || typeCode == TypeCode.Decimal)
             {
                 LoadDefaultValue(type);
-                ConvertValue(type, typeof(object));
+                ConvertValue(type, Globals.TypeOfObject);
                 Load(value);
-                ConvertValue(type, typeof(object));
+                ConvertValue(type, Globals.TypeOfObject);
                 Call(ObjectEquals);
                 IfNot();
             }
@@ -542,7 +542,7 @@ namespace System.Runtime.Serialization
         internal void StoreArrayElement(object obj, object arrayIndex, object value)
         {
             Type arrayType = GetVariableType(obj);
-            if (arrayType == typeof(Array))
+            if (arrayType == Globals.TypeOfArray)
             {
                 Call(obj, ArraySetValue, value, arrayIndex);
             }
@@ -1303,7 +1303,7 @@ namespace System.Runtime.Serialization
 
         internal void ToString(Type type)
         {
-            if (type != typeof(string))
+            if (type != Globals.TypeOfString)
             {
                 if (type.IsValueType)
                 {

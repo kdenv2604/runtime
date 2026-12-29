@@ -9,12 +9,6 @@
 #ifndef __PRECODE_H__
 #define __PRECODE_H__
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-
-#include "precode_portable.hpp"
-
-#else // !FEATURE_PORTABLE_ENTRYPOINTS
-
 #define PRECODE_ALIGNMENT sizeof(void*)
 
 #if defined(TARGET_AMD64)
@@ -22,6 +16,8 @@
 #define SIZEOF_PRECODE_BASE               16
 
 #elif defined(TARGET_X86)
+
+EXTERN_C VOID STDCALL PrecodeRemotingThunk();
 
 #define SIZEOF_PRECODE_BASE                8
 
@@ -41,6 +37,12 @@
 
 #define SIZEOF_PRECODE_BASE         CODE_SIZE_ALIGN
 
+#elif defined(TARGET_WASM)
+
+// on wasm we have "fake" precode, with precode type and MethodDesc information stored
+#define SIZEOF_PRECODE_BASE         2*sizeof(void*)
+#define OFFSETOF_PRECODE_TYPE       0
+#define OFFSETOF_PRECODE_MD         4
 #endif // TARGET_AMD64
 
 #ifndef DACCESS_COMPILE
@@ -82,12 +84,6 @@ struct ThisPtrRetBufPrecode;
 typedef DPTR(class UMEntryThunk) PTR_UMEntryThunk;
 #define PRECODE_UMENTRY_THUNK_VALUE 0x7 // Define the value here and not in UMEntryThunk to avoid circular dependency with the dllimportcallback.h header
 
-#ifdef FEATURE_INTERPRETER
-struct InterpreterPrecode;
-
-typedef DPTR(InterpreterPrecode) PTR_InterpreterPrecode;
-#endif // FEATURE_INTERPRETER
-
 // Regular precode
 struct StubPrecode
 {
@@ -104,6 +100,8 @@ struct StubPrecode
     static const SIZE_T CodeSize = 24;
 #elif defined(TARGET_RISCV64)
     static const SIZE_T CodeSize = 24;
+#elif defined(TARGET_WASM)
+    static const SIZE_T CodeSize = 3*sizeof(void*);
 #endif // TARGET_AMD64
 
     BYTE m_code[CodeSize];
@@ -123,10 +121,6 @@ struct StubPrecode
 #ifdef HAS_THISPTR_RETBUF_PRECODE
     ThisPtrRetBufPrecode* AsThisPtrRetBufPrecode();
 #endif // HAS_THISPTR_RETBUF_PRECODE
-
-#ifdef FEATURE_INTERPRETER
-    PTR_InterpreterPrecode AsInterpreterPrecode();
-#endif // FEATURE_INTERPRETER
 
 #ifndef DACCESS_COMPILE
     void SetSecretParam(TADDR secretParam)
@@ -215,7 +209,7 @@ struct PInvokeImportPrecode : StubPrecode
 
     void Init(PInvokeImportPrecode* pPrecodeRX, MethodDesc* pMD, LoaderAllocator *pLoaderAllocator);
 
-    LPVOID GetEntryPoint()
+    LPVOID GetEntrypoint()
     {
         LIMITED_METHOD_CONTRACT;
         return (LPVOID)PINSTRToPCODE(dac_cast<TADDR>(this));
@@ -250,7 +244,7 @@ struct ThisPtrRetBufPrecode : StubPrecode
         return dac_cast<PTR_ThisPtrRetBufPrecodeData>(StubPrecode::GetData()->SecretParam);
     }
 
-    LPVOID GetEntryPoint()
+    LPVOID GetEntrypoint()
     {
         LIMITED_METHOD_CONTRACT;
         return (LPVOID)PINSTRToPCODE(dac_cast<TADDR>(this));
@@ -346,13 +340,7 @@ struct InterpreterPrecode
     TADDR GetMethodDesc();
 };
 
-inline PTR_InterpreterPrecode StubPrecode::AsInterpreterPrecode()
-{
-    LIMITED_METHOD_CONTRACT;
-    SUPPORTS_DAC;
-
-    return dac_cast<PTR_InterpreterPrecode>(this);
-}
+typedef DPTR(InterpreterPrecode) PTR_InterpreterPrecode;
 
 #endif // FEATURE_INTERPRETER
 
@@ -395,6 +383,9 @@ struct FixupPrecode
 #elif defined(TARGET_RISCV64)
     static const SIZE_T CodeSize = 32;
     static const int FixupCodeOffset = 10;
+#elif defined(TARGET_WASM)
+    static const SIZE_T CodeSize = 2*sizeof(void*);
+    static const int FixupCodeOffset = 0;
 #endif // TARGET_AMD64
 
     BYTE m_code[CodeSize];
@@ -518,11 +509,10 @@ inline TADDR StubPrecode::GetMethodDesc()
         case PRECODE_PINVOKE_IMPORT:
             return GetSecretParam();
 
+        case PRECODE_UMENTRY_THUNK:
 #ifdef FEATURE_INTERPRETER
         case PRECODE_INTERPRETER:
-            return AsInterpreterPrecode()->GetMethodDesc();
 #endif // FEATURE_INTERPRETER
-        case PRECODE_UMENTRY_THUNK:
 #ifdef FEATURE_STUBPRECODE_DYNAMIC_HELPERS
         case PRECODE_DYNAMIC_HELPERS:
 #endif // FEATURE_STUBPRECODE_DYNAMIC_HELPERS
@@ -540,6 +530,10 @@ inline BYTE StubPrecode::GetType()
 {
     LIMITED_METHOD_DAC_CONTRACT;
     TADDR type = GetData()->Type;
+
+#ifdef TARGET_WASM
+    return (BYTE)type;
+#endif
 
     // There are a limited number of valid bit patterns here. Restrict to those, so that the
     // speculative variant of GetPrecodeFromEntryPoint is more robust. Type is stored as a TADDR
@@ -574,8 +568,11 @@ public:
 
         return dac_cast<PTR_StubPrecode>(this);
     }
+private:
 
 #ifdef HAS_PINVOKE_IMPORT_PRECODE
+public:
+    // Fake precodes has to be exposed
     PInvokeImportPrecode* AsPInvokeImportPrecode()
     {
         LIMITED_METHOD_CONTRACT;
@@ -583,6 +580,8 @@ public:
 
         return dac_cast<PTR_PInvokeImportPrecode>(this);
     }
+
+private:
 #endif // HAS_PINVOKE_IMPORT_PRECODE
 
 #ifdef HAS_FIXUP_PRECODE
@@ -614,7 +613,6 @@ public:
     }
 #endif // FEATURE_INTERPRETER
 
-private:
     TADDR GetStart()
     {
         SUPPORTS_DAC;
@@ -633,14 +631,14 @@ private:
 #endif
     }
 
-    BOOL IsPointingToPrestub(PCODE target);
-
 public:
     PrecodeType GetType()
     {
         LIMITED_METHOD_CONTRACT;
         SUPPORTS_DAC;
-
+#ifdef TARGET_WASM // WASM-TODO: we will not need this once we have real precode on Wasm
+        return (PrecodeType)m_data[OFFSETOF_PRECODE_TYPE];
+#endif
         PrecodeType basicPrecodeType = PRECODE_INVALID;
         if (StubPrecode::IsStubPrecodeByASM(PINSTRToPCODE(dac_cast<TADDR>(this))))
         {
@@ -686,7 +684,7 @@ public:
     // Note: This is immediate target of the precode. It does not follow jump stub if there is one.
     PCODE GetTarget();
 
-    static BOOL IsPointingTo(PCODE target, PCODE addr)
+    BOOL IsPointingTo(PCODE target, PCODE addr)
     {
         WRAPPER_NO_CONTRACT;
         SUPPORTS_DAC;
@@ -696,8 +694,8 @@ public:
 
 #ifdef TARGET_AMD64
         // Handle jump stubs
-        if (isBackToBackJump(target)) {
-            target = decodeBackToBackJump(target);
+        if (isJumpRel64(target)) {
+            target = decodeJump64(target);
             if (target == addr)
                 return TRUE;
         }
@@ -714,7 +712,13 @@ public:
         return IsPointingTo(GetTarget(), pNativeCode);
     }
 
-    BOOL IsPointingToPrestub();
+    BOOL IsPointingToPrestub(PCODE target);
+
+    BOOL IsPointingToPrestub()
+    {
+        WRAPPER_NO_CONTRACT;
+        return IsPointingToPrestub(GetTarget());
+    }
 
     PCODE GetEntryPoint()
     {
@@ -749,6 +753,10 @@ public:
 #ifdef DACCESS_COMPILE
         // Always use speculative checks with DAC
         fSpeculative = TRUE;
+#endif
+
+#ifdef TARGET_WASM // WASM-TODO: we will not need this once we have real precode on Wasm
+        return (PTR_Precode)addr;
 #endif
 
         TADDR pInstr = PCODEToPINSTR(addr);
@@ -796,23 +804,23 @@ public:
 void FlushCacheForDynamicMappedStub(void* code, SIZE_T size);
 
 // Verify that the type for each precode is different
-static_assert(StubPrecode::Type != PInvokeImportPrecode::Type);
-static_assert(StubPrecode::Type != FixupPrecode::Type);
-static_assert(StubPrecode::Type != ThisPtrRetBufPrecode::Type);
-static_assert(FixupPrecode::Type != PInvokeImportPrecode::Type);
-static_assert(FixupPrecode::Type != ThisPtrRetBufPrecode::Type);
-static_assert(PInvokeImportPrecode::Type != ThisPtrRetBufPrecode::Type);
+static_assert_no_msg(StubPrecode::Type != PInvokeImportPrecode::Type);
+static_assert_no_msg(StubPrecode::Type != FixupPrecode::Type);
+static_assert_no_msg(StubPrecode::Type != ThisPtrRetBufPrecode::Type);
+static_assert_no_msg(FixupPrecode::Type != PInvokeImportPrecode::Type);
+static_assert_no_msg(FixupPrecode::Type != ThisPtrRetBufPrecode::Type);
+static_assert_no_msg(PInvokeImportPrecode::Type != ThisPtrRetBufPrecode::Type);
 
 // Verify that the base type for each precode fits into each specific precode type
-static_assert(sizeof(Precode) <= sizeof(PInvokeImportPrecode));
-static_assert(sizeof(Precode) <= sizeof(FixupPrecode));
-static_assert(sizeof(Precode) <= sizeof(ThisPtrRetBufPrecode));
+static_assert_no_msg(sizeof(Precode) <= sizeof(PInvokeImportPrecode));
+static_assert_no_msg(sizeof(Precode) <= sizeof(FixupPrecode));
+static_assert_no_msg(sizeof(Precode) <= sizeof(ThisPtrRetBufPrecode));
 
 #ifdef FEATURE_INTERPRETER
 // we are allocating InterpreterPrecode in the interleaved StubPrecodeHeap
 // (in Precode::AllocateInterpreterPrecode)
 // and so we need it to fit the data into the StubPrecode::CodeSize
-static_assert(sizeof(InterpreterPrecodeData) <= StubPrecode::CodeSize);
+static_assert_no_msg(sizeof(InterpreterPrecodeData) <= StubPrecode::CodeSize);
 #endif // FEATURE_INTERPRETER
 
 // A summary of the precode layout for diagnostic purposes
@@ -861,16 +869,5 @@ extern InterleavedLoaderHeapConfig s_stubPrecodeHeapConfig;
 #ifdef HAS_FIXUP_PRECODE
 extern InterleavedLoaderHeapConfig s_fixupStubPrecodeHeapConfig;
 #endif
-
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-
-TADDR GetInterpreterCodeFromEntryPointIfPresent(TADDR entryPoint);
-
-#ifndef DACCESS_COMPILE
-// Returns the code start address used to identify pMD's code in diagnostics (for example, EECodeInfo
-// lookups): interpreter bytecode for interpreted methods, and the synthetic virtual IP for Wasm R2R
-// methods whose portable entry point stores a function-table index.
-TADDR GetDiagnosticCodeStartFromEntryPoint(MethodDesc* pMD, TADDR entryPoint);
-#endif // !DACCESS_COMPILE
 
 #endif // __PRECODE_H__

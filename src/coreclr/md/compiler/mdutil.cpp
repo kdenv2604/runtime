@@ -22,7 +22,7 @@
 #if defined(FEATURE_METADATA_IN_VM)
 
 LOADEDMODULES * LOADEDMODULES::s_pLoadedModules = NULL;
-minipal_rwlock * LOADEDMODULES::m_pReadWriteLock = NULL;
+UTSemReadWrite * LOADEDMODULES::m_pSemReadWrite = NULL;
 
 //---------------------------------------------------------------------------------------
 //
@@ -37,29 +37,27 @@ LOADEDMODULES::InitializeStatics()
     {
         // Initialize global read-write lock
         {
-            minipal_rwlock *pReadWriteLock = NULL;
-            IfFailGo(CreateMDReadWriteLock(&pReadWriteLock));
+            NewHolder<UTSemReadWrite> pSemReadWrite = new (nothrow) UTSemReadWrite();
+            IfNullGo(pSemReadWrite);
+            IfFailGo(pSemReadWrite->Init());
 
-            if (InterlockedCompareExchangeT<minipal_rwlock *>(&m_pReadWriteLock, pReadWriteLock, NULL) == NULL)
+            if (InterlockedCompareExchangeT<UTSemReadWrite *>(&m_pSemReadWrite, pSemReadWrite, NULL) == NULL)
             {   // We won the initialization race
-                pReadWriteLock = NULL;
+                pSemReadWrite.SuppressRelease();
             }
-
-            DestroyMDReadWriteLock(pReadWriteLock);
         }
 
         // Initialize the global instance
         {
-            NewHolder<LOADEDMODULES> pLoadedModules(new (nothrow) LOADEDMODULES());
+            NewHolder<LOADEDMODULES> pLoadedModules = new (nothrow) LOADEDMODULES();
             IfNullGo(pLoadedModules);
 
             {
-                CMDReadWriteLock lockHolder(m_pReadWriteLock COMMA_INDEBUG(NULL));
-                IfFailGo(lockHolder.LockWrite());
+                LOCKWRITE();
 
                 if (VolatileLoad(&s_pLoadedModules) == NULL)
                 {
-                    VolatileStore(&s_pLoadedModules, pLoadedModules.Detach());
+                    VolatileStore(&s_pLoadedModules, pLoadedModules.Extract());
                 }
             }
         }
@@ -80,8 +78,7 @@ HRESULT LOADEDMODULES::AddModuleToLoadedList(RegMeta * pRegMeta)
     IfFailGo(InitializeStatics());
 
     {
-        CMDReadWriteLock lockHolder(m_pReadWriteLock COMMA_INDEBUG(NULL));
-        IfFailGo(lockHolder.LockWrite());
+        LOCKWRITE();
 
         ppRegMeta = s_pLoadedModules->Append();
         IfNullGo(ppRegMeta);
@@ -113,8 +110,7 @@ BOOL LOADEDMODULES::RemoveModuleFromLoadedList(RegMeta * pRegMeta)
     IfFailGo(InitializeStatics());
 
     {
-        CMDReadWriteLock lockHolder(m_pReadWriteLock COMMA_INDEBUG(NULL));
-        IfFailGo(lockHolder.LockWrite());
+        LOCKWRITE();
 
         // Search for this module in list of loaded modules.
         int count = s_pLoadedModules->Count();
@@ -178,8 +174,7 @@ BOOL LOADEDMODULES::IsEntryInList(
     IfFailGo(InitializeStatics());
 
     {
-        CMDReadWriteLock lockHolder(m_pReadWriteLock COMMA_INDEBUG(NULL));
-        IfFailGo(lockHolder.LockRead());
+        LOCKREAD();
 
         // Loop through each loaded modules
         int count = s_pLoadedModules->Count();
@@ -224,8 +219,7 @@ LOADEDMODULES::ResolveTypeRefWithLoadedModules(
     IfFailGo(InitializeStatics());
 
     {
-        CMDReadWriteLock lockHolder(m_pReadWriteLock COMMA_INDEBUG(NULL));
-        IfFailGo(lockHolder.LockRead());
+        LOCKREAD();
 
         // Get the Nesting hierarchy.
         IfFailGo(ImportHelper::GetNesterHierarchy(
@@ -242,11 +236,11 @@ LOADEDMODULES::ResolveTypeRefWithLoadedModules(
 
             {
                 // Do not lock the TypeRef RegMeta (again), as it is already locked for read by the caller.
-                // The read-write lock may block a recursive read acquisition while a writer is waiting.
-                CMDReadWriteLock regMetaLock(
-                    (pRegMeta == pTypeRefRegMeta) ? NULL : pRegMeta->GetReaderWriterLock()
-                    COMMA_INDEBUG(pRegMeta->GetMiniMd()));
-                IfFailGo(regMetaLock.LockRead());
+                // The code:UTSemReadWrite will block ReadLock even for thread holding already the read lock if
+                // some other thread is waiting for WriteLock on the same lock. That would cause dead-lock if we
+                // try to lock for read again here.
+                CMDSemReadWrite cSemRegMeta((pRegMeta == pTypeRefRegMeta) ? NULL : pRegMeta->GetReaderWriterLock());
+                IfFailGo(cSemRegMeta.LockRead());
 
                 hr = ImportHelper::FindNestedTypeDef(
                     pRegMeta->GetMiniMd(),

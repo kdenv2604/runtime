@@ -19,21 +19,29 @@
 #error Unsupported OS
 #endif
 
-// THUNK_POOL_NUM_THUNKS_PER_PAGE = min(PAGE_SIZE / THUNK_CODESIZE, PAGE_SIZE / THUNK_DATASIZE)
-#define THUNK_POOL_NUM_THUNKS_PER_PAGE 0x400
+// THUNK_POOL_NUM_THUNKS_PER_PAGE = min(PAGE_SIZE / THUNK_CODESIZE, (PAGE_SIZE - POINTER_SIZE) / THUNK_DATASIZE)
+#define THUNK_POOL_NUM_THUNKS_PER_PAGE 0x3ff
 
 //;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;; Thunk Pages ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 .macro THUNKS_PAGE_BLOCK
+    IN_PAGE_INDEX = 0
     .rept THUNK_POOL_NUM_THUNKS_PER_PAGE
 
-    ldr      x10, THUNKS_MAP_SIZE + POINTER_SIZE
-    ldr      x12, THUNKS_MAP_SIZE - 4
-    br       x10
+    // Set xip0 to the address of the current thunk's data block.
+    adr      xip0, THUNKS_MAP_SIZE
+
+    // start                                        : xip0 points to the current thunks first data cell in the data page
+    // set xip0 to beginning of data page           : xip0 <- xip0 - (THUNK_DATASIZE * current thunk's index)
+    // fix offset to point to last QWROD in page    : xip1 <- [xip0 + PAGE_SIZE - POINTER_SIZE]
+    // tailcall to the location pointed at by the last qword in the data page
+    ldr      xip1, [xip0, #(PAGE_SIZE - POINTER_SIZE - (THUNK_DATASIZE * IN_PAGE_INDEX))]
+    br       xip1
 
     brk     0xf000      // Stubs need to be 16-byte aligned for CFG table. Filling padding with a
                         // deterministic brk instruction, instead of having it just filled with zeros.
 
+    IN_PAGE_INDEX = IN_PAGE_INDEX + 1
     .endr
 .endm
 
@@ -41,8 +49,7 @@
 // Thunk pool
     .text
     .p2align PAGE_SIZE_LOG2
-    .global C_FUNC(ThunkPool)
-C_FUNC(ThunkPool):
+PATCH_LABEL ThunkPool
     .rept (THUNKS_MAP_SIZE / PAGE_SIZE)
     .p2align PAGE_SIZE_LOG2
     THUNKS_PAGE_BLOCK

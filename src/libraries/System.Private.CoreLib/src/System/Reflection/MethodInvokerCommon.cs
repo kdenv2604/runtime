@@ -18,12 +18,13 @@ namespace System.Reflection
         {
             if (LocalAppContextSwitches.ForceInterpretedInvoke && !LocalAppContextSwitches.ForceEmitInvoke)
             {
-                // Keep using the slow path instead of promoting to a specialized invoke stub.
+                // Always use the native interpreted invoke.
+                // Useful for testing, to avoid startup overhead of emit, or for calling a ctor on already initialized object.
                 strategy = GetStrategyForUsingInterpreted();
             }
             else if (LocalAppContextSwitches.ForceEmitInvoke && !LocalAppContextSwitches.ForceInterpretedInvoke)
             {
-                // Always use emit invoke (if IsDynamicCodeCompiled == true); useful for testing.
+                // Always use emit invoke (if IsDynamicCodeSupported == true); useful for testing.
                 strategy = GetStrategyForUsingEmit();
             }
             else
@@ -71,7 +72,7 @@ namespace System.Reflection
 
         internal static InvokerStrategy GetStrategyForUsingInterpreted()
         {
-            // Keep the default strategy instead of promoting to a specialized invoke stub.
+            // This causes the default strategy, which is interpreted, to always be used.
             return InvokerStrategy.StrategyDetermined_Obj4Args | InvokerStrategy.StrategyDetermined_ObjSpanArgs | InvokerStrategy.StrategyDetermined_RefArgs;
         }
 
@@ -112,18 +113,15 @@ namespace System.Reflection
                 // If ByRefs are used, we can't use this strategy.
                 strategy |= InvokerStrategy.StrategyDetermined_ObjSpanArgs;
             }
-            else if ((strategy & InvokerStrategy.HasBeenInvoked_ObjSpanArgs) == 0
-#if MONO
-                && !Debugger.IsAttached
-#endif
-                )
+            else if (((strategy & InvokerStrategy.HasBeenInvoked_ObjSpanArgs) == 0) && !Debugger.IsAttached)
             {
-                // Start with the slow path unless a forced strategy has already been selected.
+                // The first time, ignoring race conditions, use the slow path, except for the case when running under a debugger.
+                // This is a workaround for the debugger issues with understanding exceptions propagation over the slow path.
                 strategy |= InvokerStrategy.HasBeenInvoked_ObjSpanArgs;
             }
             else
             {
-                if (RuntimeFeature.IsDynamicCodeCompiled)
+                if (RuntimeFeature.IsDynamicCodeSupported)
                 {
                     invokeFunc_ObjSpanArgs = CreateInvokeDelegate_ObjSpanArgs(method, backwardsCompat);
                 }
@@ -144,18 +142,15 @@ namespace System.Reflection
                 // If ByRefs are used, we can't use this strategy.
                 strategy |= InvokerStrategy.StrategyDetermined_Obj4Args;
             }
-            else if ((strategy & InvokerStrategy.HasBeenInvoked_Obj4Args) == 0
-#if MONO
-                && !Debugger.IsAttached
-#endif
-                )
+            else if (((strategy & InvokerStrategy.HasBeenInvoked_Obj4Args) == 0) && !Debugger.IsAttached)
             {
-                // Start with the slow path unless a forced strategy has already been selected.
+                // The first time, ignoring race conditions, use the slow path, except for the case when running under a debugger.
+                // This is a workaround for the debugger issues with understanding exceptions propagation over the slow path.
                 strategy |= InvokerStrategy.HasBeenInvoked_Obj4Args;
             }
             else
             {
-                if (RuntimeFeature.IsDynamicCodeCompiled)
+                if (RuntimeFeature.IsDynamicCodeSupported)
                 {
                     invokeFunc_Obj4Args = CreateInvokeDelegate_Obj4Args(method, backwardsCompat);
                 }
@@ -170,18 +165,15 @@ namespace System.Reflection
             MethodBase method,
             bool backwardsCompat)
         {
-            if ((strategy & InvokerStrategy.HasBeenInvoked_RefArgs) == 0
-#if MONO
-                && !Debugger.IsAttached
-#endif
-                )
+            if (((strategy & InvokerStrategy.HasBeenInvoked_RefArgs) == 0) && !Debugger.IsAttached)
             {
-                // Start with the slow path unless a forced strategy has already been selected.
+                // The first time, ignoring race conditions, use the slow path, except for the case when running under a debugger.
+                // This is a workaround for the debugger issues with understanding exceptions propagation over the slow path.
                 strategy |= InvokerStrategy.HasBeenInvoked_RefArgs;
             }
             else
             {
-                if (RuntimeFeature.IsDynamicCodeCompiled)
+                if (RuntimeFeature.IsDynamicCodeSupported)
                 {
                     invokeFunc_RefArgs = CreateInvokeDelegate_RefArgs(method, backwardsCompat);
                 }

@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+
 #ifndef ARRAYLIST_H_
 #define ARRAYLIST_H_
 
@@ -95,8 +96,9 @@ class ArrayListBase
     HRESULT Append(void *element);
 
     enum { NOT_FOUND = -1 };
+    DWORD FindElement(DWORD start, PTR_VOID element) const;
 
-    void Clear() noexcept;
+    void Clear();
 
     void Init()
     {
@@ -107,7 +109,7 @@ class ArrayListBase
         m_firstBlock.m_blockSize = ARRAY_BLOCK_SIZE_START;
     }
 
-    void Destroy() noexcept
+    void Destroy()
     {
         WRAPPER_NO_CONTRACT;
         Clear();

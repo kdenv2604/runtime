@@ -10,9 +10,9 @@ using Xunit;
 public class StrengthReductionTest
 {
     [Fact]
-    public static async Task<int> TestEntryPoint()
+    public static int TestEntryPoint()
     {
-        return (await StrengthReduction(Enumerable.Range(0, 1000).ToArray())) - 499400;
+        return StrengthReduction(Enumerable.Range(0, 1000).ToArray()).Result - 499400;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

@@ -74,9 +74,8 @@ namespace System.Net.Http
             Stream stream,
             TransportContext? transportContext,
             Activity? connectionSetupActivity,
-            IPEndPoint? remoteEndPoint,
-            long connectionId)
-            : base(pool, connectionId, connectionSetupActivity, remoteEndPoint)
+            IPEndPoint? remoteEndPoint)
+            : base(pool, connectionSetupActivity, remoteEndPoint)
         {
             Debug.Assert(stream != null);
 
@@ -497,7 +496,7 @@ namespace System.Net.Http
             Debug.Assert(status == OperationStatus.Done);
             Debug.Assert(bytesWritten == s.Length);
 
-            _writeBuffer.Commit(bytesWritten);
+            _writeBuffer.Commit(s.Length);
         }
 
         private void WriteString(string s, Encoding? encoding)
@@ -532,8 +531,6 @@ namespace System.Net.Http
 
         public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, bool async, CancellationToken cancellationToken)
         {
-            request.ConnectionId = Id;
-
             Debug.Assert(_currentRequest == null, $"Expected null {nameof(_currentRequest)}.");
             Debug.Assert(_readBuffer.ActiveLength == 0, "Unexpected data in read buffer");
             Debug.Assert(_readAheadTaskStatus != ReadAheadTask_Started,
@@ -782,7 +779,12 @@ namespace System.Net.Http
 
                 // Create the response stream.
                 Stream responseStream;
-                if (request.Method.IsConnect && response.IsSuccessStatusCode)
+                if (request.Method.IsHead || response.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.NotModified)
+                {
+                    responseStream = EmptyReadStream.Instance;
+                    CompleteResponse();
+                }
+                else if (request.Method.IsConnect && response.StatusCode == HttpStatusCode.OK)
                 {
                     // Successful response to CONNECT does not have body.
                     // What ever comes next should be opaque.
@@ -794,11 +796,6 @@ namespace System.Net.Http
 
                     _pool.InvalidateHttp11Connection(this);
                     _detachedFromPool = true;
-                }
-                else if (request.Method.IsHead || response.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.NotModified)
-                {
-                    responseStream = EmptyReadStream.Instance;
-                    CompleteResponse();
                 }
                 else if (response.StatusCode == HttpStatusCode.SwitchingProtocols)
                 {
@@ -1520,7 +1517,7 @@ namespace System.Net.Http
             await WriteToStreamAsync(source, async).ConfigureAwait(false);
         }
 
-        private unsafe ValueTask WriteHexInt32Async(int value, bool async)
+        private ValueTask WriteHexInt32Async(int value, bool async)
         {
             // Try to format into our output buffer directly.
             if (value.TryFormat(_writeBuffer.AvailableSpan, out int bytesWritten, "X"))
@@ -1552,7 +1549,7 @@ namespace System.Net.Http
             ReadOnlySpan<byte> bytes = _writeBuffer.ActiveSpan;
             if (bytes.Length > 0)
             {
-                _writeBuffer.DiscardAll();
+                _writeBuffer.Discard(bytes.Length);
                 WriteToStream(bytes);
             }
         }
@@ -1562,7 +1559,7 @@ namespace System.Net.Http
             ReadOnlyMemory<byte> bytes = _writeBuffer.ActiveMemory;
             if (bytes.Length > 0)
             {
-                _writeBuffer.DiscardAll();
+                _writeBuffer.Discard(bytes.Length);
                 return WriteToStreamAsync(bytes, async);
             }
             return default;
@@ -1593,55 +1590,33 @@ namespace System.Net.Http
         {
             ReadOnlySpan<byte> buffer = _readBuffer.ActiveReadOnlySpan;
 
-            // Unlike the status line and headers, the chunked encoding grammar (RFC 9112 7.1)
-            // requires that each line be terminated by a CRLF. Interpreting a lone LF as a line
-            // terminator, or allowing a bare CR within the line, is not permitted here.
-            int index = buffer.IndexOfAny((byte)'\r', (byte)'\n');
-            if ((uint)index >= (uint)buffer.Length)
+            int lineFeedIndex = buffer.IndexOf((byte)'\n');
+            if (lineFeedIndex < 0)
             {
-                // We haven't found a CR or LF yet, so we don't have a complete line.
                 if (buffer.Length < MaxChunkBytesAllowed)
                 {
                     line = default;
                     return false;
                 }
             }
-            else if (buffer[index] == '\n')
-            {
-                // We found an LF that is not preceded by a CR.
-                throw new HttpIOException(HttpRequestError.InvalidResponse, SR.net_http_invalid_response_chunk_line_ending);
-            }
             else
             {
-                // We found a CR. It must be immediately followed by an LF.
-                int lineFeedIndex = index + 1;
-                if ((uint)lineFeedIndex < (uint)buffer.Length)
+                int bytesConsumed = lineFeedIndex + 1;
+                if (bytesConsumed <= MaxChunkBytesAllowed)
                 {
-                    if (buffer[lineFeedIndex] != '\n')
-                    {
-                        // We found a bare CR that is not part of a CRLF sequence.
-                        throw new HttpIOException(HttpRequestError.InvalidResponse, SR.net_http_invalid_response_chunk_line_ending);
-                    }
+                    _readBuffer.Discard(bytesConsumed);
 
-                    int bytesConsumed = lineFeedIndex + 1;
-                    if (bytesConsumed <= MaxChunkBytesAllowed)
-                    {
-                        _readBuffer.Discard(bytesConsumed);
+                    int carriageReturnIndex = lineFeedIndex - 1;
 
-                        line = buffer.Slice(0, index);
-                        return true;
-                    }
-                }
-                else if (buffer.Length < MaxChunkBytesAllowed)
-                {
-                    // We have the CR but haven't received the following byte yet.
-                    line = default;
-                    return false;
+                    int length = (uint)carriageReturnIndex < (uint)buffer.Length && buffer[carriageReturnIndex] == '\r'
+                        ? carriageReturnIndex
+                        : lineFeedIndex;
+
+                    line = buffer.Slice(0, length);
+                    return true;
                 }
             }
 
-            // We either didn't find a line terminator within the allowed number of bytes, or the
-            // line (including its CRLF) is longer than we're willing to buffer.
             throw new HttpRequestException(SR.net_http_chunk_too_large);
         }
 
@@ -1861,7 +1836,6 @@ namespace System.Net.Http
         }
 
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        [RuntimeAsyncMethodGeneration(false)]
         private async ValueTask<int> ReadBufferedAsyncCore(Memory<byte> destination)
         {
             // This is called when reading the response body.
@@ -2080,7 +2054,7 @@ namespace System.Net.Http
                     Trace("Unexpected data on connection after response read.");
                 }
 
-                _readBuffer.DiscardAll();
+                _readBuffer.Discard(_readBuffer.ActiveLength);
                 _connectionClose = true;
             }
 

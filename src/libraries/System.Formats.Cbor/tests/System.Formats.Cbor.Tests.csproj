@@ -20,7 +20,6 @@
     <Compile Include="Reader\CborReaderTests.Helpers.cs" />
     <Compile Include="Reader\CborReaderTests.Map.cs" />
     <Compile Include="Reader\CborReaderTests.SkipValue.cs" />
-    <Compile Include="Reader\CborReaderTests.SlideData.cs" />
     <Compile Include="Reader\CborReaderTests.Simple.cs" />
     <Compile Include="Reader\CborReaderTests.Tag.cs" />
     <Compile Include="Reader\CborReaderTests.Array.cs" />
@@ -37,6 +36,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == '$(NetCoreAppCurrent)'">
+    <Compile Include="CborTestHelpers.netcoreapp.cs" />
     <Compile Include="PropertyTests\CborPropertyTests.cs" />
     <Compile Include="PropertyTests\CborRandomGenerators.cs" />
     <Compile Include="Reader\CborReaderTests.Simple.netcoreapp.cs" />
@@ -44,8 +44,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' != '$(NetCoreAppCurrent)'">
-    <Compile Include="$(CommonPath)Polyfills\BitConverterPolyfills.cs" Link="Common\Polyfills\BitConverterPolyfills.cs" />
-    <Compile Include="$(CommonPath)Polyfills\DateTimeOffsetPolyfills.cs" Link="Common\Polyfills\DateTimeOffsetPolyfills.cs" />
+    <Compile Include="CborTestHelpers.netstandard.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == '$(NetCoreAppCurrent)'">

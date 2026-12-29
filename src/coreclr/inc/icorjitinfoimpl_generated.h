@@ -22,683 +22,659 @@
 public:
 
 bool isIntrinsic(
-          CORINFO_METHOD_HANDLE ftn) CORINFO_OVERRIDE;
-
-bool canValueClassInstancePointerEscape(
-          CORINFO_METHOD_HANDLE ftn) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE ftn) override;
 
 bool notifyMethodInfoUsage(
-          CORINFO_METHOD_HANDLE ftn) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE ftn) override;
 
 uint32_t getMethodAttribs(
-          CORINFO_METHOD_HANDLE ftn) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE ftn) override;
 
 void setMethodAttribs(
           CORINFO_METHOD_HANDLE ftn,
-          CorInfoMethodRuntimeFlags attribs) CORINFO_OVERRIDE;
+          CorInfoMethodRuntimeFlags attribs) override;
 
 void getMethodSig(
           CORINFO_METHOD_HANDLE ftn,
           CORINFO_SIG_INFO* sig,
-          CORINFO_CLASS_HANDLE memberParent) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE memberParent) override;
 
 bool getMethodInfo(
           CORINFO_METHOD_HANDLE ftn,
           CORINFO_METHOD_INFO* info,
-          CORINFO_CONTEXT_HANDLE context) CORINFO_OVERRIDE;
+          CORINFO_CONTEXT_HANDLE context) override;
 
 bool haveSameMethodDefinition(
           CORINFO_METHOD_HANDLE meth1Hnd,
-          CORINFO_METHOD_HANDLE meth2Hnd) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE meth2Hnd) override;
 
 CORINFO_CLASS_HANDLE getTypeDefinition(
-          CORINFO_CLASS_HANDLE type) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE type) override;
 
 CorInfoInline canInline(
           CORINFO_METHOD_HANDLE callerHnd,
-          CORINFO_METHOD_HANDLE calleeHnd) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE calleeHnd) override;
 
 void beginInlining(
           CORINFO_METHOD_HANDLE inlinerHnd,
-          CORINFO_METHOD_HANDLE inlineeHnd) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE inlineeHnd) override;
 
 void reportInliningDecision(
           CORINFO_METHOD_HANDLE inlinerHnd,
           CORINFO_METHOD_HANDLE inlineeHnd,
           CorInfoInline inlineResult,
-          const char* reason) CORINFO_OVERRIDE;
+          const char* reason) override;
 
 bool canTailCall(
           CORINFO_METHOD_HANDLE callerHnd,
           CORINFO_METHOD_HANDLE declaredCalleeHnd,
           CORINFO_METHOD_HANDLE exactCalleeHnd,
-          bool fIsTailPrefix) CORINFO_OVERRIDE;
+          bool fIsTailPrefix) override;
 
 void reportTailCallDecision(
           CORINFO_METHOD_HANDLE callerHnd,
           CORINFO_METHOD_HANDLE calleeHnd,
           bool fIsTailPrefix,
           CorInfoTailCall tailCallResult,
-          const char* reason) CORINFO_OVERRIDE;
+          const char* reason) override;
 
 void getEHinfo(
           CORINFO_METHOD_HANDLE ftn,
           unsigned EHnumber,
-          CORINFO_EH_CLAUSE* clause) CORINFO_OVERRIDE;
+          CORINFO_EH_CLAUSE* clause) override;
 
 CORINFO_CLASS_HANDLE getMethodClass(
-          CORINFO_METHOD_HANDLE method) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE method) override;
 
 void getMethodVTableOffset(
           CORINFO_METHOD_HANDLE method,
           unsigned* offsetOfIndirection,
           unsigned* offsetAfterIndirection,
-          bool* isRelative) CORINFO_OVERRIDE;
+          bool* isRelative) override;
 
 bool resolveVirtualMethod(
-          CORINFO_DEVIRTUALIZATION_INFO* info) CORINFO_OVERRIDE;
+          CORINFO_DEVIRTUALIZATION_INFO* info) override;
 
-CORINFO_METHOD_HANDLE getAsyncOtherVariant(
+CORINFO_METHOD_HANDLE getUnboxedEntry(
           CORINFO_METHOD_HANDLE ftn,
-          bool* variantIsThunk) CORINFO_OVERRIDE;
+          bool* requiresInstMethodTableArg) override;
+
+CORINFO_METHOD_HANDLE getInstantiatedEntry(
+          CORINFO_METHOD_HANDLE ftn,
+          CORINFO_METHOD_HANDLE* methodArg,
+          CORINFO_CLASS_HANDLE* classArg) override;
 
 CORINFO_CLASS_HANDLE getDefaultComparerClass(
-          CORINFO_CLASS_HANDLE elemType) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE elemType) override;
 
 CORINFO_CLASS_HANDLE getDefaultEqualityComparerClass(
-          CORINFO_CLASS_HANDLE elemType) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE elemType) override;
 
 CORINFO_CLASS_HANDLE getSZArrayHelperEnumeratorClass(
-          CORINFO_CLASS_HANDLE elemType) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE elemType) override;
 
 void expandRawHandleIntrinsic(
           CORINFO_RESOLVED_TOKEN* pResolvedToken,
           CORINFO_METHOD_HANDLE callerHandle,
-          CORINFO_GENERICHANDLE_RESULT* pResult) CORINFO_OVERRIDE;
+          CORINFO_GENERICHANDLE_RESULT* pResult) override;
 
 bool isIntrinsicType(
-          CORINFO_CLASS_HANDLE classHnd) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE classHnd) override;
 
 CorInfoCallConvExtension getUnmanagedCallConv(
           CORINFO_METHOD_HANDLE method,
           CORINFO_SIG_INFO* callSiteSig,
-          bool* pSuppressGCTransition) CORINFO_OVERRIDE;
+          bool* pSuppressGCTransition) override;
 
 bool pInvokeMarshalingRequired(
           CORINFO_METHOD_HANDLE method,
-          CORINFO_SIG_INFO* callSiteSig) CORINFO_OVERRIDE;
+          CORINFO_SIG_INFO* callSiteSig) override;
 
 bool satisfiesMethodConstraints(
           CORINFO_CLASS_HANDLE parent,
-          CORINFO_METHOD_HANDLE method) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE method) override;
+
+void methodMustBeLoadedBeforeCodeIsRun(
+          CORINFO_METHOD_HANDLE method) override;
 
 void getGSCookie(
           GSCookie* pCookieVal,
-          GSCookie** ppCookieVal) CORINFO_OVERRIDE;
+          GSCookie** ppCookieVal) override;
 
 void setPatchpointInfo(
-          PatchpointInfo* patchpointInfo) CORINFO_OVERRIDE;
+          PatchpointInfo* patchpointInfo) override;
 
 PatchpointInfo* getOSRInfo(
-          unsigned* ilOffset) CORINFO_OVERRIDE;
+          unsigned* ilOffset) override;
 
 void resolveToken(
-          CORINFO_RESOLVED_TOKEN* pResolvedToken) CORINFO_OVERRIDE;
+          CORINFO_RESOLVED_TOKEN* pResolvedToken) override;
 
 void findSig(
           CORINFO_MODULE_HANDLE module,
           unsigned sigTOK,
           CORINFO_CONTEXT_HANDLE context,
-          CORINFO_SIG_INFO* sig) CORINFO_OVERRIDE;
+          CORINFO_SIG_INFO* sig) override;
 
 void findCallSiteSig(
           CORINFO_MODULE_HANDLE module,
           unsigned methTOK,
           CORINFO_CONTEXT_HANDLE context,
-          CORINFO_SIG_INFO* sig) CORINFO_OVERRIDE;
+          CORINFO_SIG_INFO* sig) override;
 
 CORINFO_CLASS_HANDLE getTokenTypeAsHandle(
-          CORINFO_RESOLVED_TOKEN* pResolvedToken) CORINFO_OVERRIDE;
+          CORINFO_RESOLVED_TOKEN* pResolvedToken) override;
 
 int getStringLiteral(
           CORINFO_MODULE_HANDLE module,
           unsigned metaTOK,
           char16_t* buffer,
           int bufferSize,
-          int startIndex) CORINFO_OVERRIDE;
+          int startIndex) override;
 
 size_t printObjectDescription(
           CORINFO_OBJECT_HANDLE handle,
           char* buffer,
           size_t bufferSize,
-          size_t* pRequiredBufferSize) CORINFO_OVERRIDE;
+          size_t* pRequiredBufferSize) override;
 
 CorInfoType asCorInfoType(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 const char* getClassNameFromMetadata(
           CORINFO_CLASS_HANDLE cls,
-          const char** namespaceName) CORINFO_OVERRIDE;
+          const char** namespaceName) override;
 
 CORINFO_CLASS_HANDLE getTypeInstantiationArgument(
           CORINFO_CLASS_HANDLE cls,
-          unsigned index) CORINFO_OVERRIDE;
+          unsigned index) override;
 
 CORINFO_CLASS_HANDLE getMethodInstantiationArgument(
           CORINFO_METHOD_HANDLE ftn,
-          unsigned index) CORINFO_OVERRIDE;
+          unsigned index) override;
 
 size_t printClassName(
           CORINFO_CLASS_HANDLE cls,
           char* buffer,
           size_t bufferSize,
-          size_t* pRequiredBufferSize) CORINFO_OVERRIDE;
+          size_t* pRequiredBufferSize) override;
 
 bool isValueClass(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
-
-bool isByRefLike(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
-
-bool isSharedInst(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 uint32_t getClassAttribs(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 const char* getClassAssemblyName(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 void* LongLifetimeMalloc(
-          size_t sz) CORINFO_OVERRIDE;
+          size_t sz) override;
 
 void LongLifetimeFree(
-          void* obj) CORINFO_OVERRIDE;
+          void* obj) override;
 
 bool getIsClassInitedFlagAddress(
           CORINFO_CLASS_HANDLE cls,
           CORINFO_CONST_LOOKUP* addr,
-          int* offset) CORINFO_OVERRIDE;
+          int* offset) override;
 
-void* getClassThreadStaticDynamicInfo(
-          CORINFO_CLASS_HANDLE clr) CORINFO_OVERRIDE;
+size_t getClassThreadStaticDynamicInfo(
+          CORINFO_CLASS_HANDLE clr) override;
 
-void* getClassStaticDynamicInfo(
-          CORINFO_CLASS_HANDLE clr) CORINFO_OVERRIDE;
+size_t getClassStaticDynamicInfo(
+          CORINFO_CLASS_HANDLE clr) override;
 
 bool getStaticBaseAddress(
           CORINFO_CLASS_HANDLE cls,
           bool isGc,
-          CORINFO_CONST_LOOKUP* addr) CORINFO_OVERRIDE;
+          CORINFO_CONST_LOOKUP* addr) override;
 
 unsigned getClassSize(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 unsigned getHeapClassSize(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 bool canAllocateOnStack(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 unsigned getClassAlignmentRequirement(
           CORINFO_CLASS_HANDLE cls,
-          bool fDoubleAlignHint) CORINFO_OVERRIDE;
+          bool fDoubleAlignHint) override;
 
 unsigned getClassGClayout(
           CORINFO_CLASS_HANDLE cls,
-          uint8_t* gcPtrs) CORINFO_OVERRIDE;
+          uint8_t* gcPtrs) override;
 
 unsigned getClassNumInstanceFields(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 CORINFO_FIELD_HANDLE getFieldInClass(
           CORINFO_CLASS_HANDLE clsHnd,
-          int32_t num) CORINFO_OVERRIDE;
+          int32_t num) override;
 
 GetTypeLayoutResult getTypeLayout(
           CORINFO_CLASS_HANDLE typeHnd,
           CORINFO_TYPE_LAYOUT_NODE* treeNodes,
-          size_t* numTreeNodes) CORINFO_OVERRIDE;
+          size_t* numTreeNodes) override;
 
 bool checkMethodModifier(
           CORINFO_METHOD_HANDLE hMethod,
           const char* modifier,
-          bool fOptional) CORINFO_OVERRIDE;
+          bool fOptional) override;
 
 CorInfoHelpFunc getNewHelper(
           CORINFO_CLASS_HANDLE classHandle,
-          bool* pHasSideEffects) CORINFO_OVERRIDE;
+          bool* pHasSideEffects) override;
 
 CorInfoHelpFunc getNewArrHelper(
-          CORINFO_CLASS_HANDLE arrayCls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE arrayCls) override;
 
 CorInfoHelpFunc getCastingHelper(
           CORINFO_RESOLVED_TOKEN* pResolvedToken,
-          bool fThrowing) CORINFO_OVERRIDE;
+          bool fThrowing) override;
 
 CorInfoHelpFunc getSharedCCtorHelper(
-          CORINFO_CLASS_HANDLE clsHnd) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE clsHnd) override;
 
 CORINFO_CLASS_HANDLE getTypeForBox(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 CorInfoHelpFunc getBoxHelper(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 CorInfoHelpFunc getUnBoxHelper(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 CORINFO_OBJECT_HANDLE getRuntimeTypePointer(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 bool isObjectImmutable(
-          CORINFO_OBJECT_HANDLE objPtr) CORINFO_OVERRIDE;
+          CORINFO_OBJECT_HANDLE objPtr) override;
 
 bool getStringChar(
           CORINFO_OBJECT_HANDLE strObj,
           int index,
-          uint16_t* value) CORINFO_OVERRIDE;
+          uint16_t* value) override;
 
 CORINFO_CLASS_HANDLE getObjectType(
-          CORINFO_OBJECT_HANDLE objPtr) CORINFO_OVERRIDE;
+          CORINFO_OBJECT_HANDLE objPtr) override;
 
 bool getReadyToRunHelper(
           CORINFO_RESOLVED_TOKEN* pResolvedToken,
+          CORINFO_LOOKUP_KIND* pGenericLookupKind,
           CorInfoHelpFunc id,
           CORINFO_METHOD_HANDLE callerHandle,
-          CORINFO_CONST_LOOKUP* pLookup) CORINFO_OVERRIDE;
+          CORINFO_CONST_LOOKUP* pLookup) override;
 
 void getReadyToRunDelegateCtorHelper(
           CORINFO_RESOLVED_TOKEN* pTargetMethod,
           mdToken targetConstraint,
           CORINFO_CLASS_HANDLE delegateType,
           CORINFO_METHOD_HANDLE callerHandle,
-          CORINFO_LOOKUP* pLookup) CORINFO_OVERRIDE;
+          CORINFO_LOOKUP* pLookup) override;
 
 CorInfoInitClassResult initClass(
           CORINFO_FIELD_HANDLE field,
           CORINFO_METHOD_HANDLE method,
-          CORINFO_CONTEXT_HANDLE context) CORINFO_OVERRIDE;
+          CORINFO_CONTEXT_HANDLE context) override;
+
+void classMustBeLoadedBeforeCodeIsRun(
+          CORINFO_CLASS_HANDLE cls) override;
 
 CORINFO_CLASS_HANDLE getBuiltinClass(
-          CorInfoClassId classId) CORINFO_OVERRIDE;
+          CorInfoClassId classId) override;
 
 CorInfoType getTypeForPrimitiveValueClass(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 CorInfoType getTypeForPrimitiveNumericClass(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 bool canCast(
           CORINFO_CLASS_HANDLE child,
-          CORINFO_CLASS_HANDLE parent) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE parent) override;
 
 TypeCompareState compareTypesForCast(
           CORINFO_CLASS_HANDLE fromClass,
-          CORINFO_CLASS_HANDLE toClass) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE toClass) override;
 
 TypeCompareState compareTypesForEquality(
           CORINFO_CLASS_HANDLE cls1,
-          CORINFO_CLASS_HANDLE cls2) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls2) override;
 
 bool isMoreSpecificType(
           CORINFO_CLASS_HANDLE cls1,
-          CORINFO_CLASS_HANDLE cls2) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls2) override;
 
 bool isExactType(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 TypeCompareState isGenericType(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 TypeCompareState isNullableType(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 TypeCompareState isEnum(
           CORINFO_CLASS_HANDLE cls,
-          CORINFO_CLASS_HANDLE* underlyingType) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE* underlyingType) override;
 
 CORINFO_CLASS_HANDLE getParentType(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 CorInfoType getChildType(
           CORINFO_CLASS_HANDLE clsHnd,
-          CORINFO_CLASS_HANDLE* clsRet) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE* clsRet) override;
 
 bool isSDArray(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 unsigned getArrayRank(
-          CORINFO_CLASS_HANDLE cls) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE cls) override;
 
 CorInfoArrayIntrinsic getArrayIntrinsicID(
-          CORINFO_METHOD_HANDLE ftn) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE ftn) override;
 
 void* getArrayInitializationData(
           CORINFO_FIELD_HANDLE field,
-          uint32_t size) CORINFO_OVERRIDE;
+          uint32_t size) override;
 
 CorInfoIsAccessAllowedResult canAccessClass(
           CORINFO_RESOLVED_TOKEN* pResolvedToken,
           CORINFO_METHOD_HANDLE callerHandle,
-          CORINFO_HELPER_DESC* pAccessHelper) CORINFO_OVERRIDE;
+          CORINFO_HELPER_DESC* pAccessHelper) override;
 
 size_t printFieldName(
           CORINFO_FIELD_HANDLE field,
           char* buffer,
           size_t bufferSize,
-          size_t* pRequiredBufferSize) CORINFO_OVERRIDE;
+          size_t* pRequiredBufferSize) override;
 
 CORINFO_CLASS_HANDLE getFieldClass(
-          CORINFO_FIELD_HANDLE field) CORINFO_OVERRIDE;
+          CORINFO_FIELD_HANDLE field) override;
 
 CorInfoType getFieldType(
           CORINFO_FIELD_HANDLE field,
           CORINFO_CLASS_HANDLE* structType,
-          CORINFO_CLASS_HANDLE fieldOwnerHint) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE fieldOwnerHint) override;
 
 unsigned getFieldOffset(
-          CORINFO_FIELD_HANDLE field) CORINFO_OVERRIDE;
+          CORINFO_FIELD_HANDLE field) override;
 
 void getFieldInfo(
           CORINFO_RESOLVED_TOKEN* pResolvedToken,
           CORINFO_METHOD_HANDLE callerHandle,
           CORINFO_ACCESS_FLAGS flags,
-          CORINFO_FIELD_INFO* pResult) CORINFO_OVERRIDE;
+          CORINFO_FIELD_INFO* pResult) override;
 
 uint32_t getThreadLocalFieldInfo(
           CORINFO_FIELD_HANDLE field,
-          bool isGCtype) CORINFO_OVERRIDE;
+          bool isGCtype) override;
 
 void getThreadLocalStaticBlocksInfo(
-          CORINFO_THREAD_STATIC_BLOCKS_INFO* pInfo) CORINFO_OVERRIDE;
+          CORINFO_THREAD_STATIC_BLOCKS_INFO* pInfo) override;
 
 void getThreadLocalStaticInfo_NativeAOT(
-          CORINFO_THREAD_STATIC_INFO_NATIVEAOT* pInfo) CORINFO_OVERRIDE;
+          CORINFO_THREAD_STATIC_INFO_NATIVEAOT* pInfo) override;
 
 bool isFieldStatic(
-          CORINFO_FIELD_HANDLE fldHnd) CORINFO_OVERRIDE;
+          CORINFO_FIELD_HANDLE fldHnd) override;
 
 int getArrayOrStringLength(
-          CORINFO_OBJECT_HANDLE objHnd) CORINFO_OVERRIDE;
+          CORINFO_OBJECT_HANDLE objHnd) override;
 
 void getBoundaries(
           CORINFO_METHOD_HANDLE ftn,
           unsigned int* cILOffsets,
           uint32_t** pILOffsets,
-          ICorDebugInfo::BoundaryTypes* implicitBoundaries) CORINFO_OVERRIDE;
+          ICorDebugInfo::BoundaryTypes* implicitBoundaries) override;
 
 void setBoundaries(
           CORINFO_METHOD_HANDLE ftn,
           uint32_t cMap,
-          ICorDebugInfo::OffsetMapping* pMap) CORINFO_OVERRIDE;
+          ICorDebugInfo::OffsetMapping* pMap) override;
 
 void getVars(
           CORINFO_METHOD_HANDLE ftn,
           uint32_t* cVars,
           ICorDebugInfo::ILVarInfo** vars,
-          bool* extendOthers) CORINFO_OVERRIDE;
+          bool* extendOthers) override;
 
 void setVars(
           CORINFO_METHOD_HANDLE ftn,
           uint32_t cVars,
-          ICorDebugInfo::NativeVarInfo* vars) CORINFO_OVERRIDE;
+          ICorDebugInfo::NativeVarInfo* vars) override;
 
 void reportRichMappings(
           ICorDebugInfo::InlineTreeNode* inlineTreeNodes,
           uint32_t numInlineTreeNodes,
           ICorDebugInfo::RichOffsetMapping* mappings,
-          uint32_t numMappings) CORINFO_OVERRIDE;
-
-void reportAsyncDebugInfo(
-          ICorDebugInfo::AsyncInfo* asyncInfo,
-          ICorDebugInfo::AsyncSuspensionPoint* suspensionPoints,
-          ICorDebugInfo::AsyncContinuationVarInfo* vars,
-          uint32_t numVars) CORINFO_OVERRIDE;
+          uint32_t numMappings) override;
 
 void reportMetadata(
           const char* key,
           const void* value,
-          size_t length) CORINFO_OVERRIDE;
+          size_t length) override;
 
 void* allocateArray(
-          size_t cBytes) CORINFO_OVERRIDE;
+          size_t cBytes) override;
 
 void freeArray(
-          void* array) CORINFO_OVERRIDE;
+          void* array) override;
 
 CORINFO_ARG_LIST_HANDLE getArgNext(
-          CORINFO_ARG_LIST_HANDLE args) CORINFO_OVERRIDE;
+          CORINFO_ARG_LIST_HANDLE args) override;
 
 CorInfoTypeWithMod getArgType(
           CORINFO_SIG_INFO* sig,
           CORINFO_ARG_LIST_HANDLE args,
-          CORINFO_CLASS_HANDLE* vcTypeRet) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE* vcTypeRet) override;
 
 int getExactClasses(
           CORINFO_CLASS_HANDLE baseType,
           int maxExactClasses,
-          CORINFO_CLASS_HANDLE* exactClsRet) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE* exactClsRet) override;
 
 CORINFO_CLASS_HANDLE getArgClass(
           CORINFO_SIG_INFO* sig,
-          CORINFO_ARG_LIST_HANDLE args) CORINFO_OVERRIDE;
+          CORINFO_ARG_LIST_HANDLE args) override;
 
 CorInfoHFAElemType getHFAType(
-          CORINFO_CLASS_HANDLE hClass) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE hClass) override;
 
 bool runWithErrorTrap(
           ICorJitInfo::errorTrapFunction function,
-          void* parameter) CORINFO_OVERRIDE;
+          void* parameter) override;
 
 bool runWithSPMIErrorTrap(
           ICorJitInfo::errorTrapFunction function,
-          void* parameter) CORINFO_OVERRIDE;
+          void* parameter) override;
 
 void getEEInfo(
-          CORINFO_EE_INFO* pEEInfoOut) CORINFO_OVERRIDE;
+          CORINFO_EE_INFO* pEEInfoOut) override;
 
 void getAsyncInfo(
-          CORINFO_ASYNC_INFO* pAsyncInfoOut) CORINFO_OVERRIDE;
-
-CORINFO_METHOD_HANDLE getAwaitReturnCall(
-          CORINFO_METHOD_HANDLE callerHandle,
-          CORINFO_CONTEXT_HANDLE* contextHandle,
-          CORINFO_LOOKUP* instArg) CORINFO_OVERRIDE;
-
-CORINFO_METHOD_HANDLE getAwaitAwaiterInContinuationCall(
-          CORINFO_METHOD_HANDLE callerHandle,
-          CORINFO_RESOLVED_TOKEN* pResolvedToken,
-          bool isUnsafe,
-          CORINFO_CONTEXT_HANDLE* contextHandle,
-          CORINFO_LOOKUP* instArg) CORINFO_OVERRIDE;
+          CORINFO_ASYNC_INFO* pAsyncInfoOut) override;
 
 mdMethodDef getMethodDefFromMethod(
-          CORINFO_METHOD_HANDLE hMethod) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE hMethod) override;
 
 size_t printMethodName(
           CORINFO_METHOD_HANDLE ftn,
           char* buffer,
           size_t bufferSize,
-          size_t* pRequiredBufferSize) CORINFO_OVERRIDE;
+          size_t* pRequiredBufferSize) override;
 
 const char* getMethodNameFromMetadata(
           CORINFO_METHOD_HANDLE ftn,
           const char** className,
           const char** namespaceName,
           const char** enclosingClassNames,
-          size_t maxEnclosingClassNames) CORINFO_OVERRIDE;
+          size_t maxEnclosingClassNames) override;
 
 unsigned getMethodHash(
-          CORINFO_METHOD_HANDLE ftn) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE ftn) override;
 
 bool getSystemVAmd64PassStructInRegisterDescriptor(
           CORINFO_CLASS_HANDLE structHnd,
-          SYSTEMV_AMD64_CORINFO_STRUCT_REG_PASSING_DESCRIPTOR* structPassInRegDescPtr) CORINFO_OVERRIDE;
+          SYSTEMV_AMD64_CORINFO_STRUCT_REG_PASSING_DESCRIPTOR* structPassInRegDescPtr) override;
 
 void getSwiftLowering(
           CORINFO_CLASS_HANDLE structHnd,
-          CORINFO_SWIFT_LOWERING* pLowering) CORINFO_OVERRIDE;
+          CORINFO_SWIFT_LOWERING* pLowering) override;
 
 void getFpStructLowering(
           CORINFO_CLASS_HANDLE structHnd,
-          CORINFO_FPSTRUCT_LOWERING* pLowering) CORINFO_OVERRIDE;
-
-CorInfoWasmType getWasmLowering(
-          CORINFO_CLASS_HANDLE structHnd) CORINFO_OVERRIDE;
-
-uint32_t getAddressAlignment(
-          void* address) CORINFO_OVERRIDE;
-
-void getWasmWellKnownGlobals(
-          CORINFO_WASM_WELLKNOWN_GLOBALS* pWellKnownGlobalsOut) CORINFO_OVERRIDE;
+          CORINFO_FPSTRUCT_LOWERING* pLowering) override;
 
 uint32_t getThreadTLSIndex(
-          void** ppIndirection) CORINFO_OVERRIDE;
+          void** ppIndirection) override;
 
 int32_t* getAddrOfCaptureThreadGlobal(
-          void** ppIndirection) CORINFO_OVERRIDE;
+          void** ppIndirection) override;
 
 void getHelperFtn(
           CorInfoHelpFunc ftnNum,
           CORINFO_CONST_LOOKUP* pNativeEntrypoint,
-          CORINFO_METHOD_HANDLE* pMethod) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE* pMethod) override;
 
 void getFunctionEntryPoint(
           CORINFO_METHOD_HANDLE ftn,
           CORINFO_CONST_LOOKUP* pResult,
-          CORINFO_ACCESS_FLAGS accessFlags) CORINFO_OVERRIDE;
+          CORINFO_ACCESS_FLAGS accessFlags) override;
 
 void getFunctionFixedEntryPoint(
           CORINFO_METHOD_HANDLE ftn,
           bool isUnsafeFunctionPointer,
-          CORINFO_CONST_LOOKUP* pResult) CORINFO_OVERRIDE;
+          CORINFO_CONST_LOOKUP* pResult) override;
+
+CorInfoHelpFunc getLazyStringLiteralHelper(
+          CORINFO_MODULE_HANDLE handle) override;
 
 CORINFO_MODULE_HANDLE embedModuleHandle(
           CORINFO_MODULE_HANDLE handle,
-          void** ppIndirection) CORINFO_OVERRIDE;
+          void** ppIndirection) override;
 
 CORINFO_CLASS_HANDLE embedClassHandle(
           CORINFO_CLASS_HANDLE handle,
-          void** ppIndirection) CORINFO_OVERRIDE;
+          void** ppIndirection) override;
 
 CORINFO_METHOD_HANDLE embedMethodHandle(
           CORINFO_METHOD_HANDLE handle,
-          void** ppIndirection) CORINFO_OVERRIDE;
+          void** ppIndirection) override;
 
 CORINFO_FIELD_HANDLE embedFieldHandle(
           CORINFO_FIELD_HANDLE handle,
-          void** ppIndirection) CORINFO_OVERRIDE;
+          void** ppIndirection) override;
 
 void embedGenericHandle(
           CORINFO_RESOLVED_TOKEN* pResolvedToken,
           bool fEmbedParent,
           CORINFO_METHOD_HANDLE callerHandle,
-          CORINFO_GENERICHANDLE_RESULT* pResult) CORINFO_OVERRIDE;
+          CORINFO_GENERICHANDLE_RESULT* pResult) override;
 
 void getLocationOfThisType(
           CORINFO_METHOD_HANDLE context,
-          CORINFO_LOOKUP_KIND* pLookupKind) CORINFO_OVERRIDE;
+          CORINFO_LOOKUP_KIND* pLookupKind) override;
 
 void getAddressOfPInvokeTarget(
           CORINFO_METHOD_HANDLE method,
-          CORINFO_CONST_LOOKUP* pLookup) CORINFO_OVERRIDE;
+          CORINFO_CONST_LOOKUP* pLookup) override;
+
+void* GetCookieForPInvokeCalliSig(
+          CORINFO_SIG_INFO* szMetaSig,
+          void** ppIndirection) override;
 
 void* GetCookieForInterpreterCalliSig(
-          CORINFO_SIG_INFO* szMetaSig) CORINFO_OVERRIDE;
+          CORINFO_SIG_INFO* szMetaSig) override;
 
 CORINFO_JUST_MY_CODE_HANDLE getJustMyCodeHandle(
           CORINFO_METHOD_HANDLE method,
-          CORINFO_JUST_MY_CODE_HANDLE** ppIndirection) CORINFO_OVERRIDE;
+          CORINFO_JUST_MY_CODE_HANDLE** ppIndirection) override;
 
 void GetProfilingHandle(
           bool* pbHookFunction,
           void** pProfilerHandle,
-          bool* pbIndirectedHandles) CORINFO_OVERRIDE;
+          bool* pbIndirectedHandles) override;
 
 void getCallInfo(
           CORINFO_RESOLVED_TOKEN* pResolvedToken,
           CORINFO_RESOLVED_TOKEN* pConstrainedResolvedToken,
           CORINFO_METHOD_HANDLE callerHandle,
           CORINFO_CALLINFO_FLAGS flags,
-          CORINFO_CALL_INFO* pResult) CORINFO_OVERRIDE;
+          CORINFO_CALL_INFO* pResult) override;
 
 bool getStaticFieldContent(
           CORINFO_FIELD_HANDLE field,
           uint8_t* buffer,
           int bufferSize,
           int valueOffset,
-          bool ignoreMovableObjects) CORINFO_OVERRIDE;
+          bool ignoreMovableObjects) override;
 
 bool getObjectContent(
           CORINFO_OBJECT_HANDLE obj,
           uint8_t* buffer,
           int bufferSize,
-          int valueOffset) CORINFO_OVERRIDE;
+          int valueOffset) override;
 
 CORINFO_CLASS_HANDLE getStaticFieldCurrentClass(
           CORINFO_FIELD_HANDLE field,
-          bool* pIsSpeculative) CORINFO_OVERRIDE;
+          bool* pIsSpeculative) override;
 
 CORINFO_VARARGS_HANDLE getVarArgsHandle(
           CORINFO_SIG_INFO* pSig,
           CORINFO_METHOD_HANDLE methHnd,
-          void** ppIndirection) CORINFO_OVERRIDE;
+          void** ppIndirection) override;
 
 InfoAccessType constructStringLiteral(
           CORINFO_MODULE_HANDLE module,
           mdToken metaTok,
-          void** ppValue) CORINFO_OVERRIDE;
+          void** ppValue) override;
 
 InfoAccessType emptyStringLiteral(
-          void** ppValue) CORINFO_OVERRIDE;
+          void** ppValue) override;
 
 uint32_t getFieldThreadLocalStoreID(
           CORINFO_FIELD_HANDLE field,
-          void** ppIndirection) CORINFO_OVERRIDE;
+          void** ppIndirection) override;
 
 CORINFO_METHOD_HANDLE GetDelegateCtor(
           CORINFO_METHOD_HANDLE methHnd,
           CORINFO_CLASS_HANDLE clsHnd,
           CORINFO_METHOD_HANDLE targetMethodHnd,
-          DelegateCtorArgs* pCtorData) CORINFO_OVERRIDE;
+          DelegateCtorArgs* pCtorData) override;
 
 void MethodCompileComplete(
-          CORINFO_METHOD_HANDLE methHnd) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE methHnd) override;
 
 bool getTailCallHelpers(
           CORINFO_RESOLVED_TOKEN* callToken,
           CORINFO_SIG_INFO* sig,
           CORINFO_GET_TAILCALL_HELPERS_FLAGS flags,
-          CORINFO_TAILCALL_HELPERS* pResult) CORINFO_OVERRIDE;
+          CORINFO_TAILCALL_HELPERS* pResult) override;
 
-CORINFO_CLASS_HANDLE getContinuationType(
-          size_t dataSize,
-          bool* objRefs,
-          size_t objRefsSize) CORINFO_OVERRIDE;
-
-CORINFO_METHOD_HANDLE getAsyncResumptionStub(
-          void** entryPoint) CORINFO_OVERRIDE;
+CORINFO_METHOD_HANDLE getAsyncResumptionStub() override;
 
 bool convertPInvokeCalliToCall(
           CORINFO_RESOLVED_TOKEN* pResolvedToken,
-          bool mustConvert) CORINFO_OVERRIDE;
+          bool mustConvert) override;
 
 bool notifyInstructionSetUsage(
           CORINFO_InstructionSet instructionSet,
-          bool supportEnabled,
-          bool preserveNegativeDependency) CORINFO_OVERRIDE;
+          bool supportEnabled) override;
 
 void updateEntryPointForTailCall(
-          CORINFO_CONST_LOOKUP* entryPoint) CORINFO_OVERRIDE;
+          CORINFO_CONST_LOOKUP* entryPoint) override;
 
 void allocMem(
-          AllocMemArgs* pArgs) CORINFO_OVERRIDE;
+          AllocMemArgs* pArgs) override;
 
 void reserveUnwindInfo(
           bool isFunclet,
           bool isColdCode,
-          uint32_t unwindSize) CORINFO_OVERRIDE;
+          uint32_t unwindSize) override;
 
 void allocUnwindInfo(
           uint8_t* pHotCode,
@@ -707,30 +683,30 @@ void allocUnwindInfo(
           uint32_t endOffset,
           uint32_t unwindSize,
           uint8_t* pUnwindBlock,
-          CorJitFuncKind funcKind) CORINFO_OVERRIDE;
+          CorJitFuncKind funcKind) override;
 
 void* allocGCInfo(
-          size_t size) CORINFO_OVERRIDE;
+          size_t size) override;
 
 void setEHcount(
-          unsigned cEH) CORINFO_OVERRIDE;
+          unsigned cEH) override;
 
 void setEHinfo(
           unsigned EHnumber,
-          const CORINFO_EH_CLAUSE* clause) CORINFO_OVERRIDE;
+          const CORINFO_EH_CLAUSE* clause) override;
 
 bool logMsg(
           unsigned level,
           const char* fmt,
-          va_list args) CORINFO_OVERRIDE;
+          va_list args) override;
 
 int doAssert(
           const char* szFile,
           int iLine,
-          const char* szExpr) CORINFO_OVERRIDE;
+          const char* szExpr) override;
 
 void reportFatalError(
-          CorJitResult result) CORINFO_OVERRIDE;
+          CorJitResult result) override;
 
 JITINTERFACE_HRESULT getPgoInstrumentationResults(
           CORINFO_METHOD_HANDLE ftnHnd,
@@ -738,47 +714,37 @@ JITINTERFACE_HRESULT getPgoInstrumentationResults(
           uint32_t* pCountSchemaItems,
           uint8_t** pInstrumentationData,
           ICorJitInfo::PgoSource* pPgoSource,
-          bool* pDynamicPgo) CORINFO_OVERRIDE;
+          bool* pDynamicPgo) override;
 
 JITINTERFACE_HRESULT allocPgoInstrumentationBySchema(
           CORINFO_METHOD_HANDLE ftnHnd,
           ICorJitInfo::PgoInstrumentationSchema* pSchema,
           uint32_t countSchemaItems,
-          uint8_t** pInstrumentationData) CORINFO_OVERRIDE;
+          uint8_t** pInstrumentationData) override;
 
 void recordCallSite(
           uint32_t instrOffset,
           CORINFO_SIG_INFO* callSig,
-          CORINFO_METHOD_HANDLE methodHandle) CORINFO_OVERRIDE;
-
-void recordWasmManagedCallSig(
-          CORINFO_SIG_INFO* callSig) CORINFO_OVERRIDE;
-
-void recordWasmVirtualFunctionPointerLookup(
-          CORINFO_METHOD_HANDLE method) CORINFO_OVERRIDE;
+          CORINFO_METHOD_HANDLE methodHandle) override;
 
 void recordRelocation(
           void* location,
           void* locationRW,
           void* target,
-          CorInfoReloc fRelocType,
-          int32_t addlDelta) CORINFO_OVERRIDE;
+          uint16_t fRelocType,
+          int32_t addlDelta) override;
 
-CorInfoReloc getRelocTypeHint(
-          void* target) CORINFO_OVERRIDE;
+uint16_t getRelocTypeHint(
+          void* target) override;
 
-uint32_t getExpectedTargetArchitecture() CORINFO_OVERRIDE;
+uint32_t getExpectedTargetArchitecture() override;
 
 uint32_t getJitFlags(
           CORJIT_FLAGS* flags,
-          uint32_t sizeInBytes) CORINFO_OVERRIDE;
-
-CORINFO_WASM_TYPE_SYMBOL_HANDLE getWasmTypeSymbol(
-          CorInfoWasmType* types,
-          size_t typesSize) CORINFO_OVERRIDE;
+          uint32_t sizeInBytes) override;
 
 CORINFO_METHOD_HANDLE getSpecialCopyHelper(
-          CORINFO_CLASS_HANDLE type) CORINFO_OVERRIDE;
+          CORINFO_CLASS_HANDLE type) override;
 
 /**********************************************************************************/
 // clang-format on

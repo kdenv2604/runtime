@@ -4,7 +4,6 @@
 using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
-using Microsoft.DotNet.XUnitExtensions;
 using Test.Cryptography;
 using Xunit;
 
@@ -151,13 +150,9 @@ namespace System.Security.Cryptography.Tests
         [ActiveIssue("https://github.com/dotnet/runtime/issues/37669", TestPlatforms.Browser)]
         [InlineData("DSA", typeof(DSA))]
         [InlineData("System.Security.Cryptography.DSA", typeof(DSA))]
+        [SkipOnPlatform(PlatformSupport.MobileAppleCrypto, "DSA is not available")]
         public static void NamedAsymmetricAlgorithmCreate_DSA(string identifier, Type baseType)
         {
-            if (!PlatformSupport.IsDSASupported)
-            {
-                throw new SkipTestException("Platform does not support DSA.");
-            }
-
             using (AsymmetricAlgorithm created = AsymmetricAlgorithm.Create(identifier))
             {
                 Assert.NotNull(created);
@@ -165,9 +160,10 @@ namespace System.Security.Cryptography.Tests
             }
         }
 
-        [ConditionalTheory(typeof(PlatformSupport), nameof(PlatformSupport.IsDSANotSupported))]
+        [Theory]
         [InlineData("DSA")]
         [InlineData("System.Security.Cryptography.DSA")]
+        [PlatformSpecific(PlatformSupport.MobileAppleCrypto)]
         public static void NamedAsymmetricAlgorithmCreate_DSA_NotSupported(string identifier)
         {
             Assert.Null(AsymmetricAlgorithm.Create(identifier));
@@ -409,7 +405,7 @@ namespace System.Security.Cryptography.Tests
                     yield return new object[] { "RSA", "System.Security.Cryptography.RSACryptoServiceProvider", true };
                     yield return new object[] { "System.Security.Cryptography.RSA", "System.Security.Cryptography.RSACryptoServiceProvider", true };
                     yield return new object[] { "System.Security.Cryptography.AsymmetricAlgorithm", "System.Security.Cryptography.RSACryptoServiceProvider", true };
-                    if (!PlatformDetection.IsApplePlatform)
+                    if (!PlatformDetection.UsesMobileAppleCrypto)
                     {
                         yield return new object[] { "DSA", "System.Security.Cryptography.DSACryptoServiceProvider", true };
                         yield return new object[] { "System.Security.Cryptography.DSA", "System.Security.Cryptography.DSACryptoServiceProvider", true };

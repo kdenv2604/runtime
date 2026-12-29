@@ -2,11 +2,19 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 /*++
+
+
+
 Module Name:
+
     exception/signal.cpp
 
 Abstract:
+
     Signal handler implementation (map signals to exceptions)
+
+
+
 --*/
 
 #include "pal/dbgmsg.h"
@@ -32,13 +40,19 @@ SET_DEFAULT_DEBUG_CHANNEL(EXCEPT); // some headers have code with asserts, so do
 #if !HAVE_MACH_EXCEPTIONS
 #include "pal/init.h"
 #include "pal/debug.h"
-#include <minipal/ospagesize.h>
+#include "pal/virtual.h"
 #include "pal/utils.h"
 
 #include <string.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 #include <sys/mman.h>
+
+#if defined(__FreeBSD__)
+#include <fcntl.h>
+#include <time.h>
+#include <minipal/thread.h>
+#endif
 
 #if HAVE_SYS_UCONTEXT_H
 #include <sys/ucontext.h>
@@ -94,9 +108,28 @@ static void restore_signal_and_resend(int code, struct sigaction* action);
 bool g_registered_signal_handlers = false;
 #if !HAVE_MACH_EXCEPTIONS
 bool g_enable_alternate_stack_check = false;
+
+#if defined(__FreeBSD__)
+static DWORD g_stackOverflowParkTimeoutSec = 30;
+#ifdef _DEBUG
+static DWORD g_testStallStackOverflowHandlerMs = 0;
+#endif
+
+static DWORD GetStackOverflowSetting(const char* name, DWORD defaultValue)
+{
+    CLRConfigNoCache setting = CLRConfigNoCache::Get(name, /*noprefix*/ false, &getenv);
+    if (setting.IsSet())
+    {
+        // A numeric prefix such as "0junk" must not disable the timeout.
+        const char* text = setting.AsString();
+        DWORD value;
+        if (*text != '\0' && text[strspn(text, "0123456789")] == '\0' && setting.TryAsInteger(10, value))
+            return value;
+    }
+    return defaultValue;
+}
+#endif // __FreeBSD__
 #endif // !HAVE_MACH_EXCEPTIONS
-// When true, generate crash dump before invoking previously registered signal handler
-static bool g_crash_report_before_signal_chaining = false;
 
 static bool g_registered_sigterm_handler = false;
 static bool g_registered_activation_handler = false;
@@ -128,22 +161,6 @@ const int StackOverflowFlag = 0x40000000;
 /* public function definitions ************************************************/
 
 /*++
-Function:
-  PAL_EnableCrashReportBeforeSignalChaining
-
-Abstract:
-  Enables generating a crash report before the signal is chained to previous handlers.
---*/
-PALIMPORT
-VOID
-PALAPI
-PAL_EnableCrashReportBeforeSignalChaining(
-    void)
-{
-    g_crash_report_before_signal_chaining = true;
-}
-
-/*++
 Function :
     SEHInitializeSignals
 
@@ -169,6 +186,13 @@ BOOL SEHInitializeSignals(CorUnix::CPalThread *pthrCurrent, DWORD flags)
         if (stackCheck.TryAsInteger(10, value))
             g_enable_alternate_stack_check = (value != 0);
     }
+
+#if defined(__FreeBSD__)
+    g_stackOverflowParkTimeoutSec = GetStackOverflowSetting("StackOverflowParkTimeout", 30);
+#ifdef _DEBUG
+    g_testStallStackOverflowHandlerMs = GetStackOverflowSetting("TestHook_StallSOHandlerMs", 0);
+#endif
+#endif
 #endif
 
     if (flags & PAL_INITIALIZE_REGISTER_SIGNALS)
@@ -218,7 +242,7 @@ BOOL SEHInitializeSignals(CorUnix::CPalThread *pthrCurrent, DWORD flags)
         // Allocate the minimal stack necessary for handling stack overflow
         int stackOverflowStackSize = ALIGN_UP(sizeof(SignalHandlerWorkerReturnPoint), 16) + 9 * 4096;
         // Align the size to virtual page size and add one virtual page as a stack guard
-        stackOverflowStackSize = ALIGN_UP(stackOverflowStackSize, minipal_getpagesize()) + minipal_getpagesize();
+        stackOverflowStackSize = ALIGN_UP(stackOverflowStackSize, GetVirtualPageSize()) + GetVirtualPageSize();
         int flags = MAP_ANONYMOUS | MAP_PRIVATE;
 #ifdef MAP_STACK
         flags |= MAP_STACK;
@@ -231,7 +255,7 @@ BOOL SEHInitializeSignals(CorUnix::CPalThread *pthrCurrent, DWORD flags)
 
 #ifndef TARGET_WASM
         // create a guard page for the alternate stack
-        int st = mprotect((void*)g_stackOverflowHandlerStack, minipal_getpagesize(), PROT_NONE);
+        int st = mprotect((void*)g_stackOverflowHandlerStack, GetVirtualPageSize(), PROT_NONE);
         if (st != 0)
         {
             munmap((void*)g_stackOverflowHandlerStack, stackOverflowStackSize);
@@ -371,15 +395,7 @@ bool IsRunningOnAlternateStack(void *context)
     {
         // Note: WSL doesn't return the alternate signal ranges in the uc_stack (the whole structure is zeroed no
         // matter whether the code is running on an alternate stack or not). So the check would always fail on WSL.
-#ifdef TARGET_OPENBSD
-        // OpenBSD's ucontext_t (struct sigcontext) doesn't carry the signal stack,
-        // so query the currently installed alternate stack directly.
-        stack_t signalStackStorage;
-        stack_t *signalStack = &signalStackStorage;
-        sigaltstack(NULL, signalStack);
-#else
         stack_t *signalStack = &((native_context_t *)context)->uc_stack;
-#endif
         // Check if the signalStack local variable address is within the alternate stack range. If it is not,
         // then either the alternate stack was not installed at all or the current method is not running on it.
         void* alternateStackEnd = (char *)signalStack->ss_sp + signalStack->ss_size;
@@ -440,7 +456,7 @@ static void invoke_previous_action(struct sigaction* action, int code, siginfo_t
         if (signalRestarts)
         {
             // This signal mustn't be ignored because it will be restarted.
-            PROCAbort(code, siginfo, context);
+            PROCAbort(code, siginfo);
         }
         return;
     }
@@ -448,12 +464,10 @@ static void invoke_previous_action(struct sigaction* action, int code, siginfo_t
     {
         if (signalRestarts)
         {
-            // Shutdown, log the managed callstack (if a host callback is registered),
-            // and create the core dump before we restore the signal to the default handler.
+            // Shutdown and create the core dump before we restore the signal to the default handler.
             PROCNotifyProcessShutdown(IsRunningOnAlternateStack(context));
 
-            PROCLogManagedCallstackForSignal(code);
-            PROCCreateCrashDumpIfEnabled(code, siginfo, context, CrashDumpSerialize_WaitInfinite);
+            PROCCreateCrashDumpIfEnabled(code, siginfo, true);
 
             // Restore the original and restart h/w exception.
             restore_signal(code, action);
@@ -464,21 +478,10 @@ static void invoke_previous_action(struct sigaction* action, int code, siginfo_t
         {
             // We can't invoke the original handler because returning from the
             // handler doesn't restart the exception.
-            PROCAbort(code, siginfo, context);
+            PROCAbort(code, siginfo);
         }
     }
-
-    _ASSERTE(!IsSigDfl(action) && !IsSigIgn(action));
-
-    if (g_crash_report_before_signal_chaining)
-    {
-        PROCNotifyProcessShutdown(IsRunningOnAlternateStack(context));
-
-        PROCLogManagedCallstackForSignal(code);
-        PROCCreateCrashDumpIfEnabled(code, siginfo, context, CrashDumpSerialize_WaitInfinite);
-    }
-
-    if (IsSaSigInfo(action))
+    else if (IsSaSigInfo(action))
     {
         // Directly call the previous handler.
         _ASSERTE(action->sa_sigaction != NULL);
@@ -491,13 +494,9 @@ static void invoke_previous_action(struct sigaction* action, int code, siginfo_t
         action->sa_handler(code);
     }
 
-    if (!g_crash_report_before_signal_chaining)
-    {
-        PROCNotifyProcessShutdown(IsRunningOnAlternateStack(context));
+    PROCNotifyProcessShutdown(IsRunningOnAlternateStack(context));
 
-        PROCLogManagedCallstackForSignal(code);
-        PROCCreateCrashDumpIfEnabled(code, siginfo, context, CrashDumpSerialize_WaitInfinite);
-    }
+    PROCCreateCrashDumpIfEnabled(code, siginfo, true);
 }
 
 /*++
@@ -548,7 +547,7 @@ static void sigfpe_handler(int code, siginfo_t *siginfo, void *context)
     invoke_previous_action(&g_previous_sigfpe, code, siginfo, context);
 }
 
-void PALAPI PAL_UnmaskActivationSignal()
+void UnmaskActivationSignal()
 {
     sigset_t signal_set;
     sigemptyset(&signal_set);
@@ -600,8 +599,20 @@ extern "C" void signal_handler_worker(int code, siginfo_t *siginfo, void *contex
         // Unmask the activation signal now that we are running on the original stack of the thread
         // except for the stack overflow case when we are actually running on a special stack overflow
         // stack.
-        PAL_UnmaskActivationSignal();
+        UnmaskActivationSignal();
     }
+#if defined(__FreeBSD__) && defined(_DEBUG)
+    else if (g_testStallStackOverflowHandlerMs != 0)
+    {
+        struct timespec delay = {
+            (time_t)(g_testStallStackOverflowHandlerMs / 1000),
+            (long)(g_testStallStackOverflowHandlerMs % 1000) * 1000000L
+        };
+        while (nanosleep(&delay, &delay) != 0 && errno == EINTR)
+        {
+        }
+    }
+#endif
 
     returnPoint->returnFromHandler = common_signal_handler(code, siginfo, context, 2, (size_t)0, (size_t)siginfo->si_addr);
 
@@ -656,8 +667,131 @@ static bool SwitchStackAndExecuteHandler(int code, siginfo_t *siginfo, void *con
 
 #endif // !HAVE_MACH_EXCEPTIONS
 
-// Temporary locals to debug issue https://github.com/dotnet/runtime/issues/110173
+#if defined(__FreeBSD__) && !HAVE_MACH_EXCEPTIONS
+// The first thread claims the emergency stack and publishes its identity in one operation.
+static SIZE_T stackOverflowThreadId = 0;
+static bool stackOverflowDiagnosticBusy = false;
+
+static void WriteStackOverflowDiagnostic(const char* message, size_t length)
+{
+    // A signal can interrupt a diagnostic on this thread. Skip in that case
+    // instead of taking a lock or racing to restore the descriptor flags.
+    if (__atomic_exchange_n(&stackOverflowDiagnosticBusy, true, __ATOMIC_ACQUIRE))
+        return;
+
+    int savedErrno = errno;
+    int flags = fcntl(STDERR_FILENO, F_GETFL);
+    bool restoreFlags = flags >= 0 && (flags & O_NONBLOCK) == 0;
+    // The supervisor may own the same pipe. Use nonblocking mode for this write
+    // only, then restore the flags even if a full pipe dropped the diagnostic.
+    if (flags >= 0 && (!restoreFlags || fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) == 0))
+    {
+        (void)!write(STDERR_FILENO, message, length);
+        if (restoreFlags)
+            (void)fcntl(STDERR_FILENO, F_SETFL, flags);
+    }
+    errno = savedErrno;
+    __atomic_store_n(&stackOverflowDiagnosticBusy, false, __ATOMIC_RELEASE);
+}
+
+static char* AppendStackOverflowText(char* output, const char* text)
+{
+    while (*text != '\0')
+        *output++ = *text++;
+    return output;
+}
+
+static char* AppendStackOverflowNumber(char* output, size_t value, unsigned base)
+{
+    static const char digits[] = "0123456789abcdef";
+    char reversed[3 * sizeof(value)];
+    size_t count = 0;
+    do
+    {
+        reversed[count++] = digits[value % base];
+        value /= base;
+    } while (value != 0);
+    while (count != 0)
+        *output++ = reversed[--count];
+    return output;
+}
+
+static void LogStackOverflow(SIZE_T tid, SIZE_T owner, int signo, int code, size_t addr, size_t sp, size_t pc, bool park)
+{
+    // Fixed storage on the alternate signal stack. Avoid stdio and dynamic TLS here.
+    char line[192];
+    char* out = AppendStackOverflowText(line, "SO tid=0x");
+    out = AppendStackOverflowNumber(out, tid, 16);
+    out = AppendStackOverflowText(out, " owner=0x");
+    out = AppendStackOverflowNumber(out, owner, 16);
+    out = AppendStackOverflowText(out, " signo=");
+    out = AppendStackOverflowNumber(out, (unsigned)signo, 10);
+    out = AppendStackOverflowText(out, " code=");
+    if (code < 0)
+        *out++ = '-';
+    out = AppendStackOverflowNumber(out, code < 0 ? 0u - (unsigned)code : (unsigned)code, 10);
+    out = AppendStackOverflowText(out, " addr=0x");
+    out = AppendStackOverflowNumber(out, addr, 16);
+    out = AppendStackOverflowText(out, " sp=0x");
+    out = AppendStackOverflowNumber(out, sp, 16);
+    out = AppendStackOverflowText(out, " pc=0x");
+    out = AppendStackOverflowNumber(out, pc, 16);
+    out = AppendStackOverflowText(out, park ? " park\n" : " take\n");
+    WriteStackOverflowDiagnostic(line, out - line);
+}
+
+[[noreturn]] static void ParkStackOverflowHandler()
+{
+    const DWORD timeout = g_stackOverflowParkTimeoutSec;
+    if (timeout == 0)
+    {
+        for (;;)
+            sleep(1);
+    }
+
+    struct timespec start;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) == 0)
+    {
+        while (clock_gettime(CLOCK_MONOTONIC, &now) == 0)
+        {
+            uint64_t seconds = (uint64_t)now.tv_sec - (uint64_t)start.tv_sec;
+            if (seconds > timeout || (seconds == timeout && now.tv_nsec >= start.tv_nsec))
+                break;
+            sleep(1);
+        }
+    }
+
+    static const char message[] = "Stack overflow handler did not complete in time; terminating.\n";
+    WriteStackOverflowDiagnostic(message, sizeof(message) - 1);
+
+    // The first handler may be waiting for a lock held by this thread. Bypass
+    // CoreCLR shutdown and crash-dump hooks, which can take those same locks.
+    struct sigaction action = {};
+    action.sa_handler = SIG_DFL;
+    sigemptyset(&action.sa_mask);
+    sigset_t unblocked;
+    sigemptyset(&unblocked);
+    sigaddset(&unblocked, SIGABRT);
+    if (sigaction(SIGABRT, &action, nullptr) == 0 && pthread_sigmask(SIG_UNBLOCK, &unblocked, nullptr) == 0)
+        kill(getpid(), SIGABRT);
+    _exit(128 + SIGABRT);
+}
+
+#ifdef _DEBUG
+extern "C" [[noreturn]] void PAL_TestStackOverflowPark()
+{
+    // Exercise the signal-safe path in an isolated child without a hardware fault.
+    SIZE_T tid = minipal_get_current_thread_id_no_cache();
+    LogStackOverflow(tid, tid, SIGSEGV, SEGV_MAPERR, 0, 0, 0, false);
+    LogStackOverflow(tid, tid, SIGSEGV, SEGV_MAPERR, 0, 0, 0, true);
+    ParkStackOverflowHandler();
+}
+#endif
+#else
+// Temporary local to debug issue https://github.com/dotnet/runtime/issues/110173
 static SIZE_T stackOverflowThreadId = -1;
+#endif
 static const char StackOverflowOnTheSameThreadMessage[] = "Stack overflow occurred on the same thread again!\n";
 static const char StackOverflowHandlerReturnedMessage[] = "Stack overflow handler has returned, invoking previous action!\n";
 //
@@ -684,14 +818,29 @@ static void sigsegv_handler(int code, siginfo_t *siginfo, void *context)
 
         // If the failure address is at most one page above or below the stack pointer,
         // we have a stack overflow.
-        if ((failureAddress - (sp - minipal_getpagesize())) < 2 * minipal_getpagesize())
+        if ((failureAddress - (sp - GetVirtualPageSize())) < 2 * GetVirtualPageSize())
         {
             if (GetCurrentPalThread())
             {
 #if defined(TARGET_TVOS)
                 (void)!write(STDERR_FILENO, StackOverflowMessage, sizeof(StackOverflowMessage) - 1);
-                PROCAbort(SIGSEGV, siginfo, context);
+                PROCAbort(SIGSEGV, siginfo);
 #else // TARGET_TVOS
+#if defined(__FreeBSD__)
+                SIZE_T tid = minipal_get_current_thread_id_no_cache();
+                SIZE_T owner = 0;
+                bool take = __atomic_compare_exchange_n(&stackOverflowThreadId, &owner, tid, false,
+                    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+                size_t handlerStackTop = take ? (size_t)g_stackOverflowHandlerStack : 0;
+                LogStackOverflow(tid, take ? tid : owner, code, siginfo->si_code, failureAddress,
+                    sp, (size_t)GetNativeContextPC((native_context_t*)context), handlerStackTop == 0);
+                if (handlerStackTop == 0)
+                {
+                    if (owner == tid)
+                        WriteStackOverflowDiagnostic(StackOverflowOnTheSameThreadMessage, sizeof(StackOverflowOnTheSameThreadMessage) - 1);
+                    ParkStackOverflowHandler();
+                }
+#else
                 size_t handlerStackTop = __sync_val_compare_and_swap((size_t*)&g_stackOverflowHandlerStack, (size_t)g_stackOverflowHandlerStack, 0);
                 if (handlerStackTop == 0)
                 {
@@ -714,10 +863,11 @@ static void sigsegv_handler(int code, siginfo_t *siginfo, void *context)
                 {
                     stackOverflowThreadId = THREADSilentGetCurrentThreadId();
                 }
+#endif // __FreeBSD__
 
                 if (SwitchStackAndExecuteHandler(code | StackOverflowFlag, siginfo, context, (size_t)handlerStackTop))
                 {
-                    PROCAbort(SIGSEGV, siginfo, context);
+                    PROCAbort(SIGSEGV, siginfo);
                 }
                 (void)!write(STDERR_FILENO, StackOverflowHandlerReturnedMessage, sizeof(StackOverflowHandlerReturnedMessage) - 1);
 #endif // TARGET_TVOS
@@ -886,8 +1036,7 @@ static void sigterm_handler(int code, siginfo_t *siginfo, void *context)
         DWORD val = 0;
         if (enableDumpOnSigTerm.IsSet() && enableDumpOnSigTerm.TryAsInteger(10, val) && val == 1)
         {
-            PROCLogManagedCallstackForSignal(code);
-            PROCCreateCrashDumpIfEnabled(code, siginfo, context, CrashDumpSerialize_None);
+            PROCCreateCrashDumpIfEnabled(code, siginfo, false);
         }
     }
 
@@ -934,8 +1083,8 @@ static void inject_activation_handler(int code, siginfo_t *siginfo, void *contex
 {
     // Only accept activations from the current process
     if (g_activationFunction != NULL && (siginfo->si_pid == getpid()
-#ifdef HOST_APPLE
-    // On Apple platforms si_pid is sometimes 0. It was confirmed by Apple to be expected, as the si_pid is tracked at the process level. So when multiple
+#ifdef HOST_OSX
+    // On OSX si_pid is sometimes 0. It was confirmed by Apple to be expected, as the si_pid is tracked at the process level. So when multiple
     // signals are in flight in the same process at the same time, it may be overwritten / zeroed.
     || siginfo->si_pid == 0
 #endif
@@ -952,7 +1101,7 @@ static void inject_activation_handler(int code, siginfo_t *siginfo, void *contex
 
         ULONG contextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
 
-#if defined(HOST_AMD64)
+#if defined(HOST_AMD64) || defined(HOST_ARM64)
         contextFlags |= CONTEXT_XSTATE;
 #endif
 
@@ -1031,14 +1180,9 @@ PAL_ERROR InjectActivationInternal(CorUnix::CPalThread* pThread)
 
     if (status != 0)
     {
-        // Failure to send the signal is fatal. Sending the signal can fail if the signal ID
-        // is invalid, if the thread doesn't exist anymore, or if the environment denies
-        // sending signals to threads of this process (e.g. a restrictive AppArmor/seccomp
-        // policy returning EACCES or EPERM). Report the reason, since the resulting abort
-        // is otherwise very hard to diagnose.
-        fprintf(stderr, "Failed to inject activation signal %d into thread: %s (%d)\n",
-            INJECT_ACTIVATION_SIGNAL, strerror(status), status);
-        PROCLogManagedCallstackForSignal(SIGABRT);
+        // Failure to send the signal is fatal. There are only two cases when sending
+        // the signal can fail. First, if the signal ID is invalid and second,
+        // if the thread doesn't exist anymore.
         PROCAbort();
     }
 
@@ -1146,7 +1290,7 @@ static bool common_signal_handler(int code, siginfo_t *siginfo, void *sigcontext
 
     ULONG contextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
 
-#if defined(HOST_AMD64)
+#if defined(HOST_AMD64) || defined(HOST_ARM64)
     contextFlags |= CONTEXT_XSTATE;
 #endif
 

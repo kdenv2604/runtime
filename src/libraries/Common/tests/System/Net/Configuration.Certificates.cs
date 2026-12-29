@@ -55,8 +55,7 @@ namespace System.Net.Test.Common
                         }
                         finally { mutex?.ReleaseMutex(); }
                     }
-                    // Without TLS the test certificates aren't needed, and their PFX encryption may be unsupported too.
-                    catch (Exception ex) when (PlatformDetection.IsTlsSupported)
+                    catch (Exception ex)
                     {
                         Trace.Fail(nameof(Certificates) + " cctor threw " + ex.ToString());
                         throw;

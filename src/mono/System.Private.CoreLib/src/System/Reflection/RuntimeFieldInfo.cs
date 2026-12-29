@@ -179,17 +179,17 @@ namespace System.Reflection
 
         public override bool IsDefined(Type attributeType, bool inherit)
         {
-            return RuntimeCustomAttribute.IsDefined(this, attributeType, inherit);
+            return CustomAttribute.IsDefined(this, attributeType, inherit);
         }
 
         public override object[] GetCustomAttributes(bool inherit)
         {
-            return RuntimeCustomAttribute.GetCustomAttributes(this, inherit);
+            return CustomAttribute.GetCustomAttributes(this, inherit);
         }
 
         public override object[] GetCustomAttributes(Type attributeType, bool inherit)
         {
-            return RuntimeCustomAttribute.GetCustomAttributes(this, attributeType, inherit);
+            return CustomAttribute.GetCustomAttributes(this, attributeType, inherit);
         }
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]

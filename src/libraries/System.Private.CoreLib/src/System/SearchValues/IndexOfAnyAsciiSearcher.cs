@@ -2,7 +2,6 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
@@ -34,22 +33,24 @@ namespace System.Buffers
         internal static bool IsVectorizationSupported => Ssse3.IsSupported || AdvSimd.Arm64.IsSupported || PackedSimd.IsSupported;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void SetBitmapBit(ref InlineArray16<byte> bitmap, int value)
+        private static unsafe void SetBitmapBit(byte* bitmap, int value)
         {
             Debug.Assert((uint)value <= 127);
 
             int highNibble = value >> 4;
             int lowNibble = value & 0xF;
-            bitmap[lowNibble] |= (byte)(1 << highNibble);
+            bitmap[(uint)lowNibble] |= (byte)(1 << highNibble);
         }
 
-        internal static void ComputeAnyByteState(ReadOnlySpan<byte> values, out AnyByteState state)
+        internal static unsafe void ComputeAnyByteState(ReadOnlySpan<byte> values, out AnyByteState state)
         {
             // The exact format of these bitmaps differs from the other ComputeBitmap overloads as it's meant for the full [0, 255] range algorithm.
             // See http://0x80.pl/articles/simd-byte-lookup.html#universal-algorithm
 
-            InlineArray16<byte> bitmapSpace0 = default;
-            InlineArray16<byte> bitmapSpace1 = default;
+            Vector128<byte> bitmapSpace0 = default;
+            Vector128<byte> bitmapSpace1 = default;
+            byte* bitmapLocal0 = (byte*)&bitmapSpace0;
+            byte* bitmapLocal1 = (byte*)&bitmapSpace1;
             BitVector256 lookupLocal = default;
 
             foreach (byte b in values)
@@ -58,23 +59,24 @@ namespace System.Buffers
 
                 if (b < 128)
                 {
-                    SetBitmapBit(ref bitmapSpace0, b);
+                    SetBitmapBit(bitmapLocal0, b);
                 }
                 else
                 {
-                    SetBitmapBit(ref bitmapSpace1, b - 128);
+                    SetBitmapBit(bitmapLocal1, b - 128);
                 }
             }
 
-            state = new AnyByteState(Vector128.Create<byte>(bitmapSpace0), Vector128.Create<byte>(bitmapSpace1), lookupLocal);
+            state = new AnyByteState(bitmapSpace0, bitmapSpace1, lookupLocal);
         }
 
-        internal static void ComputeAsciiState<T>(ReadOnlySpan<T> values, out AsciiState state)
+        internal static unsafe void ComputeAsciiState<T>(ReadOnlySpan<T> values, out AsciiState state)
             where T : struct, IUnsignedNumber<T>
         {
             Debug.Assert(typeof(T) == typeof(byte) || typeof(T) == typeof(char));
 
-            InlineArray16<byte> bitmapSpace = default;
+            Vector128<byte> bitmapSpace = default;
+            byte* bitmapLocal = (byte*)&bitmapSpace;
             BitVector256 lookupLocal = default;
 
             foreach (T tValue in values)
@@ -87,10 +89,10 @@ namespace System.Buffers
                 }
 
                 lookupLocal.Set(value);
-                SetBitmapBit(ref bitmapSpace, value);
+                SetBitmapBit(bitmapLocal, value);
             }
 
-            state = new AsciiState(Vector128.Create<byte>(bitmapSpace), lookupLocal);
+            state = new AsciiState(bitmapSpace, lookupLocal);
         }
 
         public static bool CanUseUniqueLowNibbleSearch<T>(ReadOnlySpan<T> values, int maxInclusive)
@@ -140,14 +142,14 @@ namespace System.Buffers
         {
             Debug.Assert(typeof(T) == typeof(byte) || typeof(T) == typeof(char));
 
-            InlineArray16<byte> valuesByLowNibble = default;
+            Vector128<byte> valuesByLowNibble = default;
             BitVector256 lookup = default;
 
             foreach (T tValue in values)
             {
                 byte value = byte.CreateTruncating(tValue);
                 lookup.Set(value);
-                valuesByLowNibble[value & 0xF] = value;
+                valuesByLowNibble.SetElementUnsafe(value & 0xF, value);
             }
 
             // Elements of 'valuesByLowNibble' where no value had that low nibble will be left uninitialized at 0.
@@ -158,12 +160,12 @@ namespace System.Buffers
             // To avoid that, we can replace the 0th element with any other byte that has a non-zero low nibble.
             // The zero character will no longer match, and the new value we pick won't match either as
             // it will be mapped to a different element in 'valuesByLowNibble' given its non-zero low nibble.
-            if (valuesByLowNibble[0] == 0 && !lookup.Contains(0))
+            if (valuesByLowNibble.GetElement(0) == 0 && !lookup.Contains(0))
             {
-                valuesByLowNibble[0] = 1;
+                valuesByLowNibble.SetElementUnsafe(0, (byte)1);
             }
 
-            state = new AsciiState(Vector128.Create<byte>(valuesByLowNibble), lookup);
+            state = new AsciiState(valuesByLowNibble, lookup);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -179,7 +181,7 @@ namespace System.Buffers
                     return false;
                 }
 
-                bitmapLocal[c & 0xF] |= (byte)(1 << (c >> 4));
+                SetBitmapBit(bitmapLocal, c);
             }
 
             needleContainsZero = (bitmap[0] & 1) != 0;
@@ -1150,7 +1152,7 @@ namespace System.Buffers
                 // The shift will map values above 127 to values above 16, which the shuffle will then map to 0.
                 // On X86 and WASM, use a logical right shift instead.
                 Vector128<byte> highNibbles = AdvSimd.IsSupported
-                    ? (source.AsSByte() >> 4).AsByte()
+                    ? AdvSimd.ShiftRightArithmetic(source.AsSByte(), 4).AsByte()
                     : source >>> 4;
 
                 // The bitmapLookup represents a 8x16 table of bits, indicating whether a character is present in the needle.
@@ -1250,7 +1252,8 @@ namespace System.Buffers
         private static unsafe int ComputeLastIndex<T, TNegator>(ref T searchSpace, ref T current, Vector128<byte> result)
             where TNegator : struct, INegator
         {
-            int offsetInVector = TNegator.IndexOfLastMatch(result);
+            uint mask = TNegator.ExtractMask(result) & 0xFFFF;
+            int offsetInVector = 31 - BitOperations.LeadingZeroCount(mask);
             return offsetInVector + (int)((nuint)Unsafe.ByteOffset(ref searchSpace, ref current) / (nuint)sizeof(T));
         }
 
@@ -1258,8 +1261,8 @@ namespace System.Buffers
         private static unsafe int ComputeLastIndexOverlapped<T, TNegator>(ref T searchSpace, ref T secondVector, Vector128<byte> result)
             where TNegator : struct, INegator
         {
-            int offsetInVector = TNegator.IndexOfLastMatch(result);
-
+            uint mask = TNegator.ExtractMask(result) & 0xFFFF;
+            int offsetInVector = 31 - BitOperations.LeadingZeroCount(mask);
             if (offsetInVector < Vector128<short>.Count)
             {
                 return offsetInVector;
@@ -1279,7 +1282,9 @@ namespace System.Buffers
                 result = PackedSpanHelpers.FixUpPackedVector256Result(result);
             }
 
-            int offsetInVector = TNegator.IndexOfLastMatch(result);
+            uint mask = TNegator.ExtractMask(result);
+
+            int offsetInVector = 31 - BitOperations.LeadingZeroCount(mask);
             return offsetInVector + (int)((nuint)Unsafe.ByteOffset(ref searchSpace, ref current) / (nuint)sizeof(T));
         }
 
@@ -1293,8 +1298,9 @@ namespace System.Buffers
                 result = PackedSpanHelpers.FixUpPackedVector256Result(result);
             }
 
-            int offsetInVector = TNegator.IndexOfLastMatch(result);
+            uint mask = TNegator.ExtractMask(result);
 
+            int offsetInVector = 31 - BitOperations.LeadingZeroCount(mask);
             if (offsetInVector < Vector256<short>.Count)
             {
                 return offsetInVector;
@@ -1309,10 +1315,8 @@ namespace System.Buffers
             static abstract bool NegateIfNeeded(bool result);
             static abstract Vector128<byte> NegateIfNeeded(Vector128<byte> result);
             static abstract Vector256<byte> NegateIfNeeded(Vector256<byte> result);
-            static abstract int IndexOfFirstMatch(Vector128<byte> result);
-            static abstract int IndexOfFirstMatch(Vector256<byte> result);
-            static abstract int IndexOfLastMatch(Vector128<byte> result);
-            static abstract int IndexOfLastMatch(Vector256<byte> result);
+            static abstract uint ExtractMask(Vector128<byte> result);
+            static abstract uint ExtractMask(Vector256<byte> result);
         }
 
         internal readonly struct DontNegate : INegator
@@ -1321,21 +1325,13 @@ namespace System.Buffers
             public static Vector128<byte> NegateIfNeeded(Vector128<byte> result) => result;
             public static Vector256<byte> NegateIfNeeded(Vector256<byte> result) => result;
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static int IndexOfFirstMatch(Vector128<byte> result) => Vector128.IndexOfFirstMatch(~Vector128.Equals(result, Vector128<byte>.Zero));
+            public static uint ExtractMask(Vector128<byte> result) => ~Vector128.Equals(result, Vector128<byte>.Zero).ExtractMostSignificantBits();
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static int IndexOfFirstMatch(Vector256<byte> result) => Vector256.IndexOfFirstMatch(~Vector256.Equals(result, Vector256<byte>.Zero));
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static int IndexOfLastMatch(Vector128<byte> result) => Vector128.IndexOfLastMatch(~Vector128.Equals(result, Vector128<byte>.Zero));
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static int IndexOfLastMatch(Vector256<byte> result) => Vector256.IndexOfLastMatch(~Vector256.Equals(result, Vector256<byte>.Zero));
+            public static uint ExtractMask(Vector256<byte> result) => ~Vector256.Equals(result, Vector256<byte>.Zero).ExtractMostSignificantBits();
         }
 
         internal readonly struct Negate : INegator
         {
-            // AdvSimd expects that a given element is strictly Zero or AllBitsSet
-            // so we need to ensure that we normalize the input prior to calling
-            // IndexOfFirstMatch or IndexOfLastMatch
-
             public static bool NegateIfNeeded(bool result) => !result;
             // This is intentionally testing for equality with 0 instead of "~result".
             // We want to know if any character didn't match, as that means it should be treated as a match for the -Except method.
@@ -1344,27 +1340,9 @@ namespace System.Buffers
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static Vector256<byte> NegateIfNeeded(Vector256<byte> result) => Vector256.Equals(result, Vector256<byte>.Zero);
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static int IndexOfFirstMatch(Vector128<byte> result)
-            {
-                if (AdvSimd.IsSupported)
-                {
-                    result = (result.AsSByte() >> 7).AsByte();
-                }
-                return Vector128.IndexOfFirstMatch(result);
-            }
+            public static uint ExtractMask(Vector128<byte> result) => result.ExtractMostSignificantBits();
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static int IndexOfFirstMatch(Vector256<byte> result) => Vector256.IndexOfFirstMatch(result);
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static int IndexOfLastMatch(Vector128<byte> result)
-            {
-                if (AdvSimd.IsSupported)
-                {
-                    result = (result.AsSByte() >> 7).AsByte();
-                }
-                return Vector128.IndexOfLastMatch(result);
-            }
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public static int IndexOfLastMatch(Vector256<byte> result) => Vector256.IndexOfLastMatch(result);
+            public static uint ExtractMask(Vector256<byte> result) => result.ExtractMostSignificantBits();
         }
 
         internal interface IOptimizations
@@ -1489,7 +1467,8 @@ namespace System.Buffers
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static int FirstIndex<TNegator>(ref T searchSpace, ref T current, Vector128<byte> result) where TNegator : struct, INegator
             {
-                int offsetInVector = TNegator.IndexOfFirstMatch(result);
+                uint mask = TNegator.ExtractMask(result);
+                int offsetInVector = BitOperations.TrailingZeroCount(mask);
                 return offsetInVector + (int)((nuint)Unsafe.ByteOffset(ref searchSpace, ref current) / (nuint)sizeof(T));
             }
 
@@ -1502,15 +1481,17 @@ namespace System.Buffers
                     result = PackedSpanHelpers.FixUpPackedVector256Result(result);
                 }
 
-                int offsetInVector = TNegator.IndexOfFirstMatch(result);
+                uint mask = TNegator.ExtractMask(result);
+
+                int offsetInVector = BitOperations.TrailingZeroCount(mask);
                 return offsetInVector + (int)((nuint)Unsafe.ByteOffset(ref searchSpace, ref current) / (nuint)sizeof(T));
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static int FirstIndexOverlapped<TNegator>(ref T searchSpace, ref T current0, ref T current1, Vector128<byte> result) where TNegator : struct, INegator
             {
-                int offsetInVector = TNegator.IndexOfFirstMatch(result);
-
+                uint mask = TNegator.ExtractMask(result);
+                int offsetInVector = BitOperations.TrailingZeroCount(mask);
                 if (offsetInVector >= Vector128<short>.Count)
                 {
                     // We matched within the second vector
@@ -1529,8 +1510,9 @@ namespace System.Buffers
                     result = PackedSpanHelpers.FixUpPackedVector256Result(result);
                 }
 
-                int offsetInVector = TNegator.IndexOfFirstMatch(result);
+                uint mask = TNegator.ExtractMask(result);
 
+                int offsetInVector = BitOperations.TrailingZeroCount(mask);
                 if (offsetInVector >= Vector256<short>.Count)
                 {
                     // We matched within the second vector

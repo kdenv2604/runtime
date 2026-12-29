@@ -11,14 +11,26 @@ namespace System.ComponentModel.Composition.ReflectionModel
     // Describes the import type of a Reflection-based import definition
     internal sealed class ImportType
     {
+        private static readonly Type LazyOfTType = typeof(Lazy<>);
+        private static readonly Type LazyOfTMType = typeof(Lazy<,>);
+        private static readonly Type ExportFactoryOfTType = typeof(ExportFactory<>);
+
         private readonly Type _type;
         private readonly bool _isAssignableCollectionType;
         private Type _contractType;
         private Func<Export, object>? _castSingleValue;
         private readonly bool _isOpenGeneric;
 
-        [field: ThreadStatic]
-        private static Dictionary<Type, Func<Export, object>?> CastSingleValueCache => field ??= new();
+        [ThreadStatic]
+        internal static Dictionary<Type, Func<Export, object>?>? _castSingleValueCache;
+
+        private static Dictionary<Type, Func<Export, object>?> CastSingleValueCache
+        {
+            get
+            {
+                return _castSingleValueCache ??= new Dictionary<Type, Func<Export, object>?>();
+            }
+        }
 
         public ImportType(Type type, ImportCardinality cardinality)
         {
@@ -145,14 +157,14 @@ namespace System.ComponentModel.Composition.ReflectionModel
 
         private static bool IsLazyGenericType(Type genericType)
         {
-            return (genericType == typeof(Lazy<>)) || (genericType == typeof(Lazy<,>));
+            return (genericType == LazyOfTType) || (genericType == LazyOfTMType);
         }
 
         private static bool TryGetCastFunction(Type genericType, bool isOpenGeneric, Type[] arguments, out Func<Export, object>? castFunction)
         {
             castFunction = null;
 
-            if (genericType == typeof(Lazy<>))
+            if (genericType == LazyOfTType)
             {
                 if (!isOpenGeneric)
                 {
@@ -161,7 +173,7 @@ namespace System.ComponentModel.Composition.ReflectionModel
                 return true;
             }
 
-            if (genericType == typeof(Lazy<,>))
+            if (genericType == LazyOfTMType)
             {
                 if (!isOpenGeneric)
                 {
@@ -170,7 +182,7 @@ namespace System.ComponentModel.Composition.ReflectionModel
                 return true;
             }
 
-            if (genericType != null && IsDescendentOf(genericType, typeof(ExportFactory<>)))
+            if (genericType != null && IsDescendentOf(genericType, ExportFactoryOfTType))
             {
                 if (arguments.Length == 1)
                 {

@@ -230,7 +230,10 @@ namespace System.Text.Json.Nodes
 
         private static void DetachParent(JsonNode? item)
         {
-            item?.Parent = null;
+            if (item != null)
+            {
+                item.Parent = null;
+            }
         }
     }
 }

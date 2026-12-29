@@ -4,26 +4,6 @@
 #include "standardpch.h"
 #include "cycletimer.h"
 
-#include <time.h> // For CLOCK_THREAD_CPUTIME_ID
-
-static BOOL GetThreadCycles(uint64_t* cycles)
-{
-#ifdef HOST_UNIX
-#ifdef CLOCK_THREAD_CPUTIME_ID
-    struct timespec ts;
-    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
-        return FALSE;
-
-    *cycles = (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
-    return TRUE;
-#else // CLOCK_THREAD_CPUTIME_ID
-    return FALSE;
-#endif // CLOCK_THREAD_CPUTIME_ID
-#else // HOST_UNIX
-    return QueryThreadCycleTime(GetCurrentThread(), cycles);
-#endif // HOST_UNIX
-}
-
 CycleTimer::CycleTimer()
 {
     start    = 0;
@@ -37,7 +17,7 @@ CycleTimer::~CycleTimer()
 
 void CycleTimer::Start()
 {
-    BOOL retVal = GetThreadCycles(&start);
+    BOOL retVal = QueryThreadCycleTime(GetCurrentThread(), &start);
 
     if (retVal == FALSE)
     {
@@ -48,7 +28,7 @@ void CycleTimer::Start()
 
 void CycleTimer::Stop()
 {
-    BOOL retVal = GetThreadCycles(&stop);
+    BOOL retVal = QueryThreadCycleTime(GetCurrentThread(), &stop);
 
     if (retVal == FALSE)
     {
@@ -70,8 +50,8 @@ uint64_t CycleTimer::QueryOverhead()
     const int        N = 1000;
     for (int i = 0; i < N; i++)
     {
-        GetThreadCycles(&startCycles);
-        GetThreadCycles(&endCycles);
+        QueryThreadCycleTime(GetCurrentThread(), &startCycles);
+        QueryThreadCycleTime(GetCurrentThread(), &endCycles);
         tot += (endCycles - startCycles);
     }
     return tot / N;

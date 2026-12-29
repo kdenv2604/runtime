@@ -8,7 +8,7 @@
 
 /* This file holds code that is designed to test GC pointer tracking in
    fully interruptible code.  We basically do a GC everywhere we can in
-   managed code
+   jitted code
  */
 /****************************************************************************/
 
@@ -20,6 +20,7 @@
 #pragma warning(disable:4663)
 
 #include "eeconfig.h"
+#include "utsem.h"
 #include "gccover.h"
 #include "virtualcallstub.h"
 #include "threadsuspend.h"
@@ -29,21 +30,8 @@
 #endif
 
 #include "disassembler.h"
-#include <minipal.h>
 
 /****************************************************************************/
-
-GCStressCodeWriter::GCStressCodeWriter(BYTE* address, size_t size)
-    : m_addressRW(address)
-{
-    WRAPPER_NO_CONTRACT;
-
-    if (!ExecutionManager::IsReadyToRunCode(PINSTRToPCODE((TADDR)address)))
-    {
-        m_writer.AssignExecutableWriterHolder(address, size);
-        m_addressRW = m_writer.GetRW();
-    }
-}
 
 bool IsGcCoverageInterruptInstruction(PBYTE instrPtr)
 {
@@ -106,6 +94,9 @@ void SetupAndSprinkleBreakpoints(
 {
     _ASSERTE(!nativeCodeVersion.IsNull());
 
+    // CONSIDER: does anyone call this with fZapped == true ? are there plans?
+    _ASSERTE(!fZapped);
+
     // Allocate room for the GCCoverageInfo and copy of the method instructions
     MethodDesc *pMD = nativeCodeVersion.GetMethodDesc();
     size_t memSize = sizeof(GCCoverageInfo) + methodRegionInfo.hotSize + methodRegionInfo.coldSize;
@@ -140,7 +131,7 @@ void SetupAndSprinkleBreakpoints(
     nativeCodeVersion.SetGCCoverageInfo(gcCover);
 }
 
-void SetupAndSprinkleBreakpointsForMethod(NativeCodeVersion                     nativeCodeVersion,
+void SetupAndSprinkleBreakpointsForJittedMethod(NativeCodeVersion               nativeCodeVersion,
                                                 PCODE                           codeStart
                                                )
 {
@@ -161,12 +152,12 @@ void SetupAndSprinkleBreakpointsForMethod(NativeCodeVersion                     
     SetupAndSprinkleBreakpoints(nativeCodeVersion,
                                 &codeInfo,
                                 methodRegionInfo,
-                                ExecutionManager::IsReadyToRunCode(codeStart)
+                                FALSE
                                );
 }
 
 /****************************************************************************/
-/* called before publishing a method when GCStress level 4 or 8 is on */
+/* called when a method is first jitted when GCStress level 4 or 8 is on */
 
 void SetupGcCoverage(NativeCodeVersion nativeCodeVersion, BYTE* methodStartPtr)
 {
@@ -202,7 +193,7 @@ void SetupGcCoverage(NativeCodeVersion nativeCodeVersion, BYTE* methodStartPtr)
     }
 
     PCODE codeStart = (PCODE) methodStartPtr;
-    SetupAndSprinkleBreakpointsForMethod(nativeCodeVersion, codeStart);
+    SetupAndSprinkleBreakpointsForJittedMethod(nativeCodeVersion, codeStart);
 }
 
 // There are some code path in DoGcStress to return without doing a GC but
@@ -211,7 +202,7 @@ void SetupGcCoverage(NativeCodeVersion nativeCodeVersion, BYTE* methodStartPtr)
 FORCEINLINE void UpdateGCStressInstructionWithoutGC ()
 {
     ThreadSuspend::SuspendEE(ThreadSuspend::SUSPEND_OTHER);
-    ThreadSuspend::RestartEE(true /* SuspendSucceeded */);
+    ThreadSuspend::RestartEE(TRUE, TRUE);
 }
 
 #if defined(TARGET_X86)
@@ -383,19 +374,11 @@ static PBYTE getTargetOfCall(PBYTE instrPtr, PCONTEXT regs, PBYTE* nextInstr) {
 
 // There is a call target instruction, try to find the MethodDesc for where target points to.
 // Returns nullptr if it can't find it.
-static MethodDesc* getTargetMethodDesc(PCODE target, PCONTEXT regs)
+static MethodDesc* getTargetMethodDesc(PCODE target)
 {
     MethodDesc* targetMD = ExecutionManager::GetCodeMethodDesc(target);
     if (targetMD != nullptr)
     {
-        // Interior targets such as callfinally do not follow the parent's return convention
-        // and can return into a no-GC region.
-        EECodeInfo targetCodeInfo(target);
-        if (targetCodeInfo.IsValid() && targetCodeInfo.GetRelOffset() != 0)
-        {
-            return nullptr;
-        }
-
         // It is JIT/NGened call.
         return targetMD;
     }
@@ -413,19 +396,6 @@ static MethodDesc* getTargetMethodDesc(PCODE target, PCONTEXT regs)
             // It is a VSD stub manager.
             DispatchToken token(VirtualCallStubManager::GetTokenFromStubQuick(pVSDStubManager, target, stubKind));
             _ASSERTE(token.IsValid());
-            if (token.IsThisToken())
-            {
-                // Class tokens encode only a slot. The receiver is available in ECX at the call,
-                // but not while sprinkling breakpoints, and null receivers must fault in the stub.
-                if (regs == nullptr || regs->Ecx == 0)
-                {
-                    return nullptr;
-                }
-
-                Object* receiver = reinterpret_cast<Object*>(regs->Ecx);
-                return VirtualCallStubManager::GetRepresentativeMethodDescFromToken(token, receiver->GetMethodTable());
-            }
-
             return VirtualCallStubManager::GetInterfaceMethodDescFromToken(token);
         }
     }
@@ -516,8 +486,8 @@ void GCCoverageInfo::SprinkleBreakpoints(
     // For prejitted code we have to remove the write-protect on the code page
     if (fZapped)
     {
-        if (!VMToOSInterface::ProtectMemory(codeStart, codeSize, VMToOSInterface::MemoryProtection::ExecuteReadWrite))
-            EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("Failed to change code protection for GC stress"));
+        DWORD oldProtect;
+        ClrVirtualProtect(codeStart, codeSize, PAGE_EXECUTE_READWRITE, &oldProtect);
         writeableOffset = 0;
     }
     else
@@ -590,7 +560,7 @@ void GCCoverageInfo::SprinkleBreakpoints(
 
                 if (target != 0)
                 {
-                    targetMD = getTargetMethodDesc((PCODE)target, nullptr);
+                    targetMD = getTargetMethodDesc((PCODE)target);
                 }
             }
             break;
@@ -844,7 +814,7 @@ void DoGcStress (PCONTEXT regs, NativeCodeVersion nativeCodeVersion)
         PBYTE target = getTargetOfCall((BYTE*) instrPtr, regs, (BYTE**)&nextInstr);
         if (target != 0)
         {
-            GCStressCodeWriter nextInstrWriterHolder(nextInstr, sizeof(DWORD));
+            ExecutableWriterHolder<BYTE> nextInstrWriterHolder(nextInstr, sizeof(DWORD));
             if (!pThread->PreemptiveGCDisabled())
             {
                 // We are in preemptive mode in JITTed code. This implies that we are into IL stub
@@ -853,7 +823,7 @@ void DoGcStress (PCONTEXT regs, NativeCodeVersion nativeCodeVersion)
             }
             else
             {
-                MethodDesc* targetMD = getTargetMethodDesc((PCODE)target, regs);
+                MethodDesc* targetMD = getTargetMethodDesc((PCODE)target);
 
                 if (targetMD != 0)
                 {
@@ -907,7 +877,7 @@ void DoGcStress (PCONTEXT regs, NativeCodeVersion nativeCodeVersion)
     }
 
     _ASSERTE(sizeof(OBJECTREF) == sizeof(DWORD_PTR));
-    GCFrame gcFrame(pThread, (OBJECTREF*)protRegs, 2, GC_CALL_INTERIOR);
+    GCFrame gcFrame(pThread, (OBJECTREF*)protRegs, 2, TRUE);
 
     MethodDesc *pMD = nativeCodeVersion.GetMethodDesc();
     LOG((LF_GCROOTS, LL_EVERYTHING, "GCCOVER: Doing GC at method %s::%s offset 0x%x\n",
@@ -917,6 +887,9 @@ void DoGcStress (PCONTEXT regs, NativeCodeVersion nativeCodeVersion)
     // Do the actual stress work
     //
 
+    // BUG(github #10318) - when not using allocation contexts, the alloc lock
+    // must be acquired here. Until fixed, this assert prevents random heap corruption.
+    assert(GCHeapUtilities::UseThreadAllocationContexts());
     GCHeapUtilities::GetGCHeap()->StressHeap(&t_runtime_thread_locals.alloc_context.m_GCAllocContext);
 
     // StressHeap can exit early w/o forcing a SuspendEE to trigger the instruction update
@@ -987,7 +960,7 @@ void replaceSafePointInstructionWithGcStressInstr(GcInfoDecoder* decoder, UINT32
     // The instruction about to be replaced cannot already be a gcstress instruction
     _ASSERTE(!IsGcCoverageInterruptInstruction(instrPtr));
 
-    GCStressCodeWriter instrPtrWriterHolder(instrPtr, sizeof(DWORD));
+    ExecutableWriterHolder<BYTE> instrPtrWriterHolder(instrPtr, sizeof(DWORD));
 #if defined(TARGET_ARM)
     size_t instrLen = GetARMInstructionLength(instrPtr);
 
@@ -1062,7 +1035,7 @@ bool replaceInterruptibleRangesWithGcStressInstr (UINT32 startOffset, UINT32 sto
     // Need to do two iterations if interruptible range spans across hot & cold region
     while(acrossHotRegion--)
     {
-        GCStressCodeWriter instrPtrWriterHolder(rangeStart, rangeStop - rangeStart);
+        ExecutableWriterHolder<BYTE> instrPtrWriterHolder(rangeStart, rangeStop - rangeStart);
         PBYTE instrPtrRW =  instrPtrWriterHolder.GetRW();
         PBYTE rangeStopRW = instrPtrRW + (rangeStop - rangeStart);
         while(instrPtrRW < rangeStopRW)
@@ -1129,13 +1102,12 @@ void GCCoverageInfo::SprinkleBreakpoints(
     // For prejitted code we have to remove the write-protect on the code page
     if (fZapped)
     {
-        if (!VMToOSInterface::ProtectMemory((BYTE*)methodRegion.hotStartAddress, methodRegion.hotSize, VMToOSInterface::MemoryProtection::ExecuteReadWrite))
-            EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("Failed to change code protection for GC stress"));
+        DWORD oldProtect;
+        ClrVirtualProtect((BYTE*)methodRegion.hotStartAddress, methodRegion.hotSize, PAGE_EXECUTE_READWRITE, &oldProtect);
 
         if (methodRegion.coldSize > 0)
         {
-            if (!VMToOSInterface::ProtectMemory((BYTE*)methodRegion.coldStartAddress, methodRegion.coldSize, VMToOSInterface::MemoryProtection::ExecuteReadWrite))
-                EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("Failed to change code protection for GC stress"));
+            ClrVirtualProtect((BYTE*)methodRegion.coldStartAddress, methodRegion.coldSize, PAGE_EXECUTE_READWRITE, &oldProtect);
         }
     }
 
@@ -1223,6 +1195,9 @@ void DoGcStress (PCONTEXT regs, NativeCodeVersion nativeCodeVersion)
     // Do the actual stress work
     //
 
+    // BUG(github #10318) - when not using allocation contexts, the alloc lock
+    // must be acquired here. Until fixed, this assert prevents random heap corruption.
+    assert(GCHeapUtilities::UseThreadAllocationContexts());
     GCHeapUtilities::GetGCHeap()->StressHeap(&t_runtime_thread_locals.alloc_context.m_GCAllocContext);
 
     // StressHeap can exit early w/o forcing a SuspendEE to trigger the instruction update
@@ -1290,7 +1265,7 @@ bool IsGcCoverageInterrupt(LPVOID ip)
 
 void RemoveGcCoverageInterrupt(TADDR instrPtr, BYTE * savedInstrPtr, GCCoverageInfo* gcCover, DWORD offset)
 {
-    GCStressCodeWriter instrPtrWriterHolder((BYTE*)instrPtr, 4);
+    ExecutableWriterHolder<void> instrPtrWriterHolder((void*)instrPtr, 4);
 #ifdef TARGET_ARM
     if (GetARMInstructionLength(savedInstrPtr) == 2)
         *(WORD *)instrPtrWriterHolder.GetRW()  = *(WORD *)savedInstrPtr;

@@ -824,7 +824,10 @@ namespace System.Data
             {
                 _columnFromName.Add(name, column);
 
-                column?._hashCode = _table.GetSpecialHashCode(name);
+                if (null != column)
+                {
+                    column._hashCode = _table.GetSpecialHashCode(name);
+                }
             }
             catch (ArgumentException)
             {

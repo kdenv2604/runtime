@@ -1,8 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
-using Internal.Text;
 using Internal.TypeSystem;
 
 namespace ILCompiler
@@ -21,11 +19,11 @@ namespace ILCompiler
             _symbolName = symbolName;
         }
 
-        public override Utf8Span Name => System.Text.Encoding.UTF8.GetBytes(_symbolName);
+        public override string Name => _symbolName;
 
         public string SymbolName => _symbolName;
 
-        public override MetadataType OwningType => _fieldType.Context.SystemModule.GetGlobalModuleType();
+        public override DefType OwningType => _fieldType.Context.SystemModule.GetGlobalModuleType();
 
         public override TypeDesc FieldType => _fieldType;
         public override EmbeddedSignatureData[] GetEmbeddedSignatureData() => null;

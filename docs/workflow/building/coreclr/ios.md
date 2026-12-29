@@ -1,133 +1,33 @@
-# CoreCLR on iOS/tvOS
+# Cross Compilation for iOS/tvOS Simulator on macOS
 
-This documentation outlines developer workflows for CoreCLR on iOS/tvOS platforms.
+## Requirements
 
-## Table of Contents
+Build requirements are the same as for building native CoreCLR on macOS. iPhone SDK has to be enabled in Xcode installation.
 
-- [Building CoreCLR for iOS/tvOS](#building-coreclr-for-iostvos)
-  - [macOS](#macos)
-    - [Prerequisites](#prerequisites)
-    - [Building the runtime, libraries and tools](#building-the-runtime-libraries-and-tools)
-- [Building and running a sample app](#building-and-running-a-sample-app)
-  - [Building HelloiOS sample](#building-helloios-sample)
-  - [Running HelloiOS sample](#running-helloios-sample)
-- [Building and running tests](#building-and-running-tests)
-- [Debugging the runtime and the sample app](#debugging-the-runtime-and-the-sample-app)
-  - [Steps](#steps)
-- [See also](#see-also)
-- [Troubleshooting](#troubleshooting)
+## Cross compiling CoreCLR
 
-## Building CoreCLR for iOS/tvOS
+Build the runtime pack and tools with
 
-Supported host systems for building CoreCLR for iOS/tvOS:
-- [macOS](#macos) ✔
-
-Supported target platforms:
-- iOS Simulator ✔
-- tvOS Simulator ✔
-- Mac Catalyst ✔
-- iOS Device ✔
-- tvOS Device ✔
-
-Supported target architectures:
-- x64 ✔
-- arm64 ✔
-
-Supported execution modes:
-- Interpreter ✔
-- ReadyToRun (R2R) ✔
-
-### macOS
-
-#### Prerequisites
-
-- macOS with Xcode installed
-- iPhone SDK enabled in Xcode installation
-- Build requirements are the same as for building native CoreCLR on macOS
-- Xcode command line tools installed:
-  ```bash
-  xcode-select --install
-  ```
-
-> [!NOTE]
-> Make sure you have accepted the Xcode license agreement:
-> ```bash
-> sudo xcodebuild -license accept
-> ```
-
-#### Building the runtime, libraries and tools
-
-To build CoreCLR runtime, libraries and tools, run the following command from `<repo-root>`:
-
-```bash
-./build.sh clr+clr.runtime+libs+packs -os <ios|iossimulator|tvos|tvossimulator|maccatalyst> -arch arm64 -cross -c <Release|Debug>
+```
+./build.sh clr+clr.runtime+libs+packs -os [iossimulator/tvossimulator/maccatalyst] -arch [x64/arm64] -cross -c Release
 ```
 
-> [!NOTE]
-> The runtime packages will be located at: `<repo-root>/artifacts/packages/<configuration>/Shipping/`
+## Running the sample iOS app
 
-## Building and running a sample app
+Build and run the sample app with
 
-To demonstrate building and running an iOS application with CoreCLR, we will use the [HelloiOS sample app](../../../../src/mono/sample/iOS/Program.csproj).
-
-A prerequisite for building and running samples locally is to have CoreCLR successfully built for the desired iOS platform.
-
-### Building HelloiOS sample
-
-To build `HelloiOS`, run the following command from `<repo-root>`:
-
-```bash
-./dotnet.sh build src/mono/sample/iOS/Program.csproj -c <Release|Debug> /p:TargetOS=<ios|iossimulator|tvossimulator|maccatalyst> /p:TargetArchitecture=arm64 /p:UseMonoRuntime=false
+```
+./dotnet.sh publish src/mono/sample/iOS/Program.csproj -c Release /p:TargetOS=iossimulator /p:TargetArchitecture=arm64 /p:DeployAndRun=true /p:UseMonoRuntime=false /p:RunAOTCompilation=false /p:MonoForceInterpreter=false
 ```
 
-On successful execution, the command will output the iOS app bundle.
+The command also produces an Xcode project that can be opened with `open ./src/mono/sample/iOS/bin/iossimulator-arm64/Bundle/HelloiOS/HelloiOS.xcodeproj` and debugged in Xcode.
 
-### Running HelloiOS sample
+## Running the runtime tests
 
-To run the sample, run the following command from `<repo-root>`:
+Build the runtime tests with
 
-```bash
-./dotnet.sh publish src/mono/sample/iOS/Program.csproj -c <Release|Debug> /p:TargetOS=<ios|iossimulator|tvossimulator|maccatalyst> /p:TargetArchitecture=arm64 /p:DeployAndRun=true /p:UseMonoRuntime=false
+```
+./src/tests/build.sh -os iossimulator arm64 Release -p:UseMonoRuntime=false
 ```
 
-The command also produces an Xcode project that can be opened for debugging:
-
-```bash
-open ./src/mono/sample/iOS/bin/<ios|iossimulator|tvossimulator|maccatalyst>-arm64/Bundle/HelloiOS/HelloiOS.xcodeproj
-```
-
-> [!NOTE]
-> Make sure you have a simulator available. You can list available simulators with:
-> ```bash
-> xcrun simctl list devices
-> ```
-
-## Building and running tests
-
-To build the runtime tests for iOS with CoreCLR, run the following command from `<repo-root>`:
-
-```bash
-./src/tests/build.sh -os <ios|iossimulator|tvossimulator|maccatalyst> -arch arm64 <Release|Debug> -p:UseMonoRuntime=false
-```
-
-## Debugging the runtime and the sample app
-
-Native debugging is supported through Xcode. You can debug both the managed portion of the sample app and the native CoreCLR runtime.
-
-### Steps
-
-1. Build the runtime and `HelloiOS` sample app.
-2. Open the generated Xcode project:
-   ```bash
-   open ./src/mono/sample/iOS/bin/<target>/Bundle/HelloiOS/HelloiOS.xcodeproj
-   ```
-3. In Xcode, set breakpoints in the native CoreCLR code or managed code as needed.
-4. Run the app in the iOS Simulator from Xcode to start debugging.
-5. Use Xcode's debugging tools to inspect variables, call stacks, and step through code.
-
-> [!NOTE]
-> For debugging native CoreCLR code, you may need to build with debug symbols.
-
-## See also
-
-- [Building CoreCLR on macOS](README.md)
+Running the tests is not implemented yet. It will likely need similar app bundle infrastructure as NativeAOT/iOS uses.

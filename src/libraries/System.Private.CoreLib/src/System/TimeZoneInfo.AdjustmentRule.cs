@@ -11,8 +11,8 @@ namespace System
         [Serializable]
         public sealed class AdjustmentRule : IEquatable<AdjustmentRule?>, ISerializable, IDeserializationCallback
         {
-            private static TimeSpan DaylightDeltaAdjustment => new TimeSpan(24 * TimeSpan.TicksPerHour);
-            private static TimeSpan MaxDaylightDelta => new TimeSpan(12 * TimeSpan.TicksPerHour);
+            private static readonly TimeSpan DaylightDeltaAdjustment = TimeSpan.FromHours(24.0);
+            private static readonly TimeSpan MaxDaylightDelta = TimeSpan.FromHours(12.0);
             private readonly DateTime _dateStart;
             private readonly DateTime _dateEnd;
             private readonly TimeSpan _daylightDelta;

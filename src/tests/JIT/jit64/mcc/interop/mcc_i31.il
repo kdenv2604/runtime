@@ -4,11 +4,13 @@
 
 .assembly extern System.Runtime.Extensions { auto }
 .assembly extern xunit.core {}
-.assembly extern Microsoft.DotNet.XUnitExtensions { .publickeytoken = (31 BF 38 56 AD 36 4E 35 ) }
 .assembly extern mscorlib { auto }
-.assembly extern TestLibrary { .ver 0:0:0:0 }
+.assembly extern TestLibrary {}
 
-.namespace mcc_i31
+.assembly 'mcc_i31' {}
+
+
+.namespace MCCTest
 {
   .class public MyClass
   {
@@ -18,15 +20,18 @@
 
     .method public static int32 Main()
     {
-            .custom instance void [Microsoft.DotNet.XUnitExtensions]Xunit.ConditionalFactAttribute::.ctor(class [mscorlib]System.Type, string[]) = {
-            type([TestLibrary]TestLibrary.PlatformDetection)
-            string[1] ('IsVarArgSupported')
-        }
+      .custom instance void [xunit.core]Xunit.FactAttribute::.ctor() = (
+          01 00 00 00
+      )
+      .entrypoint
       .maxstack  1
-
+      call       bool [TestLibrary]TestLibrary.PlatformDetection::get_IsWindows()
+      brtrue.s   DoTest
+      ldc.i4     100
+      ret
 
     DoTest:
-      call       int32 mcc_i31.MyClass::Test()
+      call       int32 MCCTest.MyClass::Test()
       ret
     }
 
@@ -95,7 +100,7 @@
       ldloc.s    v10
       ldloc.s    v11
       ldloc.s    v12
-      ldftn      vararg valuetype MCCTest.VType3 mcc_i31.MyClass::Sum(float64, int32, int64, float32, int16, float64)
+      ldftn      vararg valuetype MCCTest.VType3 MCCTest.MyClass::Sum(float64, int32, int64, float32, int16, float64)
       calli      vararg valuetype MCCTest.VType3(float64, int32, int64, float32, int16, float64, ...,
                                                                 valuetype MCCTest.VType3,
                                                                 valuetype MCCTest.VType3,
@@ -124,4 +129,4 @@
 
   } // end of class MyClass
 
-} // end of namespace mcc_i31
+} // end of namespace MCCTest

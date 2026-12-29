@@ -48,7 +48,7 @@ namespace Microsoft.DotNet.CoreSetup.Test.HostActivation.FrameworkResolution
         [Fact]
         public void MissingName()
         {
-            var framework = new RuntimeConfig.Framework(null, HostTestContext.MicrosoftNETCoreAppVersion);
+            var framework = new RuntimeConfig.Framework(null, TestContext.MicrosoftNETCoreAppVersion);
             RunSelfContainedTest(
                 new TestSettings()
                     .WithRuntimeConfigCustomizer(runtimeConfig => runtimeConfig
@@ -77,7 +77,9 @@ namespace Microsoft.DotNet.CoreSetup.Test.HostActivation.FrameworkResolution
                 new TestSettings()
                     .WithRuntimeConfigCustomizer(runtimeConfig => runtimeConfig
                         .WithIncludedFramework(new RuntimeConfig.Framework(MicrosoftNETCoreApp, "5.1.2")
-                            .WithRollForward("invalid"))))
+                            .WithApplyPatches(false)    // Properties which are otherwise parsed on frameworks are ignored
+                            .WithRollForward("invalid") // in case of included frameworks. (so invalid values will be accepted)
+                            .WithRollForwardOnNoCandidateFx(42))))
                 .Should().Pass()
                 .And.HaveStdOutContaining("mock is_framework_dependent: 0");
         }

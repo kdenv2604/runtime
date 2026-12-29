@@ -18,14 +18,16 @@ int verbStat::DoWork(const char* nameOfInput, const char* nameOfOutput, int inde
 
     int savedCount = 0;
 
-    FILE* hFileOut = fopen(nameOfOutput, "wb");
-    if (hFileOut == nullptr)
+    HANDLE hFileOut = CreateFileA(nameOfOutput, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (hFileOut == INVALID_HANDLE_VALUE)
     {
-        LogError("Failed to open input 1 '%s'. errno=%d", nameOfOutput, errno);
+        LogError("Failed to open input 1 '%s'. GetLastError()=%u", nameOfOutput, GetLastError());
         return -1;
     }
 
 #define bufflen 50000
+    DWORD bytesWritten;
     char  buff[bufflen];
     int   offset = 0;
     ZeroMemory(&buff[0], bufflen);
@@ -33,7 +35,7 @@ int verbStat::DoWork(const char* nameOfInput, const char* nameOfOutput, int inde
     offset += MethodContext::dumpStatTitleToBuffer(&buff[offset], bufflen - offset);
     buff[offset++] = 0x0d;
     buff[offset++] = 0x0a;
-    fwrite(&buff[0], 1, offset, hFileOut);
+    WriteFile(hFileOut, &buff[0], offset, &bytesWritten, nullptr);
 
     while (mci.MoveNext())
     {
@@ -52,13 +54,13 @@ int verbStat::DoWork(const char* nameOfInput, const char* nameOfOutput, int inde
         offset += mc->dumpStatToBuffer(&buff[offset], bufflen - offset);
         buff[offset++] = 0x0d;
         buff[offset++] = 0x0a;
-        fwrite(&buff[0], 1, offset, hFileOut);
+        WriteFile(hFileOut, &buff[0], offset, &bytesWritten, nullptr);
         savedCount++;
     }
 
-    if (fclose(hFileOut) != 0)
+    if (!CloseHandle(hFileOut))
     {
-        LogError("2nd fclose failed. errno=%d", errno);
+        LogError("2nd CloseHandle failed. GetLastError()=%u", GetLastError());
         return -1;
     }
 

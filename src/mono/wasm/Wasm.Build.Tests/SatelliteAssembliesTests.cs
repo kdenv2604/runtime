@@ -29,23 +29,10 @@ namespace Wasm.Build.Tests
                     .Where(item => !(item.ElementAt(0) is Configuration config && config == Configuration.Debug && item.ElementAt(1) is bool aotValue && aotValue))
                     .UnwrapItemsAsArrays();
 
-        public static IEnumerable<object?[]> MainAssemblyTestDataForCurrentRuntime()
-        {
-            IEnumerable<object?[]> data = SatelliteAssemblyTestData(aot: false, relinking: false)
-                .Concat(SatelliteAssemblyTestData(aot: false, relinking: true));
-            return IsCoreClrRuntime ? data : data.Concat(SatelliteAssemblyTestData(aot: true, relinking: false));
-        }
-
-        public static IEnumerable<object?[]> ProjectReferenceTestDataForCurrentRuntime()
-        {
-            IEnumerable<object?[]> data = SatelliteAssemblyTestData(aot: false, relinking: false)
-                .Concat(SatelliteAssemblyTestData(aot: false, relinking: true));
-            return IsCoreClrRuntime ? data : data.Concat(SatelliteAssemblyTestData(aot: true, relinking: true));
-        }
-
         [Theory]
-        [MemberData(nameof(MainAssemblyTestDataForCurrentRuntime))]
-        [TestCategory("native")]
+        [MemberData(nameof(SatelliteAssemblyTestData), parameters: new object[] { /*aot*/ false, /*relinking*/ false })]
+        [MemberData(nameof(SatelliteAssemblyTestData), parameters: new object[] { /*aot*/ false, /*relinking*/ true })]
+        [MemberData(nameof(SatelliteAssemblyTestData), parameters: new object[] { /*aot*/ true,  /*relinking*/ false })]
         public async Task ResourcesFromMainAssembly(Configuration config, bool aot, bool nativeRelink, string? argCulture)
         {
             string prefix = $"sat_asm_from_main_asm";
@@ -69,8 +56,9 @@ namespace Wasm.Build.Tests
         }
 
         [Theory]
-        [MemberData(nameof(ProjectReferenceTestDataForCurrentRuntime))]
-        [TestCategory("native")]
+        [MemberData(nameof(SatelliteAssemblyTestData), parameters: new object[] { /*aot*/ false, /*relinking*/ false })]
+        [MemberData(nameof(SatelliteAssemblyTestData), parameters: new object[] { /*aot*/ false, /*relinking*/ true })]
+        [MemberData(nameof(SatelliteAssemblyTestData), parameters: new object[] { /*aot*/ true,  /*relinking*/ true })]
         public async Task ResourcesFromProjectReference(Configuration config, bool aot, bool nativeRelink, string? argCulture)
         {
             string prefix = $"SatelliteAssemblyFromProjectRef";
@@ -91,13 +79,9 @@ namespace Wasm.Build.Tests
                 Path.Combine(_projectDir, "..", "LibraryWithResources"));
             CreateProgramForCultureTest("LibraryWithResources.resx.words", "LibraryWithResources.Class1");
             // move src/mono/wasm/testassets/SatelliteAssemblyFromProjectRef/LibraryWithResources to the test project
-            // Only runtime selection belongs in the root props; targets use the non-Wasm targeting-pack setup.
-            File.WriteAllText(Path.Combine(_projectDir, "..", "Directory.Build.props"), IsCoreClrRuntime
-                ? "<Project><PropertyGroup><UseMonoRuntime>false</UseMonoRuntime></PropertyGroup></Project>"
-                : "<Project />");
-            File.Copy(
-                Path.Combine(BuildEnvironment.TestDataPath, "Local.Directory.Build.targets"),
-                Path.Combine(_projectDir, "..", "Directory.Build.targets"));
+            // The root D.B* should be empty
+            File.WriteAllText(Path.Combine(_projectDir, "..", "Directory.Build.props"), "<Project />");
+            File.WriteAllText(Path.Combine(_projectDir, "..", "Directory.Build.targets"), "<Project />");
             // NativeFilesType dotnetWasmFileType = nativeRelink ? NativeFilesType.Relinked : aot ? NativeFilesType.AOT : NativeFilesType.FromRuntimePack;
             
             PublishProject(info, config, new PublishOptions(AOT: aot), isNativeBuild: nativeRelink);
@@ -109,7 +93,6 @@ namespace Wasm.Build.Tests
 #pragma warning disable xUnit1026
         [Theory]
         [BuildAndRun(aot: true, config: Configuration.Release)]
-        [TestCategory("native"), TestCategory("mono")]
         public void CheckThatSatelliteAssembliesAreNotAOTed(Configuration config, bool aot)
         {
             string extraProperties = $@"<EmccCompileOptimizationFlag>-O1</EmccCompileOptimizationFlag>

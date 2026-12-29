@@ -9,9 +9,9 @@ internal static partial class Interop
     internal unsafe partial class Sys
     {
         [LibraryImport(Interop.Libraries.SystemNative, EntryPoint = "SystemNative_GetEnviron")]
-        internal static unsafe partial byte** GetEnviron();
+        internal static unsafe partial IntPtr GetEnviron();
 
         [LibraryImport(Interop.Libraries.SystemNative, EntryPoint = "SystemNative_FreeEnviron")]
-        internal static unsafe partial void FreeEnviron(byte** environ);
+        internal static unsafe partial void FreeEnviron(IntPtr environ);
     }
 }

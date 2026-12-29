@@ -349,7 +349,7 @@ namespace System.Threading
             // If the slot array is not big enough to hold this ID, increase the table size.
             if (id >= slotArray.Length)
             {
-                GrowTable(ref slotArray, id + 1);
+                GrowTable(ref slotArray!, id + 1);
                 Debug.Assert(ts_finalizationHelper != null, "Should have been initialized when this thread's slot array was created.");
                 ts_finalizationHelper.SlotArray = slotArray;
                 ts_slotArray = slotArray;
@@ -402,7 +402,10 @@ namespace System.Threading
                 linkedSlot._previous = _linkedSlot;
                 linkedSlot._value = value;
 
-                firstRealNode?._previous = linkedSlot;
+                if (firstRealNode != null)
+                {
+                    firstRealNode._previous = linkedSlot;
+                }
                 _linkedSlot._next = linkedSlot;
 
                 // Assigning the slot under a lock prevents a race condition with Dispose (dispose also acquires the lock).
@@ -739,7 +742,10 @@ namespace System.Threading
                                 idsThatDoNotTrackAllValuesCountRemaining--;
                             }
 
-                            linkedSlot._next?._previous = linkedSlot._previous;
+                            if (linkedSlot._next != null)
+                            {
+                                linkedSlot._next._previous = linkedSlot._previous;
+                            }
 
                             // Since the list uses a dummy head node, the Previous reference should never be null.
                             Debug.Assert(linkedSlot._previous != null);

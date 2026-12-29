@@ -1,7 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,7 +14,7 @@ using Xunit.Abstractions;
 namespace System.Net.Quic.Tests
 {
     [Collection(nameof(QuicTestCollection))]
-    [ConditionalClass(typeof(QuicTestBase), nameof(QuicTestBase.IsSupported), nameof(QuicTestBase.IsNotArm32CoreClrStressTest), nameof(QuicTestBase.IsNotOSXMono))]
+    [ConditionalClass(typeof(QuicTestBase), nameof(QuicTestBase.IsSupported), nameof(QuicTestBase.IsNotArm32CoreClrStressTest), nameof(QuicTestBase.IsNotAzureLinux3VM))]
     public sealed class QuicListenerTests : QuicTestBase
     {
         public QuicListenerTests(ITestOutputHelper output) : base(output) { }
@@ -33,7 +32,7 @@ namespace System.Net.Quic.Tests
             }).WaitAsync(TimeSpan.FromSeconds(6));
         }
 
-        [ConditionalFact(typeof(QuicListenerTests), nameof(IsIPv6Available))]
+        [ConditionalFact(nameof(IsIPv6Available))]
         public async Task Listener_Backlog_Success_IPv6()
         {
             await Task.Run(async () =>
@@ -312,64 +311,51 @@ namespace System.Net.Quic.Tests
                 connectTasks.Add(CreateQuicConnection(listener.LocalEndPoint).AsTask());
             }
 
-            var clientConnections = new ConcurrentBag<QuicConnection>();
-            try
+            // Count the number of successful connections and refused connections.
+            int success = 0;
+            int failure = 0;
+            await Parallel.ForEachAsync(connectTasks, async (connectTask, cancellationToken) =>
             {
-                // Count the number of successful connections and refused connections.
-                int success = 0;
-                int failure = 0;
-                await Parallel.ForEachAsync(connectTasks, async (connectTask, cancellationToken) =>
+                try
                 {
-                    try
-                    {
-                        QuicConnection connection = await connectTask;
-                        // A connected client may still need to retransmit handshake data before the server connects.
-                        clientConnections.Add(connection);
-                        Interlocked.Increment(ref success);
-                    }
-                    catch (QuicException qex) when (qex.QuicError == QuicError.ConnectionRefused)
-                    {
-                        Interlocked.Increment(ref failure);
-                    }
-                });
-
-                // Check that the numbers correspond to backlog limit.
-                int pendingConnections = 0;
-                if (backlogLimit < connectCount)
-                {
-                    pendingConnections = backlogLimit;
-                    Assert.Equal(backlogLimit, success);
-                    Assert.Equal(connectCount - backlogLimit, failure);
+                    await using var connection = await connectTask;
+                    Interlocked.Increment(ref success);
                 }
-                else
+                catch (QuicException qex) when (qex.QuicError == QuicError.ConnectionRefused)
                 {
-                    pendingConnections = connectCount;
-                    Assert.Equal(connectCount, success);
-                    Assert.Equal(0, failure);
+                    Interlocked.Increment(ref failure);
                 }
+            });
 
-                // Accept all connections and check that the next accept pends.
-                for (int i = 0; i < pendingConnections; ++i)
-                {
-                    await using var connection = await listener.AcceptConnectionAsync();
-                }
-
-                // All pending connection should be accepted and the following call needs to be cancelled.
-                var cts = new CancellationTokenSource();
-                var token = cts.Token;
-                ValueTask<QuicConnection> acceptTask = listener.AcceptConnectionAsync(cts.Token);
-                Assert.False(acceptTask.IsCompleted);
-                cts.Cancel();
-                var oce = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await acceptTask);
-                Assert.Equal(cts.Token, oce.CancellationToken);
-            }
-            finally
+            // Check that the numbers correspond to backlog limit.
+            int pendingConnections = 0;
+            if (backlogLimit < connectCount)
             {
-                foreach (QuicConnection connection in clientConnections)
-                {
-                    await connection.DisposeAsync();
-                }
+                pendingConnections = backlogLimit;
+                Assert.Equal(backlogLimit, success);
+                Assert.Equal(connectCount - backlogLimit, failure);
             }
+            else
+            {
+                pendingConnections = connectCount;
+                Assert.Equal(connectCount, success);
+                Assert.Equal(0, failure);
+            }
+
+            // Accept all connections and check that the next accept pends.
+            for (int i = 0; i < pendingConnections; ++i)
+            {
+                await using var connection = await listener.AcceptConnectionAsync();
+            }
+
+            // All pending connection should be accepted and the following call needs to be cancelled.
+            var cts = new CancellationTokenSource();
+            var token = cts.Token;
+            ValueTask<QuicConnection> acceptTask = listener.AcceptConnectionAsync(cts.Token);
+            Assert.False(acceptTask.IsCompleted);
+            cts.Cancel();
+            var oce = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await acceptTask);
+            Assert.Equal(cts.Token, oce.CancellationToken);
         }
 
         [Fact]

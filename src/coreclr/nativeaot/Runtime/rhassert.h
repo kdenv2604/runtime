@@ -3,7 +3,11 @@
 #ifndef __RHASSERT_H__
 #define __RHASSERT_H__
 
-#include <minipal/utils.h>
+#ifdef _MSC_VER
+#define ASSUME(expr) __assume(expr)
+#else  // _MSC_VER
+#define ASSUME(expr) do { if (!(expr)) __builtin_unreachable(); } while (0)
+#endif // _MSC_VER
 
 #if defined(_DEBUG) && !defined(DACCESS_COMPILE)
 
@@ -46,12 +50,15 @@ void Assert(const char * expr, const char * file, unsigned int line_num, const c
 
 #define PORTABILITY_ASSERT(message) \
     ASSERT_UNCONDITIONALLY(message); \
-    UNREACHABLE(); \
+    ASSUME(0); \
 
-#ifdef assert
-#undef assert
-#define assert(_expr) ASSERT(_expr)
-#endif
+#define UNREACHABLE() \
+    ASSERT_UNCONDITIONALLY("UNREACHABLE"); \
+    ASSUME(0); \
+
+#define UNREACHABLE_MSG(message) \
+    ASSERT_UNCONDITIONALLY(message); \
+    ASSUME(0);  \
 
 #ifdef HOST_WINDOWS
 #define RhFailFast() ::RaiseFailFastException(NULL, NULL, FAIL_FAST_GENERATE_EXCEPTION_ADDRESS)

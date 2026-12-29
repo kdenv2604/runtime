@@ -13,6 +13,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -52,7 +53,7 @@ namespace TestTLSWithLoadedDlls
             if (OperatingSystem.IsWindows()) // Windows does not have a really long command line length limit, and doesn't have a problem with many TLS using images used
                 CountOfLibTlsToLoad = 10;
 
-            ProcessStartInfo startInfo = new ProcessStartInfo(GetCorerunPath());
+            StringBuilder arguments = new();
 
             (string prefix, string suffix) = GetSharedLibraryPrefixSuffix();
 
@@ -73,18 +74,25 @@ namespace TestTLSWithLoadedDlls
                         finalUseTlsPath);
                 }
 
-                startInfo.ArgumentList.Add("-l");
-                startInfo.ArgumentList.Add(finalUseTlsPath);
+                arguments.Append(" -l ");
+                arguments.Append(finalUseTlsPath);
             }
 
-            startInfo.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
-            startInfo.ArgumentList.Add("RunLotsOfTasks");
-            startInfo.InheritedHandles = [];
-            startInfo.EnvironmentVariables["DOTNET_AssertNotStaticTlsResolver"] = "1";
+            arguments.Append(' ');
+            arguments.Append(System.Reflection.Assembly.GetExecutingAssembly().Location);
+            arguments.Append(" RunLotsOfTasks");
 
-            Console.WriteLine($"Launching {startInfo.FileName} {string.Join(" ", startInfo.ArgumentList)}");
+            Process process = new Process();
+            process.StartInfo.FileName = GetCorerunPath();
+            process.StartInfo.Arguments = arguments.ToString();
+            process.StartInfo.UseShellExecute = false;
+            process.StartInfo.EnvironmentVariables["DOTNET_AssertNotStaticTlsResolver"] = "1";
 
-            return Process.Run(startInfo).ExitCode;
+            Console.WriteLine($"Launching {process.StartInfo.FileName} {process.StartInfo.Arguments}");
+
+            process.Start();
+            process.WaitForExit();
+            return process.ExitCode;
         }
 
         private static string GetCorerunPath()

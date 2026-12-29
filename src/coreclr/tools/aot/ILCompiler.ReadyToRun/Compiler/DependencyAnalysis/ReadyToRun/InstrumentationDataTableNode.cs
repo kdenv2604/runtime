@@ -17,7 +17,6 @@ using Internal.Runtime;
 using Internal.Text;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
@@ -148,7 +147,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                     EcmaMethod typicalMethod = (EcmaMethod)handle.AsMethod.GetTypicalMethodDefinition();
                     ModuleToken moduleToken = new ModuleToken(typicalMethod.Module, typicalMethod.Handle);
 
-                    MethodWithToken tok = new MethodWithToken(handle.AsMethod, moduleToken, constrainedType: null, unboxing: false, genericContextObject: null);
+                    MethodWithToken tok = new MethodWithToken(handle.AsMethod, moduleToken, constrainedType: null, unboxing: false, context: null);
                     Import methodHandleImport = (Import)_symbolFactory.CreateReadyToRunHelper(ReadyToRunHelperId.MethodHandle, tok);
                     _imports.Add(methodHandleImport);
 
@@ -187,7 +186,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
         // Register some MDs that had synthesized PGO data created to be physically embedded by this node, and add
         // the appropriate dependencies of the embedding to a dependency list.
-        public void EmbedSynthesizedPgoDataForMethods(IDependencySink dependencies, IEnumerable<MethodDesc> mds)
+        public void EmbedSynthesizedPgoDataForMethods(ref DependencyList dependencies, IEnumerable<MethodDesc> mds)
         {
             PgoValueEmitter pgoEmitter = new PgoValueEmitter(_factory.CompilationModuleGroup, _symbolNodeFactory, false);
             foreach (MethodDesc md in mds)
@@ -205,11 +204,12 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
             foreach (Import imp in pgoEmitter.ReferencedImports)
             {
+                dependencies ??= new DependencyList();
                 dependencies.Add(imp, "Dependency of synthesized PGO data");
             }
         }
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
             PgoValueEmitter pgoEmitter = new PgoValueEmitter(_factory.CompilationModuleGroup, _symbolNodeFactory, false);
             foreach (EcmaModule inputModule in _factory.CompilationModuleGroup.CompilationModuleSet)
@@ -223,10 +223,13 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                     }
                 }
             }
-            for (int i = 0; i < pgoEmitter.ReferencedImports.Count; i++)
+            DependencyListEntry[] symbols = new DependencyListEntry[pgoEmitter.ReferencedImports.Count];
+            for (int i = 0; i < symbols.Length; i++)
             {
-                sink.Add(pgoEmitter.ReferencedImports[i], "Pgo Instrumentation Data");
+                symbols[i] = new DependencyListEntry(pgoEmitter.ReferencedImports[i], "Pgo Instrumentation Data");
             }
+
+            return new DependencyList(symbols);
         }
 
         public override ObjectData GetData(NodeFactory factory, bool relocsOnly = false)
@@ -282,7 +285,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
                 PgoInstrumentedDataWithSignatureBlobVertex pgoDataVertex = new PgoInstrumentedDataWithSignatureBlobVertex(signatureBlob, 0, instrumentationDataBlob);
                 hashtableSection.Place(pgoDataVertex);
-                vertexHashtable.Append(unchecked((uint)method.GetHashCode()), pgoDataVertex);
+                vertexHashtable.Append(unchecked((uint)VersionResilientHashCode.MethodHashCode(method)), pgoDataVertex);
             }
 
             MemoryStream hashtableContent = new MemoryStream();

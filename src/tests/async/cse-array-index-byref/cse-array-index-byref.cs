@@ -9,10 +9,10 @@ using Xunit;
 public class CseArrayIndexByref
 {
     [Fact]
-    public static async Task TestEntryPoint()
+    public static void TestEntryPoint()
     {
         int[] arr = new int[1];
-        await AsyncTestEntryPoint(arr, 0);
+        AsyncTestEntryPoint(arr, 0).Wait();
         Assert.Equal(199_990_000, arr[0]);
     }
 

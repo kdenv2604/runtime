@@ -333,23 +333,23 @@ namespace System.Runtime.Serialization
                 case TypeCode.DBNull:
                 case TypeCode.Object:
                 default:
-                    if (valueType == typeof(byte[]))
+                    if (valueType == Globals.TypeOfByteArray)
                         WriteBase64((byte[])value);
-                    else if (valueType == typeof(object))
+                    else if (valueType == Globals.TypeOfObject)
                     {
                         //Write Nothing
                     }
-                    else if (valueType == typeof(TimeSpan))
+                    else if (valueType == Globals.TypeOfTimeSpan)
                         WriteTimeSpan((TimeSpan)value);
-                    else if (valueType == typeof(Guid))
+                    else if (valueType == Globals.TypeOfGuid)
                         WriteGuid((Guid)value);
-                    else if (valueType == typeof(Uri))
+                    else if (valueType == Globals.TypeOfUri)
                         WriteUri((Uri)value);
-                    else if (valueType == typeof(XmlQualifiedName))
+                    else if (valueType == Globals.TypeOfXmlQualifiedName)
                         WriteQName((XmlQualifiedName)value);
-                    else if (valueType == typeof(DateOnly))
+                    else if (valueType == Globals.TypeOfDateOnly)
                         WriteDateOnly((DateOnly)value);
-                    else if (valueType == typeof(TimeOnly))
+                    else if (valueType == Globals.TypeOfTimeOnly)
                         WriteTimeOnly((TimeOnly)value);
                     else
                         handled = false;
@@ -414,25 +414,25 @@ namespace System.Runtime.Serialization
                 case TypeCode.DBNull:
                 case TypeCode.Object:
                 default:
-                    if (valueType == typeof(byte[]))
+                    if (valueType == Globals.TypeOfByteArray)
                         WriteBase64(((DataNode<byte[]>)dataNode).GetValue());
-                    else if (valueType == typeof(object))
+                    else if (valueType == Globals.TypeOfObject)
                     {
                         object? obj = dataNode.Value;
                         if (obj != null)
                             WriteAnyType(obj);
                     }
-                    else if (valueType == typeof(TimeSpan))
+                    else if (valueType == Globals.TypeOfTimeSpan)
                         WriteTimeSpan(((DataNode<TimeSpan>)dataNode).GetValue());
-                    else if (valueType == typeof(Guid))
+                    else if (valueType == Globals.TypeOfGuid)
                         WriteGuid(((DataNode<Guid>)dataNode).GetValue());
-                    else if (valueType == typeof(Uri))
+                    else if (valueType == Globals.TypeOfUri)
                         WriteUri(((DataNode<Uri>)dataNode).GetValue());
-                    else if (valueType == typeof(XmlQualifiedName))
+                    else if (valueType == Globals.TypeOfXmlQualifiedName)
                         WriteQName(((DataNode<XmlQualifiedName>)dataNode).GetValue());
-                    else if (valueType == typeof(DateOnly))
+                    else if (valueType == Globals.TypeOfDateOnly)
                         WriteDateOnly(((DataNode<DateOnly>)dataNode).GetValue());
-                    else if (valueType == typeof(TimeOnly))
+                    else if (valueType == Globals.TypeOfTimeOnly)
                         WriteTimeOnly(((DataNode<TimeOnly>)dataNode).GetValue());
                     else
                         handled = false;

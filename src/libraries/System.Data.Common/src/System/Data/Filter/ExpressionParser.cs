@@ -712,7 +712,7 @@ namespace System.Data
                                                  opInfo._op == Operators.Multiply ||
                                                  opInfo._op == Operators.Divide ||
                                                  opInfo._op == Operators.Modulo,
-                                                 "Invalid Binary operation");
+                                                 "Invalud Binary operation");
 
                                     break;
                             }

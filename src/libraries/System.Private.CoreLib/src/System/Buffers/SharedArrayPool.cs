@@ -27,10 +27,8 @@ namespace System.Buffers
         /// <summary>A per-thread array of arrays, to cache one array per array size per thread.</summary>
         [ThreadStatic]
         private static SharedArrayPoolThreadLocalArray[]? t_tlsBuckets;
-#if FEATURE_MULTITHREADING
         /// <summary>Used to keep track of all thread local buckets for trimming if needed.</summary>
         private readonly ConditionalWeakTable<SharedArrayPoolThreadLocalArray[], object?> _allTlsBuckets = new ConditionalWeakTable<SharedArrayPoolThreadLocalArray[], object?>();
-#endif
         /// <summary>
         /// An array of per-core partitions. The slots are lazily initialized to avoid creating
         /// lots of overhead for unused array sizes.
@@ -49,7 +47,6 @@ namespace System.Buffers
         /// <summary>Gets an ID for the pool to use with events.</summary>
         private int Id => GetHashCode();
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
         public override T[] Rent(int minimumLength)
         {
             ArrayPoolEventSource log = ArrayPoolEventSource.Log;
@@ -63,7 +60,7 @@ namespace System.Buffers
             SharedArrayPoolThreadLocalArray[]? tlsBuckets = t_tlsBuckets;
             if (tlsBuckets is not null && (uint)bucketIndex < (uint)tlsBuckets.Length)
             {
-                buffer = Unsafe.As<T[]>(tlsBuckets[bucketIndex].Array);
+                buffer = Unsafe.As<T[]?>(tlsBuckets[bucketIndex].Array);
                 if (buffer is not null)
                 {
                     tlsBuckets[bucketIndex].Array = null;
@@ -82,7 +79,7 @@ namespace System.Buffers
                 SharedArrayPoolPartitions? b = perCoreBuckets[bucketIndex];
                 if (b is not null)
                 {
-                    buffer = Unsafe.As<T[]>(b.TryPop());
+                    buffer = Unsafe.As<T[]?>(b.TryPop());
                     if (buffer is not null)
                     {
                         if (log.IsEnabled())
@@ -103,20 +100,14 @@ namespace System.Buffers
                 // as it's a valid length array, and we want the pool to be usable in general instead of using
                 // `new`, even for computed lengths. But, there's no need to log the empty array.  Our pool is
                 // effectively infinite for empty arrays and we'll never allocate for rents and never store for returns.
-                return [];
+                return Array.Empty<T>();
             }
             else
             {
                 ArgumentOutOfRangeException.ThrowIfNegative(minimumLength);
             }
 
-            // For large arrays, we prefer to avoid the zero-initialization costs. However, as the resulting
-            // arrays could end up containing arbitrary bit patterns, we only allow this for types for which
-            // every possible bit pattern is valid.
-            buffer = typeof(T).IsPrimitive && typeof(T) != typeof(bool) ?
-                GC.AllocateUninitializedArray<T>(minimumLength) :
-                new T[minimumLength];
-
+            buffer = GC.AllocateUninitializedArray<T>(minimumLength);
             if (log.IsEnabled())
             {
                 int bufferId = buffer.GetHashCode();
@@ -128,7 +119,6 @@ namespace System.Buffers
             return buffer;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
         public override void Return(T[] array, bool clearArray = false)
         {
             if (array is null)
@@ -219,28 +209,16 @@ namespace System.Buffers
             {
                 if (!log.IsEnabled())
                 {
-#if FEATURE_MULTITHREADING
                     foreach (KeyValuePair<SharedArrayPoolThreadLocalArray[], object?> tlsBuckets in _allTlsBuckets)
                     {
                         Array.Clear(tlsBuckets.Key);
                     }
-#else
-                    if (t_tlsBuckets is SharedArrayPoolThreadLocalArray[] buckets)
-                    {
-                        Array.Clear(buckets);
-                    }
-#endif
                 }
                 else
                 {
-#if FEATURE_MULTITHREADING
                     foreach (KeyValuePair<SharedArrayPoolThreadLocalArray[], object?> tlsBuckets in _allTlsBuckets)
                     {
                         SharedArrayPoolThreadLocalArray[] buckets = tlsBuckets.Key;
-#else
-                    if (t_tlsBuckets is SharedArrayPoolThreadLocalArray[] buckets)
-                    {
-#endif
                         for (int i = 0; i < buckets.Length; i++)
                         {
                             if (Interlocked.Exchange(ref buckets[i].Array, null) is T[] buffer)
@@ -263,14 +241,9 @@ namespace System.Buffers
                     _ => 30_000,
                 };
 
-#if FEATURE_MULTITHREADING
                 foreach (KeyValuePair<SharedArrayPoolThreadLocalArray[], object?> tlsBuckets in _allTlsBuckets)
                 {
                     SharedArrayPoolThreadLocalArray[] buckets = tlsBuckets.Key;
-#else
-                if (t_tlsBuckets is SharedArrayPoolThreadLocalArray[] buckets)
-                {
-#endif
                     for (int i = 0; i < buckets.Length; i++)
                     {
                         if (buckets[i].Array is null)
@@ -309,9 +282,7 @@ namespace System.Buffers
             var tlsBuckets = new SharedArrayPoolThreadLocalArray[NumBuckets];
             t_tlsBuckets = tlsBuckets;
 
-#if FEATURE_MULTITHREADING
             _allTlsBuckets.Add(tlsBuckets, null);
-#endif
             if (!Interlocked.Exchange(ref _trimCallbackCreated, true))
             {
                 Gen2GcCallback.Register(s => ((SharedArrayPool<T>)s).Trim(), this);

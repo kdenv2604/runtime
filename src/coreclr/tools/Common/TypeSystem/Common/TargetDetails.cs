@@ -22,10 +22,8 @@ namespace Internal.TypeSystem
         tvOSSimulator,
         FreeBSD,
         NetBSD,
-        OpenBSD,
         SunOS,
-        Browser,
-        Wasi
+        WebAssembly
     }
 
     public enum TargetAbi
@@ -81,7 +79,6 @@ namespace Internal.TypeSystem
                     case TargetArchitecture.X64:
                     case TargetArchitecture.LoongArch64:
                     case TargetArchitecture.RiscV64:
-                    case TargetArchitecture.Wasm64:
                         return 8;
                     case TargetArchitecture.ARM:
                     case TargetArchitecture.X86:
@@ -97,8 +94,7 @@ namespace Internal.TypeSystem
         {
             get
             {
-                // Relative-pointer encodings are not implemented for WebAssembly targets.
-                return !IsWasm;
+                return Architecture != TargetArchitecture.Wasm32;
             }
         }
 
@@ -164,9 +160,15 @@ namespace Internal.TypeSystem
         /// <summary>
         /// Gets the alignment that is optimal for this platform.
         /// </summary>
-        // The default matches the choice in the C++ compiler.
-        // We want a number that is optimized for micro-op caches in the processor.
-        public int OptimumFunctionAlignment { get; } = 16;
+        public int OptimumFunctionAlignment
+        {
+            get
+            {
+                // Matches the choice in the C++ compiler.
+                // We want a number that is optimized for micro-op caches in the processor.
+                return 16;
+            }
+        }
 
         public int MinimumCodeAlignment
         {
@@ -175,10 +177,10 @@ namespace Internal.TypeSystem
                 switch (Architecture)
                 {
                     case TargetArchitecture.ARM:
-                    case TargetArchitecture.RiscV64:
                         return 2;
                     case TargetArchitecture.ARM64:
                     case TargetArchitecture.LoongArch64:
+                    case TargetArchitecture.RiscV64:
                         return 4;
                     default:
                         return 1;
@@ -285,23 +287,11 @@ namespace Internal.TypeSystem
                 case TargetArchitecture.ARM64:
                 case TargetArchitecture.LoongArch64:
                 case TargetArchitecture.RiscV64:
-                case TargetArchitecture.Wasm64:
                     return new LayoutInt(8);
                 case TargetArchitecture.X86:
                     return new LayoutInt(4);
                 default:
                     throw new NotSupportedException();
-            }
-        }
-
-        /// <summary>
-        /// Returns True if compiling for WebAssembly (Wasm32 or Wasm64)
-        /// </summary>
-        public bool IsWasm
-        {
-            get
-            {
-                return Architecture is TargetArchitecture.Wasm32 or TargetArchitecture.Wasm64;
             }
         }
 

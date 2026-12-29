@@ -2,7 +2,6 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 #include "Crst.h"
-#include "cdacdata.h"
 
 class Thread;
 class CLREventStatic;
@@ -13,13 +12,15 @@ typedef DPTR(RuntimeInstance) PTR_RuntimeInstance;
 enum class TrapThreadsFlags
 {
     None = 0,
-    TrapThreads = 1,
+    AbortInProgress = 1,
+    TrapThreads = 2
 };
+
+extern "C" void PopulateDebugHeaders();
 
 class ThreadStore
 {
-    friend class RuntimeInstance;
-    friend struct ::cdac_data<ThreadStore>;
+    friend void PopulateDebugHeaders();
 
     SList<Thread>       m_ThreadList;
     PTR_RuntimeInstance m_pRuntimeInstance;
@@ -29,7 +30,6 @@ private:
     ThreadStore();
 
 public:
-    SPTR_DECL(ThreadStore, s_pThreadStore);
     void                    LockThreadStore();
     void                    UnlockThreadStore();
 
@@ -57,6 +57,10 @@ public:
     static void             DetachCurrentThread();
 #ifndef DACCESS_COMPILE
     static void             SaveCurrentThreadOffsetForDAC();
+    void                    InitiateThreadAbort(Thread* targetThread, Object * threadAbortException, bool doRudeAbort);
+    void                    CancelThreadAbort(Thread* targetThread);
+#else
+    static PTR_Thread       GetThreadFromTEB(TADDR pvTEB);
 #endif
 
     void        Destroy();
@@ -66,11 +70,6 @@ public:
     static bool IsTrapThreadsRequested();
 };
 typedef DPTR(ThreadStore) PTR_ThreadStore;
-
-template<> struct cdac_data<ThreadStore>
-{
-    static constexpr size_t FirstThreadLink = offsetof(ThreadStore, m_ThreadList);
-};
 
 ThreadStore * GetThreadStore();
 
@@ -83,4 +82,5 @@ ThreadStore * GetThreadStore();
 
 #define END_FOREACH_THREAD  \
     }                       \
-}
+}                           \
+

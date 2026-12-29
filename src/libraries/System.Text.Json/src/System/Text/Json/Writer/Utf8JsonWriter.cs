@@ -289,9 +289,6 @@ namespace System.Text.Json
         /// <exception cref="ArgumentNullException">
         /// Thrown when the instance of <see cref="Stream" /> that is passed in is null.
         /// </exception>
-        /// <exception cref="ArgumentException">
-        /// Thrown when the instance of <see cref="Stream" /> that is passed in does not support writing.
-        /// </exception>
         /// <exception cref="ObjectDisposedException">
         ///   The instance of <see cref="Utf8JsonWriter"/> has been disposed.
         /// </exception>
@@ -299,15 +296,13 @@ namespace System.Text.Json
         {
             CheckNotDisposed();
 
-            ArgumentNullException.ThrowIfNull(utf8Json);
-
+            if (utf8Json == null)
+                throw new ArgumentNullException(nameof(utf8Json));
             if (!utf8Json.CanWrite)
-            {
                 throw new ArgumentException(SR.StreamNotWritable);
-            }
 
             _stream = utf8Json;
-            if (_arrayBufferWriter is null)
+            if (_arrayBufferWriter == null)
             {
                 _arrayBufferWriter = new ArrayBufferWriter<byte>();
             }
@@ -315,30 +310,9 @@ namespace System.Text.Json
             {
                 _arrayBufferWriter.Clear();
             }
-
             _output = null;
-            ResetHelper();
-        }
 
-        /// <summary>
-        /// Resets the <see cref="Utf8JsonWriter"/> internal state so that it can be re-used with the new instance of <see cref="Stream" />
-        /// and the specified <see cref="JsonWriterOptions"/>.
-        /// </summary>
-        /// <param name="utf8Json">An instance of <see cref="Stream" /> used as a destination for writing JSON text into.</param>
-        /// <param name="options">Defines the customized behavior of the <see cref="Utf8JsonWriter"/>.</param>
-        /// <exception cref="ArgumentNullException">
-        /// Thrown when the instance of <see cref="Stream" /> that is passed in is null.
-        /// </exception>
-        /// <exception cref="ArgumentException">
-        /// Thrown when the instance of <see cref="Stream" /> that is passed in does not support writing.
-        /// </exception>
-        /// <exception cref="ObjectDisposedException">
-        ///   The instance of <see cref="Utf8JsonWriter"/> has been disposed.
-        /// </exception>
-        public void Reset(Stream utf8Json, JsonWriterOptions options)
-        {
-            Reset(utf8Json);
-            SetOptions(options);
+            ResetHelper();
         }
 
         /// <summary>
@@ -359,31 +333,11 @@ namespace System.Text.Json
         {
             CheckNotDisposed();
 
-            ArgumentNullException.ThrowIfNull(bufferWriter);
-
-            _output = bufferWriter;
+            _output = bufferWriter ?? throw new ArgumentNullException(nameof(bufferWriter));
             _stream = null;
             _arrayBufferWriter = null;
 
             ResetHelper();
-        }
-
-        /// <summary>
-        /// Resets the <see cref="Utf8JsonWriter"/> internal state so that it can be re-used with the new instance of <see cref="IBufferWriter{Byte}" />
-        /// and the specified <see cref="JsonWriterOptions"/>.
-        /// </summary>
-        /// <param name="bufferWriter">An instance of <see cref="IBufferWriter{Byte}" /> used as a destination for writing JSON text into.</param>
-        /// <param name="options">Defines the customized behavior of the <see cref="Utf8JsonWriter"/>.</param>
-        /// <exception cref="ArgumentNullException">
-        /// Thrown when the instance of <see cref="IBufferWriter{Byte}" /> that is passed in is null.
-        /// </exception>
-        /// <exception cref="ObjectDisposedException">
-        ///   The instance of <see cref="Utf8JsonWriter"/> has been disposed.
-        /// </exception>
-        public void Reset(IBufferWriter<byte> bufferWriter, JsonWriterOptions options)
-        {
-            Reset(bufferWriter);
-            SetOptions(options);
         }
 
         internal void ResetAllStateForCacheReuse()
@@ -395,7 +349,7 @@ namespace System.Text.Json
             _output = null;
         }
 
-        internal void ConfigureForCacheReuse(IBufferWriter<byte> bufferWriter, JsonWriterOptions options)
+        internal void Reset(IBufferWriter<byte> bufferWriter, JsonWriterOptions options)
         {
             Debug.Assert(_output is null && _stream is null && _arrayBufferWriter is null);
 
@@ -424,10 +378,10 @@ namespace System.Text.Json
 
         private void CheckNotDisposed()
         {
-            if (_stream is null)
+            if (_stream == null)
             {
                 // The conditions are ordered with stream first as that would be the most common mode
-                if (_output is null)
+                if (_output == null)
                 {
                     ThrowHelper.ThrowObjectDisposedException_Utf8JsonWriter();
                 }
@@ -450,9 +404,9 @@ namespace System.Text.Json
 
             _memory = default;
 
-            if (_stream is not null)
+            if (_stream != null)
             {
-                Debug.Assert(_arrayBufferWriter is not null);
+                Debug.Assert(_arrayBufferWriter != null);
                 if (BytesPending != 0)
                 {
                     _arrayBufferWriter.Advance(BytesPending);
@@ -471,7 +425,7 @@ namespace System.Text.Json
             }
             else
             {
-                Debug.Assert(_output is not null);
+                Debug.Assert(_output != null);
                 if (BytesPending != 0)
                 {
                     _output.Advance(BytesPending);
@@ -495,10 +449,10 @@ namespace System.Text.Json
         /// </remarks>
         public void Dispose()
         {
-            if (_stream is null)
+            if (_stream == null)
             {
                 // The conditions are ordered with stream first as that would be the most common mode
-                if (_output is null)
+                if (_output == null)
                 {
                     return;
                 }
@@ -526,10 +480,10 @@ namespace System.Text.Json
         /// </remarks>
         public async ValueTask DisposeAsync()
         {
-            if (_stream is null)
+            if (_stream == null)
             {
                 // The conditions are ordered with stream first as that would be the most common mode
-                if (_output is null)
+                if (_output == null)
                 {
                     return;
                 }
@@ -559,9 +513,9 @@ namespace System.Text.Json
 
             _memory = default;
 
-            if (_stream is not null)
+            if (_stream != null)
             {
-                Debug.Assert(_arrayBufferWriter is not null);
+                Debug.Assert(_arrayBufferWriter != null);
                 if (BytesPending != 0)
                 {
                     _arrayBufferWriter.Advance(BytesPending);
@@ -576,7 +530,7 @@ namespace System.Text.Json
             }
             else
             {
-                Debug.Assert(_output is not null);
+                Debug.Assert(_output != null);
                 if (BytesPending != 0)
                 {
                     _output.Advance(BytesPending);
@@ -855,7 +809,7 @@ namespace System.Text.Json
             }
         }
 
-        private unsafe void WriteStartEscapeProperty(ReadOnlySpan<byte> utf8PropertyName, byte token, int firstEscapeIndexProp)
+        private void WriteStartEscapeProperty(ReadOnlySpan<byte> utf8PropertyName, byte token, int firstEscapeIndexProp)
         {
             Debug.Assert(int.MaxValue / JsonConstants.MaxExpansionFactorWhileEscaping >= utf8PropertyName.Length);
             Debug.Assert(firstEscapeIndexProp >= 0 && firstEscapeIndexProp < utf8PropertyName.Length);
@@ -872,7 +826,7 @@ namespace System.Text.Json
 
             WriteStartByOptions(escapedPropertyName.Slice(0, written), token);
 
-            if (propertyArray is not null)
+            if (propertyArray != null)
             {
                 ArrayPool<byte>.Shared.Return(propertyArray);
             }
@@ -1004,7 +958,7 @@ namespace System.Text.Json
             }
         }
 
-        private unsafe void WriteStartEscapeProperty(ReadOnlySpan<char> propertyName, byte token, int firstEscapeIndexProp)
+        private void WriteStartEscapeProperty(ReadOnlySpan<char> propertyName, byte token, int firstEscapeIndexProp)
         {
             Debug.Assert(int.MaxValue / JsonConstants.MaxExpansionFactorWhileEscaping >= propertyName.Length);
             Debug.Assert(firstEscapeIndexProp >= 0 && firstEscapeIndexProp < propertyName.Length);
@@ -1021,7 +975,7 @@ namespace System.Text.Json
 
             WriteStartByOptions(escapedPropertyName.Slice(0, written), token);
 
-            if (propertyArray is not null)
+            if (propertyArray != null)
             {
                 ArrayPool<char>.Shared.Return(propertyArray);
             }
@@ -1216,9 +1170,9 @@ namespace System.Text.Json
 
             Debug.Assert(BytesPending != 0);
 
-            if (_stream is not null)
+            if (_stream != null)
             {
-                Debug.Assert(_arrayBufferWriter is not null);
+                Debug.Assert(_arrayBufferWriter != null);
 
                 int needed = BytesPending + sizeHint;
                 JsonHelpers.ValidateInt32MaxArrayLength((uint)needed);
@@ -1229,7 +1183,7 @@ namespace System.Text.Json
             }
             else
             {
-                Debug.Assert(_output is not null);
+                Debug.Assert(_output != null);
 
                 _output.Advance(BytesPending);
                 BytesCommitted += BytesPending;
@@ -1251,15 +1205,15 @@ namespace System.Text.Json
 
             int sizeHint = Math.Max(InitialGrowthSize, requiredSize);
 
-            if (_stream is not null)
+            if (_stream != null)
             {
-                Debug.Assert(_arrayBufferWriter is not null);
+                Debug.Assert(_arrayBufferWriter != null);
                 _memory = _arrayBufferWriter.GetMemory(sizeHint);
                 Debug.Assert(_memory.Length >= sizeHint);
             }
             else
             {
-                Debug.Assert(_output is not null);
+                Debug.Assert(_output != null);
                 _memory = _output.GetMemory(sizeHint);
 
                 if (_memory.Length < sizeHint)

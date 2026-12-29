@@ -79,13 +79,15 @@ namespace System.Net.Security
                 ApplicationProtocol = GetNegotiatedApplicationProtocol(securityContext);
             }
 
+#if DEBUG
             SecPkgContext_SessionInfo info = default;
             TlsResumed = SSPIWrapper.QueryBlittableContextAttributes(
                                     GlobalSSPI.SSPISecureChannel,
                                     securityContext,
                                     Interop.SspiCli.ContextAttribute.SECPKG_ATTR_SESSION_INFO,
                                     ref info) &&
-               (info.dwFlags & (uint)SecPkgContext_SessionInfo.Flags.SSL_SESSION_RECONNECT) != 0;
+               ((SecPkgContext_SessionInfo.Flags)info.dwFlags).HasFlag(SecPkgContext_SessionInfo.Flags.SSL_SESSION_RECONNECT);
+#endif
         }
     }
 }

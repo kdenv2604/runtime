@@ -13,15 +13,9 @@
 #endif
 #include "comcallablewrapper.h"
 
-#ifdef FEATURE_INTERPRETER
-#include "interpexec.h"
-#endif
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-#include "pregeneratedstringthunks.h"
-#endif
-
 //#define ENABLE_LOG_LOADER_ALLOCATOR_CLEANUP 1
+
+#define STUBMANAGER_RANGELIST(stubManager) (stubManager::g_pManager->GetRangeList())
 
 UINT64 LoaderAllocator::cLoaderAllocatorsCreated = 1;
 
@@ -36,9 +30,9 @@ LoaderAllocator::LoaderAllocator(bool collectible) :
 
     // initialize all members up front to NULL so that short-circuit failure won't cause invalid values
     m_InitialReservedMemForLoaderHeaps = NULL;
-    m_InitialReservedMemForLoaderHeapsSize = 0;
     m_pLowFrequencyHeap = NULL;
     m_pHighFrequencyHeap = NULL;
+    m_pStubHeap = NULL;
     m_pExecutableHeap = NULL;
 #ifdef FEATURE_READYTORUN
 #ifndef FEATURE_STUBPRECODE_DYNAMIC_HELPERS
@@ -51,7 +45,7 @@ LoaderAllocator::LoaderAllocator(bool collectible) :
 
     m_cReferences = (UINT32)-1;
 
-    m_pFirstAssemblyFromSameALCToDelete = NULL;
+    m_pFirstDomainAssemblyFromSameALCToDelete = NULL;
 
 #ifdef FAT_DISPATCH_TOKENS
     // DispatchTokenFat pointer table for token overflow scenarios. Lazily allocated.
@@ -69,8 +63,7 @@ LoaderAllocator::LoaderAllocator(bool collectible) :
     m_onStackReplacementManager = NULL;
 #endif
 
-    m_asyncContinuationsManager = NULL;
-
+    m_fGCPressure = false;
     m_fTerminated = false;
     m_fUnloaded = false;
     m_fMarked = false;
@@ -78,7 +71,6 @@ LoaderAllocator::LoaderAllocator(bool collectible) :
     m_pCodeHeapInitialAlloc = NULL;
     m_pVSDHeapInitialAlloc = NULL;
     m_pLastUsedCodeHeap = NULL;
-    m_pLastUsedOptimizedCodeHeap = NULL;
     m_pLastUsedDynamicCodeHeap = NULL;
 #ifdef FEATURE_INTERPRETER
     m_pLastUsedInterpreterCodeHeap = NULL;
@@ -91,21 +83,15 @@ LoaderAllocator::LoaderAllocator(bool collectible) :
 
 #ifdef FEATURE_COMINTEROP
     m_pComCallWrapperCache = NULL;
-#endif // FEATURE_COMINTEROP
+#endif
 
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
     m_pUMEntryThunkCache = NULL;
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-    m_registeredForPendingThunkResolution = false;
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
 
     m_nLoaderAllocator = InterlockedIncrement64((LONGLONG *)&LoaderAllocator::cLoaderAllocatorsCreated);
 
 #ifdef FEATURE_PGO
     m_pgoManager = NULL;
-#endif // FEATURE_PGO
+#endif
 }
 
 LoaderAllocator::~LoaderAllocator()
@@ -196,7 +182,7 @@ BOOL LoaderAllocator::AddReferenceIfAlive()
 
 //---------------------------------------------------------------------------------------
 //
-BOOL LoaderAllocator::Release() noexcept
+BOOL LoaderAllocator::Release()
 {
     CONTRACTL
     {
@@ -206,7 +192,7 @@ BOOL LoaderAllocator::Release() noexcept
     }
     CONTRACTL_END;
 
-    // Only actually destroy the assembly when all references to it are gone.
+    // Only actually destroy the domain assembly when all references to it are gone.
     // This should preserve behavior in the debugger such that an UnloadModule event
     // will occur before the underlying data structure cease functioning.
 #ifndef DACCESS_COMPILE
@@ -216,10 +202,10 @@ BOOL LoaderAllocator::Release() noexcept
 #ifdef ENABLE_LOG_LOADER_ALLOCATOR_CLEANUP
     minipal_log_print_info("LoaderAllocator::Release LA %d(%p) %d\n", this->m_nLoaderAllocator, this, (int)m_cReferences.Load());
 #endif
-    return cNewReferences == 0;
+    return (cNewReferences == 0);
 #else //DACCESS_COMPILE
 
-    return m_cReferences == (UINT32)0;
+    return (m_cReferences == (UINT32)0);
 #endif //DACCESS_COMPILE
 } // LoaderAllocator::Release
 
@@ -377,7 +363,13 @@ void LoaderAllocator::Mark()
 //static
 LoaderAllocator * LoaderAllocator::GCLoaderAllocators_RemoveAssemblies(AppDomain * pAppDomain)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL
+    {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    }
+    CONTRACTL_END;
     // List of LoaderAllocators being deleted
     LoaderAllocator * pFirstDestroyedLoaderAllocator = NULL;
 
@@ -387,7 +379,7 @@ LoaderAllocator * LoaderAllocator::GCLoaderAllocators_RemoveAssemblies(AppDomain
         CrstHolder chLoaderAllocatorReferencesLock(pAppDomain->GetLoaderAllocatorReferencesLock());
         CrstHolder chAssemblyListLock(pAppDomain->GetAssemblyListLock());
 
-        CollectibleAssemblyHolder pAssembly;
+        CollectibleAssemblyHolder<Assembly *> pAssembly;
 
 #ifdef ENABLE_LOG_LOADER_ALLOCATOR_CLEANUP
         // Debug logic for debugging the loader allocator gc.
@@ -395,7 +387,7 @@ LoaderAllocator * LoaderAllocator::GCLoaderAllocators_RemoveAssemblies(AppDomain
         i = pAppDomain->IterateAssembliesEx((AssemblyIterationFlags)(
             kIncludeExecution | kIncludeLoaded | kIncludeCollected));
 
-        while (i.Next_Unlocked(&pAssembly))
+        while (i.Next_Unlocked(pAssembly.This()))
         {
             if (pAssembly != NULL)
             {
@@ -418,7 +410,7 @@ LoaderAllocator * LoaderAllocator::GCLoaderAllocators_RemoveAssemblies(AppDomain
         i = pAppDomain->IterateAssembliesEx((AssemblyIterationFlags)(
             kIncludeExecution | kIncludeLoaded | kIncludeCollected));
 
-        while (i.Next_Unlocked(&pAssembly))
+        while (i.Next_Unlocked(pAssembly.This()))
         {
             if (pAssembly != NULL)
             {
@@ -441,7 +433,7 @@ LoaderAllocator * LoaderAllocator::GCLoaderAllocators_RemoveAssemblies(AppDomain
         i = pAppDomain->IterateAssembliesEx((AssemblyIterationFlags)(
             kIncludeExecution | kIncludeLoaded | kIncludeCollected));
 
-        while (i.Next_Unlocked(&pAssembly))
+        while (i.Next_Unlocked(pAssembly.This()))
         {
             if (pAssembly != NULL)
             {
@@ -475,7 +467,7 @@ LoaderAllocator * LoaderAllocator::GCLoaderAllocators_RemoveAssemblies(AppDomain
                             pLoaderAllocator->m_pLoaderAllocatorDestroyNext = pFirstDestroyedLoaderAllocator;
                             // We will store a reference to this assembly, and use it later in this function
                             pFirstDestroyedLoaderAllocator = pLoaderAllocator;
-                            _ASSERTE(pLoaderAllocator->m_pFirstAssemblyFromSameALCToDelete != NULL);
+                            _ASSERTE(pLoaderAllocator->m_pFirstDomainAssemblyFromSameALCToDelete != NULL);
                         }
                     }
                 }
@@ -492,23 +484,23 @@ LoaderAllocator * LoaderAllocator::GCLoaderAllocators_RemoveAssemblies(AppDomain
 
         GetAppDomain()->RemoveTypesFromTypeIDMap(pDomainLoaderAllocatorDestroyIterator);
 
-        AssemblyIterator assemblyIt(pDomainLoaderAllocatorDestroyIterator->m_pFirstAssemblyFromSameALCToDelete);
+        DomainAssemblyIterator domainAssemblyIt(pDomainLoaderAllocatorDestroyIterator->m_pFirstDomainAssemblyFromSameALCToDelete);
 
         // Release all assemblies from the same ALC
-        while (!assemblyIt.end())
+        while (!domainAssemblyIt.end())
         {
-            Assembly* assemblyToRemove = assemblyIt;
-            pAppDomain->RemoveAssembly(assemblyToRemove);
+            DomainAssembly* domainAssemblyToRemove = domainAssemblyIt;
+            pAppDomain->RemoveAssembly(domainAssemblyToRemove);
 
-            if (!assemblyToRemove->IsDynamic())
+            if (!domainAssemblyToRemove->GetAssembly()->IsDynamic())
             {
-                pAppDomain->RemoveFileFromCache(assemblyToRemove->GetPEAssembly());
+                pAppDomain->RemoveFileFromCache(domainAssemblyToRemove->GetPEAssembly());
                 AssemblySpec spec;
-                spec.InitializeSpec(assemblyToRemove->GetPEAssembly());
-                VERIFY(pAppDomain->RemoveAssemblyFromCache(assemblyToRemove));
+                spec.InitializeSpec(domainAssemblyToRemove->GetPEAssembly());
+                VERIFY(pAppDomain->RemoveAssemblyFromCache(domainAssemblyToRemove->GetAssembly()));
             }
 
-            assemblyIt++;
+            domainAssemblyIt++;
         }
 
         pDomainLoaderAllocatorDestroyIterator = pDomainLoaderAllocatorDestroyIterator->m_pLoaderAllocatorDestroyNext;
@@ -541,9 +533,9 @@ void LoaderAllocator::GCLoaderAllocators(LoaderAllocator* pOriginalLoaderAllocat
 
     AppDomain* pAppDomain = AppDomain::GetCurrentDomain();
 
-    // Collect all LoaderAllocators that don't have anymore Assemblies alive
+    // Collect all LoaderAllocators that don't have anymore DomainAssemblies alive
     // Note: that it will not collect our pOriginalLoaderAllocator in case this
-    // LoaderAllocator hasn't loaded any Assembly. We handle this case in the next loop.
+    // LoaderAllocator hasn't loaded any DomainAssembly. We handle this case in the next loop.
     // Note: The removed LoaderAllocators are not reachable outside of this function anymore, because we
     // removed them from the assembly list
     pFirstDestroyedLoaderAllocator = GCLoaderAllocators_RemoveAssemblies(pAppDomain);
@@ -561,14 +553,14 @@ void LoaderAllocator::GCLoaderAllocators(LoaderAllocator* pOriginalLoaderAllocat
         // Set the unloaded flag before notifying the debugger
         pDomainLoaderAllocatorDestroyIterator->SetIsUnloaded();
 
-        AssemblyIterator assemblyIt(pDomainLoaderAllocatorDestroyIterator->m_pFirstAssemblyFromSameALCToDelete);
-        while (!assemblyIt.end())
+        DomainAssemblyIterator domainAssemblyIt(pDomainLoaderAllocatorDestroyIterator->m_pFirstDomainAssemblyFromSameALCToDelete);
+        while (!domainAssemblyIt.end())
         {
             // Call AssemblyUnloadStarted event
-            assemblyIt->StartUnload();
+            domainAssemblyIt->GetAssembly()->StartUnload();
             // Notify the debugger
-            assemblyIt->NotifyDebuggerUnload();
-            assemblyIt++;
+            domainAssemblyIt->GetAssembly()->NotifyDebuggerUnload();
+            domainAssemblyIt++;
         }
 
         if (pDomainLoaderAllocatorDestroyIterator == pOriginalLoaderAllocator)
@@ -578,18 +570,18 @@ void LoaderAllocator::GCLoaderAllocators(LoaderAllocator* pOriginalLoaderAllocat
         pDomainLoaderAllocatorDestroyIterator = pDomainLoaderAllocatorDestroyIterator->m_pLoaderAllocatorDestroyNext;
     }
 
-    // If the original LoaderAllocator was not processed, it is a LoaderAllocator without any loaded Assembly
+    // If the original LoaderAllocator was not processed, it is a LoaderAllocator without any loaded DomainAssembly
     // But we still want to collect it so we add it to the list of LoaderAllocator to destroy
     if (!isOriginalLoaderAllocatorFound && !pOriginalLoaderAllocator->Id()->HasAttachedDynamicAssemblies() && !pOriginalLoaderAllocator->IsAlive())
     {
 #ifdef ENABLE_LOG_LOADER_ALLOCATOR_CLEANUP
-        minipal_log_print_info("LoaderAllocator::GCLoaderAllocators FORCED unload due to no Assembly LA %d(%p) %d\n", pOriginalLoaderAllocator->m_nLoaderAllocator, pOriginalLoaderAllocator, (int)pOriginalLoaderAllocator->m_cReferences.Load());
+        minipal_log_print_info("LoaderAllocator::GCLoaderAllocators FORCED unload due to no DomainAssembly LA %d(%p) %d\n", pOriginalLoaderAllocator->m_nLoaderAllocator, pOriginalLoaderAllocator, (int)pOriginalLoaderAllocator->m_cReferences.Load());
 #endif
         pOriginalLoaderAllocator->m_pLoaderAllocatorDestroyNext = pFirstDestroyedLoaderAllocator;
         pFirstDestroyedLoaderAllocator = pOriginalLoaderAllocator;
     }
 
-    // Iterate through free list, deleting Assemblies
+    // Iterate through free list, deleting DomainAssemblies
     pDomainLoaderAllocatorDestroyIterator = pFirstDestroyedLoaderAllocator;
     while (pDomainLoaderAllocatorDestroyIterator != NULL)
     {
@@ -598,15 +590,15 @@ void LoaderAllocator::GCLoaderAllocators(LoaderAllocator* pOriginalLoaderAllocat
 #endif
         _ASSERTE(!pDomainLoaderAllocatorDestroyIterator->IsAlive());
 
-        AssemblyIterator assemblyIt(pDomainLoaderAllocatorDestroyIterator->m_pFirstAssemblyFromSameALCToDelete);
-        while (!assemblyIt.end())
+        DomainAssemblyIterator domainAssemblyIt(pDomainLoaderAllocatorDestroyIterator->m_pFirstDomainAssemblyFromSameALCToDelete);
+        while (!domainAssemblyIt.end())
         {
-            delete (Assembly*)assemblyIt;
-            assemblyIt++;
+            delete (DomainAssembly*)domainAssemblyIt;
+            domainAssemblyIt++;
         }
         // We really don't have to set it to NULL as the assembly is not reachable anymore, but just in case ...
         // (Also debugging NULL AVs if someone uses it accidentally is so much easier)
-        pDomainLoaderAllocatorDestroyIterator->m_pFirstAssemblyFromSameALCToDelete = NULL;
+        pDomainLoaderAllocatorDestroyIterator->m_pFirstDomainAssemblyFromSameALCToDelete = NULL;
 
         pDomainLoaderAllocatorDestroyIterator->ReleaseAssemblyLoadContext();
 
@@ -614,10 +606,10 @@ void LoaderAllocator::GCLoaderAllocators(LoaderAllocator* pOriginalLoaderAllocat
         // handles first
         pDomainLoaderAllocatorDestroyIterator->CleanupDependentHandlesToNativeObjects();
 
-        // The following code was previously happening on delete ~Assembly->Terminate
+        // The following code was previously happening on delete ~DomainAssembly->Terminate
         // We are moving this part here in order to make sure that we can unload a LoaderAllocator
-        // that didn't have an Assembly
-        // (we have now a LoaderAllocator with 0-n Assembly)
+        // that didn't have a DomainAssembly
+        // (we have now a LoaderAllocator with 0-n DomainAssembly)
 
         // This cleanup code starts resembling parts of AppDomain::Terminate too much.
         // It would be useful to reduce duplication and also establish clear responsibilities
@@ -643,17 +635,13 @@ void LoaderAllocator::GCLoaderAllocators(LoaderAllocator* pOriginalLoaderAllocat
         ExecutionManager::Unload(pDomainLoaderAllocatorDestroyIterator);
         pDomainLoaderAllocatorDestroyIterator->UninitVirtualCallStubManager();
 
-#ifdef FEATURE_INTERPRETER
-        InterpDispatchCache_ClearForLoaderAllocator(pDomainLoaderAllocatorDestroyIterator);
-#endif
-
         // TODO: Do we really want to perform this on each LoaderAllocator?
         MethodTable::ClearMethodDataCache();
 
         if (!IsAtProcessExit())
         {
             // Resume the EE.
-            ThreadSuspend::RestartEE(true /* SuspendSucceeded */);
+            ThreadSuspend::RestartEE(FALSE, TRUE);
         }
 
         // Because RegisterLoaderAllocatorForDeletion is modifying m_pLoaderAllocatorDestroyNext, we are saving it here
@@ -689,10 +677,6 @@ BOOL LoaderAllocator::Destroy(QCall::LoaderAllocatorHandle pLoaderAllocator)
             LoaderAllocator::RemoveMemoryToLoaderAllocatorAssociation(pLoaderAllocator);
         }
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-        UnregisterLoaderAllocatorForPendingThunkResolution(pLoaderAllocator);
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-
         // This will probably change for shared code unloading
         _ASSERTE(pID->GetType() == LAT_Assembly);
 
@@ -717,10 +701,11 @@ BOOL LoaderAllocator::Destroy(QCall::LoaderAllocatorHandle pLoaderAllocator)
         }
 #endif // FEATURE_COMINTEROP
 
-        Assembly* pAssembly = (Assembly*)(pID->GetAssemblyIterator());
-        if (pAssembly != NULL)
+        DomainAssembly* pDomainAssembly = (DomainAssembly*)(pID->GetDomainAssemblyIterator());
+        if (pDomainAssembly != NULL)
         {
-            pLoaderAllocator->m_pFirstAssemblyFromSameALCToDelete = pAssembly;
+            Assembly *pAssembly = pDomainAssembly->GetAssembly();
+            pLoaderAllocator->m_pFirstDomainAssemblyFromSameALCToDelete = pAssembly->GetDomainAssembly();
         }
 
         // Iterate through all references to other loader allocators and decrement their reference
@@ -752,7 +737,7 @@ BOOL LoaderAllocator::Destroy(QCall::LoaderAllocatorHandle pLoaderAllocator)
     return FALSE;
 } // LoaderAllocator::Destroy
 
-extern "C" BOOL QCALLTYPE LoaderAllocator_Destroy(QCall::LoaderAllocatorHandle pLoaderAllocator, QCallExceptionStatus* qcallError)
+extern "C" BOOL QCALLTYPE LoaderAllocator_Destroy(QCall::LoaderAllocatorHandle pLoaderAllocator)
 {
     QCALL_CONTRACT;
 
@@ -1038,11 +1023,16 @@ void LoaderAllocator::SetHandleValue(LOADERHANDLE handle, OBJECTREF value)
     }
 
     GCPROTECT_END();
+
+    return;
 }
 
 void LoaderAllocator::SetupManagedTracking(LOADERALLOCATORREF * pKeepLoaderAllocatorAlive)
 {
     STANDARD_VM_CONTRACT;
+
+    GCInterface::AddMemoryPressure(30000);
+    m_fGCPressure = true;
 
     GCX_COOP();
 
@@ -1050,8 +1040,17 @@ void LoaderAllocator::SetupManagedTracking(LOADERALLOCATORREF * pKeepLoaderAlloc
     // Initialize managed loader allocator reference holder
     //
 
-    UnmanagedCallersOnlyCaller initLoaderAllocator(METHOD__LOADERALLOCATOR__CREATE);
-    initLoaderAllocator.InvokeThrowing(pKeepLoaderAllocatorAlive);
+    MethodTable *pMT = CoreLibBinder::GetClass(CLASS__LOADERALLOCATOR);
+
+    *pKeepLoaderAllocatorAlive = (LOADERALLOCATORREF)AllocateObject(pMT);
+
+    MethodDescCallSite initLoaderAllocator(METHOD__LOADERALLOCATOR__CTOR, (OBJECTREF *)pKeepLoaderAllocatorAlive);
+
+    ARG_SLOT args[] = {
+        ObjToArgSlot(*pKeepLoaderAllocatorAlive)
+    };
+
+    initLoaderAllocator.Call(args);
 
     m_hLoaderAllocatorObjectHandle = AppDomain::GetCurrentDomain()->CreateLongWeakHandle(*pKeepLoaderAllocatorAlive);
 
@@ -1064,6 +1063,7 @@ void LoaderAllocator::ActivateManagedTracking()
     {
         NOTHROW;
         GC_TRIGGERS;
+        FORBID_FAULT;
         MODE_ANY;
     }
     CONTRACTL_END
@@ -1084,10 +1084,11 @@ void LoaderAllocator::ActivateManagedTracking()
 
 // We don't actually allocate a low frequency heap for collectible types.
 // This is carefully tuned to sum up to 16 pages to reduce waste.
-#define COLLECTIBLE_LOW_FREQUENCY_HEAP_SIZE        0
-#define COLLECTIBLE_HIGH_FREQUENCY_HEAP_SIZE       (4 * minipal_getpagesize())
-#define COLLECTIBLE_CODEHEAP_SIZE                  (10 * minipal_getpagesize())
-#define COLLECTIBLE_VIRTUALSTUBDISPATCH_HEAP_SPACE (2 * minipal_getpagesize())
+#define COLLECTIBLE_LOW_FREQUENCY_HEAP_SIZE        (0 * GetOsPageSize())
+#define COLLECTIBLE_HIGH_FREQUENCY_HEAP_SIZE       (3 * GetOsPageSize())
+#define COLLECTIBLE_STUB_HEAP_SIZE                 GetOsPageSize()
+#define COLLECTIBLE_CODEHEAP_SIZE                  (10 * GetOsPageSize())
+#define COLLECTIBLE_VIRTUALSTUBDISPATCH_HEAP_SPACE (2 * GetOsPageSize())
 
 void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
 {
@@ -1109,6 +1110,7 @@ void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
     DWORD dwLowFrequencyHeapReserveSize;
     DWORD dwHighFrequencyHeapReserveSize;
     DWORD dwStaticsHeapReserveSize;
+    DWORD dwStubHeapReserveSize;
     DWORD dwExecutableHeapReserveSize;
     DWORD dwCodeHeapReserveSize;
     DWORD dwVSDHeapReserveSize;
@@ -1119,6 +1121,7 @@ void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
     {
         dwLowFrequencyHeapReserveSize  = COLLECTIBLE_LOW_FREQUENCY_HEAP_SIZE;
         dwHighFrequencyHeapReserveSize = COLLECTIBLE_HIGH_FREQUENCY_HEAP_SIZE;
+        dwStubHeapReserveSize          = COLLECTIBLE_STUB_HEAP_SIZE;
         dwCodeHeapReserveSize          = COLLECTIBLE_CODEHEAP_SIZE;
         dwVSDHeapReserveSize           = COLLECTIBLE_VIRTUALSTUBDISPATCH_HEAP_SPACE;
         dwStaticsHeapReserveSize       = 0;
@@ -1127,6 +1130,7 @@ void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
     {
         dwLowFrequencyHeapReserveSize  = LOW_FREQUENCY_HEAP_RESERVE_SIZE;
         dwHighFrequencyHeapReserveSize = HIGH_FREQUENCY_HEAP_RESERVE_SIZE;
+        dwStubHeapReserveSize          = STUB_HEAP_RESERVE_SIZE;
         dwStaticsHeapReserveSize       = STATIC_FIELD_HEAP_RESERVE_SIZE;
 
         // Non-collectible assemblies do not reserve space for these heaps.
@@ -1138,7 +1142,7 @@ void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
     // Take a page from the high-frequency heap for this.
     if (pExecutableHeapMemory != NULL)
     {
-        dwExecutableHeapReserveSize = minipal_getpagesize();
+        dwExecutableHeapReserveSize = GetOsPageSize();
 
         _ASSERTE(dwExecutableHeapReserveSize < dwHighFrequencyHeapReserveSize);
         dwHighFrequencyHeapReserveSize -= dwExecutableHeapReserveSize;
@@ -1147,6 +1151,7 @@ void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
     DWORD dwTotalReserveMemSize = dwLowFrequencyHeapReserveSize
                                 + dwHighFrequencyHeapReserveSize
                                 + dwStaticsHeapReserveSize
+                                + dwStubHeapReserveSize
                                 + dwCodeHeapReserveSize
                                 + dwVSDHeapReserveSize
                                 + dwExecutableHeapReserveSize;
@@ -1156,7 +1161,6 @@ void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
     BYTE * initReservedMem = (BYTE*)ExecutableAllocator::Instance()->Reserve(dwTotalReserveMemSize);
 
     m_InitialReservedMemForLoaderHeaps = initReservedMem;
-    m_InitialReservedMemForLoaderHeapsSize = dwTotalReserveMemSize;
 
     if (initReservedMem == NULL)
         COMPlusThrowOM();
@@ -1189,8 +1193,8 @@ void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
     {
         _ASSERTE(!IsCollectible());
 
-        m_pExecutableHeap = new (pExecutableHeapMemory) LoaderHeap(EXECUTABLE_HEAP_RESERVE_SIZE,
-                                                                      EXECUTABLE_HEAP_COMMIT_SIZE,
+        m_pExecutableHeap = new (pExecutableHeapMemory) LoaderHeap(STUB_HEAP_RESERVE_SIZE,
+                                                                      STUB_HEAP_COMMIT_SIZE,
                                                                       initReservedMem,
                                                                       dwExecutableHeapReserveSize,
                                                                       NULL,
@@ -1222,12 +1226,19 @@ void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
         m_pStaticsHeap = m_pHighFrequencyHeap;
     }
 
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
+    m_pStubHeap = new (&m_StubHeapInstance) LoaderHeap(STUB_HEAP_RESERVE_SIZE,
+                                                       STUB_HEAP_COMMIT_SIZE,
+                                                       initReservedMem,
+                                                       dwStubHeapReserveSize,
+                                                       STUBMANAGER_RANGELIST(StubLinkStubManager),
+                                                       LoaderHeapImplementationKind::Executable);
+
+    initReservedMem += dwStubHeapReserveSize;
+
     m_pNewStubPrecodeHeap = new (&m_NewStubPrecodeHeapInstance) InterleavedLoaderHeap(
                                                                            &m_stubPrecodeRangeList,
                                                                            false /* fUnlocked */,
                                                                            &s_stubPrecodeHeapConfig);
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
 
 #if defined(FEATURE_STUBPRECODE_DYNAMIC_HELPERS) && defined(FEATURE_READYTORUN)
     if (IsCollectible())
@@ -1240,11 +1251,9 @@ void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
                                                                                &s_stubPrecodeHeapConfig);
 #endif // defined(FEATURE_STUBPRECODE_DYNAMIC_HELPERS) && defined(FEATURE_READYTORUN)
 
-#ifdef HAS_FIXUP_PRECODE
     m_pFixupPrecodeHeap = new (&m_FixupPrecodeHeapInstance) InterleavedLoaderHeap(&m_fixupPrecodeRangeList,
                                                                        false /* fUnlocked */,
                                                                        &s_fixupStubPrecodeHeapConfig);
-#endif // HAS_FIXUP_PRECODE
 
     // Initialize the EE marshaling data to NULL.
     m_pMarshalingData = NULL;
@@ -1265,7 +1274,7 @@ void LoaderAllocator::Init(BYTE *pExecutableHeapMemory)
     {
         m_callCountingManager = new CallCountingManager();
     }
-#endif // FEATURE_TIERED_COMPILATION
+#endif
 }
 
 
@@ -1346,6 +1355,7 @@ BYTE *LoaderAllocator::GetCodeHeapInitialBlock(const BYTE * loAddr, const BYTE *
     return buffer;
 }
 
+// in retail should be called from AppDomain::Terminate
 void LoaderAllocator::Terminate()
 {
     CONTRACTL {
@@ -1363,19 +1373,21 @@ void LoaderAllocator::Terminate()
 
     DeleteMarshalingData();
 
-    // Must run before the heaps are destroyed.
-    m_ILStubCache.FreeCollectibleStubsCompileTimeState();
+    if (m_fGCPressure)
+    {
+        GCX_PREEMP();
+        GCInterface::RemoveMemoryPressure(30000);
+        m_fGCPressure = false;
+    }
 
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
     delete m_pUMEntryThunkCache;
     m_pUMEntryThunkCache = NULL;
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
 
     m_crstLoaderAllocator.Destroy();
 #ifdef FEATURE_COMINTEROP
     m_ComCallWrapperCrst.Destroy();
     m_InteropDataCrst.Destroy();
-#endif // FEATURE_COMINTEROP
+#endif
     m_LoaderAllocatorReferences.RemoveAll();
 
 #ifdef FEATURE_TIERED_COMPILATION
@@ -1384,7 +1396,7 @@ void LoaderAllocator::Terminate()
         delete m_callCountingManager;
         m_callCountingManager = NULL;
     }
-#endif // FEATURE_TIERED_COMPILATION
+#endif
 
 #ifdef FEATURE_ON_STACK_REPLACEMENT
     if (m_onStackReplacementManager != NULL)
@@ -1392,15 +1404,7 @@ void LoaderAllocator::Terminate()
         delete m_onStackReplacementManager;
         m_onStackReplacementManager = NULL;
     }
-#endif // FEATURE_ON_STACK_REPLACEMENT
-
-    if (m_asyncContinuationsManager != NULL)
-    {
-        m_asyncContinuationsManager->NotifyUnloadingClasses();
-
-        delete m_asyncContinuationsManager;
-        m_asyncContinuationsManager = NULL;
-    }
+#endif
 
     // In collectible types we merge the low frequency and high frequency heaps
     // So don't destroy them twice.
@@ -1422,13 +1426,17 @@ void LoaderAllocator::Terminate()
         m_pHighFrequencyHeap = NULL;
     }
 
-#ifdef HAS_FIXUP_PRECODE
+    if (m_pStubHeap != NULL)
+    {
+        m_pStubHeap->~LoaderHeap();
+        m_pStubHeap = NULL;
+    }
+
     if (m_pFixupPrecodeHeap != NULL)
     {
         m_pFixupPrecodeHeap->~InterleavedLoaderHeap();
         m_pFixupPrecodeHeap = NULL;
     }
-#endif // HAS_FIXUP_PRECODE
 
     #ifdef FEATURE_READYTORUN
     #ifdef FEATURE_STUBPRECODE_DYNAMIC_HELPERS
@@ -1449,13 +1457,11 @@ void LoaderAllocator::Terminate()
     #endif // FEATURE_STUBPRECODE_DYNAMIC_HELPERS
     #endif
 
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
     if (m_pNewStubPrecodeHeap != NULL)
     {
         m_pNewStubPrecodeHeap->~InterleavedLoaderHeap();
         m_pNewStubPrecodeHeap = NULL;
     }
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
 
     if (m_pFuncPtrStubs != NULL)
     {
@@ -1465,7 +1471,7 @@ void LoaderAllocator::Terminate()
 
     if (m_InitialReservedMemForLoaderHeaps)
     {
-        ExecutableAllocator::Instance()->Release(m_InitialReservedMemForLoaderHeaps, m_InitialReservedMemForLoaderHeapsSize);
+        ExecutableAllocator::Instance()->Release(m_InitialReservedMemForLoaderHeaps);
         m_InitialReservedMemForLoaderHeaps=NULL;
     }
 
@@ -1507,6 +1513,10 @@ void LoaderAllocator::EnumMemoryRegions(CLRDataEnumMemoryFlags flags)
     if (m_pStaticsHeap.IsValid())
     {
         m_pStaticsHeap->EnumMemoryRegions(flags);
+    }
+    if (m_pStubHeap.IsValid())
+    {
+        m_pStubHeap->EnumMemoryRegions(flags);
     }
     if (m_pExecutableHeap.IsValid())
     {
@@ -1550,6 +1560,8 @@ SIZE_T LoaderAllocator::EstimateSize()
         retval+=m_pStaticsHeap->GetSize();
     if(m_pLowFrequencyHeap)
         retval+=m_pLowFrequencyHeap->GetSize();
+    if(m_pStubHeap)
+        retval+=m_pStubHeap->GetSize();
     if(m_pStringLiteralMap)
         retval+=m_pStringLiteralMap->GetSize();
     if(m_pVirtualCallStubManager)
@@ -1568,6 +1580,7 @@ DispatchToken LoaderAllocator::GetDispatchToken(
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     } CONTRACTL_END;
 
 #ifdef FAT_DISPATCH_TOKENS
@@ -1579,20 +1592,21 @@ DispatchToken LoaderAllocator::GetDispatchToken(
         //
         if (m_pFatTokenSetLock == NULL)
         {
-            NewHolder<SimpleRWLock> pFatTokenSetLock{ new SimpleRWLock(COOPERATIVE_OR_PREEMPTIVE, LOCK_TYPE_DEFAULT) };
-            SimpleWriteLockHolder lock = SimpleRWLock::TakeWriteLock(pFatTokenSetLock);
-            NewHolder<FatTokenSet> pFatTokenSet{ new FatTokenSet };
+            NewHolder<SimpleRWLock> pFatTokenSetLock = new SimpleRWLock(COOPERATIVE_OR_PREEMPTIVE, LOCK_TYPE_DEFAULT);
+            SimpleWriteLockHolder lock(pFatTokenSetLock);
+            NewHolder<FatTokenSet> pFatTokenSet = new FatTokenSet;
 
             if (InterlockedCompareExchangeT(
-                    &m_pFatTokenSetLock, static_cast<SimpleRWLock*>(pFatTokenSetLock), NULL) != NULL)
+                    &m_pFatTokenSetLock, pFatTokenSetLock.GetValue(), NULL) != NULL)
             {   // Someone beat us to it
-                lock.Free();
-                // The holder will delete the lock.
+                lock.Release();
+                // NewHolder will delete lock.
             }
             else
-            {   // Make sure the second allocation succeeds before transferring ownership.
-                pFatTokenSetLock.Detach();
-                m_pFatTokenSet = pFatTokenSet.Detach();
+            {   // Make sure second allocation succeeds before suppressing holder of first.
+                pFatTokenSetLock.SuppressRelease();
+                m_pFatTokenSet = pFatTokenSet;
+                pFatTokenSet.SuppressRelease();
             }
         }
 
@@ -1602,7 +1616,7 @@ DispatchToken LoaderAllocator::GetDispatchToken(
         //
 
         // Lookup
-        SimpleReadLockHolder rlock = SimpleRWLock::TakeReadLock(m_pFatTokenSetLock);
+        SimpleReadLockHolder rlock(m_pFatTokenSetLock);
         DispatchTokenFat key(typeId, slotNumber);
         DispatchTokenFat *pFat = m_pFatTokenSet->Lookup(&key);
         if (pFat != NULL)
@@ -1611,8 +1625,8 @@ DispatchToken LoaderAllocator::GetDispatchToken(
         }
         else
         {   // Create
-            rlock.Free();
-            SimpleWriteLockHolder wlock = SimpleRWLock::TakeWriteLock(m_pFatTokenSetLock);
+            rlock.Release();
+            SimpleWriteLockHolder wlock(m_pFatTokenSetLock);
 
             // Check to see if someone beat us to the punch between
             // releasing the read lock and taking the write lock.
@@ -1638,13 +1652,15 @@ void LoaderAllocator::InitVirtualCallStubManager()
 {
     STANDARD_VM_CONTRACT;
 
-    NewHolder<VirtualCallStubManager> pMgr{ new VirtualCallStubManager() };
+    NewHolder<VirtualCallStubManager> pMgr(new VirtualCallStubManager());
 
     // Init the manager, including all heaps and such.
     pMgr->Init(this);
 
+    m_pVirtualCallStubManager = pMgr;
+
     // Successfully created the manager.
-    m_pVirtualCallStubManager = pMgr.Detach();
+    pMgr.SuppressRelease();
 }
 
 void LoaderAllocator::UninitVirtualCallStubManager()
@@ -1662,13 +1678,15 @@ void LoaderAllocator::UninitVirtualCallStubManager()
 
 EEMarshalingData *LoaderAllocator::GetMarshalingData()
 {
-    CONTRACTL
+    CONTRACT (EEMarshalingData*)
     {
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM());
+        POSTCONDITION(CheckPointer(m_pMarshalingData));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (!m_pMarshalingData)
     {
@@ -1681,7 +1699,7 @@ EEMarshalingData *LoaderAllocator::GetMarshalingData()
         }
     }
 
-    return m_pMarshalingData;
+    RETURN m_pMarshalingData;
 }
 
 void LoaderAllocator::DeleteMarshalingData()
@@ -1718,16 +1736,16 @@ BOOL AssemblyLoaderAllocator::CanUnload()
     return TRUE;
 }
 
-AssemblyIterator::AssemblyIterator(Assembly* pFirstAssembly)
+DomainAssemblyIterator::DomainAssemblyIterator(DomainAssembly* pFirstAssembly)
 {
     pCurrentAssembly = pFirstAssembly;
-    pNextAssembly = pCurrentAssembly ? pCurrentAssembly->GetNextAssemblyInSameALC() : NULL;
+    pNextAssembly = pCurrentAssembly ? pCurrentAssembly->GetAssembly()->GetNextAssemblyInSameALC() : NULL;
 }
 
-void AssemblyIterator::operator++()
+void DomainAssemblyIterator::operator++()
 {
     pCurrentAssembly = pNextAssembly;
-    pNextAssembly = pCurrentAssembly ? pCurrentAssembly->GetNextAssemblyInSameALC() : NULL;
+    pNextAssembly = pCurrentAssembly ? pCurrentAssembly->GetAssembly()->GetNextAssemblyInSameALC() : NULL;
 }
 
 #ifndef DACCESS_COMPILE
@@ -1741,16 +1759,14 @@ void AssemblyLoaderAllocator::Init()
     m_dependentHandleToNativeObjectSetCrst.Init(CrstLeafLock, CRST_UNSAFE_ANYMODE);
 
     LoaderAllocator::Init(NULL /*pExecutableHeapMemory*/);
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
     if (IsCollectible())
     {
-        // TODO: the ShuffleThunkCache should really be using collectible executable memory, however the unloadability support
+        // TODO: the ShuffleThunkCache should really be using the m_pStubHeap, however the unloadability support
         // doesn't track the stubs or the related delegate classes and so we get crashes when a stub is used after
         // the AssemblyLoaderAllocator is gone (the stub memory is unmapped).
         // https://github.com/dotnet/runtime/issues/55697 tracks this issue.
-        m_pShuffleThunkCache = new ShuffleThunkCache(SystemDomain::GetGlobalLoaderAllocator());
+        m_pShuffleThunkCache = new ShuffleThunkCache(SystemDomain::GetGlobalLoaderAllocator()->GetExecutableHeap());
     }
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
 }
 
 
@@ -1762,10 +1778,8 @@ AssemblyLoaderAllocator::~AssemblyLoaderAllocator()
         m_binderToRelease = NULL;
     }
 
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
     delete m_pShuffleThunkCache;
     m_pShuffleThunkCache = NULL;
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
 }
 
 void AssemblyLoaderAllocator::RegisterBinder(CustomAssemblyBinder* binderToRelease)
@@ -1784,6 +1798,7 @@ STRINGREF *LoaderAllocator::GetStringObjRefPtrFromUnicodeString(EEStringData *pS
         THROWS;
         MODE_COOPERATIVE;
         PRECONDITION(CheckPointer(pStringData));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
     if (m_pStringLiteralMap == NULL)
@@ -1802,16 +1817,17 @@ void LoaderAllocator::LazyInitStringLiteralMap()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
-    NewHolder<StringLiteralMap> pStringLiteralMap{ new StringLiteralMap() };
+    NewHolder<StringLiteralMap> pStringLiteralMap(new StringLiteralMap());
 
     pStringLiteralMap->Init();
 
     if (InterlockedCompareExchangeT<StringLiteralMap *>(&m_pStringLiteralMap, pStringLiteralMap, NULL) == NULL)
     {
-        pStringLiteralMap.Detach();
+        pStringLiteralMap.SuppressRelease();
     }
 }
 
@@ -1840,6 +1856,7 @@ STRINGREF *LoaderAllocator::IsStringInterned(STRINGREF *pString)
         THROWS;
         MODE_COOPERATIVE;
         PRECONDITION(CheckPointer(pString));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
     if (m_pStringLiteralMap == NULL)
@@ -1858,6 +1875,7 @@ STRINGREF *LoaderAllocator::GetOrInternString(STRINGREF *pString)
         THROWS;
         MODE_COOPERATIVE;
         PRECONDITION(CheckPointer(pString));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
     if (m_pStringLiteralMap == NULL)
@@ -1877,6 +1895,7 @@ void AssemblyLoaderAllocator::RegisterHandleForCleanup(OBJECTHANDLE objHandle)
         MODE_COOPERATIVE;
         CAN_TAKE_LOCK;
         PRECONDITION(CheckPointer(objHandle));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -1896,6 +1915,7 @@ void AssemblyLoaderAllocator::RegisterHandleForCleanupLocked(OBJECTHANDLE objHan
         MODE_COOPERATIVE;
         CAN_TAKE_LOCK;
         PRECONDITION(CheckPointer(objHandle));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -1918,7 +1938,7 @@ void AssemblyLoaderAllocator::UnregisterHandleFromCleanup(OBJECTHANDLE objHandle
     // FindAndRemove must be protected by a lock. Just use the loader allocator lock
     CrstHolder ch(&m_crstLoaderAllocator);
 
-    for (HandleCleanupListItem* item = m_handleCleanupList.GetHead(); item != NULL; item = SListTail<HandleCleanupListItem>::GetNext(item))
+    for (HandleCleanupListItem* item = m_handleCleanupList.GetHead(); item != NULL; item = SList<HandleCleanupListItem>::GetNext(item))
     {
         if (item->m_handle == objHandle)
         {
@@ -1944,13 +1964,11 @@ void AssemblyLoaderAllocator::CleanupHandles()
     CONTRACTL_END;
 
 
-#ifdef FEATURE_MULTITHREADING
     if (m_hLoaderAllocatorObjectHandle != NULL)
     {
         GCX_COOP();
         FreeTLSIndicesForLoaderAllocator(this);
     }
-#endif // FEATURE_MULTITHREADING
 
     // This method doesn't take a lock around RemoveHead because it's supposed to
     // be called only from Terminate
@@ -2010,9 +2028,7 @@ void AssemblyLoaderAllocator::CleanupDependentHandlesToNativeObjects()
     // Locks under which dependent handles may be used must all be taken here to ensure that a thread using a dependent handle
     // would either observe it cleared, or that the dependent object remains valid under those locks. In particular, any locks
     // used to synchronize uses of CrossLoaderAllocatorHash instances must also be taken here.
-#ifdef FEATURE_INLINE_TRACKING
     CrstHolder jitInlineTrackingMapLockHolder(JITInlineTrackingMap::GetMapCrst());
-#endif // FEATURE_INLINE_TRACKING
     MethodDescBackpatchInfoTracker::ConditionalLockHolder slotBackpatchLockHolder;
 
     CrstHolder setLockHolder(&m_dependentHandleToNativeObjectSetCrst);
@@ -2036,6 +2052,7 @@ void LoaderAllocator::RegisterFailedTypeInitForCleanup(ListLockEntry *pListLockE
         MODE_ANY;
         CAN_TAKE_LOCK;
         PRECONDITION(CheckPointer(pListLockEntry));
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2078,7 +2095,7 @@ void LoaderAllocator::CleanupFailedTypeInit()
     {
         FailedTypeInitCleanupListItem * pItem = m_failedTypeInitCleanupList.RemoveHead();
 
-        ListLockHolder pInitLock = pLock->TakeLock();
+        ListLockHolder pInitLock(pLock);
         pLock->Unlink(pItem->m_pListLockEntry);
     }
 }
@@ -2108,6 +2125,7 @@ ComCallWrapperCache * LoaderAllocator::GetComCallWrapperCache()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2123,7 +2141,6 @@ ComCallWrapperCache * LoaderAllocator::GetComCallWrapperCache()
 }
 #endif // FEATURE_COMINTEROP
 
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
 // U->M thunks created in this LoaderAllocator and not associated with a delegate.
 UMEntryThunkCache *LoaderAllocator::GetUMEntryThunkCache()
 {
@@ -2132,6 +2149,7 @@ UMEntryThunkCache *LoaderAllocator::GetUMEntryThunkCache()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2148,7 +2166,6 @@ UMEntryThunkCache *LoaderAllocator::GetUMEntryThunkCache()
     _ASSERTE(m_pUMEntryThunkCache);
     return m_pUMEntryThunkCache;
 }
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
 
 /* static */
 void LoaderAllocator::RemoveMemoryToLoaderAllocatorAssociation(LoaderAllocator* pLoaderAllocator)
@@ -2199,7 +2216,7 @@ InteropMethodTableData *LoaderAllocator::LookupComInteropData(MethodTable *pMT)
     CrstHolder holder(&m_InteropDataCrst);
 
     // Lookup
-    InteropMethodTableData *pData = (InteropMethodTableData*)m_interopDataHash.LookupValueByUniqueKey((UPTR)pMT);
+    InteropMethodTableData *pData = (InteropMethodTableData*)m_interopDataHash.LookupValue((UPTR)pMT, (LPVOID)NULL);
 
     // Not there...
     if (pData == (InteropMethodTableData*)INVALIDENTRY)
@@ -2219,7 +2236,7 @@ BOOL LoaderAllocator::InsertComInteropData(MethodTable* pMT, InteropMethodTableD
     CrstHolder holder(&m_InteropDataCrst);
 
     // Check to see that it's not already in there
-    InteropMethodTableData *pDupData = (InteropMethodTableData*)m_interopDataHash.LookupValueByUniqueKey((UPTR)pMT);
+    InteropMethodTableData *pDupData = (InteropMethodTableData*)m_interopDataHash.LookupValue((UPTR)pMT, (LPVOID)NULL);
     if (pDupData != (InteropMethodTableData*)INVALIDENTRY)
         return FALSE;
 
@@ -2244,6 +2261,7 @@ PTR_OnStackReplacementManager LoaderAllocator::GetOnStackReplacementManager()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM(););
     }
     CONTRACTL_END;
 
@@ -2264,37 +2282,13 @@ PTR_OnStackReplacementManager LoaderAllocator::GetOnStackReplacementManager()
 #endif // FEATURE_ON_STACK_REPLACEMENT
 
 #ifndef DACCESS_COMPILE
-PTR_AsyncContinuationsManager LoaderAllocator::GetAsyncContinuationsManager()
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    if (m_asyncContinuationsManager == NULL)
-    {
-        AsyncContinuationsManager* newManager = new AsyncContinuationsManager(this);
-
-        if (InterlockedCompareExchangeT(&m_asyncContinuationsManager, newManager, NULL) != NULL)
-        {
-            // some thread swooped in and set the field
-            delete newManager;
-        }
-    }
-    _ASSERTE(m_asyncContinuationsManager != NULL);
-    return m_asyncContinuationsManager;
-}
-
 void LoaderAllocator::AllocateBytesForStaticVariables(DynamicStaticsInfo* pStaticsInfo, uint32_t cbMem, bool isClassInitedByUpdatingStaticPointer)
 {
     CONTRACTL
     {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM());
     }
     CONTRACTL_END;
 
@@ -2325,9 +2319,9 @@ void LoaderAllocator::AllocateBytesForStaticVariables(DynamicStaticsInfo* pStati
                 // 3. We create the weak interior handle, and register it for cleanup (which can fail with an OOM) before updating the statics data to have the pointer
                 // 4. Registration for cleanup cannot trigger a GC
                 // 5. We then unconditionally set the statics pointer.
-                WeakInteriorHandleHolder weakHandleHolder(GetAppDomain()->CreateWeakInteriorHandle(ptrArray, &pStaticsInfo->m_pNonGCStatics));
-                RegisterHandleForCleanupLocked(static_cast<OBJECTHANDLE>(weakHandleHolder));
-                weakHandleHolder.Detach();
+                WeakInteriorHandleHolder weakHandleHolder = GetAppDomain()->CreateWeakInteriorHandle(ptrArray, &pStaticsInfo->m_pNonGCStatics);
+                RegisterHandleForCleanupLocked(weakHandleHolder.GetValue());
+                weakHandleHolder.SuppressRelease();
                 bool didUpdateStaticsPointer = pStaticsInfo->InterlockedUpdateStaticsPointer(/* isGCPointer */false, (TADDR)ptrArray->GetDataPtr(), isClassInitedByUpdatingStaticPointer);
                 _ASSERTE(didUpdateStaticsPointer);
             }
@@ -2368,7 +2362,7 @@ void LoaderAllocator::AllocateGCHandlesBytesForStaticVariables(DynamicStaticsInf
     {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM());
     }
     CONTRACTL_END;
 
@@ -2405,9 +2399,9 @@ void LoaderAllocator::AllocateGCHandlesBytesForStaticVariables(DynamicStaticsInf
                 // 3. We create the weak interior handle, and register it for cleanup (which can fail with an OOM) before updating the statics data to have the pointer
                 // 4. Registration for cleanup cannot trigger a GC
                 // 5. We then unconditionally set the statics pointer.
-                WeakInteriorHandleHolder weakHandleHolder(GetAppDomain()->CreateWeakInteriorHandle(ptrArray, &pStaticsInfo->m_pGCStatics));
-                RegisterHandleForCleanupLocked(static_cast<OBJECTHANDLE>(weakHandleHolder));
-                weakHandleHolder.Detach();
+                WeakInteriorHandleHolder weakHandleHolder = GetAppDomain()->CreateWeakInteriorHandle(ptrArray, &pStaticsInfo->m_pGCStatics);
+                RegisterHandleForCleanupLocked(weakHandleHolder.GetValue());
+                weakHandleHolder.SuppressRelease();
                 bool didUpdateStaticsPointer = pStaticsInfo->InterlockedUpdateStaticsPointer(/* isGCPointer */true, (TADDR)ptrArray->GetDataPtr(), isClassInitedByUpdatingStaticPointer);
                 _ASSERTE(didUpdateStaticsPointer);
             }
@@ -2430,6 +2424,7 @@ bool LoaderAllocator::InsertObjectIntoFieldWithLifetimeOfCollectibleLoaderAlloca
         THROWS;
         GC_TRIGGERS;
         MODE_COOPERATIVE;
+        INJECT_FAULT(COMPlusThrowOM());
         //REENTRANT
     }
     CONTRACTL_END;
@@ -2438,7 +2433,7 @@ bool LoaderAllocator::InsertObjectIntoFieldWithLifetimeOfCollectibleLoaderAlloca
     bool result = false;
 
     GCPROTECT_BEGIN(value);
-    LOADERHANDLEHolder keepAliveForCollectibleLifetime({AllocateHandle(value), this});
+    LOADERHANDLEHolder keepAliveForCollectibleLifetime(AllocateHandle(value), this);
 
     // At this point we are no longer allowed to trigger a GC.
     GCX_FORBID();
@@ -2457,49 +2452,19 @@ bool LoaderAllocator::InsertObjectIntoFieldWithLifetimeOfCollectibleLoaderAlloca
             // 3. We create the weak interior handle, and register it for cleanup (which can fail with an OOM) before updating the statics data to have the pointer
             // 4. Registration for cleanup cannot trigger a GC
             // 5. We then unconditionally set the statics pointer.
-            WeakInteriorHandleHolder weakHandleHolder(GetAppDomain()->CreateWeakInteriorHandle(value, pField));
-            RegisterHandleForCleanupLocked(static_cast<OBJECTHANDLE>(weakHandleHolder));
+            WeakInteriorHandleHolder weakHandleHolder = GetAppDomain()->CreateWeakInteriorHandle(value, pField);
+            RegisterHandleForCleanupLocked(weakHandleHolder.GetValue());
 
             // Cannot fail after here
             VolatileStore(pField, OBJECTREFToObject(value));
 
-            weakHandleHolder.Detach();
-            keepAliveForCollectibleLifetime.Detach();
+            weakHandleHolder.SuppressRelease();
+            keepAliveForCollectibleLifetime.SuppressRelease();
             result = true;
         }
     }
     GCPROTECT_END();
     return result;
 }
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-
-void LoaderAllocator::AddPendingPortableEntryPointThunk(MethodDesc* pMD)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_NOTRIGGER;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    AddPendingPortableEntryPointThunkUnderLock(this, pMD);
-}
-
-void LoaderAllocator::AddPendingClosedStaticRetBufThunk(ClosedStaticRetBufPortableEntryPoint* pEntryPoint)
-{
-    CONTRACTL
-    {
-        THROWS;
-        GC_NOTRIGGER;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
-
-    AddPendingClosedStaticRetBufThunkUnderLock(this, pEntryPoint);
-}
-
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
 
 #endif

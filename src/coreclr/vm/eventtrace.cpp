@@ -50,16 +50,11 @@ DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_PROVIDER_DOTNET_Context = {
 DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_DOTNET_Context = { &MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_Context, MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_EVENTPIPE_Context };
 DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_RUNDOWN_PROVIDER_DOTNET_Context = { &MICROSOFT_WINDOWS_DOTNETRUNTIME_RUNDOWN_PROVIDER_Context, MICROSOFT_WINDOWS_DOTNETRUNTIME_RUNDOWN_PROVIDER_EVENTPIPE_Context };
 DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_STRESS_PROVIDER_DOTNET_Context = { &MICROSOFT_WINDOWS_DOTNETRUNTIME_STRESS_PROVIDER_Context, MICROSOFT_WINDOWS_DOTNETRUNTIME_STRESS_PROVIDER_EVENTPIPE_Context };
-#elif defined(FEATURE_EVENTSOURCE_XPLAT)
+#else
 DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_PROVIDER_DOTNET_Context = { MICROSOFT_WINDOWS_DOTNETRUNTIME_PROVIDER_EVENTPIPE_Context, &MICROSOFT_WINDOWS_DOTNETRUNTIME_PROVIDER_LTTNG_Context };
 DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_DOTNET_Context = { MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_EVENTPIPE_Context, &MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_LTTNG_Context };
 DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_RUNDOWN_PROVIDER_DOTNET_Context = { MICROSOFT_WINDOWS_DOTNETRUNTIME_RUNDOWN_PROVIDER_EVENTPIPE_Context, &MICROSOFT_WINDOWS_DOTNETRUNTIME_RUNDOWN_PROVIDER_LTTNG_Context };
 DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_STRESS_PROVIDER_DOTNET_Context = { MICROSOFT_WINDOWS_DOTNETRUNTIME_STRESS_PROVIDER_EVENTPIPE_Context, &MICROSOFT_WINDOWS_DOTNETRUNTIME_STRESS_PROVIDER_LTTNG_Context };
-#else
-DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_PROVIDER_DOTNET_Context = { MICROSOFT_WINDOWS_DOTNETRUNTIME_PROVIDER_EVENTPIPE_Context };
-DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_DOTNET_Context = { MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_EVENTPIPE_Context };
-DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_RUNDOWN_PROVIDER_DOTNET_Context = { MICROSOFT_WINDOWS_DOTNETRUNTIME_RUNDOWN_PROVIDER_EVENTPIPE_Context };
-DOTNET_TRACE_CONTEXT MICROSOFT_WINDOWS_DOTNETRUNTIME_STRESS_PROVIDER_DOTNET_Context = { MICROSOFT_WINDOWS_DOTNETRUNTIME_STRESS_PROVIDER_EVENTPIPE_Context };
 #endif // HOST_UNIX
 
 #ifdef FEATURE_NATIVEAOT
@@ -788,9 +783,12 @@ HRESULT ETW::TypeSystemLog::PreRegistrationInit()
 {
     LIMITED_METHOD_CONTRACT;
 
-    AllLoggedTypes::s_cs.Init(
+    if (!AllLoggedTypes::s_cs.InitNoThrow(
         CrstEtwTypeLogHash,
-        CRST_UNSAFE_ANYMODE);
+        CRST_UNSAFE_ANYMODE))       // This lock is taken during a GC while walking the heap
+    {
+        return E_FAIL;
+    }
 
     return S_OK;
 }
@@ -831,7 +829,7 @@ void ETW::TypeSystemLog::PostRegistrationInit()
         // Config value intentionally typed as string, b/c DWORD interpretation is hard-coded
         // to hex, which is not what the user would expect.  This way I can force the
         // conversion to use decimal.
-        WStringHolder wszCustomObjectAllocationEventsPerTypePerSec;
+        NewArrayHolder<WCHAR> wszCustomObjectAllocationEventsPerTypePerSec(NULL);
         if (FAILED(CLRConfig::GetConfigValue(
             CLRConfig::UNSUPPORTED_ETW_ObjectAllocationEventsPerTypePerSec,
             &wszCustomObjectAllocationEventsPerTypePerSec)) ||
@@ -1503,97 +1501,122 @@ BOOL ETW::TypeSystemLog::AddTypeToGlobalCacheIfNotExists(TypeHandle th, BOOL * p
     }
     CONTRACTL_END;
 
-    *pfCreatedNew = FALSE;
-
     BOOL fSucceeded = FALSE;
 
-    Module * pLoaderModule = th.GetLoaderModule();
-    _ASSERTE(pLoaderModule != NULL);
-    TypeLoggingInfo typeLoggingInfoNew(th);
-    LoggedTypesFromModule * pNewLoggedTypesFromModule = NULL;
+   {
+        CrstHolder _crst(GetHashCrst());
 
-    while (TRUE)
-    {
-        BOOL fAllocateLoggedTypesFromModule = FALSE;
-
+        // Check if ETW is enabled, and if not, bail here.
+        // We do this inside of the lock to ensure that we don't immediately
+        // re-allocate the global type hash after it has been cleaned up.
+        if (!ETW_TRACING_CATEGORY_ENABLED(
+           MICROSOFT_WINDOWS_DOTNETRUNTIME_PROVIDER_DOTNET_Context,
+            TRACE_LEVEL_INFORMATION,
+            CLR_TYPE_KEYWORD))
         {
-            CrstHolder _crst(GetHashCrst());
+            *pfCreatedNew = FALSE;
+            return fSucceeded;
+        }
 
-            // Check if ETW is enabled, and if not, bail here.
-            // We do this inside of the lock to ensure that we don't immediately
-            // re-allocate the global type hash after it has been cleaned up.
-            if (!ETW_TRACING_CATEGORY_ENABLED(
-                MICROSOFT_WINDOWS_DOTNETRUNTIME_PROVIDER_DOTNET_Context,
-                TRACE_LEVEL_INFORMATION,
-                CLR_TYPE_KEYWORD))
-            {
-                break;
-            }
-
+        if (s_pAllLoggedTypes == NULL)
+        {
+            s_pAllLoggedTypes = new (nothrow) AllLoggedTypes;
             if (s_pAllLoggedTypes == NULL)
             {
-                s_pAllLoggedTypes = new (nothrow) AllLoggedTypes;
-                if (s_pAllLoggedTypes == NULL)
-                {
-                    break;
-                }
+                // out of memory.  Bail on ETW stuff
+                *pfCreatedNew = FALSE;
+                return fSucceeded;
             }
-
-            LoggedTypesFromModule * pLoggedTypesFromModule =
-                s_pAllLoggedTypes->allLoggedTypesHash.Lookup(pLoaderModule);
-            if (pLoggedTypesFromModule == NULL)
-            {
-                if (pNewLoggedTypesFromModule == NULL)
-                {
-                    fAllocateLoggedTypesFromModule = TRUE;
-                }
-                else
-                {
-                    EX_TRY
-                    {
-                        s_pAllLoggedTypes->allLoggedTypesHash.Add(pNewLoggedTypesFromModule);
-                        pLoggedTypesFromModule = pNewLoggedTypesFromModule;
-                        pNewLoggedTypesFromModule = NULL;
-                    }
-                    EX_SWALLOW_NONTERMINAL
-                }
-            }
-
-            if (!fAllocateLoggedTypesFromModule && pLoggedTypesFromModule != NULL)
-            {
-                // The cache objects must not be used after releasing this lock because
-                // provider disable and module unload can delete them under the same lock.
-                if (pLoggedTypesFromModule->loggedTypesFromModuleHash.Lookup(th).th.IsNull())
-                {
-                    EX_TRY
-                    {
-                        pLoggedTypesFromModule->loggedTypesFromModuleHash.Add(typeLoggingInfoNew);
-                        fSucceeded = TRUE;
-                    }
-                    EX_SWALLOW_NONTERMINAL
-                }
-
-                break;
-            }
-        }
-
-        if (!fAllocateLoggedTypesFromModule)
-        {
-            break;
-        }
-
-        // Allocate outside the lock, then revalidate and publish the candidate
-        // under the lock on the next iteration.
-        pNewLoggedTypesFromModule = new (nothrow) LoggedTypesFromModule(pLoaderModule);
-        if (pNewLoggedTypesFromModule == NULL)
-        {
-            break;
         }
     }
 
-    delete pNewLoggedTypesFromModule;
+    // Step 1: go from LoaderModule to hash of types.
+    Module * pLoaderModule = th.GetLoaderModule();
+    _ASSERTE(pLoaderModule != NULL);
+    LoggedTypesFromModule * pLoggedTypesFromModule = nullptr;
+    {
+        CrstHolder _crst(GetHashCrst());
+        pLoggedTypesFromModule = s_pAllLoggedTypes->allLoggedTypesHash.Lookup(pLoaderModule);
+    }
 
-    *pfCreatedNew = fSucceeded;
+    if (pLoggedTypesFromModule == NULL)
+    {
+        pLoggedTypesFromModule = new (nothrow) LoggedTypesFromModule(pLoaderModule);
+        if (pLoggedTypesFromModule == NULL)
+        {
+            // out of memory.  Bail on ETW stuff
+            *pfCreatedNew = FALSE;
+            return fSucceeded;
+        }
+        {
+            CrstHolder _crst(GetHashCrst());
+            // recheck if the type has been added by another thread since we last checked above
+            LoggedTypesFromModule * recheckLoggedTypesFromModule = s_pAllLoggedTypes->allLoggedTypesHash.Lookup(pLoaderModule);
+            if (recheckLoggedTypesFromModule == NULL)
+            {
+                EX_TRY
+                {
+                    s_pAllLoggedTypes->allLoggedTypesHash.Add(pLoggedTypesFromModule);
+                    fSucceeded = TRUE;
+                }
+                EX_SWALLOW_NONTERMINAL
+            }
+            else
+            {
+                delete pLoggedTypesFromModule;
+                pLoggedTypesFromModule = recheckLoggedTypesFromModule;
+            }
+
+            if (!fSucceeded)
+            {
+                *pfCreatedNew = FALSE;
+                return fSucceeded;
+            }
+        }
+    }
+
+    // Step 2: From hash of types, see if our TypeHandle is there already
+    TypeLoggingInfo typeLoggingInfoPreexisting;
+    {
+        CrstHolder _crst(GetHashCrst());
+        typeLoggingInfoPreexisting = pLoggedTypesFromModule->loggedTypesFromModuleHash.Lookup(th);
+        if (!typeLoggingInfoPreexisting.th.IsNull())
+        {
+            // Type is already hashed, so it's already logged, so we don't need to
+            // log it again.
+            *pfCreatedNew = FALSE;
+            return fSucceeded;
+        }
+    }
+
+    // We haven't logged this type, so we need to continue with this function to
+    // log it below. Add it to the hash table first so any recursive calls will
+    // see that this type is already being taken care of
+    fSucceeded = FALSE;
+    TypeLoggingInfo typeLoggingInfoNew(th);
+    {
+        CrstHolder _crst(GetHashCrst());
+        // Like above, check if the type has been added from a different thread since we last looked it up.
+        if (!pLoggedTypesFromModule->loggedTypesFromModuleHash.Lookup(th).th.IsNull())
+        {
+            *pfCreatedNew = FALSE;
+            return fSucceeded;
+        }
+
+        EX_TRY
+        {
+            pLoggedTypesFromModule->loggedTypesFromModuleHash.Add(typeLoggingInfoNew);
+            fSucceeded = TRUE;
+        }
+        EX_SWALLOW_NONTERMINAL
+        if (!fSucceeded)
+        {
+            *pfCreatedNew = FALSE;
+            return fSucceeded;
+        }
+    } // RELEASE: CrstHolder _crst(GetHashCrst());
+
+    *pfCreatedNew = TRUE;
     return fSucceeded;
 }
 
@@ -1902,12 +1925,10 @@ VOID ETW::EnumerationLog::SendOneTimeRundownEvents()
     // Fire the runtime information event
     ETW::InfoLog::RuntimeInformation(ETW::InfoLog::InfoStructs::Callback);
 
-#if defined(FEATURE_TIERED_COMPILATION)
     if (ETW::CompilationLog::TieredCompilation::Rundown::IsEnabled() && g_pConfig->TieredCompilation())
     {
         ETW::CompilationLog::TieredCompilation::Rundown::SendSettings();
     }
-#endif // FEATURE_TIERED_COMPILATION
 }
 
 
@@ -2242,9 +2263,9 @@ void InitializeEventTracing()
     // Register CLR providers with the OS
     if (g_pEtwTracer == NULL)
     {
-        NewHolder<ETW::CEtwTracer> tempEtwTracer (new (nothrow) ETW::CEtwTracer());
+        NewHolder <ETW::CEtwTracer> tempEtwTracer (new (nothrow) ETW::CEtwTracer());
         if (tempEtwTracer != NULL && tempEtwTracer->Register () == ERROR_SUCCESS)
-            g_pEtwTracer = tempEtwTracer.Detach();
+            g_pEtwTracer = tempEtwTracer.Extract ();
     }
 #endif
 
@@ -2254,9 +2275,9 @@ void InitializeEventTracing()
     // providers can do so now
     ETW::TypeSystemLog::PostRegistrationInit();
 
-#if defined(FEATURE_EVENTSOURCE_XPLAT)
+#if defined(HOST_UNIX) && defined (FEATURE_PERFTRACING)
     XplatEventLogger::InitializeLogger();
-#endif // FEATURE_EVENTSOURCE_XPLAT
+#endif // HOST_UNIX && FEATURE_PERFTRACING
 }
 
 // Plumbing to funnel event pipe callbacks and ETW callbacks together into a single common
@@ -2650,6 +2671,7 @@ extern "C"
             if(g_fEEStarted) {GC_TRIGGERS;} else {DISABLED(GC_NOTRIGGER);};
             MODE_ANY;
             CAN_TAKE_LOCK;
+            STATIC_CONTRACT_FAULT;
         } CONTRACTL_END;
 
         // Mark that we are the special ETWRundown thread.  Currently all this does
@@ -2827,12 +2849,7 @@ VOID ETW::ExceptionLog::ExceptionThrown(CrawlFrame  *pCf, BOOL bIsReThrownExcept
         // This check has been copied from StackTraceInfo::AppendElement
         if (!(pCf->HasFaulted() || pCf->IsIPadjusted()) && exceptionEIP != 0)
         {
-#ifdef TARGET_WASM
-            if (!ExecutionManager::IsVirtualIP((PCODE)exceptionEIP))
-#endif
-            {
-                exceptionEIP = (PVOID)((UINT_PTR)exceptionEIP - 1);
-            }
+            exceptionEIP = (PVOID)((UINT_PTR)exceptionEIP - 1);
         }
 
         gc.exceptionMessageRef =  ((EXCEPTIONREF)gc.exceptionObj)->GetMessage();
@@ -3514,20 +3531,6 @@ VOID ETW::MethodLog::MethodJitted(MethodDesc *pMethodDesc, SString *namespaceOrC
 
     EX_TRY
     {
-        // Only ReJIT versions are reported with a non-zero IL code version id; EnC (and the
-        // default version) report 0. This retains compatibility with how EnC updates were
-        // reported before EnC edits were modeled as IL code versions - historically they were
-        // not given unique IL code version IDs in these events. We aren't aware of
-        // any specific scenario that relies on the ENC ids reporting zero or a design
-        // goal that it needs to remain this way.
-        ReJITID ilCodeVersionId = 0;
-#ifdef FEATURE_CODE_VERSIONING
-        if (pConfig->GetCodeVersion().GetILCodeVersion().GetSource() == CodeVersionSource::kReJIT)
-        {
-            ilCodeVersionId = pConfig->GetCodeVersion().GetILCodeVersionId();
-        }
-#endif // FEATURE_CODE_VERSIONING
-
         if(ETW_TRACING_CATEGORY_ENABLED(MICROSOFT_WINDOWS_DOTNETRUNTIME_PROVIDER_DOTNET_Context,
                                         TRACE_LEVEL_INFORMATION,
                                         CLR_JIT_KEYWORD))
@@ -3543,12 +3546,12 @@ VOID ETW::MethodLog::MethodJitted(MethodDesc *pMethodDesc, SString *namespaceOrC
                                                          ETW::EnumerationLog::EnumerationStructs::JitMethodILToNativeMap,
                                                          pNativeCodeStartAddress,
                                                          pConfig->GetCodeVersion().GetVersionId(),
-                                                         ilCodeVersionId);
+                                                         pConfig->GetCodeVersion().GetILCodeVersionId());
         }
 
         if (ETW_EVENT_ENABLED(MICROSOFT_WINDOWS_DOTNETRUNTIME_PRIVATE_PROVIDER_DOTNET_Context, JittedMethodRichDebugInfo))
         {
-            ETW::MethodLog::SendMethodRichDebugInfo(pMethodDesc, pNativeCodeStartAddress, pConfig->GetCodeVersion().GetVersionId(), ilCodeVersionId, NULL);
+            ETW::MethodLog::SendMethodRichDebugInfo(pMethodDesc, pNativeCodeStartAddress, pConfig->GetCodeVersion().GetVersionId(), pConfig->GetCodeVersion().GetILCodeVersionId(), NULL);
         }
 
     } EX_CATCH { } EX_END_CATCH
@@ -3578,68 +3581,26 @@ VOID ETW::MethodLog::MethodJitting(MethodDesc *pMethodDesc, COR_ILMETHOD_DECODER
 }
 
 /**********************************************************************/
-/* This is called by the runtime when a helper is initialized */
+/* This is called by the runtime when a single jit helper method with stub is initialized */
 /**********************************************************************/
-VOID ETW::MethodLog::HelperInitialized(ULONGLONG ullHelperStartAddress, ULONG ulHelperSize, LPCWSTR pHelperName)
+VOID ETW::MethodLog::StubInitialized(ULONGLONG ullHelperStartAddress, LPCWSTR pHelperName)
 {
     CONTRACTL {
         NOTHROW;
-        GC_NOTRIGGER;
+        GC_TRIGGERS;
         PRECONDITION(ullHelperStartAddress != 0);
-        PRECONDITION(ulHelperSize != 0);
-        PRECONDITION(pHelperName != nullptr);
     } CONTRACTL_END;
 
     EX_TRY
     {
-        SendHelperEvent(
-            ullHelperStartAddress,
-            ulHelperSize,
-            pHelperName,
-            ETW::EnumerationLog::EnumerationStructs::JitMethodLoad);
-    } EX_CATCH { } EX_END_CATCH
-}
-
-/**********************************************************************/
-/* This is called by the runtime when a helper is destroyed */
-/**********************************************************************/
-VOID ETW::MethodLog::HelperDestroyed(ULONGLONG ullHelperStartAddress, ULONG ulHelperSize, LPCWSTR pHelperName)
-{
-    CONTRACTL {
-        NOTHROW;
-        GC_NOTRIGGER;
-        PRECONDITION(ullHelperStartAddress != 0);
-        PRECONDITION(ulHelperSize != 0);
-        PRECONDITION(pHelperName != nullptr);
-    } CONTRACTL_END;
-
-    EX_TRY
-    {
-        SendHelperEvent(
-            ullHelperStartAddress,
-            ulHelperSize,
-            pHelperName,
-            ETW::EnumerationLog::EnumerationStructs::JitMethodUnload);
-    } EX_CATCH { } EX_END_CATCH
-}
-
-VOID ETW::MethodLog::SendCopiedWriteBarrierEvent(
-    ULONGLONG ullHelperStartAddress,
-    ULONG ulHelperSize,
-    LPCWSTR pHelperName,
-    DWORD dwEventOptions)
-{
-    CONTRACTL {
-        NOTHROW;
-        GC_NOTRIGGER;
-        PRECONDITION(ullHelperStartAddress != 0);
-        PRECONDITION(ulHelperSize != 0);
-        PRECONDITION(pHelperName != nullptr);
-    } CONTRACTL_END;
-
-    EX_TRY
-    {
-        SendHelperEvent(ullHelperStartAddress, ulHelperSize, pHelperName, dwEventOptions);
+        if(ETW_TRACING_CATEGORY_ENABLED(MICROSOFT_WINDOWS_DOTNETRUNTIME_PROVIDER_DOTNET_Context,
+                                        TRACE_LEVEL_INFORMATION,
+                                        CLR_JIT_KEYWORD))
+        {
+            DWORD dwHelperSize=0;
+            Stub::RecoverStubAndSize((TADDR)ullHelperStartAddress, &dwHelperSize);
+            ETW::MethodLog::SendHelperEvent(ullHelperStartAddress, dwHelperSize, pHelperName);
+        }
     } EX_CATCH { } EX_END_CATCH
 }
 
@@ -3787,7 +3748,6 @@ VOID ETW::LoaderLog::SendDomainEvent(DWORD dwEventOptions, LPCWSTR wszFriendlyNa
     CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
         PRECONDITION(AppDomain::GetCurrentDomain() != NULL);
     } CONTRACTL_END;
 
@@ -3841,13 +3801,10 @@ VOID ETW::LoaderLog::SendDomainEvent(DWORD dwEventOptions, LPCWSTR wszFriendlyNa
 /********************************************************/
 VOID ETW::EnumerationLog::SendThreadRundownEvent()
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
 #ifndef DACCESS_COMPILE
     Thread *pThread = NULL;
@@ -3872,13 +3829,10 @@ VOID ETW::EnumerationLog::SendThreadRundownEvent()
 /********************************************************/
 VOID ETW::EnumerationLog::SendGCRundownEvent()
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     if (GCHeapUtilities::IsGCHeapInitialized())
     {
@@ -3919,13 +3873,10 @@ VOID ETW::EnumerationLog::SendGCRundownEvent()
 
 VOID ETW::LoaderLog::SendAssemblyEvent(Assembly *pAssembly, DWORD dwEventOptions)
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     if(!pAssembly)
         return;
@@ -4036,9 +3987,9 @@ static void GetCodeViewInfo(Module * pModule, CV_INFO_PDB70 * pCvInfoIL, CV_INFO
         return;
     }
 
-    if (!pLayout->HasHeaders())
+    if (!pLayout->HasNTHeaders())
     {
-        // Without headers, we'll have a tough time finding the debug directory
+        // Without NT headers, we'll have a tough time finding the debug directory
         // entries. This can happen for nlp files.
         return;
     }
@@ -4177,13 +4128,10 @@ static void GetCodeViewInfo(Module * pModule, CV_INFO_PDB70 * pCvInfoIL, CV_INFO
 //
 VOID ETW::LoaderLog::SendModuleEvent(Module *pModule, DWORD dwEventOptions, BOOL bFireDomainModuleEvents)
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     if(!pModule)
         return;
@@ -4382,13 +4330,10 @@ VOID ETW::MethodLog::SendMethodJitStartEvent(
     SString *methodName,
     SString *methodSignature)
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     Module *pModule = NULL;
     Module *pLoaderModule = NULL; // This must not be used except for getting the ModuleID
@@ -4464,13 +4409,27 @@ TADDR MethodAndStartAddressToEECodeInfoPointer(MethodDesc *pMethodDesc, PCODE pN
     } CONTRACTL_END;
 
     // MethodDesc ==> Code Address ==>JitManager
-    TADDR entryPoint = pNativeCodeStartAddress ? pNativeCodeStartAddress : pMethodDesc->GetNativeCode();
-    if(entryPoint == 0) {
+    TADDR start = PCODEToPINSTR(pNativeCodeStartAddress ? pNativeCodeStartAddress : pMethodDesc->GetNativeCode());
+    if(start == 0) {
         // this method hasn't been jitted
         return 0;
     }
 
-    return GetDiagnosticCodeStartFromEntryPoint(pMethodDesc, entryPoint);
+#ifdef FEATURE_INTERPRETER
+    RangeSection * pRS = ExecutionManager::FindCodeRange(PINSTRToPCODE(start), ExecutionManager::GetScanFlags());
+    if (pRS != NULL && pRS->_flags & RangeSection::RANGE_SECTION_RANGELIST)
+    {
+        if (pRS->_pRangeList->GetCodeBlockKind() == STUB_CODE_BLOCK_STUBPRECODE)
+        {
+            if (((StubPrecode*)start)->GetType() == PRECODE_INTERPRETER)
+            {
+                start = ((InterpreterPrecode*)start)->GetData()->ByteCodeAddr;
+            }
+        }
+    }
+#endif // FEATURE_INTERPRETER
+
+    return start;
 }
 
 /****************************************************************************/
@@ -4547,7 +4506,7 @@ VOID ETW::MethodLog::SendMethodEvent(MethodDesc *pMethodDesc, DWORD dwEventOptio
     }
 
     unsigned int jitOptimizationTier = (unsigned int)PrepareCodeConfig::GetJitOptimizationTier(pConfig, pMethodDesc);
-    static_assert((unsigned int)PrepareCodeConfig::JitOptimizationTier::Count - 1 <= MethodFlagsJitOptimizationTierLowMask);
+    static_assert_no_msg((unsigned int)PrepareCodeConfig::JitOptimizationTier::Count - 1 <= MethodFlagsJitOptimizationTierLowMask);
     _ASSERTE(jitOptimizationTier <= MethodFlagsJitOptimizationTierLowMask);
     _ASSERTE(((ulMethodFlags >> MethodFlagsJitOptimizationTierShift) & MethodFlagsJitOptimizationTierLowMask) == 0);
     ulMethodFlags |= jitOptimizationTier << MethodFlagsJitOptimizationTierShift;
@@ -4566,11 +4525,6 @@ VOID ETW::MethodLog::SendMethodEvent(MethodDesc *pMethodDesc, DWORD dwEventOptio
     // EECodeInfo is technically initialized by a "PCODE", but it can also be initialized
     // by a TADDR (i.e., w/out thumb bit set on ARM)
     EECodeInfo codeInfo(start);
-    if (!codeInfo.IsValid())
-    {
-        // The address doesn't map to a registered JIT manager, so there is no region info to report.
-        return;
-    }
 
     // MethodToken ==> MethodRegionInfo
     IJitManager::MethodRegionInfo methodRegionInfo;
@@ -4795,11 +4749,6 @@ VOID ETW::MethodLog::SendMethodILToNativeMapEvent(MethodDesc * pMethodDesc, DWOR
     // EECodeInfo is technically initialized by a "PCODE", but it can also be initialized
     // by a TADDR (i.e., w/out thumb bit set on ARM)
     EECodeInfo codeInfo(start);
-    if (!codeInfo.IsValid())
-    {
-        return;
-    }
-
     TADDR startAddress = codeInfo.GetStartAddress();
     DebugInfoRequest request;
     request.InitFromStartingAddr(codeInfo.GetMethodDesc(), startAddress);
@@ -4881,14 +4830,14 @@ VOID ETW::MethodLog::SendMethodRichDebugInfo(MethodDesc* pMethodDesc, PCODE pNat
     ULONG32 numMappings = 0;
     if (DebugInfoManager::GetRichDebugInfo(request, fpNew, NULL, &inlineTree, &numInlineTree, &mappings, &numMappings))
     {
-        static_assert((std::is_same<decltype(inlineTree->Method), CORINFO_METHOD_HANDLE>::value));
-        static_assert((std::is_same<decltype(inlineTree->ILOffset), uint32_t>::value));
-        static_assert((std::is_same<decltype(inlineTree->Child), uint32_t>::value));
-        static_assert((std::is_same<decltype(inlineTree->Sibling), uint32_t>::value));
+        static_assert_no_msg((std::is_same<decltype(inlineTree->Method), CORINFO_METHOD_HANDLE>::value));
+        static_assert_no_msg((std::is_same<decltype(inlineTree->ILOffset), uint32_t>::value));
+        static_assert_no_msg((std::is_same<decltype(inlineTree->Child), uint32_t>::value));
+        static_assert_no_msg((std::is_same<decltype(inlineTree->Sibling), uint32_t>::value));
 
-        static_assert((std::is_same<decltype(mappings->ILOffset), uint32_t>::value));
-        static_assert((std::is_same<decltype(mappings->Inlinee), uint32_t>::value));
-        static_assert((std::is_same<decltype(mappings->NativeOffset), uint32_t>::value));
+        static_assert_no_msg((std::is_same<decltype(mappings->ILOffset), uint32_t>::value));
+        static_assert_no_msg((std::is_same<decltype(mappings->Inlinee), uint32_t>::value));
+        static_assert_no_msg((std::is_same<decltype(mappings->NativeOffset), uint32_t>::value));
 
         const uint32_t inlineTreeNodeDataSize =
             sizeof(CORINFO_METHOD_HANDLE) +
@@ -4960,76 +4909,23 @@ VOID ETW::MethodLog::SendMethodRichDebugInfo(MethodDesc* pMethodDesc, PCODE pNat
     delete[] (BYTE*)mappings;
 }
 
-// Do not explicitly check CLR_JIT_KEYWORD here. These events can be enabled by multiple
-// keywords, and copied write barriers and stubs should be reported when any of them is enabled.
-VOID ETW::MethodLog::SendHelperEvent(
-    ULONGLONG ullHelperStartAddress,
-    ULONG ulHelperSize,
-    LPCWSTR pHelperName,
-    DWORD dwEventOptions)
+VOID ETW::MethodLog::SendHelperEvent(ULONGLONG ullHelperStartAddress, ULONG ulHelperSize, LPCWSTR pHelperName)
 {
     WRAPPER_NO_CONTRACT;
-
-    if (pHelperName == nullptr || ulHelperSize == 0)
+    if(pHelperName)
     {
-        return;
-    }
-
-    if (dwEventOptions & ETW::EnumerationLog::EnumerationStructs::JitMethodLoad)
-    {
-        FireEtwMethodLoadVerbose_V1(
-            ullHelperStartAddress,
-            0,
-            ullHelperStartAddress,
-            ulHelperSize,
-            0,
-            MethodStructs::JitHelperMethod,
-            nullptr,
-            pHelperName,
-            nullptr,
-            GetClrInstanceId());
-    }
-    else if (dwEventOptions & ETW::EnumerationLog::EnumerationStructs::JitMethodUnload)
-    {
-        FireEtwMethodUnloadVerbose_V1(
-            ullHelperStartAddress,
-            0,
-            ullHelperStartAddress,
-            ulHelperSize,
-            0,
-            MethodStructs::JitHelperMethod,
-            nullptr,
-            pHelperName,
-            nullptr,
-            GetClrInstanceId());
-    }
-    else if (dwEventOptions & ETW::EnumerationLog::EnumerationStructs::JitMethodDCStart)
-    {
-        FireEtwMethodDCStartVerbose_V1(
-            ullHelperStartAddress,
-            0,
-            ullHelperStartAddress,
-            ulHelperSize,
-            0,
-            MethodStructs::JitHelperMethod,
-            nullptr,
-            pHelperName,
-            nullptr,
-            GetClrInstanceId());
-    }
-    else if (dwEventOptions & ETW::EnumerationLog::EnumerationStructs::JitMethodDCEnd)
-    {
-        FireEtwMethodDCEndVerbose_V1(
-            ullHelperStartAddress,
-            0,
-            ullHelperStartAddress,
-            ulHelperSize,
-            0,
-            MethodStructs::JitHelperMethod,
-            nullptr,
-            pHelperName,
-            nullptr,
-            GetClrInstanceId());
+         PCWSTR szDtraceOutput1=W("");
+         ULONG methodFlags = ETW::MethodLog::MethodStructs::JitHelperMethod; // helper flag set
+         FireEtwMethodLoadVerbose_V1(ullHelperStartAddress,
+                                     0,
+                                     ullHelperStartAddress,
+                                     ulHelperSize,
+                                     0,
+                                     methodFlags,
+                                     NULL,
+                                     pHelperName,
+                                     NULL,
+                                     GetClrInstanceId());
     }
 }
 
@@ -5040,13 +4936,10 @@ VOID ETW::MethodLog::SendHelperEvent(
 /****************************************************************************/
 VOID ETW::MethodLog::SendEventsForNgenMethods(Module *pModule, DWORD dwEventOptions)
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     if (!pModule)
         return;
@@ -5081,49 +4974,13 @@ VOID ETW::MethodLog::SendEventsForJitMethodsHelper(LoaderAllocator *pLoaderAlloc
                                                    BOOL fSendRichDebugInfoEvent,
                                                    BOOL fGetCodeIds)
 {
-    _ASSERTE(pLoaderAllocatorFilter == nullptr || pLoaderAllocatorFilter->IsCollectible());
-    _ASSERTE(pLoaderAllocatorFilter == nullptr || !fGetCodeIds);
-
-#ifdef FEATURE_DYNAMIC_CODE_COMPILED
-    SendEventsForJitMethodsHelper2(
-        ExecutionManager::GetEEJitManager()->GetCodeHeapIterator(pLoaderAllocatorFilter),
-        dwEventOptions,
-        fLoadOrDCStart,
-        fUnloadOrDCEnd,
-        fSendMethodEvent,
-        fSendILToNativeMapEvent,
-        fSendRichDebugInfoEvent,
-        fGetCodeIds);
-#endif // FEATURE_DYNAMIC_CODE_COMPILED
-
-#ifdef FEATURE_INTERPRETER
-    SendEventsForJitMethodsHelper2(
-        ExecutionManager::GetInterpreterJitManager()->GetCodeHeapIterator(pLoaderAllocatorFilter),
-        dwEventOptions,
-        fLoadOrDCStart,
-        fUnloadOrDCEnd,
-        fSendMethodEvent,
-        fSendILToNativeMapEvent,
-        fSendRichDebugInfoEvent,
-        fGetCodeIds);
-#endif // FEATURE_INTERPRETER
-}
-// Called by ETW::MethodLog::SendEventsForJitMethodsHelper
-// Sends the ETW events for methods in the supplied code heap.
-VOID ETW::MethodLog::SendEventsForJitMethodsHelper2(
-                                                   CodeHeapIterator heapIterator,
-                                                   DWORD dwEventOptions,
-                                                   BOOL fLoadOrDCStart,
-                                                   BOOL fUnloadOrDCEnd,
-                                                   BOOL fSendMethodEvent,
-                                                   BOOL fSendILToNativeMapEvent,
-                                                   BOOL fSendRichDebugInfoEvent,
-                                                   BOOL fGetCodeIds)
-{
     CONTRACTL{
         THROWS;
         GC_NOTRIGGER;
     } CONTRACTL_END;
+
+    _ASSERTE(pLoaderAllocatorFilter == nullptr || pLoaderAllocatorFilter->IsCollectible());
+    _ASSERTE(pLoaderAllocatorFilter == nullptr || !fGetCodeIds);
 
     // Set of methods for which we already have sent a MethodDetails event.
     // Only used when sending rich debug info that would otherwise send a lot
@@ -5131,23 +4988,22 @@ VOID ETW::MethodLog::SendEventsForJitMethodsHelper2(
     MethodDescSet sentMethodDetailsSet;
     MethodDescSet* pSentMethodDetailsSet = fSendRichDebugInfoEvent ? &sentMethodDetailsSet : NULL;
 
+    CodeHeapIterator heapIterator = ExecutionManager::GetEEJitManager()->GetCodeHeapIterator(pLoaderAllocatorFilter);
     while (heapIterator.Next())
     {
         MethodDesc * pMD = heapIterator.GetMethod();
         if (pMD == NULL)
-        {
-            if (fSendMethodEvent && heapIterator.GetStubCodeBlockKind() != STUB_CODE_BLOCK_UNKNOWN)
-            {
-                ETW::MethodLog::SendHelperEvent(
-                    heapIterator.GetMethodCode(),
-                    heapIterator.GetCodeSize(),
-                    GetStubCodeBlockKindStringW(heapIterator.GetStubCodeBlockKind()),
-                    dwEventOptions);
-            }
             continue;
-        }
 
         PCODE codeStart = PINSTRToPCODE(heapIterator.GetMethodCode());
+
+#ifdef FEATURE_INTERPRETER
+        // Interpreter-TODO - If the code for this was generated by the interpreter, the native
+        // code start which will match up with the NativeCodeVersion/GetNativeCode result is the
+        // IntepreterPrecode, which is not what is found in the NativeCode portion of the MethodDesc
+        // or in the NativeCodeVersion. So we should build out the ability to get the right result
+        // as otherwise we will continue through the loop and skip all the interpreter data.
+#endif // FEATURE_INTERPRETER
 
         // Get info relevant to the native code version. In some cases, such as collectible loader
         // allocators, we don't support code versioning so we need to short circuit the call.
@@ -5162,14 +5018,10 @@ VOID ETW::MethodLog::SendEventsForJitMethodsHelper2(
             {
                 // The code version state may be published concurrently with rundown.
 #ifndef DACCESS_COMPILE
-                PCODE nativeCode = pMD->GetNativeCodeVolatile();
+                if (codeStart != pMD->GetNativeCodeVolatile())
 #else
-                PCODE nativeCode = pMD->GetNativeCode();
+                if (codeStart != pMD->GetNativeCode())
 #endif
-                TADDR mappedNativeCode = nativeCode != (PCODE)NULL
-                    ? MethodAndStartAddressToEECodeInfoPointer(pMD, nativeCode)
-                    : (TADDR)NULL;
-                if (codeStart != mappedNativeCode)
                 {
                     continue;
                 }
@@ -5177,12 +5029,12 @@ VOID ETW::MethodLog::SendEventsForJitMethodsHelper2(
             else
             {
                 nativeCodeVersionId = nativeCodeVersion.GetVersionId();
-                ilCodeId = nativeCodeVersion.GetILCodeVersion().GetSource() == CodeVersionSource::kReJIT ? nativeCodeVersion.GetILCodeVersionId() : 0;
+                ilCodeId = nativeCodeVersion.GetILCodeVersionId();
             }
         }
         else
 #endif // FEATURE_CODE_VERSIONING
-        if (codeStart != MethodAndStartAddressToEECodeInfoPointer(pMD, (PCODE)NULL))
+        if (codeStart != pMD->GetNativeCode())
         {
             continue;
         }
@@ -5299,13 +5151,6 @@ VOID ETW::MethodLog::SendEventsForJitMethods(BOOL getCodeVersionIds, LoaderAlloc
                 fSendRichDebugInfoEvent,
                 FALSE);
         }
-
-#ifndef FEATURE_PORTABLE_HELPERS
-        if (pLoaderAllocatorFilter == nullptr && fSendMethodEvent)
-        {
-            ReportCopiedWriteBarriersToEventTracing(dwEventOptions);
-        }
-#endif // !FEATURE_PORTABLE_HELPERS
     } EX_CATCH{} EX_END_CATCH
 #endif // !DACCESS_COMPILE
 }
@@ -5329,7 +5174,6 @@ VOID ETW::EnumerationLog::IterateAppDomain(DWORD enumerationOptions)
     {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
         PRECONDITION(AppDomain::GetCurrentDomain() != NULL);
     }
     CONTRACTL_END;
@@ -5355,8 +5199,8 @@ VOID ETW::EnumerationLog::IterateAppDomain(DWORD enumerationOptions)
 
         AppDomain::AssemblyIterator assemblyIterator = pDomain->IterateAssembliesEx(
             (AssemblyIterationFlags)(kIncludeLoaded | kIncludeExecution));
-        CollectibleAssemblyHolder pAssembly;
-        while (assemblyIterator.Next(&pAssembly))
+        CollectibleAssemblyHolder<Assembly *> pAssembly;
+        while (assemblyIterator.Next(pAssembly.This()))
         {
             if (enumerationOptions & ETW::EnumerationLog::EnumerationStructs::DomainAssemblyModuleDCStart)
             {
@@ -5403,7 +5247,6 @@ VOID ETW::EnumerationLog::IterateCollectibleLoaderAllocator(AssemblyLoaderAlloca
     CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
         PRECONDITION(pLoaderAllocator != NULL);
     } CONTRACTL_END;
 
@@ -5415,13 +5258,13 @@ VOID ETW::EnumerationLog::IterateCollectibleLoaderAllocator(AssemblyLoaderAlloca
             ETW::MethodLog::SendEventsForJitMethods(FALSE /*getCodeVersionIds*/, pLoaderAllocator, enumerationOptions);
         }
 
-        // Iterate on all Assemblies loaded from the same AssemblyLoaderAllocator
-        AssemblyIterator assemblyIt = pLoaderAllocator->Id()->GetAssemblyIterator();
-        while (!assemblyIt.end())
+        // Iterate on all DomainAssembly loaded from the same AssemblyLoaderAllocator
+        DomainAssemblyIterator domainAssemblyIt = pLoaderAllocator->Id()->GetDomainAssemblyIterator();
+        while (!domainAssemblyIt.end())
         {
-            Assembly *pAssembly = assemblyIt;
+            Assembly *pAssembly = domainAssemblyIt->GetAssembly(); // TODO: handle iterator
 
-            Module* pModule = pAssembly->GetModule();
+            Module* pModule = domainAssemblyIt->GetAssembly()->GetModule();
             ETW::EnumerationLog::IterateModule(pModule, enumerationOptions);
 
             if (enumerationOptions & ETW::EnumerationLog::EnumerationStructs::DomainAssemblyModuleUnload)
@@ -5429,7 +5272,7 @@ VOID ETW::EnumerationLog::IterateCollectibleLoaderAllocator(AssemblyLoaderAlloca
                 ETW::EnumerationLog::IterateAssembly(pAssembly, enumerationOptions);
             }
 
-            assemblyIt++;
+            domainAssemblyIt++;
         }
 
         // Load Jit Method events
@@ -5449,7 +5292,6 @@ VOID ETW::EnumerationLog::IterateAssembly(Assembly *pAssembly, DWORD enumeration
     CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
         PRECONDITION(pAssembly != NULL);
     } CONTRACTL_END;
 
@@ -5487,7 +5329,6 @@ VOID ETW::EnumerationLog::IterateModule(Module *pModule, DWORD enumerationOption
     CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
         PRECONDITION(pModule != NULL);
     } CONTRACTL_END;
 
@@ -5549,13 +5390,10 @@ VOID ETW::EnumerationLog::IterateModule(Module *pModule, DWORD enumerationOption
 // static
 VOID ETW::EnumerationLog::EnumerationHelper(Module *moduleFilter, DWORD enumerationOptions)
 {
-    CONTRACTL
-    {
+    CONTRACTL {
         THROWS;
         GC_TRIGGERS;
-        MODE_ANY;
-    }
-    CONTRACTL_END;
+    } CONTRACTL_END;
 
     if (moduleFilter)
     {
@@ -5587,7 +5425,6 @@ VOID ETW::EnumerationLog::EnumerationHelper(Module *moduleFilter, DWORD enumerat
     }
 }
 
-#if defined(FEATURE_TIERED_COMPILATION)
 void ETW::CompilationLog::TieredCompilation::GetSettings(UINT32 *flagsRef)
 {
     CONTRACTL {
@@ -5629,6 +5466,7 @@ void ETW::CompilationLog::TieredCompilation::GetSettings(UINT32 *flagsRef)
 #endif
     *flagsRef = flags;
 }
+
 void ETW::CompilationLog::TieredCompilation::Runtime::SendSettings()
 {
     CONTRACTL {
@@ -5700,7 +5538,6 @@ void ETW::CompilationLog::TieredCompilation::Runtime::SendBackgroundJitStop(UINT
 
     FireEtwTieredCompilationBackgroundJitStop(GetClrInstanceId(), pendingMethodCount, jittedMethodCount);
 }
-#endif // FEATURE_TIERED_COMPILATION
 
 #endif // !FEATURE_NATIVEAOT
 
@@ -5734,12 +5571,36 @@ bool EventPipeHelper::IsEnabled(DOTNET_TRACE_CONTEXT Context, UCHAR Level, ULONG
 
     return false;
 }
+
+#ifdef TARGET_LINUX
+#include "user_events.h"
+bool UserEventsHelper::Enabled()
+{
+    return IsUserEventsEnabled();
+}
+
+bool UserEventsHelper::IsEnabled(DOTNET_TRACE_CONTEXT Context, UCHAR Level, ULONGLONG Keyword)
+{
+    return IsUserEventsEnabledByKeyword(Context.UserEventsProvider.id, Level, Keyword);
+}
+#else // TARGET_LINUX
+bool UserEventsHelper::Enabled()
+{
+    return false;
+}
+
+bool UserEventsHelper::IsEnabled(DOTNET_TRACE_CONTEXT Context, UCHAR Level, ULONGLONG Keyword)
+{
+    return false;
+}
+#endif // TARGET_LINUX
+
 #endif // FEATURE_PERFTRACING
 
-#if defined(FEATURE_EVENTSOURCE_XPLAT)
+#if defined(HOST_UNIX)  && defined(FEATURE_PERFTRACING)
 // This is a wrapper method for LTTng. See https://github.com/dotnet/coreclr/pull/27273 for details.
 extern "C" bool XplatEventLoggerIsEnabled()
 {
     return XplatEventLogger::IsEventLoggingEnabled();
 }
-#endif // FEATURE_EVENTSOURCE_XPLAT
+#endif // HOST_UNIX && FEATURE_PERFTRACING

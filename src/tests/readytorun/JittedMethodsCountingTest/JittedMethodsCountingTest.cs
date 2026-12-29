@@ -2,19 +2,15 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
-using System.Runtime;
-using System.Runtime.Intrinsics.Arm;
-using System.Runtime.Intrinsics.X86;
-using System.Runtime.InteropServices;
 using Xunit;
-using TestLibrary;
+
+using InteropServices = System.Runtime.InteropServices;
+using JitInfo = System.Runtime.JitInfo;
 
 public class JittedMethodsCountingTest
 {
     private const int MAX_JITTED_METHODS_ACCEPTED = 70;
 
-    [ActiveIssue("These tests are not supposed to be run with mono.", TestRuntimes.Mono)]
-    [SkipOnCoreClr("This test is sensitive to JIT optimizations.", RuntimeTestModes.AnyJitOptimizationStress)]
     [Fact]
     public static int TestEntryPoint()
     {
@@ -47,11 +43,10 @@ public class JittedMethodsCountingTest
 
     private static bool IsHardwareIntrinsicsEnabled()
     {
-        return RuntimeInformation.ProcessArchitecture switch
-        {
-            Architecture.X86 or Architecture.X64 => OperatingSystem.IsMacOS() ? Sse42.IsSupported : Avx2.IsSupported,
-            Architecture.Arm64 => AdvSimd.IsSupported,
-            _ => true,
-        };
+        string? dotnetEnableHWIntrinsics =
+            Environment.GetEnvironmentVariable("DOTNET_EnableHWIntrinsic");
+
+        return (string.IsNullOrEmpty(dotnetEnableHWIntrinsics)
+                || dotnetEnableHWIntrinsics != "0");
     }
 }

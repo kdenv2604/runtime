@@ -3,14 +3,19 @@
 
 namespace Microsoft.Diagnostics.DataContractReader.Data;
 
-[CdacType(nameof(DataType.PlatformMetadata))]
-internal sealed partial class PlatformMetadata : IData<PlatformMetadata>
+internal sealed class PlatformMetadata : IData<PlatformMetadata>
 {
-    /// <summary>Address of the embedded PrecodeMachineDescriptor within this PlatformMetadata object.</summary>
-    [FieldAddress]
-    public partial TargetPointer PrecodeMachineDescriptor { get; }
+    static PlatformMetadata IData<PlatformMetadata>.Create(Target target, TargetPointer address)
+        => new PlatformMetadata(target, address);
 
-    [Field] public partial byte CodePointerFlags { get; }
+    public PlatformMetadata(Target target, TargetPointer address)
+    {
+        Target.TypeInfo type = target.GetTypeInfo(DataType.PlatformMetadata);
+        PrecodeMachineDescriptor = address + (ulong)type.Fields[nameof(PrecodeMachineDescriptor)].Offset;
+        CodePointerFlags = target.Read<byte>(address + (ulong)type.Fields[nameof(CodePointerFlags)].Offset);
+    }
 
-    [Field] public partial ulong? PointerAuthenticationMask { get; }
+    /* Address of */
+    public TargetPointer PrecodeMachineDescriptor { get; init; }
+    public byte CodePointerFlags { get; init; }
 }

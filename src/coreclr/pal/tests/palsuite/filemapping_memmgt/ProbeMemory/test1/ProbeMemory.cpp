@@ -12,8 +12,6 @@
 **
 **============================================================*/
 #include <palsuite.h>
-#include <stdlib.h>
-
 
 #define REGIONSIZE 1024
 
@@ -30,11 +28,17 @@ PALTEST(filemapping_memmgt_ProbeMemory_test1_paltest_probememory_test1, "filemap
        return FAIL;
     }
     
-    lpProcessAddress = malloc(REGIONSIZE);
+    /*allocate the virtual memory*/
+    lpProcessAddress = VirtualAlloc(
+            NULL,            /*system determine where to allocate the region*/
+            REGIONSIZE,      /*specify the size*/
+            MEM_COMMIT,      /*allocation type*/
+            PAGE_READWRITE); /*access protection*/
 
-    if (lpProcessAddress == NULL)
+    if(NULL == lpProcessAddress)
     {
-        Fail("\nFailed to allocate memory for ProbeMemory test.\n");
+        Fail("\nFailed to call VirtualAlloc API to allocate "
+                "virtual memory, error code=%u!\n", GetLastError());
     }
 
     /*probe the memory for read*/
@@ -47,7 +51,13 @@ PALTEST(filemapping_memmgt_ProbeMemory_test1_paltest_probememory_test1, "filemap
     {
         Trace("\nProbeMemory for read access FAILED\n");
 
-        free(lpProcessAddress);
+        /*decommit the specified region*/
+        err = VirtualFree(lpProcessAddress, REGIONSIZE, MEM_DECOMMIT);
+        if(0 == err)
+        {
+            Fail("\nFailed to call VirtualFree API, error code=%u\n", GetLastError());
+        }
+
         Fail("");
     }
 
@@ -61,11 +71,22 @@ PALTEST(filemapping_memmgt_ProbeMemory_test1_paltest_probememory_test1, "filemap
     {
         Trace("\nProbeMemory for write access FAILED\n");
 
-        free(lpProcessAddress);
+        /*decommit the specified region*/
+        err = VirtualFree(lpProcessAddress, REGIONSIZE, MEM_DECOMMIT);
+        if(0 == err)
+        {
+            Fail("\nFailed to call VirtualFree API, error code=%u\n", GetLastError());
+        }
+
         Fail("");
     }
 
-    free(lpProcessAddress);
+    /*decommit the specified region*/
+    err = VirtualFree(lpProcessAddress, REGIONSIZE, MEM_DECOMMIT);
+    if(0 == err)
+    {
+        Fail("\nFailed to call VirtualFree API, error code=%u\n", GetLastError());
+    }
 
     PAL_Terminate();
     return PASS;

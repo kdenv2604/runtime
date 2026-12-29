@@ -13,14 +13,14 @@
 
 #if defined(APPLE_HYBRID_GLOBALIZATION)
 // Enum that corresponds to C# CompareOptions
-typedef enum : int32_t
+typedef enum
 {
-    None = 0x00000000,
-    IgnoreCase = 0x00000001,
-    IgnoreNonSpace = 0x00000002,
-    IgnoreKanaType = 0x00000008,
-    IgnoreWidth = 0x00000010,
-    StringSort = 0x20000000,
+    None = 0,
+    IgnoreCase = 1,
+    IgnoreNonSpace = 2,
+    IgnoreKanaType = 8,
+    IgnoreWidth = 16,
+    StringSort = 536870912,
 } CompareOptions;
 
 typedef enum
@@ -45,7 +45,7 @@ static NSLocale* GetCurrentLocale(const uint16_t* localeName, int32_t lNameLengt
     return currentLocale;
 }
 
-static bool IsComparisonOptionSupported(CompareOptions comparisonOptions)
+static bool IsComparisonOptionSupported(int32_t comparisonOptions)
 {
     int32_t supportedOptions = None | IgnoreCase | IgnoreNonSpace | IgnoreWidth | StringSort | IgnoreKanaType;
     if ((comparisonOptions | supportedOptions) != supportedOptions)
@@ -53,7 +53,7 @@ static bool IsComparisonOptionSupported(CompareOptions comparisonOptions)
     return true;
 }
 
-static NSStringCompareOptions ConvertFromCompareOptionsToNSStringCompareOptions(CompareOptions comparisonOptions, bool isLiteralSearchSupported)
+static NSStringCompareOptions ConvertFromCompareOptionsToNSStringCompareOptions(int32_t comparisonOptions, bool isLiteralSearchSupported)
 {
     // To achieve an equivalent search behavior to the default in ICU,
     // NSLiteralSearch is employed as the default search option.
@@ -99,6 +99,13 @@ int32_t GlobalizationNative_CompareStringNative(const uint16_t* localeName, int3
         {
             sourceStrPrecomposed = ConvertToKatakana(sourceStrPrecomposed);
             targetStrPrecomposed = ConvertToKatakana(targetStrPrecomposed);
+        }
+
+        if (comparisonOptions != 0 && comparisonOptions != StringSort)
+        {
+            NSStringCompareOptions options = ConvertFromCompareOptionsToNSStringCompareOptions((CompareOptions)comparisonOptions, false);
+            sourceStrPrecomposed = [sourceStrPrecomposed stringByFoldingWithOptions:options locale:currentLocale];
+            targetStrPrecomposed = [targetStrPrecomposed stringByFoldingWithOptions:options locale:currentLocale];
         }
 
         NSStringCompareOptions options = ConvertFromCompareOptionsToNSStringCompareOptions((CompareOptions)comparisonOptions, true);

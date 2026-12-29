@@ -23,14 +23,13 @@ class PEAssembly;
 enum StackTraceElementFlags
 {
     // Set if this element represents the last frame of the foreign exception stack trace
-    STEF_LAST_FRAME_FROM_FOREIGN_STACK_TRACE = 0x0001, // [cDAC] [Exception]: Contract depends on this value.
+    STEF_LAST_FRAME_FROM_FOREIGN_STACK_TRACE = 0x0001,
 
     // Set if the "ip" field has already been adjusted (decremented)
-    STEF_IP_ADJUSTED = 0x0002, // [cDAC] [Exception]: Contract depends on this value.
+    STEF_IP_ADJUSTED = 0x0002,
 
     // Set if the element references a method that needs a keep alive object
     STEF_KEEPALIVE = 0x0004,
-    STEF_CONTINUATION = 0x0008, // [cDAC] [Exception]: Contract depends on this value.
 };
 
 // This struct is used by SOS in the diagnostic repo.
@@ -71,7 +70,7 @@ class StackTraceInfo
     static void EnsureStackTraceArray(StackTraceArrayProtect *pStackTraceArrayProtected, size_t neededSize);
     static void EnsureKeepAliveArray(PTRARRAYREF *ppKeepAliveArray, size_t neededSize);
 public:
-    static void AppendElement(OBJECTREF pThrowable, UINT_PTR currentIP, UINT_PTR currentSP, MethodDesc* pFunc, CrawlFrame* pCf);
+    static void AppendElement(OBJECTHANDLE hThrowable, UINT_PTR currentIP, UINT_PTR currentSP, MethodDesc* pFunc, CrawlFrame* pCf);
 };
 
 
@@ -178,7 +177,7 @@ public:
         HandlerState(Thread * pThread);
         HandlerState(Thread * pThread, NonNullThread dummy);
 
-        void CleanupTry() noexcept;
+        void CleanupTry();
         void SetupCatch(INDEBUG_COMMA(_In_z_ const char * szFile) int lineNum);
 #ifdef LOGGING // Use parent implementation that inlines into nothing in retail build
         void SucceedCatch();
@@ -301,7 +300,7 @@ class EEMessageException : public EEException
 
     static BOOL IsEEMessageException(Exception *pException)
     {
-        return *(PVOID*)pException == GetEEMessageExceptionVPtr();
+        return (*(PVOID*)pException == GetEEMessageExceptionVPtr());
     }
 
  protected:
@@ -318,16 +317,17 @@ class EEMessageException : public EEException
 
     static PVOID GetEEMessageExceptionVPtr()
     {
-        CONTRACTL
+        CONTRACT (PVOID)
         {
             WRAPPER(THROWS);
             WRAPPER(GC_TRIGGERS);
             MODE_ANY;
+            POSTCONDITION(CheckPointer(RETVAL));
         }
-        CONTRACTL_END;
+        CONTRACT_END;
 
         EEMessageException boilerplate(E_FAIL);
-        return (PVOID&)boilerplate;
+        RETURN (PVOID&)boilerplate;
     }
 
     BOOL GetResourceMessage(UINT iResourceID, SString &result);
@@ -662,19 +662,11 @@ class EEFileLoadException : public EEException
   private:
     SString m_name;
     HRESULT m_hr;
-    SString m_diagnosticInfo;
-    SString m_requestingAssemblyChain;
 
   public:
 
     EEFileLoadException(const SString &name, HRESULT hr, Exception *pInnerException = NULL);
-    EEFileLoadException(const SString &name, HRESULT hr, const SString &diagnosticInfo);
-
-    void SetRequestingAssemblyChain(const SString &requestingAssemblyChain)
-    {
-        WRAPPER_NO_CONTRACT;
-        m_requestingAssemblyChain = requestingAssemblyChain;
-    }
+    ~EEFileLoadException();
 
     // virtual overrides
     HRESULT GetHR()
@@ -688,7 +680,6 @@ class EEFileLoadException : public EEException
 
     static RuntimeExceptionKind GetFileLoadKind(HRESULT hr);
     static void DECLSPEC_NORETURN Throw(AssemblySpec *pSpec, HRESULT hr, Exception *pInnerException = NULL);
-    static void DECLSPEC_NORETURN Throw(AssemblySpec *pSpec, HRESULT hr, const SString &diagnosticInfo, Exception *pInnerException = NULL);
     static void DECLSPEC_NORETURN Throw(PEAssembly *pPEAssembly, HRESULT hr, Exception *pInnerException = NULL);
     static void DECLSPEC_NORETURN Throw(LPCWSTR path, HRESULT hr, Exception *pInnerException = NULL);
     static void DECLSPEC_NORETURN Throw(PEAssembly *parent, const void *memory, COUNT_T size, HRESULT hr, Exception *pInnerException = NULL);
@@ -698,9 +689,7 @@ class EEFileLoadException : public EEException
     virtual Exception *CloneHelper()
     {
         WRAPPER_NO_CONTRACT;
-        EEFileLoadException *pClone = new EEFileLoadException(m_name, m_hr, m_diagnosticInfo);
-        pClone->SetRequestingAssemblyChain(m_requestingAssemblyChain);
-        return pClone;
+        return new EEFileLoadException(m_name, m_hr);
     }
 
  private:
@@ -755,7 +744,7 @@ class EEFileLoadException : public EEException
 #if defined(_DEBUG)
   // Redefine GET_EXCEPTION to validate CLRLastThrownObjectException as much as possible.
   #undef GET_EXCEPTION
-  #define GET_EXCEPTION() (__pException == NULL ? __defaultException.Validate() : static_cast<Exception*>(__pException))
+  #define GET_EXCEPTION() (__pException == NULL ? __defaultException.Validate() : __pException.GetValue())
 #endif // _DEBUG
 
 LONG CLRNoCatchHandler(EXCEPTION_POINTERS* pExceptionInfo, PVOID pv);
@@ -812,8 +801,8 @@ LONG CLRNoCatchHandler(EXCEPTION_POINTERS* pExceptionInfo, PVOID pv);
             /* a findstr /n will allow you to locate it in a pinch */                   \
             STRESS_LOG1(LF_EH, LL_INFO100,                                              \
                 "EX_RETHROW " INDEBUG(__FILE__) " line %d\n", __LINE__);                \
-            __pException.Detach();                                                      \
-            if ((!__state.DidCatchCxx()) && (GetThreadNULLOk() != NULL))                \
+            __pException.SuppressRelease();                                             \
+            if ((!__state.DidCatchCxx()) && (GetThreadNULLOk() != NULL))                      \
             {                                                                           \
                 if (GetThread()->PreemptiveGCDisabled())                                \
                 {                                                                       \
@@ -842,6 +831,18 @@ LONG CLRNoCatchHandler(EXCEPTION_POINTERS* pExceptionInfo, PVOID pv);
 #define EX_ENDTRY                                           \
     PAL_CPP_ENDTRY
 
+
+// CLRException::GetErrorInfo below invokes GetComIPFromObjectRef
+// that invokes ObjHeader::GetSyncBlock which has the INJECT_FAULT contract.
+//
+// This EX_CATCH_HRESULT implementation can be used in functions
+// that have FORBID_FAULT contracts.
+//
+// However, failure due to OOM (or any other potential exception) in GetErrorInfo
+// implies that we couldnt get the interface pointer from the objectRef and would be
+// returned NULL.
+//
+// Thus, the scoped use of FAULT_NOT_FATAL macro.
 #undef EX_CATCH_HRESULT
 #ifdef FEATURE_COMINTEROP
 #define EX_CATCH_HRESULT(_hr)                                                   \
@@ -849,6 +850,7 @@ LONG CLRNoCatchHandler(EXCEPTION_POINTERS* pExceptionInfo, PVOID pv);
     {                                                                           \
         (_hr) = GET_EXCEPTION()->GetHR();                                       \
         {                                                                       \
+            FAULT_NOT_FATAL();                                                  \
             HRESULT hrErrorInfo = GET_EXCEPTION()->SetErrorInfo();              \
             if (FAILED(hrErrorInfo))                                            \
             {                                                                   \
@@ -952,7 +954,7 @@ inline CLRException::CLRException()
 
 inline void CLRException::SetThrowableHandle(OBJECTHANDLE throwable)
 {
-    STRESS_LOG1(LF_EH, LL_INFO100, "in CLRException::SetThrowableHandle: obj = %p\n", (void*)throwable);
+    STRESS_LOG1(LF_EH, LL_INFO100, "in CLRException::SetThrowableHandle: obj = %x\n", throwable);
     m_throwableHandle = throwable;
 }
 
@@ -1172,3 +1174,4 @@ class CLRLastThrownObjectException : public CLRException
 bool IsHRESULTForExceptionKind(HRESULT hr, RuntimeExceptionKind kind);
 
 #endif // _CLREX_H_
+

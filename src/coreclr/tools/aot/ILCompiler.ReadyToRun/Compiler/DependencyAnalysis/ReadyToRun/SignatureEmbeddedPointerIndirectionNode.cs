@@ -4,7 +4,6 @@
 using System.Collections.Generic;
 using ILCompiler.DependencyAnalysis.ReadyToRun;
 using Internal.Text;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -20,18 +19,18 @@ namespace ILCompiler.DependencyAnalysis
 
         protected override string GetName(NodeFactory factory) => $"Embedded pointer to {Target.GetMangledName(factory.NameMangler)}";
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            sink.Add(Target, "reloc");
+            return new[]
+            {
+                new DependencyListEntry(Target, "reloc"),
+            };
         }
 
         public override void EncodeData(ref ObjectDataBuilder dataBuilder, NodeFactory factory, bool relocsOnly)
         {
             dataBuilder.RequireInitialPointerAlignment();
-            int delta = _import.Table.EmitGCRefMap && !relocsOnly
-                ? -((GCRefMapSignature)Target).GetGCRefMap(factory).Length
-                : 0;
-            dataBuilder.EmitReloc(Target, RelocType.IMAGE_REL_BASED_ADDR32NB, delta);
+            dataBuilder.EmitReloc(Target, RelocType.IMAGE_REL_BASED_ADDR32NB);
         }
     
         public override void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)

@@ -15,6 +15,7 @@
 #include "appdomain.inl"
 #include <peimage.h>
 #include "peimagelayout.inl"
+#include "domainassembly.h"
 #include "holder.h"
 #include <assemblyprobeextension.h>
 #include "strongnameinternal.h"
@@ -26,20 +27,22 @@
 #include "../binder/inc/assemblybindercommon.hpp"
 #include "../binder/inc/applicationcontext.hpp"
 
-HRESULT  AssemblySpec::Bind(BINDER_SPACE::Assembly** ppAssembly, SString* pDiagnosticInfo)
+HRESULT  AssemblySpec::Bind(AppDomain *pAppDomain, BINDER_SPACE::Assembly** ppAssembly)
 {
     CONTRACTL
     {
         INSTANCE_CHECK;
         STANDARD_VM_CHECK;
         PRECONDITION(CheckPointer(ppAssembly));
+        PRECONDITION(CheckPointer(pAppDomain));
         PRECONDITION(IsCoreLib() == FALSE); // This should never be called for CoreLib (explicit loading)
     }
     CONTRACTL_END;
 
     HRESULT hr=S_OK;
 
-    AssemblyBinder *pBinder = GetInitialBinder();
+    // Have a default binding context setup
+    AssemblyBinder *pBinder = GetBinderFromParentAssembly(pAppDomain);
 
     ReleaseHolder<BINDER_SPACE::Assembly> pPrivAsm;
     _ASSERTE(pBinder != NULL);
@@ -60,13 +63,13 @@ HRESULT  AssemblySpec::Bind(BINDER_SPACE::Assembly** ppAssembly, SString* pDiagn
     {
         AssemblyNameData assemblyNameData = { 0 };
         PopulateAssemblyNameData(assemblyNameData);
-        hr = pBinder->BindAssemblyByName(&assemblyNameData, &pPrivAsm, pDiagnosticInfo);
+        hr = pBinder->BindAssemblyByName(&assemblyNameData, &pPrivAsm);
     }
 
     if (SUCCEEDED(hr))
     {
         _ASSERTE(pPrivAsm != nullptr);
-        *ppAssembly = pPrivAsm.Detach();
+        *ppAssembly = pPrivAsm.Extract();
     }
 
     return hr;
@@ -75,8 +78,7 @@ HRESULT  AssemblySpec::Bind(BINDER_SPACE::Assembly** ppAssembly, SString* pDiagn
 
 STDAPI BinderAcquirePEImage(LPCWSTR                 wszAssemblyPath,
                             PEImage               **ppPEImage,
-                            ProbeExtensionResult    probeExtensionResult,
-                            SString                *pDiagnosticInfo)
+                            ProbeExtensionResult    probeExtensionResult)
 {
     HRESULT hr = S_OK;
 
@@ -84,45 +86,22 @@ STDAPI BinderAcquirePEImage(LPCWSTR                 wszAssemblyPath,
 
     EX_TRY
     {
-        PEImageHolder pImage(PEImage::OpenImage(wszAssemblyPath, MDInternalImport_Default, probeExtensionResult));
+        PEImageHolder pImage = PEImage::OpenImage(wszAssemblyPath, MDInternalImport_Default, probeExtensionResult);
 
         // Make sure that the IL image can be opened.
         if (pImage->IsFile())
         {
-            hr = pImage->TryOpenFile(/* takeLock */ true);
+            hr = pImage->TryOpenFile();
             if (FAILED(hr))
             {
-                if (pDiagnosticInfo != NULL)
-                {
-                    StackSString format;
-                    format.LoadResource(IDS_BINDING_FAILED_TO_OPEN_FILE);
-                    SString pathStr(wszAssemblyPath);
-                    StackSString hrMsg;
-                    GetHRMsg(hr, hrMsg);
-                    pDiagnosticInfo->Printf(format.GetUTF8(), pathStr.GetUTF8(), hrMsg.GetUTF8());
-                }
                 goto Exit;
             }
         }
 
         if (pImage)
-            *ppPEImage = pImage.Detach();
+            *ppPEImage = pImage.Extract();
     }
-    EX_CATCH
-    {
-        hr = GET_EXCEPTION()->GetHR();
-        _ASSERTE(FAILED(hr));
-        if (pDiagnosticInfo != NULL)
-        {
-            StackSString format;
-            format.LoadResource(IDS_BINDING_EXCEPTION_OPENING_FILE);
-            SString pathStr(wszAssemblyPath);
-            StackSString exMessage;
-            GET_EXCEPTION()->GetMessage(exMessage);
-            pDiagnosticInfo->Printf(format.GetUTF8(), pathStr.GetUTF8(), exMessage.GetUTF8());
-        }
-    }
-    EX_END_CATCH
+    EX_CATCH_HRESULT(hr);
 
  Exit:
     return hr;
@@ -171,7 +150,6 @@ void BaseAssemblySpec::Init(SString& assemblyDisplayName)
         INSTANCE_CHECK;
         GC_TRIGGERS;
         THROWS;
-        MODE_ANY;
     }
     CONTRACTL_END;
 
@@ -181,11 +159,14 @@ void BaseAssemblySpec::Init(SString& assemblyDisplayName)
 
     OVERRIDE_TYPE_LOAD_LEVEL_LIMIT(CLASS_LOADED);
 
-    UnmanagedCallersOnlyCaller parseAsAssemblySpec(METHOD__ASSEMBLY_NAME__PARSE_AS_ASSEMBLYSPEC);
-    parseAsAssemblySpec.InvokeThrowing(pAssemblyDisplayName, (void*)this);
+    PREPARE_NONVIRTUAL_CALLSITE(METHOD__ASSEMBLY_NAME__PARSE_AS_ASSEMBLYSPEC);
+    DECLARE_ARGHOLDER_ARRAY(args, 2);
+    args[ARGNUM_0] = PTR_TO_ARGHOLDER(pAssemblyDisplayName);
+    args[ARGNUM_1] = PTR_TO_ARGHOLDER(this);
+    CALL_MANAGED_METHOD_NORET(args);
 }
 
-extern "C" void QCALLTYPE AssemblyName_InitializeAssemblySpec(NativeAssemblyNameParts* pAssemblyNameParts, BaseAssemblySpec* pAssemblySpec, QCallExceptionStatus* qcallError)
+extern "C" void QCALLTYPE AssemblyName_InitializeAssemblySpec(NativeAssemblyNameParts* pAssemblyNameParts, BaseAssemblySpec* pAssemblySpec)
 {
     QCALL_CONTRACT;
 
@@ -309,6 +290,18 @@ void BaseAssemblySpec::InitializeWithAssemblyIdentity(BINDER_SPACE::AssemblyIden
     {
         m_dwFlags |= afRetargetable;
     }
+
+    // Content type
+    if (identity->Have(BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_CONTENT_TYPE))
+    {
+        DWORD dwContentType = identity->m_kContentType;
+
+        _ASSERTE((dwContentType == AssemblyContentType_Default) || (dwContentType == AssemblyContentType_WindowsRuntime));
+        if (dwContentType == AssemblyContentType_WindowsRuntime)
+        {
+            m_dwFlags |= afContentType_WindowsRuntime;
+        }
+    }
 }
 
 namespace
@@ -417,6 +410,12 @@ VOID BaseAssemblySpec::GetDisplayName(DWORD flags, SString &result) const
         assemblyIdentity.SetHave(BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_RETARGETABLE);
     }
 
+    if ((flags & ASM_DISPLAYF_CONTENT_TYPE) && (m_dwFlags & afContentType_Mask) == afContentType_WindowsRuntime)
+    {
+        assemblyIdentity.SetHave(BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_CONTENT_TYPE);
+        assemblyIdentity.m_kContentType = AssemblyContentType_WindowsRuntime;
+    }
+
     IfFailThrow(BINDER_SPACE::TextualIdentityParser::ToString(&assemblyIdentity,
                                                              assemblyIdentity.m_dwIdentityFlags,
                                                              result));
@@ -464,5 +463,11 @@ void BaseAssemblySpec::PopulateAssemblyNameData(AssemblyNameData &data) const
     if ((m_dwFlags & afRetargetable) != 0)
     {
         data.IdentityFlags |= BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_RETARGETABLE;
+    }
+
+    if ((m_dwFlags & afContentType_Mask) == afContentType_WindowsRuntime)
+    {
+        data.ContentType = AssemblyContentType_WindowsRuntime;
+        data.IdentityFlags |= BINDER_SPACE::AssemblyIdentity::IDENTITY_FLAG_CONTENT_TYPE;
     }
 }

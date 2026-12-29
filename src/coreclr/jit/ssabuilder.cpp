@@ -68,13 +68,13 @@ void Compiler::fgResetForSsa(bool deepClean)
         {
             blk->bbMemorySsaPhiFunc[memoryKind] = nullptr;
         }
-        if (blk->firstStmt() != nullptr)
+        if (blk->bbStmtList != nullptr)
         {
             Statement* last = blk->lastStmt();
-            blk->SetFirstStmt(blk->FirstNonPhiDef());
-            if (blk->firstStmt() != nullptr)
+            blk->bbStmtList = blk->FirstNonPhiDef();
+            if (blk->bbStmtList != nullptr)
             {
-                blk->firstStmt()->SetPrevStmt(last);
+                blk->bbStmtList->SetPrevStmt(last);
             }
         }
 
@@ -102,7 +102,7 @@ void Compiler::fgResetForSsa(bool deepClean)
  *  @remarks Initializes the class and member pointers/objects that use constructors.
  */
 SsaBuilder::SsaBuilder(Compiler* pCompiler)
-    : m_compiler(pCompiler)
+    : m_pCompiler(pCompiler)
     , m_allocator(pCompiler->getAllocator(CMK_SSA))
     , m_renameStack(m_allocator, pCompiler->lvaCount)
 {
@@ -196,7 +196,7 @@ void SsaBuilder::AddPhiArg(
     // If there's already a phi arg for this pred, it had better have
     // matching ssaNum, unless this block is a handler entry.
     //
-    const bool isHandlerEntry = m_compiler->bbIsHandlerBeg(block);
+    const bool isHandlerEntry = m_pCompiler->bbIsHandlerBeg(block);
 
     for (GenTreePhi::Use& use : phi->Uses())
     {
@@ -218,7 +218,7 @@ void SsaBuilder::AddPhiArg(
     }
 
     // Didn't find a match, add a new phi arg
-    AddNewPhiArg(m_compiler, block, stmt, phi, lclNum, ssaNum, pred);
+    AddNewPhiArg(m_pCompiler, block, stmt, phi, lclNum, ssaNum, pred);
 }
 
 //------------------------------------------------------------------------
@@ -285,15 +285,15 @@ void SsaBuilder::InsertPhiFunctions()
 {
     JITDUMP("*************** In SsaBuilder::InsertPhiFunctions()\n");
 
-    FlowGraphDfsTree* dfsTree   = m_compiler->m_dfsTree;
+    FlowGraphDfsTree* dfsTree   = m_pCompiler->m_dfsTree;
     BasicBlock**      postOrder = dfsTree->GetPostOrder();
     unsigned          count     = dfsTree->GetPostOrderCount();
 
     // Compute dominance frontier.
-    m_compiler->m_domFrontiers = FlowGraphDominanceFrontiers::Build(m_compiler->m_domTree);
+    m_pCompiler->m_domFrontiers = FlowGraphDominanceFrontiers::Build(m_pCompiler->m_domTree);
     EndPhase(PHASE_BUILD_SSA_DF);
 
-    DBEXEC(m_compiler->verboseSsa, m_compiler->m_domTree->Dump());
+    DBEXEC(m_pCompiler->verboseSsa, m_pCompiler->m_domTree->Dump());
 
     // Use the same IDF vector for all blocks to avoid unnecessary memory allocations
     BlkVector blockIDF(m_allocator);
@@ -306,10 +306,10 @@ void SsaBuilder::InsertPhiFunctions()
         DBG_SSA_JITDUMP("Considering dominance frontier of block " FMT_BB ":\n", block->bbNum);
 
         blockIDF.clear();
-        m_compiler->m_domFrontiers->ComputeIteratedDominanceFrontier(block, &blockIDF);
+        m_pCompiler->m_domFrontiers->ComputeIteratedDominanceFrontier(block, &blockIDF);
 
 #ifdef DEBUG
-        if (m_compiler->verboseSsa)
+        if (m_pCompiler->verboseSsa)
         {
             printf("IDF(" FMT_BB ") := {", block->bbNum);
             int index = 0;
@@ -327,14 +327,14 @@ void SsaBuilder::InsertPhiFunctions()
         }
 
         // For each local var number "lclNum" that "block" assigns to...
-        VarSetOps::Iter defVars(m_compiler, block->bbVarDef);
+        VarSetOps::Iter defVars(m_pCompiler, block->bbVarDef);
         unsigned        varIndex = 0;
         while (defVars.NextElem(&varIndex))
         {
-            unsigned lclNum = m_compiler->lvaTrackedIndexToLclNum(varIndex);
+            unsigned lclNum = m_pCompiler->lvaTrackedIndexToLclNum(varIndex);
             DBG_SSA_JITDUMP("  Considering local var V%02u:\n", lclNum);
 
-            if (!m_compiler->lvaInSsa(lclNum))
+            if (!m_pCompiler->lvaInSsa(lclNum))
             {
                 DBG_SSA_JITDUMP("  Skipping because it is excluded.\n");
                 continue;
@@ -347,7 +347,7 @@ void SsaBuilder::InsertPhiFunctions()
                                 block->bbNum);
 
                 // Check if variable "lclNum" is live in block "*iterBlk".
-                if (!VarSetOps::IsMember(m_compiler, bbInDomFront->bbLiveIn, varIndex))
+                if (!VarSetOps::IsMember(m_pCompiler, bbInDomFront->bbLiveIn, varIndex))
                 {
                     continue;
                 }
@@ -357,7 +357,7 @@ void SsaBuilder::InsertPhiFunctions()
                 {
                     // We have a variable i that is defined in block j and live at l, and l belongs to dom frontier of
                     // j. So insert a phi node at l.
-                    InsertPhi(m_compiler, bbInDomFront, lclNum);
+                    InsertPhi(m_pCompiler, bbInDomFront, lclNum);
                 }
             }
         }
@@ -373,7 +373,7 @@ void SsaBuilder::InsertPhiFunctions()
 
                 for (MemoryKind memoryKind : allMemoryKinds())
                 {
-                    if ((memoryKind == GcHeap) && m_compiler->byrefStatesMatchGcHeapStates)
+                    if ((memoryKind == GcHeap) && m_pCompiler->byrefStatesMatchGcHeapStates)
                     {
                         // Share the PhiFunc with ByrefExposed.
                         assert(memoryKind > ByrefExposed);
@@ -421,34 +421,65 @@ void SsaBuilder::RenameDef(GenTree* defNode, BasicBlock* block)
 {
     assert(defNode->OperIsStore() || defNode->OperIs(GT_CALL));
 
-    bool     anyDefs       = false;
-    GenTree* lastMemoryDef = nullptr;
-    auto     visitDef      = [&](const auto& def) {
-        anyDefs                           = true;
-        GenTreeLclVarCommon* localDefNode = def.GetDefNode();
+    bool anyDefs  = false;
+    auto visitDef = [&](const LocalDef& def) {
+        anyDefs = true;
         // This should have been marked as definition.
-        assert((localDefNode->gtFlags & GTF_VAR_DEF) != 0);
-        assert(def.IsEntire(m_compiler) || ((localDefNode->gtFlags & GTF_VAR_USEASG) != 0));
+        assert(((def.Def->gtFlags & GTF_VAR_DEF) != 0) &&
+               (((def.Def->gtFlags & GTF_VAR_USEASG) != 0) == !def.IsEntire));
 
-        unsigned   lclNum = def.GetLclNum();
-        LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+        unsigned   lclNum = def.Def->GetLclNum();
+        LclVarDsc* varDsc = m_pCompiler->lvaGetDesc(lclNum);
 
-        if (m_compiler->lvaInSsa(lclNum))
+        if (m_pCompiler->lvaInSsa(lclNum))
         {
-            def.SetSsaNum(m_compiler, RenamePushDef(defNode, block, lclNum, def.IsEntire(m_compiler)));
+            def.Def->SetSsaNum(RenamePushDef(defNode, block, lclNum, def.IsEntire));
             assert(!varDsc->IsAddressExposed()); // Cannot define SSA memory.
+            return GenTree::VisitResult::Continue;
         }
-        else if (varDsc->IsAddressExposed() && (localDefNode != lastMemoryDef))
+
+        if (varDsc->lvPromoted)
         {
-            // Multiple definitions of address-exposed memory by one node share a memory SSA name.
-            RenamePushLocalMemoryDef(localDefNode, block);
-            lastMemoryDef = localDefNode;
+            for (unsigned index = 0; index < varDsc->lvFieldCnt; index++)
+            {
+                unsigned   fieldLclNum = varDsc->lvFieldLclStart + index;
+                LclVarDsc* fieldVarDsc = m_pCompiler->lvaGetDesc(fieldLclNum);
+                if (m_pCompiler->lvaInSsa(fieldLclNum))
+                {
+                    ssize_t  fieldStoreOffset;
+                    unsigned fieldStoreSize;
+                    unsigned ssaNum = SsaConfig::RESERVED_SSA_NUM;
+
+                    // Fast-path the common case of an "entire" store.
+                    if (def.IsEntire)
+                    {
+                        ssaNum = RenamePushDef(defNode, block, fieldLclNum, /* defIsFull */ true);
+                    }
+                    else if (m_pCompiler->gtStoreDefinesField(fieldVarDsc, def.Offset, def.Size, &fieldStoreOffset,
+                                                              &fieldStoreSize))
+                    {
+                        ssaNum = RenamePushDef(defNode, block, fieldLclNum,
+                                               ValueNumStore::LoadStoreIsEntire(genTypeSize(fieldVarDsc),
+                                                                                fieldStoreOffset, fieldStoreSize));
+                    }
+
+                    if (ssaNum != SsaConfig::RESERVED_SSA_NUM)
+                    {
+                        def.Def->SetSsaNum(m_pCompiler, index, ssaNum);
+                    }
+                }
+            }
+        }
+
+        if (varDsc->IsAddressExposed())
+        {
+            RenamePushMemoryDef(def.Def, block);
         }
 
         return GenTree::VisitResult::Continue;
     };
 
-    defNode->VisitLogicalLocalDefs(m_compiler, visitDef);
+    defNode->VisitLocalDefs(m_pCompiler, visitDef);
 
     if (!anyDefs)
     {
@@ -480,9 +511,9 @@ void SsaBuilder::RenameDef(GenTree* defNode, BasicBlock* block)
 unsigned SsaBuilder::RenamePushDef(GenTree* defNode, BasicBlock* block, unsigned lclNum, bool isFullDef)
 {
     // Promoted variables are not in SSA, only their fields are.
-    assert(m_compiler->lvaInSsa(lclNum) && !m_compiler->lvaGetDesc(lclNum)->lvPromoted);
+    assert(m_pCompiler->lvaInSsa(lclNum) && !m_pCompiler->lvaGetDesc(lclNum)->lvPromoted);
 
-    LclVarDsc* const varDsc = m_compiler->lvaGetDesc(lclNum);
+    LclVarDsc* const varDsc = m_pCompiler->lvaGetDesc(lclNum);
     unsigned const   ssaNum =
         varDsc->lvPerSsaData.AllocSsaNum(m_allocator, block, !defNode->IsCall() ? defNode->AsLclVarCommon() : nullptr);
 
@@ -503,7 +534,7 @@ unsigned SsaBuilder::RenamePushDef(GenTree* defNode, BasicBlock* block, unsigned
 
     // If necessary, add SSA name to the arg list of a phi def in any handlers for try
     // blocks that "block" is within. (But only do this for "real" definitions, not phis.)
-    if (!defNode->IsPhiDefn() && block->HasPotentialEHSuccs(m_compiler))
+    if (!defNode->IsPhiDefn() && block->HasPotentialEHSuccs(m_pCompiler))
     {
         AddDefToEHSuccessorPhis(block, lclNum, ssaNum);
     }
@@ -511,86 +542,64 @@ unsigned SsaBuilder::RenamePushDef(GenTree* defNode, BasicBlock* block, unsigned
     return ssaNum;
 }
 
-//------------------------------------------------------------------------
-// RenamePushLocalMemoryDef: Record an address-exposed local definition for EH.
-//
-// Arguments:
-//    defNode - Node identifying the local definition
-//    block   - Block containing the definition
-//
-void SsaBuilder::RenamePushLocalMemoryDef(GenTree* defNode, BasicBlock* block)
-{
-    if (((block->bbMemoryHavoc & memoryKindSet(GcHeap, ByrefExposed)) != 0) || !m_compiler->ehBlockHasExnFlowDsc(block))
-    {
-        return;
-    }
-
-    RenamePushMemoryDefForKind(defNode, block, ByrefExposed);
-}
-
-//------------------------------------------------------------------------
-// RenamePushMemoryDef: Record a non-local memory modification for EH.
-//
-// Arguments:
-//    defNode - Node modifying memory
-//    block   - Block containing the modification
-//
 void SsaBuilder::RenamePushMemoryDef(GenTree* defNode, BasicBlock* block)
 {
-    assert(!defNode->OperIsAnyLocal());
-
-    if (((block->bbMemoryHavoc & memoryKindSet(GcHeap)) != 0) || !m_compiler->ehBlockHasExnFlowDsc(block))
+    // Figure out if "defNode" may make a new GC heap state (if we care for this block).
+    if (((block->bbMemoryHavoc & memoryKindSet(GcHeap)) != 0) || !m_pCompiler->ehBlockHasExnFlowDsc(block))
     {
         return;
     }
 
-    bool     hasByrefHavoc = ((block->bbMemoryHavoc & memoryKindSet(ByrefExposed)) != 0);
-    unsigned ssaNum        = SsaConfig::RESERVED_SSA_NUM;
+    bool hasByrefHavoc = ((block->bbMemoryHavoc & memoryKindSet(ByrefExposed)) != 0);
+
+    if (defNode->OperIsAnyLocal() && hasByrefHavoc)
+    {
+        // No need to record these.
+        return;
+    }
+
+    // It *may* define byref memory in a non-havoc way.  Make a new SSA # -- associate with this node.
+    unsigned ssaNum = m_pCompiler->lvMemoryPerSsaData.AllocSsaNum(m_allocator);
     if (!hasByrefHavoc)
     {
-        ssaNum = RenamePushMemoryDefForKind(defNode, block, ByrefExposed);
-    }
-
-    if (m_compiler->byrefStatesMatchGcHeapStates)
-    {
-        // GcHeap and ByrefExposed share the same stacks, SsaMap, and phis.
-        assert(!hasByrefHavoc);
-        assert(*m_compiler->GetMemorySsaMap(GcHeap)->LookupPointer(defNode) == ssaNum);
-        assert(block->bbMemorySsaPhiFunc[GcHeap] == block->bbMemorySsaPhiFunc[ByrefExposed]);
-    }
-    else
-    {
-        RenamePushMemoryDefForKind(defNode, block, GcHeap);
-    }
-}
-
-//------------------------------------------------------------------------
-// RenamePushMemoryDefForKind: Allocate and record one memory SSA definition.
-//
-// Arguments:
-//    defNode    - Node identifying the definition
-//    block      - Block containing the definition
-//    memoryKind - Memory state being defined
-//
-// Return Value:
-//    The allocated memory SSA number.
-//
-unsigned SsaBuilder::RenamePushMemoryDefForKind(GenTree* defNode, BasicBlock* block, MemoryKind memoryKind)
-{
-    unsigned ssaNum = m_compiler->lvMemoryPerSsaData.AllocSsaNum(m_allocator);
-    m_renameStack.PushMemory(memoryKind, block, ssaNum);
-    m_compiler->GetMemorySsaMap(memoryKind)->Set(defNode, ssaNum);
+        m_renameStack.PushMemory(ByrefExposed, block, ssaNum);
+        m_pCompiler->GetMemorySsaMap(ByrefExposed)->Set(defNode, ssaNum);
 #ifdef DEBUG
-    if ((memoryKind == ByrefExposed) && m_compiler->verboseSsa)
-    {
-        printf("Node ");
-        Compiler::printTreeID(defNode);
-        printf(" (in try block) may define memory; ssa # = %d.\n", ssaNum);
-    }
+        if (m_pCompiler->verboseSsa)
+        {
+            printf("Node ");
+            Compiler::printTreeID(defNode);
+            printf(" (in try block) may define memory; ssa # = %d.\n", ssaNum);
+        }
 #endif // DEBUG
 
-    AddMemoryDefToEHSuccessorPhis(memoryKind, block, ssaNum);
-    return ssaNum;
+        // Now add this SSA # to all phis of the reachable catch blocks.
+        AddMemoryDefToEHSuccessorPhis(ByrefExposed, block, ssaNum);
+    }
+
+    if (!defNode->OperIsAnyLocal())
+    {
+        // Add a new def for GcHeap as well
+        if (m_pCompiler->byrefStatesMatchGcHeapStates)
+        {
+            // GcHeap and ByrefExposed share the same stacks, SsaMap, and phis
+            assert(!hasByrefHavoc);
+            assert(*m_pCompiler->GetMemorySsaMap(GcHeap)->LookupPointer(defNode) == ssaNum);
+            assert(block->bbMemorySsaPhiFunc[GcHeap] == block->bbMemorySsaPhiFunc[ByrefExposed]);
+        }
+        else
+        {
+            if (!hasByrefHavoc)
+            {
+                // Allocate a distinct defnum for the GC Heap
+                ssaNum = m_pCompiler->lvMemoryPerSsaData.AllocSsaNum(m_allocator);
+            }
+
+            m_renameStack.PushMemory(GcHeap, block, ssaNum);
+            m_pCompiler->GetMemorySsaMap(GcHeap)->Set(defNode, ssaNum);
+            AddMemoryDefToEHSuccessorPhis(GcHeap, block, ssaNum);
+        }
+    }
 }
 
 //------------------------------------------------------------------------
@@ -605,10 +614,10 @@ void SsaBuilder::RenameLclUse(GenTreeLclVarCommon* lclNode, BasicBlock* block)
     assert((lclNode->gtFlags & GTF_VAR_DEF) == 0);
 
     unsigned const   lclNum = lclNode->GetLclNum();
-    LclVarDsc* const lclVar = m_compiler->lvaGetDesc(lclNum);
+    LclVarDsc* const lclVar = m_pCompiler->lvaGetDesc(lclNum);
     unsigned         ssaNum;
 
-    if (!m_compiler->lvaInSsa(lclNum))
+    if (!m_pCompiler->lvaInSsa(lclNum))
     {
         ssaNum = SsaConfig::RESERVED_SSA_NUM;
     }
@@ -626,18 +635,18 @@ void SsaBuilder::RenameLclUse(GenTreeLclVarCommon* lclNode, BasicBlock* block)
 
 void SsaBuilder::AddDefToEHSuccessorPhis(BasicBlock* block, unsigned lclNum, unsigned ssaNum)
 {
-    assert(block->HasPotentialEHSuccs(m_compiler));
-    assert(m_compiler->lvaTable[lclNum].lvTracked);
+    assert(block->HasPotentialEHSuccs(m_pCompiler));
+    assert(m_pCompiler->lvaTable[lclNum].lvTracked);
 
     DBG_SSA_JITDUMP("Definition of local V%02u/d:%d in block " FMT_BB
                     " has potential EH successors; adding as phi arg to EH successors\n",
                     lclNum, ssaNum, block->bbNum);
 
-    unsigned lclIndex = m_compiler->lvaTable[lclNum].lvVarIndex;
+    unsigned lclIndex = m_pCompiler->lvaTable[lclNum].lvVarIndex;
 
-    block->VisitEHSuccs(m_compiler, [=](BasicBlock* succ) {
+    block->VisitEHSuccs(m_pCompiler, [=](BasicBlock* succ) {
         // Is "lclNum" live on entry to the handler?
-        if (!VarSetOps::IsMember(m_compiler, succ->bbLiveIn, lclIndex))
+        if (!VarSetOps::IsMember(m_pCompiler, succ->bbLiveIn, lclIndex))
         {
             return BasicBlockVisit::Continue;
         }
@@ -672,8 +681,8 @@ void SsaBuilder::AddDefToEHSuccessorPhis(BasicBlock* block, unsigned lclNum, uns
         // If 'succ' is the handler of an unreachable try it is possible for
         // 'block' to dominate it, in which case we will not find any phi.
         // Tolerate this case.
-        EHblkDsc* ehDsc = m_compiler->ehGetBlockHndDsc(succ);
-        assert(phiFound || ((ehDsc != nullptr) && !m_compiler->m_dfsTree->Contains(ehDsc->ebdTryBeg)));
+        EHblkDsc* ehDsc = m_pCompiler->ehGetBlockHndDsc(succ);
+        assert(phiFound || ((ehDsc != nullptr) && !m_pCompiler->m_dfsTree->Contains(ehDsc->ebdTryBeg)));
 #endif
 
         return BasicBlockVisit::Continue;
@@ -682,7 +691,7 @@ void SsaBuilder::AddDefToEHSuccessorPhis(BasicBlock* block, unsigned lclNum, uns
 
 void SsaBuilder::AddMemoryDefToEHSuccessorPhis(MemoryKind memoryKind, BasicBlock* block, unsigned ssaNum)
 {
-    assert(block->HasPotentialEHSuccs(m_compiler));
+    assert(block->HasPotentialEHSuccs(m_pCompiler));
 
     // Don't do anything for a compiler-inserted BBJ_CALLFINALLYRET that is a "leave helper".
     if (block->isBBCallFinallyPairTail())
@@ -695,7 +704,7 @@ void SsaBuilder::AddMemoryDefToEHSuccessorPhis(MemoryKind memoryKind, BasicBlock
                     " has potential EH successors; adding as phi arg to EH successors.\n",
                     memoryKindNames[memoryKind], ssaNum, block->bbNum);
 
-    block->VisitEHSuccs(m_compiler, [=](BasicBlock* succ) {
+    block->VisitEHSuccs(m_pCompiler, [=](BasicBlock* succ) {
         // Is memoryKind live on entry to the handler?
         if ((succ->bbMemoryLiveIn & memoryKindSet(memoryKind)) == 0)
         {
@@ -706,7 +715,7 @@ void SsaBuilder::AddMemoryDefToEHSuccessorPhis(MemoryKind memoryKind, BasicBlock
         BasicBlock::MemoryPhiArg*& handlerMemoryPhi = succ->bbMemorySsaPhiFunc[memoryKind];
 
 #if DEBUG
-        if (m_compiler->byrefStatesMatchGcHeapStates)
+        if (m_pCompiler->byrefStatesMatchGcHeapStates)
         {
             // When sharing phis for GcHeap and ByrefExposed, callers should ask to add phis
             // for ByrefExposed only.
@@ -721,7 +730,7 @@ void SsaBuilder::AddMemoryDefToEHSuccessorPhis(MemoryKind memoryKind, BasicBlock
 
         if (handlerMemoryPhi == BasicBlock::EmptyMemoryPhiDef)
         {
-            handlerMemoryPhi = new (m_compiler) BasicBlock::MemoryPhiArg(ssaNum);
+            handlerMemoryPhi = new (m_pCompiler) BasicBlock::MemoryPhiArg(ssaNum);
         }
         else
         {
@@ -733,13 +742,13 @@ void SsaBuilder::AddMemoryDefToEHSuccessorPhis(MemoryKind memoryKind, BasicBlock
                 curArg = curArg->m_nextArg;
             }
 #endif // DEBUG
-            handlerMemoryPhi = new (m_compiler) BasicBlock::MemoryPhiArg(ssaNum, handlerMemoryPhi);
+            handlerMemoryPhi = new (m_pCompiler) BasicBlock::MemoryPhiArg(ssaNum, handlerMemoryPhi);
         }
 
         DBG_SSA_JITDUMP("   Added phi arg u:%d for %s to phi defn in handler block " FMT_BB ".\n", ssaNum,
-                        memoryKindNames[memoryKind], succ->bbNum);
+                        memoryKindNames[memoryKind], memoryKind, succ->bbNum);
 
-        if ((memoryKind == ByrefExposed) && m_compiler->byrefStatesMatchGcHeapStates)
+        if ((memoryKind == ByrefExposed) && m_pCompiler->byrefStatesMatchGcHeapStates)
         {
             // Share the phi between GcHeap and ByrefExposed.
             succ->bbMemorySsaPhiFunc[GcHeap] = handlerMemoryPhi;
@@ -760,7 +769,7 @@ void SsaBuilder::BlockRenameVariables(BasicBlock* block)
     // First handle the incoming memory states.
     for (MemoryKind memoryKind : allMemoryKinds())
     {
-        if ((memoryKind == GcHeap) && m_compiler->byrefStatesMatchGcHeapStates)
+        if ((memoryKind == GcHeap) && m_pCompiler->byrefStatesMatchGcHeapStates)
         {
             // ByrefExposed and GcHeap share any phi this block may have,
             assert(block->bbMemorySsaPhiFunc[memoryKind] == block->bbMemorySsaPhiFunc[ByrefExposed]);
@@ -774,7 +783,7 @@ void SsaBuilder::BlockRenameVariables(BasicBlock* block)
             // Is there an Phi definition for memoryKind at the start of this block?
             if (block->bbMemorySsaPhiFunc[memoryKind] != nullptr)
             {
-                unsigned ssaNum = m_compiler->lvMemoryPerSsaData.AllocSsaNum(m_allocator);
+                unsigned ssaNum = m_pCompiler->lvMemoryPerSsaData.AllocSsaNum(m_allocator);
                 m_renameStack.PushMemory(memoryKind, block, ssaNum);
 
                 DBG_SSA_JITDUMP("Ssa # for %s phi on entry to " FMT_BB " is %d.\n", memoryKindNames[memoryKind],
@@ -813,7 +822,7 @@ void SsaBuilder::BlockRenameVariables(BasicBlock* block)
 
         // If the block defines memory, allocate an SSA variable for the final memory state in the block.
         // (This may be redundant with the last SSA var explicitly created, but there's no harm in that.)
-        if ((memoryKind == GcHeap) && m_compiler->byrefStatesMatchGcHeapStates)
+        if ((memoryKind == GcHeap) && m_pCompiler->byrefStatesMatchGcHeapStates)
         {
             // We've already allocated the SSA num and propagated it to shared phis, if needed,
             // when processing ByrefExposed.
@@ -827,9 +836,9 @@ void SsaBuilder::BlockRenameVariables(BasicBlock* block)
         {
             if ((block->bbMemoryDef & memorySet) != 0)
             {
-                unsigned ssaNum = m_compiler->lvMemoryPerSsaData.AllocSsaNum(m_allocator);
+                unsigned ssaNum = m_pCompiler->lvMemoryPerSsaData.AllocSsaNum(m_allocator);
                 m_renameStack.PushMemory(memoryKind, block, ssaNum);
-                if (block->HasPotentialEHSuccs(m_compiler))
+                if (block->HasPotentialEHSuccs(m_pCompiler))
                 {
                     AddMemoryDefToEHSuccessorPhis(memoryKind, block, ssaNum);
                 }
@@ -855,7 +864,7 @@ void SsaBuilder::BlockRenameVariables(BasicBlock* block)
 //
 void SsaBuilder::AddPhiArgsToSuccessors(BasicBlock* block)
 {
-    block->VisitAllSuccs(m_compiler, [this, block](BasicBlock* succ) {
+    block->VisitAllSuccs(m_pCompiler, [this, block](BasicBlock* succ) {
         // Walk the statements for phi nodes.
         for (Statement* const stmt : succ->Statements())
         {
@@ -880,7 +889,7 @@ void SsaBuilder::AddPhiArgsToSuccessors(BasicBlock* block)
             BasicBlock::MemoryPhiArg*& succMemoryPhi = succ->bbMemorySsaPhiFunc[memoryKind];
             if (succMemoryPhi != nullptr)
             {
-                if ((memoryKind == GcHeap) && m_compiler->byrefStatesMatchGcHeapStates)
+                if ((memoryKind == GcHeap) && m_pCompiler->byrefStatesMatchGcHeapStates)
                 {
                     // We've already propagated the "out" number to the phi shared with
                     // ByrefExposed, but still need to update bbMemorySsaPhiFunc to be in sync
@@ -897,7 +906,7 @@ void SsaBuilder::AddPhiArgsToSuccessors(BasicBlock* block)
 
                 if (succMemoryPhi == BasicBlock::EmptyMemoryPhiDef)
                 {
-                    succMemoryPhi = new (m_compiler) BasicBlock::MemoryPhiArg(block->bbMemorySsaNumOut[memoryKind]);
+                    succMemoryPhi = new (m_pCompiler) BasicBlock::MemoryPhiArg(block->bbMemorySsaNumOut[memoryKind]);
                 }
                 else
                 {
@@ -918,7 +927,7 @@ void SsaBuilder::AddPhiArgsToSuccessors(BasicBlock* block)
                     }
                     if (!found)
                     {
-                        succMemoryPhi = new (m_compiler) BasicBlock::MemoryPhiArg(ssaNum, succMemoryPhi);
+                        succMemoryPhi = new (m_pCompiler) BasicBlock::MemoryPhiArg(ssaNum, succMemoryPhi);
                     }
                 }
                 DBG_SSA_JITDUMP("  Added phi arg for %s u:%d from " FMT_BB " in " FMT_BB ".\n",
@@ -930,7 +939,7 @@ void SsaBuilder::AddPhiArgsToSuccessors(BasicBlock* block)
         // If "succ" is the first block of a try block (and "block" is not also in that try block)
         // then we must look at the vars that have phi defs in the corresponding handler;
         // the current SSA name for such vars must be included as an argument to that phi.
-        if (m_compiler->bbIsTryBeg(succ))
+        if (m_pCompiler->bbIsTryBeg(succ))
         {
             assert(succ->hasTryIndex());
             unsigned tryInd = succ->getTryIndex();
@@ -941,7 +950,7 @@ void SsaBuilder::AddPhiArgsToSuccessors(BasicBlock* block)
                 if (block->hasTryIndex())
                 {
                     for (unsigned blockTryInd = block->getTryIndex(); blockTryInd != EHblkDsc::NO_ENCLOSING_INDEX;
-                         blockTryInd          = m_compiler->ehGetEnclosingTryIndex(blockTryInd))
+                         blockTryInd          = m_pCompiler->ehGetEnclosingTryIndex(blockTryInd))
                     {
                         if (blockTryInd == tryInd)
                         {
@@ -961,7 +970,7 @@ void SsaBuilder::AddPhiArgsToSuccessors(BasicBlock* block)
                     }
                 }
 
-                EHblkDsc* succTry = m_compiler->ehGetDsc(tryInd);
+                EHblkDsc* succTry = m_pCompiler->ehGetDsc(tryInd);
                 // This is necessarily true on the first iteration, but not
                 // necessarily on the second and subsequent.
                 if (succTry->ebdTryBeg != succ)
@@ -1011,8 +1020,9 @@ void SsaBuilder::AddPhiArgsToNewlyEnteredHandler(BasicBlock* predEnterBlock,
         // "succ", then we make sure the current SSA name for the var is one of the args of the phi node.
         // If not, go on.
         const unsigned   lclNum    = tree->AsLclVar()->GetLclNum();
-        const LclVarDsc* lclVarDsc = m_compiler->lvaGetDesc(lclNum);
-        if (!lclVarDsc->lvTracked || !VarSetOps::IsMember(m_compiler, predEnterBlock->bbLiveOut, lclVarDsc->lvVarIndex))
+        const LclVarDsc* lclVarDsc = m_pCompiler->lvaGetDesc(lclNum);
+        if (!lclVarDsc->lvTracked ||
+            !VarSetOps::IsMember(m_pCompiler, predEnterBlock->bbLiveOut, lclVarDsc->lvVarIndex))
         {
             continue;
         }
@@ -1029,7 +1039,7 @@ void SsaBuilder::AddPhiArgsToNewlyEnteredHandler(BasicBlock* predEnterBlock,
         BasicBlock::MemoryPhiArg*& handlerMemoryPhi = handlerStart->bbMemorySsaPhiFunc[memoryKind];
         if (handlerMemoryPhi != nullptr)
         {
-            if ((memoryKind == GcHeap) && m_compiler->byrefStatesMatchGcHeapStates)
+            if ((memoryKind == GcHeap) && m_pCompiler->byrefStatesMatchGcHeapStates)
             {
                 // We've already added the arg to the phi shared with ByrefExposed if needed,
                 // but still need to update bbMemorySsaPhiFunc to stay in sync.
@@ -1046,7 +1056,7 @@ void SsaBuilder::AddPhiArgsToNewlyEnteredHandler(BasicBlock* predEnterBlock,
             if (handlerMemoryPhi == BasicBlock::EmptyMemoryPhiDef)
             {
                 handlerMemoryPhi =
-                    new (m_compiler) BasicBlock::MemoryPhiArg(predEnterBlock->bbMemorySsaNumOut[memoryKind]);
+                    new (m_pCompiler) BasicBlock::MemoryPhiArg(predEnterBlock->bbMemorySsaNumOut[memoryKind]);
             }
             else
             {
@@ -1055,7 +1065,7 @@ void SsaBuilder::AddPhiArgsToNewlyEnteredHandler(BasicBlock* predEnterBlock,
                 // due to nested try-begins each having preds with the same live-out memory def.
                 // Avoid doing quadratic processing on handler phis, and instead live with the
                 // occasional redundancy.
-                handlerMemoryPhi = new (m_compiler)
+                handlerMemoryPhi = new (m_pCompiler)
                     BasicBlock::MemoryPhiArg(predEnterBlock->bbMemorySsaNumOut[memoryKind], handlerMemoryPhi);
             }
             DBG_SSA_JITDUMP("  Added phi arg for %s u:%d from " FMT_BB " in " FMT_BB ".\n", memoryKindNames[memoryKind],
@@ -1075,53 +1085,53 @@ void SsaBuilder::RenameVariables()
 {
     JITDUMP("*************** In SsaBuilder::RenameVariables()\n");
 
-    m_compiler->Metrics.VarsInSsa = 0;
+    m_pCompiler->Metrics.VarsInSsa = 0;
     // The first thing we do is treat parameters and must-init variables as if they have a
     // virtual definition before entry -- they start out at SSA name 1.
-    for (unsigned lclNum = 0; lclNum < m_compiler->lvaCount; lclNum++)
+    for (unsigned lclNum = 0; lclNum < m_pCompiler->lvaCount; lclNum++)
     {
-        if (!m_compiler->lvaInSsa(lclNum))
+        if (!m_pCompiler->lvaInSsa(lclNum))
         {
             continue;
         }
 
-        m_compiler->Metrics.VarsInSsa++;
+        m_pCompiler->Metrics.VarsInSsa++;
 
-        LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+        LclVarDsc* varDsc = m_pCompiler->lvaGetDesc(lclNum);
         assert(varDsc->lvTracked);
 
-        if (varDsc->lvIsParam || m_compiler->info.compInitMem || varDsc->lvMustInit ||
+        if (varDsc->lvIsParam || m_pCompiler->info.compInitMem || varDsc->lvMustInit ||
             (varTypeIsGC(varDsc) && !varDsc->lvHasExplicitInit) ||
-            VarSetOps::IsMember(m_compiler, m_compiler->fgFirstBB->bbLiveIn, varDsc->lvVarIndex))
+            VarSetOps::IsMember(m_pCompiler, m_pCompiler->fgFirstBB->bbLiveIn, varDsc->lvVarIndex))
         {
             unsigned ssaNum = varDsc->lvPerSsaData.AllocSsaNum(m_allocator);
 
             // In ValueNum we'd assume un-inited variables get FIRST_SSA_NUM.
             assert(ssaNum == SsaConfig::FIRST_SSA_NUM);
 
-            m_renameStack.Push(m_compiler->fgFirstBB, lclNum, ssaNum);
+            m_renameStack.Push(m_pCompiler->fgFirstBB, lclNum, ssaNum);
         }
     }
 
     // In ValueNum we'd assume un-inited memory gets FIRST_SSA_NUM.
     // The memory is a parameter.  Use FIRST_SSA_NUM as first SSA name.
-    unsigned initMemorySsaNum = m_compiler->lvMemoryPerSsaData.AllocSsaNum(m_allocator);
+    unsigned initMemorySsaNum = m_pCompiler->lvMemoryPerSsaData.AllocSsaNum(m_allocator);
     assert(initMemorySsaNum == SsaConfig::FIRST_SSA_NUM);
     for (MemoryKind memoryKind : allMemoryKinds())
     {
-        if ((memoryKind == GcHeap) && m_compiler->byrefStatesMatchGcHeapStates)
+        if ((memoryKind == GcHeap) && m_pCompiler->byrefStatesMatchGcHeapStates)
         {
             // GcHeap shares its stack with ByrefExposed; don't re-push.
             continue;
         }
-        m_renameStack.PushMemory(memoryKind, m_compiler->fgFirstBB, initMemorySsaNum);
+        m_renameStack.PushMemory(memoryKind, m_pCompiler->fgFirstBB, initMemorySsaNum);
     }
 
     // Initialize the memory ssa numbers for unreachable blocks. ValueNum expects
     // memory ssa numbers to have some initial value.
-    for (BasicBlock* const block : m_compiler->Blocks())
+    for (BasicBlock* const block : m_pCompiler->Blocks())
     {
-        if (!m_compiler->m_dfsTree->Contains(block))
+        if (!m_pCompiler->m_dfsTree->Contains(block))
         {
             for (MemoryKind memoryKind : allMemoryKinds())
             {
@@ -1157,8 +1167,8 @@ void SsaBuilder::RenameVariables()
         }
     };
 
-    SsaRenameDomTreeVisitor visitor(m_compiler, this, &m_renameStack);
-    visitor.WalkTree(m_compiler->m_domTree);
+    SsaRenameDomTreeVisitor visitor(m_pCompiler, this, &m_renameStack);
+    visitor.WalkTree(m_pCompiler->m_domTree);
 }
 
 //------------------------------------------------------------------------
@@ -1194,16 +1204,16 @@ void SsaBuilder::Build()
     JITDUMP("*************** In SsaBuilder::Build()\n");
 
     // Compute liveness on the graph.
-    m_compiler->fgSsaLiveness();
+    m_pCompiler->fgLocalVarLiveness();
     EndPhase(PHASE_BUILD_SSA_LIVENESS);
 
-    m_compiler->optRemoveRedundantZeroInits();
+    m_pCompiler->optRemoveRedundantZeroInits();
     EndPhase(PHASE_ZERO_INITS);
 
     // Mark all variables that will be tracked by SSA
-    for (unsigned lclNum = 0; lclNum < m_compiler->lvaCount; lclNum++)
+    for (unsigned lclNum = 0; lclNum < m_pCompiler->lvaCount; lclNum++)
     {
-        m_compiler->lvaTable[lclNum].lvInSsa = m_compiler->lvaGetDesc(lclNum)->lvTracked;
+        m_pCompiler->lvaTable[lclNum].lvInSsa = m_pCompiler->lvaGetDesc(lclNum)->lvTracked;
     }
 
     // Insert phi functions.
@@ -1213,7 +1223,7 @@ void SsaBuilder::Build()
     RenameVariables();
     EndPhase(PHASE_BUILD_SSA_RENAME);
 
-    JITDUMPEXEC(m_compiler->DumpSsaSummary());
+    JITDUMPEXEC(m_pCompiler->DumpSsaSummary());
 }
 
 #ifdef DEBUG
@@ -1331,7 +1341,7 @@ void Compiler::JitTestCheckSSA()
                 printf("  Node: ");
                 printTreeID(lcl);
                 printf(", SSA name = <%d, %d> -- SSA name class %d.\n", lcl->GetLclNum(), lcl->GetSsaNum(),
-                       (int)tlAndN.m_num);
+                       tlAndN.m_num);
             }
             SSAName ssaNm;
             if (labelToSSA->Lookup(tlAndN.m_num, &ssaNm))
@@ -1350,10 +1360,10 @@ void Compiler::JitTestCheckSSA()
                     printf("Node: ");
                     printTreeID(lcl);
                     printf(", SSA name = <%d, %d> was declared in SSA name class %d,\n", lcl->GetLclNum(),
-                           lcl->GetSsaNum(), (int)tlAndN.m_num);
+                           lcl->GetSsaNum(), tlAndN.m_num);
                     printf(
                         "but this SSA name <%d,%d> has already been associated with a different SSA name class: %d.\n",
-                        ssaNm.m_lvNum, ssaNm.m_ssaNum, (int)num2);
+                        ssaNm.m_lvNum, ssaNm.m_ssaNum, num2);
                     unreached();
                 }
                 // And the current node must be of the specified SSA family.
@@ -1362,7 +1372,7 @@ void Compiler::JitTestCheckSSA()
                     printf("Node: ");
                     printTreeID(lcl);
                     printf(", SSA name = <%d, %d> was declared in SSA name class %d,\n", lcl->GetLclNum(),
-                           lcl->GetSsaNum(), (int)tlAndN.m_num);
+                           lcl->GetSsaNum(), tlAndN.m_num);
                     printf("but that name class was previously bound to a different SSA name: <%d,%d>.\n",
                            ssaNm.m_lvNum, ssaNm.m_ssaNum);
                     unreached();
@@ -1379,9 +1389,8 @@ void Compiler::JitTestCheckSSA()
                     printf("Node: ");
                     printTreeID(lcl);
                     printf(", SSA name = <%d, %d> was declared in SSA name class %d,\n", lcl->GetLclNum(),
-                           lcl->GetSsaNum(), (int)tlAndN.m_num);
-                    printf("but this SSA name has already been associated with a different name class: %d.\n",
-                           (int)num);
+                           lcl->GetSsaNum(), tlAndN.m_num);
+                    printf("but this SSA name has already been associated with a different name class: %d.\n", num);
                     unreached();
                 }
                 // Add to both mappings.
@@ -1417,7 +1426,7 @@ void IncrementalLiveInBuilder::MarkLiveInBackwards(unsigned              lclNum,
         return;
     }
 
-    if (!m_compiler->AddInsertedSsaLiveIn(use.Block, lclNum))
+    if (!m_comp->AddInsertedSsaLiveIn(use.Block, lclNum))
     {
         // We've already marked this block as live-in before -- no need to
         // repeat that work (everyone should agree on reaching defs)
@@ -1431,7 +1440,7 @@ void IncrementalLiveInBuilder::MarkLiveInBackwards(unsigned              lclNum,
     {
         BasicBlock* block = m_queue.Pop();
 
-        for (FlowEdge* edge = m_compiler->BlockPredsWithEH(block); edge != nullptr; edge = edge->getNextPredEdge())
+        for (FlowEdge* edge = m_comp->BlockPredsWithEH(block); edge != nullptr; edge = edge->getNextPredEdge())
         {
             BasicBlock* pred = edge->getSourceBlock();
             if (pred == reachingDef.Block)
@@ -1439,7 +1448,7 @@ void IncrementalLiveInBuilder::MarkLiveInBackwards(unsigned              lclNum,
                 continue;
             }
 
-            if (m_compiler->AddInsertedSsaLiveIn(pred, lclNum))
+            if (m_comp->AddInsertedSsaLiveIn(pred, lclNum))
             {
                 m_queue.Push(pred);
             }
@@ -1477,39 +1486,39 @@ UseDefLocation IncrementalSsaBuilder::FindOrCreateReachingDef(const UseDefLocati
             Statement* phiDef = GetPhiNode(dom, m_lclNum);
             if (phiDef == nullptr)
             {
-                phiDef = SsaBuilder::InsertPhi(m_compiler, dom, m_lclNum);
+                phiDef = SsaBuilder::InsertPhi(m_comp, dom, m_lclNum);
 
-                LclVarDsc* dsc    = m_compiler->lvaGetDesc(m_lclNum);
-                unsigned   ssaNum = dsc->lvPerSsaData.AllocSsaNum(m_compiler->getAllocator(CMK_SSA), dom,
+                LclVarDsc* dsc    = m_comp->lvaGetDesc(m_lclNum);
+                unsigned   ssaNum = dsc->lvPerSsaData.AllocSsaNum(m_comp->getAllocator(CMK_SSA), dom,
                                                                   phiDef->GetRootNode()->AsLclVarCommon());
                 phiDef->GetRootNode()->AsLclVar()->SetSsaNum(ssaNum);
 
                 GenTreePhi* phi = phiDef->GetRootNode()->AsLclVar()->Data()->AsPhi();
 
                 // The local is always live into blocks with phi defs.
-                bool marked = m_compiler->AddInsertedSsaLiveIn(dom, m_lclNum);
+                bool marked = m_comp->AddInsertedSsaLiveIn(dom, m_lclNum);
                 assert(marked);
 
-                for (FlowEdge* predEdge = m_compiler->BlockPredsWithEH(dom); predEdge != nullptr;
+                for (FlowEdge* predEdge = m_comp->BlockPredsWithEH(dom); predEdge != nullptr;
                      predEdge           = predEdge->getNextPredEdge())
                 {
                     BasicBlock* pred = predEdge->getSourceBlock();
-                    if (!m_compiler->m_dfsTree->Contains(pred))
+                    if (!m_comp->m_dfsTree->Contains(pred))
                     {
                         continue;
                     }
 
                     UseDefLocation phiArgUse         = UseDefLocation(pred, nullptr, nullptr);
                     UseDefLocation phiArgReachingDef = FindOrCreateReachingDef(phiArgUse);
-                    SsaBuilder::AddNewPhiArg(m_compiler, dom, phiDef, phi, m_lclNum,
-                                             phiArgReachingDef.Tree->GetSsaNum(), pred);
+                    SsaBuilder::AddNewPhiArg(m_comp, dom, phiDef, phi, m_lclNum, phiArgReachingDef.Tree->GetSsaNum(),
+                                             pred);
 
                     // The phi arg is modelled at the end of the pred block;
                     // mark liveness for it.
                     m_liveInBuilder.MarkLiveInBackwards(m_lclNum, phiArgUse, phiArgReachingDef);
                 }
 
-                m_compiler->fgValueNumberPhiDef(phiDef->GetRootNode()->AsLclVar(), dom);
+                m_comp->fgValueNumberPhiDef(phiDef->GetRootNode()->AsLclVar(), dom);
 
                 JITDUMP("  New phi def:\n");
                 DISPSTMT(phiDef);
@@ -1546,8 +1555,9 @@ bool IncrementalSsaBuilder::FindReachingDefInBlock(const UseDefLocation& use, Ba
     Statement*     latestDefStmt = nullptr;
     GenTreeLclVar* latestTree    = nullptr;
 
-    for (UseDefLocation& candidate : m_defs.BottomUpOrder())
+    for (int i = 0; i < m_defs.Height(); i++)
     {
+        UseDefLocation& candidate = m_defs.BottomRef(i);
         if (candidate.Block != block)
         {
             continue;
@@ -1564,7 +1574,7 @@ bool IncrementalSsaBuilder::FindReachingDefInBlock(const UseDefLocation& use, Ba
         }
 
         if ((candidate.Block == use.Block) && (use.Stmt != nullptr) &&
-            (m_compiler->gtLatestStatement(use.Stmt, candidate.Stmt) != use.Stmt))
+            (m_comp->gtLatestStatement(use.Stmt, candidate.Stmt) != use.Stmt))
         {
             // Def is after use
             continue;
@@ -1575,7 +1585,7 @@ bool IncrementalSsaBuilder::FindReachingDefInBlock(const UseDefLocation& use, Ba
             latestTree = nullptr;
         }
         else if ((latestDefStmt == nullptr) ||
-                 (m_compiler->gtLatestStatement(candidate.Stmt, latestDefStmt) == candidate.Stmt))
+                 (m_comp->gtLatestStatement(candidate.Stmt, latestDefStmt) == candidate.Stmt))
         {
             latestDefStmt = candidate.Stmt;
             latestTree    = candidate.Tree;
@@ -1655,19 +1665,19 @@ bool IncrementalSsaBuilder::FinalizeDefs()
     assert(!m_finalizedDefs);
 
 #ifdef DEBUG
-    if (m_compiler->verbose)
+    if (m_comp->verbose)
     {
         printf("Finalizing defs for SSA insertion of V%02u\n", m_lclNum);
         printf("  %d defs:", m_defs.Height());
-        for (const UseDefLocation& def : m_defs.BottomUpOrder())
+        for (int i = 0; i < m_defs.Height(); i++)
         {
-            printf(" [%06u]", Compiler::dspTreeID(def.Tree));
+            printf(" [%06u]", Compiler::dspTreeID(m_defs.Bottom(i).Tree));
         }
         printf("\n");
     }
 #endif
 
-    LclVarDsc* dsc = m_compiler->lvaGetDesc(m_lclNum);
+    LclVarDsc* dsc = m_comp->lvaGetDesc(m_lclNum);
 
     if (m_defs.Height() == 1)
     {
@@ -1676,31 +1686,31 @@ bool IncrementalSsaBuilder::FinalizeDefs()
 
         UseDefLocation& def = m_defs.BottomRef(0);
 
-        unsigned ssaNum = dsc->lvPerSsaData.AllocSsaNum(m_compiler->getAllocator(CMK_SSA), def.Block, def.Tree);
+        unsigned ssaNum = dsc->lvPerSsaData.AllocSsaNum(m_comp->getAllocator(CMK_SSA), def.Block, def.Tree);
         def.Tree->SetSsaNum(ssaNum);
         JITDUMP("  [%06u] d:%u\n", Compiler::dspTreeID(def.Tree), ssaNum);
         dsc->lvInSsa                         = true;
-        dsc->GetPerSsaData(ssaNum)->m_vnPair = m_compiler->vnStore->VNPNormalPair(def.Tree->Data()->gtVNPair);
+        dsc->GetPerSsaData(ssaNum)->m_vnPair = m_comp->vnStore->VNPNormalPair(def.Tree->Data()->gtVNPair);
         INDEBUG(m_finalizedDefs = true);
         return true;
     }
 
-    if (m_compiler->m_dfsTree == nullptr)
+    if (m_comp->m_dfsTree == nullptr)
     {
-        m_compiler->m_dfsTree = m_compiler->fgComputeDfs();
+        m_comp->m_dfsTree = m_comp->fgComputeDfs();
     }
 
-    if (m_compiler->m_domTree == nullptr)
+    if (m_comp->m_domTree == nullptr)
     {
-        m_compiler->m_domTree = FlowGraphDominatorTree::Build(m_compiler->m_dfsTree);
+        m_comp->m_domTree = FlowGraphDominatorTree::Build(m_comp->m_dfsTree);
     }
 
-    if (m_compiler->m_domFrontiers == nullptr)
+    if (m_comp->m_domFrontiers == nullptr)
     {
-        m_compiler->m_domFrontiers = FlowGraphDominanceFrontiers::Build(m_compiler->m_domTree);
+        m_comp->m_domFrontiers = FlowGraphDominanceFrontiers::Build(m_comp->m_domTree);
     }
 
-    m_poTraits                   = BitVecTraits(m_compiler->m_dfsTree->PostOrderTraits());
+    m_poTraits                   = BitVecTraits(m_comp->m_dfsTree->PostOrderTraits());
     m_defBlocks                  = BitVecOps::MakeEmpty(&m_poTraits);
     m_iteratedDominanceFrontiers = BitVecOps::MakeEmpty(&m_poTraits);
 
@@ -1708,13 +1718,13 @@ bool IncrementalSsaBuilder::FinalizeDefs()
     // the blocks that unpruned phi definitions would be inserted into. We
     // insert the phis lazily to end up with pruned SSA, but we still need to
     // know which blocks are candidates for phis.
-    BlkVector idf(m_compiler->getAllocator(CMK_SSA));
+    BlkVector idf(m_comp->getAllocator(CMK_SSA));
 
-    for (UseDefLocation& def : m_defs.BottomUpOrder())
+    for (int i = 0; i < m_defs.Height(); i++)
     {
-        BasicBlock* block = def.Block;
+        BasicBlock* block = m_defs.BottomRef(i).Block;
         idf.clear();
-        m_compiler->m_domFrontiers->ComputeIteratedDominanceFrontier(block, &idf);
+        m_comp->m_domFrontiers->ComputeIteratedDominanceFrontier(block, &idf);
 
         for (BasicBlock* idfBlock : idf)
         {
@@ -1731,17 +1741,18 @@ bool IncrementalSsaBuilder::FinalizeDefs()
     }
 
     // Alloc SSA numbers for all real definitions.
-    for (UseDefLocation& def : m_defs.BottomUpOrder())
+    for (int i = 0; i < m_defs.Height(); i++)
     {
-        if (m_compiler->m_dfsTree->Contains(def.Block))
+        UseDefLocation& def = m_defs.BottomRef(i);
+        if (m_comp->m_dfsTree->Contains(def.Block))
         {
             BitVecOps::AddElemD(&m_poTraits, m_defBlocks, def.Block->bbPostorderNum);
         }
 
-        unsigned ssaNum = dsc->lvPerSsaData.AllocSsaNum(m_compiler->getAllocator(CMK_SSA), def.Block, def.Tree);
+        unsigned ssaNum = dsc->lvPerSsaData.AllocSsaNum(m_comp->getAllocator(CMK_SSA), def.Block, def.Tree);
         def.Tree->SetSsaNum(ssaNum);
         LclSsaVarDsc* ssaDsc = dsc->GetPerSsaData(ssaNum);
-        ssaDsc->m_vnPair     = m_compiler->vnStore->VNPNormalPair(def.Tree->Data()->gtVNPair);
+        ssaDsc->m_vnPair     = m_comp->vnStore->VNPNormalPair(def.Tree->Data()->gtVNPair);
         JITDUMP("  [%06u] d:%u\n", Compiler::dspTreeID(def.Tree), ssaNum);
     }
 
@@ -1776,7 +1787,7 @@ void IncrementalSsaBuilder::InsertUse(const UseDefLocation& use)
     }
     else
     {
-        if (!m_compiler->m_dfsTree->Contains(use.Block))
+        if (!m_comp->m_dfsTree->Contains(use.Block))
         {
             reachingDef = m_defs.Bottom(0);
             JITDUMP("  Use is in unreachable block " FMT_BB ", using first def [%06u] in " FMT_BB "\n",
@@ -1793,6 +1804,6 @@ void IncrementalSsaBuilder::InsertUse(const UseDefLocation& use)
     use.Tree->SetSsaNum(reachingDef.Tree->GetSsaNum());
     m_liveInBuilder.MarkLiveInBackwards(m_lclNum, use, reachingDef);
 
-    LclVarDsc* dsc = m_compiler->lvaGetDesc(m_lclNum);
+    LclVarDsc* dsc = m_comp->lvaGetDesc(m_lclNum);
     dsc->GetPerSsaData(reachingDef.Tree->GetSsaNum())->AddUse(use.Block);
 }

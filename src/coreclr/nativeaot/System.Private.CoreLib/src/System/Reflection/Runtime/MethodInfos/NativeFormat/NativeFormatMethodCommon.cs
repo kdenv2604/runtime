@@ -3,7 +3,10 @@
 
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection.Runtime.CustomAttributes;
 using System.Reflection.Runtime.General;
+using System.Reflection.Runtime.ParameterInfos;
+using System.Reflection.Runtime.ParameterInfos.NativeFormat;
 using System.Reflection.Runtime.TypeInfos;
 using System.Reflection.Runtime.TypeInfos.NativeFormat;
 
@@ -24,7 +27,7 @@ namespace System.Reflection.Runtime.MethodInfos.NativeFormat
 
         public MethodBaseInvoker GetUncachedMethodInvoker(RuntimeTypeInfo[] methodArguments, MemberInfo exceptionPertainant, out Exception exception)
         {
-            return ReflectionCoreExecution.ExecutionEnvironment.GetMethodInvoker(DeclaringType, new QMethodDefinition(Reader, MethodHandle), methodArguments, exceptionPertainant, MethodSignature.Parameters.Count, out exception);
+            return ReflectionCoreExecution.ExecutionEnvironment.GetMethodInvoker(DeclaringType, new QMethodDefinition(Reader, MethodHandle), methodArguments, exceptionPertainant, out exception);
         }
 
         public QSignatureTypeHandle[] QualifiedMethodSignature
@@ -53,7 +56,21 @@ namespace System.Reflection.Runtime.MethodInfos.NativeFormat
             }
         }
 
-        public ParameterHandleCollection ParameterHandles => _method.Parameters;
+        public void FillInMetadataDescribedParameters(ref VirtualRuntimeParameterInfoArray result, QSignatureTypeHandle[] typeSignatures, MethodBase contextMethod, TypeContext typeContext)
+        {
+            foreach (ParameterHandle parameterHandle in _method.Parameters)
+            {
+                Parameter parameterRecord = parameterHandle.GetParameter(_reader);
+                int index = parameterRecord.Sequence;
+                result[index] =
+                    NativeFormatMethodParameterInfo.GetNativeFormatMethodParameterInfo(
+                        contextMethod,
+                        index - 1,
+                        parameterHandle,
+                        typeSignatures[index],
+                        typeContext);
+            }
+        }
 
         public int GenericParameterCount => MethodHandle.GetMethod(Reader).GenericParameters.Count;
 
@@ -225,9 +242,7 @@ namespace System.Reflection.Runtime.MethodInfos.NativeFormat
             return true;
         }
 
-        public MetadataReader GetMetadataReader() => _reader;
-
-        public CustomAttributeHandleCollection GetCustomAttributeHandles() => _method.CustomAttributes;
+        public IEnumerable<CustomAttributeData> TrueCustomAttributes => RuntimeCustomAttributeData.GetCustomAttributes(_reader, _method.CustomAttributes);
 
         public override bool Equals(object obj)
         {

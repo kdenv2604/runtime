@@ -10,7 +10,6 @@ using System.Reflection;
 using System.Runtime.Serialization.DataContracts;
 using System.Text;
 using System.Xml;
-using System.Xml.Serialization;
 
 namespace System.Runtime.Serialization.Json
 {
@@ -27,7 +26,7 @@ namespace System.Runtime.Serialization.Json
 
         internal XmlObjectSerializerWriteContextComplexJson(DataContractJsonSerializer serializer, DataContract rootTypeDataContract)
 #pragma warning disable SYSLIB0050 // StreamingContext ctor is obsolete
-            : base(serializer, serializer.MaxItemsInObjectGraph, new StreamingContext(StreamingContextStates.All), serializer.IgnoreExtensionDataObject, serializer.SerializationSurrogateProvider)
+            : base(serializer, serializer.MaxItemsInObjectGraph, new StreamingContext(StreamingContextStates.All), serializer.IgnoreExtensionDataObject)
 #pragma warning restore SYSLIB0050
         {
             _emitXsiType = serializer.EmitTypeInformation;
@@ -102,7 +101,7 @@ namespace System.Runtime.Serialization.Json
                    object.ReferenceEquals(contract.Namespace, declaredContract.Namespace)) ||
                  (contract.Name.Value == declaredContract.Name.Value &&
                  contract.Namespace.Value == declaredContract.Namespace.Value)) &&
-                 (contract.UnderlyingType != typeof(object[])) &&
+                 (contract.UnderlyingType != Globals.TypeOfObjectArray) &&
                  (_emitXsiType != EmitTypeInformation.Never))
             {
                 // We always deserialize collections assigned to System.Object as object[]
@@ -234,7 +233,7 @@ namespace System.Runtime.Serialization.Json
                     }
                     obj = genericDictionaryObj;
                 }
-                dataContract = GetDataContract(typeof(IEnumerable));
+                dataContract = GetDataContract(Globals.TypeOfIEnumerable);
             }
         }
 
@@ -293,22 +292,22 @@ namespace System.Runtime.Serialization.Json
         internal override void WriteExtensionDataTypeInfo(XmlWriterDelegator xmlWriter, IDataNode dataNode)
         {
             Type dataType = dataNode.DataType;
-            if (dataType == typeof(ClassDataNode) ||
-                dataType == typeof(ISerializableDataNode))
+            if (dataType == Globals.TypeOfClassDataNode ||
+                dataType == Globals.TypeOfISerializableDataNode)
             {
                 xmlWriter.WriteAttributeString(null, JsonGlobals.typeString, null, JsonGlobals.objectString);
                 base.WriteExtensionDataTypeInfo(xmlWriter, dataNode);
             }
-            else if (dataType == typeof(CollectionDataNode))
+            else if (dataType == Globals.TypeOfCollectionDataNode)
             {
                 xmlWriter.WriteAttributeString(null, JsonGlobals.typeString, null, JsonGlobals.arrayString);
                 // Don't write __type for collections
             }
-            else if (dataType == typeof(XmlDataNode))
+            else if (dataType == Globals.TypeOfXmlDataNode)
             {
                 // Don't write type or __type for XML types because we serialize them to strings
             }
-            else if ((dataType == typeof(object)) && (dataNode.Value != null))
+            else if ((dataType == Globals.TypeOfObject) && (dataNode.Value != null))
             {
                 DataContract dc = GetDataContract(dataNode.Value.GetType());
                 if (RequiresJsonTypeInfo(dc))
@@ -321,7 +320,7 @@ namespace System.Runtime.Serialization.Json
         internal static void VerifyObjectCompatibilityWithInterface(DataContract contract, object graph, Type declaredType)
         {
             Type contractType = contract.GetType();
-            if ((contractType == typeof(XmlDataContract)) && !typeof(IXmlSerializable).IsAssignableFrom(declaredType))
+            if ((contractType == typeof(XmlDataContract)) && !Globals.TypeOfIXmlSerializable.IsAssignableFrom(declaredType))
             {
                 throw XmlObjectSerializer.CreateSerializationException(SR.Format(SR.XmlObjectAssignedToIncompatibleInterface, graph.GetType(), declaredType));
             }
@@ -358,7 +357,7 @@ namespace System.Runtime.Serialization.Json
         {
             if ((oldItemContract != null) &&
                 oldItemContract.UnderlyingType.IsGenericType &&
-                (oldItemContract.UnderlyingType.GetGenericTypeDefinition() == typeof(KeyValue<,>)))
+                (oldItemContract.UnderlyingType.GetGenericTypeDefinition() == Globals.TypeOfKeyValue))
             {
                 return DataContract.GetDataContract(oldItemContract.UnderlyingType);
             }
@@ -413,7 +412,7 @@ namespace System.Runtime.Serialization.Json
                 if (collectionContract.ItemType.IsGenericType
                     && collectionContract.ItemType.GetGenericTypeDefinition() == typeof(KeyValue<,>))
                 {
-                    itemContract = context.GetDataContract(typeof(System.Collections.Generic.KeyValuePair<,>).MakeGenericType(collectionContract.ItemType.GetGenericArguments()));
+                    itemContract = context.GetDataContract(Globals.TypeOfKeyValuePair.MakeGenericType(collectionContract.ItemType.GetGenericArguments()));
                 }
                 else
                 {

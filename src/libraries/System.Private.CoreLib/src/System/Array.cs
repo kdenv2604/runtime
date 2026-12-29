@@ -39,30 +39,6 @@ namespace System
                 new ReadOnlyCollection<T>(array);
         }
 
-        /// <summary>
-        /// Creates a new array of the specified length, with each element initialized to the specified value.
-        /// </summary>
-        /// <param name="length">The length of the array.</param>
-        /// <param name="value">The value with which to initialize each element.</param>
-        /// <typeparam name="T">The type of the elements in the array.</typeparam>
-        /// <returns>A new array of the specified length, with each element initialized to <paramref name="value"/>.</returns>
-        /// <exception cref="ArgumentOutOfRangeException"><paramref name="length"/> is negative.</exception>
-        public static T[] CreateFilled<T>(int length, T value)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegative(length);
-
-            if (value is null)
-            {
-                // We are sure value is bitwise equal to default(T) so we might be able to skip the Fill call. This benefits cases where
-                // RuntimeHelpers.IsReferenceOrContainsReferences<T>() is because then GC.AllocateUninitializedArray is zero initialized.
-                return new T[length];
-            }
-
-            T[] array = GC.AllocateUninitializedArray<T>(length);
-            Fill(array, value);
-            return array;
-        }
-
         public static void Resize<T>([NotNull] ref T[]? array, int newSize)
         {
             if (newSize < 0)
@@ -376,8 +352,6 @@ namespace System
             Copy(sourceArray, isourceIndex, destinationArray, idestinationIndex, ilength);
         }
 
-#if !MONO // implementation details of MethodTable
-
         // Provides a strong exception guarantee - either it succeeds, or
         // it throws an exception with no side effects.  The arrays must be
         // compatible array types based on the array element type - this
@@ -385,8 +359,10 @@ namespace System
         // It will up-cast, assuming the array types are correct.
         public static void ConstrainedCopy(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length)
         {
-            Copy(sourceArray, sourceIndex, destinationArray, destinationIndex, length, reliable: true);
+            CopyImpl(sourceArray, sourceIndex, destinationArray, destinationIndex, length, reliable: true);
         }
+
+#if !MONO // implementation details of MethodTable
 
         // Copies length elements from sourceArray, starting at index 0, to
         // destinationArray, starting at index 0.
@@ -420,12 +396,7 @@ namespace System
 
         // Copies length elements from sourceArray, starting at sourceIndex, to
         // destinationArray, starting at destinationIndex.
-        public static void Copy(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length)
-        {
-            Copy(sourceArray, sourceIndex, destinationArray, destinationIndex, length, reliable: false);
-        }
-
-        private static unsafe void Copy(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length, bool reliable)
+        public static unsafe void Copy(Array sourceArray, int sourceIndex, Array destinationArray, int destinationIndex, int length)
         {
             if (sourceArray != null && destinationArray != null)
             {
@@ -452,7 +423,7 @@ namespace System
             }
 
             // Less common
-            CopyImpl(sourceArray, sourceIndex, destinationArray, destinationIndex, length, reliable);
+            CopyImpl(sourceArray, sourceIndex, destinationArray, destinationIndex, length, reliable: false);
         }
 
         // Reliability-wise, this method will either possibly corrupt your
@@ -839,12 +810,6 @@ namespace System
         {
             if (indices == null)
                 ThrowHelper.ThrowArgumentNullException(ExceptionArgument.indices);
-
-            return GetValue(new ReadOnlySpan<int>(indices));
-        }
-
-        public object? GetValue(params ReadOnlySpan<int> indices)
-        {
             if (Rank != indices.Length)
                 ThrowHelper.ThrowArgumentException(ExceptionResource.Arg_RankIndices);
 
@@ -903,12 +868,6 @@ namespace System
         {
             if (indices == null)
                 ThrowHelper.ThrowArgumentNullException(ExceptionArgument.indices);
-
-            SetValue(value, new ReadOnlySpan<int>(indices));
-        }
-
-        public void SetValue(object? value, params ReadOnlySpan<int> indices)
-        {
             if (Rank != indices.Length)
                 ThrowHelper.ThrowArgumentException(ExceptionResource.Arg_RankIndices);
 
@@ -1589,27 +1548,15 @@ namespace System
                 ThrowHelper.ThrowArgumentNullException(ExceptionArgument.match);
             }
 
-            InlineArray4<T> stackAllocatedMatches = default;
-            Span<T> span = stackAllocatedMatches;
-            int foundCount = 0;
-            T[]? values = null;
-
-            foreach (T value in array)
+            List<T> list = new List<T>();
+            for (int i = 0; i < array.Length; i++)
             {
-                if (match(value))
+                if (match(array[i]))
                 {
-                    if (foundCount >= span.Length)
-                    {
-                        values = new T[Math.Min((uint)span.Length * 2, (uint)array.Length)];
-                        span.CopyTo(values);
-                        span = values;
-                    }
-
-                    span[foundCount++] = value;
+                    list.Add(array[i]);
                 }
             }
-
-            return values?.Length == foundCount ? values : span[..foundCount].ToArray();
+            return list.ToArray();
         }
 
         public static int FindIndex<T>(T[] array, Predicate<T> match)
@@ -2860,11 +2807,13 @@ namespace System
                     if (!(comparer.Compare(d, keys[lo + child - 1]) < 0))
                         break;
                     keys[lo + i - 1] = keys[lo + child - 1];
-                    items?[lo + i - 1] = items[lo + child - 1];
+                    if (items != null)
+                        items[lo + i - 1] = items[lo + child - 1];
                     i = child;
                 }
                 keys[lo + i - 1] = d;
-                items?[lo + i - 1] = dt;
+                if (items != null)
+                    items[lo + i - 1] = dt;
             }
 
             private void InsertionSort(int lo, int hi)
@@ -2880,11 +2829,13 @@ namespace System
                     while (j >= lo && comparer.Compare(t, keys[j]) < 0)
                     {
                         keys[j + 1] = keys[j];
-                        items?[j + 1] = items[j];
+                        if (items != null)
+                            items[j + 1] = items[j];
                         j--;
                     }
                     keys[j + 1] = t;
-                    items?[j + 1] = ti;
+                    if (items != null)
+                        items[j + 1] = ti;
                 }
             }
         }

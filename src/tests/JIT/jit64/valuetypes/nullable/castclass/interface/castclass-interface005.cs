@@ -15,7 +15,6 @@ using System.Runtime.InteropServices;
 using System;
 using Xunit;
 
-namespace castclass_interface005;
 public class NullableTest
 {
     private static bool BoxUnboxToNQ(object o)
@@ -29,7 +28,6 @@ public class NullableTest
     }
 
     [Fact]
-    [OuterLoop]
     public static int TestEntryPoint()
     {
         ImplementAllInterface<int>? s = Helper.Create(default(ImplementAllInterface<int>));

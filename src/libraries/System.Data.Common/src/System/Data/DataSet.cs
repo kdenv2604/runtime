@@ -1373,7 +1373,10 @@ namespace System.Data
                     }
                 }
 
-                dsNew?.EnforceConstraints = fEnforceConstraints;
+                if (null != dsNew)
+                {
+                    dsNew.EnforceConstraints = fEnforceConstraints;
+                }
                 return dsNew;
             }
             finally
@@ -3572,9 +3575,9 @@ namespace System.Data
             {
                 xmlTextParser.Normalized = fNormalization;
             }
-            else
+            else if (xmlTextReader != null)
             {
-                xmlTextReader?.Normalization = fNormalization;
+                xmlTextReader.Normalization = fNormalization;
             }
         }
 

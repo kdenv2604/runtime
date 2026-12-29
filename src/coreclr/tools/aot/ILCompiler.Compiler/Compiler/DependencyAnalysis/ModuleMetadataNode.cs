@@ -30,40 +30,46 @@ namespace ILCompiler.DependencyAnalysis
 
         public ModuleDesc Module => _module;
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
+            DependencyList dependencies = new DependencyList();
+
             // Global module type always generates metadata because it's really convenient to
             // have something in an assembly that always generates metadata.
-            sink.Add(factory.TypeMetadata(_module.GetGlobalModuleType()), "Global module type");
+            dependencies.Add(factory.TypeMetadata(_module.GetGlobalModuleType()), "Global module type");
             if (_module is EcmaModule ecmaModule
                 && ecmaModule.EntryPoint is MethodDesc entrypoint
                 && !factory.MetadataManager.IsReflectionBlocked(entrypoint))
             {
-                sink.Add(factory.ReflectedMethod(entrypoint), "Reflectable entrypoint");
+                dependencies.Add(factory.ReflectedMethod(entrypoint), "Reflectable entrypoint");
             }
 
             EcmaAssembly ecmaAssembly = (EcmaAssembly)_module;
 
             foreach (EcmaModule satelliteModule in ((UsageBasedMetadataManager)factory.MetadataManager).GetSatelliteAssemblies(ecmaAssembly))
             {
-                sink.Add(factory.ModuleMetadata(satelliteModule), "Satellite assembly");
+                dependencies.Add(factory.ModuleMetadata(satelliteModule), "Satellite assembly");
             }
+
+            return dependencies;
         }
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
-            CustomAttributeBasedDependencyAlgorithm.AddDependenciesDueToCustomAttributes(sink, factory, (EcmaAssembly)_module);
+            var dependencies = new List<CombinedDependencyListEntry>();
+            CustomAttributeBasedDependencyAlgorithm.AddDependenciesDueToCustomAttributes(ref dependencies, factory, (EcmaAssembly)_module);
+            return dependencies;
         }
 
         protected override string GetName(NodeFactory factory)
         {
-            return "Reflectable module: " + ((IAssemblyDesc)_module).GetName().Name;
+            return "Reflectable module: " + ((IAssemblyDesc)_module).GetName().FullName;
         }
 
         public override bool InterestingForDynamicDependencyAnalysis => false;
         public override bool HasDynamicDependencies => false;
         public override bool HasConditionalStaticDependencies => true;
         public override bool StaticDependenciesAreComputed => true;
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory factory) { }
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory factory) => null;
     }
 }

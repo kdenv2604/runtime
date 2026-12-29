@@ -793,7 +793,10 @@ namespace System.Linq.Expressions.Compiler
                     clone = Clone(node.Expressions, i);
                 }
 
-                clone?[i] = rewritten.Node;
+                if (clone != null)
+                {
+                    clone[i] = rewritten.Node;
+                }
             }
 
             if (action != RewriteAction.None)
@@ -899,7 +902,10 @@ namespace System.Linq.Expressions.Compiler
                         cloneTests = Clone(testValues, j);
                     }
 
-                    cloneTests?[j] = test.Node;
+                    if (cloneTests != null)
+                    {
+                        cloneTests[j] = test.Node;
+                    }
                 }
 
                 // And all the cases also run on the same stack level.
@@ -918,7 +924,10 @@ namespace System.Linq.Expressions.Compiler
                     clone ??= Clone(cases, i);
                 }
 
-                clone?[i] = @case;
+                if (clone != null)
+                {
+                    clone[i] = @case;
+                }
             }
 
             // default body also runs on initial stack
@@ -980,7 +989,10 @@ namespace System.Linq.Expressions.Compiler
                         clone ??= Clone(handlers, i);
                     }
 
-                    clone?[i] = handler;
+                    if (clone != null)
+                    {
+                        clone[i] = handler;
+                    }
                 }
             }
 

@@ -18,12 +18,13 @@
 #endif // TARGET_UNIX
 
 // Just a helper...
-FILE* MethodContextReader::OpenFile(const char* inputFile)
+HANDLE MethodContextReader::OpenFile(const char* inputFile, DWORD flags)
 {
-    FILE* fileHandle = fopen(inputFile, "rb");
-    if (fileHandle == nullptr)
+    HANDLE fileHandle =
+        CreateFileA(inputFile, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | flags, NULL);
+    if (fileHandle == INVALID_HANDLE_VALUE)
     {
-        LogError("Failed to open file '%s'. errno=%d", inputFile, errno);
+        LogError("Failed to open file '%s'. GetLastError()=%u", inputFile, GetLastError());
     }
     return fileHandle;
 }
@@ -64,7 +65,7 @@ std::string MethodContextReader::CheckForPairedFile(const std::string& fileName,
     if (suffix_offset == std::string::npos || suffix_offset == 0 || (tmp != to_lower(fileName.substr(suffix_offset))))
         return std::string();
 
-    if (!test_filename_available(fileName))
+    if (test_filename_available(fileName))
         return std::string();
 
     // next, check foo.orig.new from foo.orig
@@ -82,7 +83,7 @@ std::string MethodContextReader::CheckForPairedFile(const std::string& fileName,
 
 MethodContextReader::MethodContextReader(
     const char* inputFileName, const int* indexes, int indexCount, char* hash, int offset, int increment)
-    : fileHandle(nullptr)
+    : fileHandle(INVALID_HANDLE_VALUE)
     , fileSize(0)
     , curMCIndex(0)
     , Indexes(indexes)
@@ -122,16 +123,11 @@ MethodContextReader::MethodContextReader(
         this->tocFile.LoadToc(tocFileName.c_str());
 
     // we'll get here even if we don't have a valid index file
-    this->fileHandle = OpenFile(mchFileName.c_str());
-    if (this->fileHandle != nullptr)
+    this->fileHandle = OpenFile(mchFileName.c_str(), (this->hasTOC() && this->hasIndex()) ? FILE_ATTRIBUTE_NORMAL
+                                                                                          : FILE_FLAG_SEQUENTIAL_SCAN);
+    if (this->fileHandle != INVALID_HANDLE_VALUE)
     {
-        this->fileSize = fgetsize(this->fileHandle);
-        if (this->fileSize < 0)
-        {
-            LogError("Failed to get the size of '%s'. errno=%d", mchFileName.c_str(), errno);
-            fclose(this->fileHandle);
-            this->fileHandle = nullptr;
-        }
+        GetFileSizeEx(this->fileHandle, (PLARGE_INTEGER) & this->fileSize);
     }
 
     ReadExcludedMethods(mchFileName);
@@ -139,9 +135,9 @@ MethodContextReader::MethodContextReader(
 
 MethodContextReader::~MethodContextReader()
 {
-    if (fileHandle != nullptr)
+    if (fileHandle != INVALID_HANDLE_VALUE)
     {
-        fclose(this->fileHandle);
+        CloseHandle(this->fileHandle);
     }
 
     minipal_mutex_destroy(&this->mutex);
@@ -161,26 +157,30 @@ void MethodContextReader::ReleaseLock()
 
 bool MethodContextReader::atEof()
 {
-    return ftell_64(this->fileHandle) == this->fileSize;
+    int64_t pos = 0;
+    SetFilePointerEx(this->fileHandle, *(PLARGE_INTEGER)&pos, (PLARGE_INTEGER)&pos,
+                     FILE_CURRENT); // LARGE_INTEGER is a crime against humanity
+    return pos == this->fileSize;
 }
 
 MethodContextBuffer MethodContextReader::ReadMethodContextNoLock(bool justSkip)
 {
+    DWORD        bytesRead;
     char         buff[512];
     unsigned int totalLen = 0;
     if (atEof())
     {
         return MethodContextBuffer();
     }
-    Assert(fread(buff, 1, 2 + sizeof(unsigned int), this->fileHandle) == 2 + sizeof(unsigned int));
+    Assert(ReadFile(this->fileHandle, buff, 2 + sizeof(unsigned int), &bytesRead, NULL) == TRUE);
     AssertMsg((buff[0] == 'm') && (buff[1] == 'c'), "Didn't find magic number");
     memcpy(&totalLen, &buff[2], sizeof(unsigned int));
     if (justSkip)
     {
         int64_t pos = totalLen + 2;
         // Just move the file pointer ahead the correct number of bytes
-        AssertMsg(fsetpos_64(this->fileHandle, ftell_64(this->fileHandle) + pos) == 0,
-                  "fsetpos_64 failed (errno %d)", errno);
+        AssertMsg(SetFilePointerEx(this->fileHandle, *(PLARGE_INTEGER)&pos, (PLARGE_INTEGER)&pos, FILE_CURRENT) == TRUE,
+                  "SetFilePointerEx failed (Error %X)", GetLastError());
 
         // Increment curMCIndex as we advanced the file pointer by another MC
         ++curMCIndex;
@@ -190,7 +190,7 @@ MethodContextBuffer MethodContextReader::ReadMethodContextNoLock(bool justSkip)
     else
     {
         unsigned char* buff2 = new unsigned char[totalLen + 2]; // total + End Canary
-        Assert(fread(buff2, 1, totalLen + 2, this->fileHandle) == totalLen + 2);
+        Assert(ReadFile(this->fileHandle, buff2, totalLen + 2, &bytesRead, NULL) == TRUE);
 
         // Increment curMCIndex as we read another MC
         ++curMCIndex;
@@ -353,7 +353,7 @@ MethodContextBuffer MethodContextReader::GetNextMethodContextFromHash()
 
             MethodContext* mc;
 
-            if (!MethodContext::Initialize(-1, buff, mcb.size, /* readCompileResults */ true, &mc))
+            if (!MethodContext::Initialize(-1, buff, mcb.size, &mc))
                 return MethodContextBuffer(-1);
 
             mc->dumpMethodHashToBuffer(mcHash, MM3_HASH_BUFFER_SIZE);
@@ -417,7 +417,7 @@ bool MethodContextReader::hasTOC()
 
 bool MethodContextReader::isValid()
 {
-    return this->fileHandle != nullptr;
+    return this->fileHandle != INVALID_HANDLE_VALUE;
 }
 
 // Return a measure of "progress" through the method contexts, as follows:
@@ -438,7 +438,8 @@ double MethodContextReader::Progress()
     else
     {
         this->AcquireLock();
-        int64_t pos = ftell_64(this->fileHandle);
+        int64_t pos = 0;
+        SetFilePointerEx(this->fileHandle, *(PLARGE_INTEGER)&pos, (PLARGE_INTEGER)&pos, FILE_CURRENT);
         this->ReleaseLock();
         return (double)pos;
     }
@@ -511,7 +512,7 @@ MethodContextBuffer MethodContextReader::GetSpecificMethodContext(unsigned int m
     {
         return MethodContextBuffer(-2);
     }
-    if (fsetpos_64(this->fileHandle, pos) == 0)
+    if (SetFilePointerEx(this->fileHandle, *(PLARGE_INTEGER)&pos, (PLARGE_INTEGER)&pos, FILE_BEGIN))
     {
         // ReadMethodContext will release the lock, but we already acquired it
         MethodContextBuffer mcb = this->ReadMethodContext(false);
@@ -548,16 +549,17 @@ void MethodContextReader::ReadExcludedMethods(std::string mchFileName)
     {
         return;
     }
-    FILE* excludeFileHandle = OpenFile(excludeFileName.c_str());
-    if (excludeFileHandle != nullptr)
+    HANDLE excludeFileHandle = OpenFile(excludeFileName.c_str());
+    if (excludeFileHandle != INVALID_HANDLE_VALUE)
     {
-        int64_t excludeFileSizeLong = fgetsize(excludeFileHandle);
+        int64_t excludeFileSizeLong;
+        GetFileSizeEx(excludeFileHandle, (PLARGE_INTEGER)&excludeFileSizeLong);
         unsigned excludeFileSize = (unsigned)excludeFileSizeLong;
 
         char* buffer = new char[excludeFileSize + 1];
-        size_t bytesRead = fread(buffer, 1, excludeFileSize, excludeFileHandle);
-        bool  success = !ferror(excludeFileHandle);
-        fclose(excludeFileHandle);
+        DWORD bytesRead;
+        bool  success = (ReadFile(excludeFileHandle, buffer, excludeFileSize, &bytesRead, NULL) == TRUE);
+        CloseHandle(excludeFileHandle);
 
         if (!success || excludeFileSize != bytesRead)
         {
@@ -634,8 +636,9 @@ bool MethodContextReader::IsMethodExcluded(MethodContext* mc)
 
 void MethodContextReader::Reset(const int* newIndexes, int newIndexCount)
 {
-    int result = fsetpos_64(fileHandle, 0);
-    assert(result == 0);
+    int64_t pos    = 0;
+    BOOL    result = SetFilePointerEx(fileHandle, *(PLARGE_INTEGER)&pos, NULL, FILE_BEGIN);
+    assert(result);
 
     Indexes     = newIndexes;
     IndexCount  = newIndexCount;

@@ -28,19 +28,15 @@ namespace ILCompiler
         {
             foreach (MetadataType type in _module.GetAllTypes())
             {
-                bool skipCanonicalInstantiation = ReadyToRunLibraryRootProvider.SkipCanonicalInstantiation(type);
                 MetadataType typeWithMethods = type;
                 if (type.HasInstantiation)
                 {
-                    if (skipCanonicalInstantiation)
-                        continue;
-
-                    typeWithMethods = ReadyToRunLibraryRootProvider.InstantiateTypeIfPossible(type);
+                    typeWithMethods = ReadyToRunLibraryRootProvider.InstantiateIfPossible(type);
                     if (typeWithMethods == null)
                         continue;
                 }
 
-                RootMethods(typeWithMethods, skipCanonicalInstantiation, "Library module method", rootProvider, ((EcmaAssembly)_module.Assembly).HasAssemblyCustomAttribute("System.Runtime.CompilerServices", "InternalsVisibleToAttribute"));
+                RootMethods(typeWithMethods, "Library module method", rootProvider, ((EcmaAssembly)_module.Assembly).HasAssemblyCustomAttribute("System.Runtime.CompilerServices", "InternalsVisibleToAttribute"));
             }
 
             if (_module.EntryPoint is not null)
@@ -49,9 +45,8 @@ namespace ILCompiler
             }
         }
 
-        private void RootMethods(MetadataType type, bool skipCanonicalInstantiation, string reason, IRootingServiceProvider rootProvider, bool anyInternalsVisibleTo)
+        private void RootMethods(MetadataType type, string reason, IRootingServiceProvider rootProvider, bool anyInternalsVisibleTo)
         {
-            bool typeHasInstantiation = type.HasInstantiation;
             MethodImplRecord[] methodImplRecords = GetAllMethodImplRecordsForType((EcmaType)type.GetTypeDefinition());
             foreach (MethodDesc method in type.GetAllMethods())
             {
@@ -62,18 +57,9 @@ namespace ILCompiler
                 if (method.IsInternalCall)
                     continue;
 
-                bool methodHasInstantiation = method.HasInstantiation;
-                if ((typeHasInstantiation || methodHasInstantiation)
-                    && ReadyToRunLibraryRootProvider.SkipCanonicalInstantiation(method, skipCanonicalInstantiation))
-                    continue;
-
-                // String factories implement InternalCall constructors and are invoked by the runtime.
-                bool isStringConstructorFactory = type.IsString && method.Signature.IsStatic && method.Name == "Ctor"u8;
-
                 // If the method is not visible outside the assembly, then do not root the method.
                 // It will be rooted by any callers that require it and do not inline it.
                 if (!method.IsStaticConstructor
-                    && !isStringConstructorFactory
                     && method.GetTypicalMethodDefinition() is EcmaMethod ecma
                     && !ecma.GetEffectiveVisibility().IsExposedOutsideOfThisAssembly(anyInternalsVisibleTo))
                 {
@@ -108,9 +94,9 @@ namespace ILCompiler
                 }
 
                 MethodDesc methodToRoot = method;
-                if (methodHasInstantiation)
+                if (method.HasInstantiation)
                 {
-                    methodToRoot = ReadyToRunLibraryRootProvider.InstantiateMethodIfPossible(method);
+                    methodToRoot = ReadyToRunLibraryRootProvider.InstantiateIfPossible(method);
 
                     if (methodToRoot == null)
                         continue;

@@ -6,19 +6,26 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Text;
 
 #pragma warning disable CA1823 // analyzer incorrectly flags fixed buffer length const (https://github.com/dotnet/roslyn/issues/37593)
 
 internal static partial class Interop
 {
-    internal static partial class FreeBSDProcess
+    internal static partial class Process
     {
         private const ulong SecondsToNanoseconds = 1000000000;
         private const ulong MicroSecondsToNanoSeconds = 1000;
 
         // Constants from sys/sysctl.h
         private const int KERN_PROC_PATHNAME = 12;
+
+        internal struct proc_stats
+        {
+            internal long startTime;        /* time_t */
+            internal int nice;
+            internal ulong userTime;        /* in ticks */
+            internal ulong systemTime;      /* in ticks */
+        }
 
         /// <summary>
         /// Queries the OS for the list of all running processes and returns the PID for each
@@ -72,36 +79,16 @@ internal static partial class Interop
         {
             ReadOnlySpan<int> sysctlName = [CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, pid];
             byte* pBuffer = null;
-            uint bytesLength = 0;
+            int bytesLength = 0;
 
             try
             {
                 Interop.Sys.Sysctl(sysctlName, ref pBuffer, ref bytesLength);
-                return System.Text.Encoding.UTF8.GetString(pBuffer, (int)bytesLength - 1);
+                return System.Text.Encoding.UTF8.GetString(pBuffer, bytesLength - 1);
             }
             finally
             {
                 NativeMemory.Free(pBuffer);
-            }
-        }
-
-        /// <summary>Gets the parent process ID of a given process</summary>
-        /// <param name="pid">The PID (process ID) of the process</param>
-        public static unsafe int GetParentPid(int pid)
-        {
-            kinfo_proc* processInfo = GetProcInfo(pid, false, out int count);
-            try
-            {
-                if (count <= 0)
-                {
-                    throw new Win32Exception(SR.ProcessInformationUnavailable);
-                }
-
-                return processInfo->ki_ppid;
-            }
-            finally
-            {
-                NativeMemory.Free(processInfo);
             }
         }
 
@@ -120,11 +107,9 @@ internal static partial class Interop
 
             ProcessInfo info;
 
-            kinfo_proc* kinfo = null;
+            kinfo_proc* kinfo = GetProcInfo(pid, true, out int count);
             try
             {
-                kinfo = GetProcInfo(pid, true, out int count);
-
                 ArgumentOutOfRangeException.ThrowIfLessThan(count, 1, nameof(pid));
 
                 var process = new ReadOnlySpan<kinfo_proc>(kinfo, count);
@@ -132,9 +117,7 @@ internal static partial class Interop
                 // Get the process information for the specified pid
                 info = new ProcessInfo();
 
-                ReadOnlySpan<byte> comm = kinfo->ki_comm;
-                int nul = comm.IndexOf((byte)0);
-                info.ProcessName = Encoding.UTF8.GetString(nul >= 0 ? comm[..nul] : comm);
+                info.ProcessName = Marshal.PtrToStringUTF8((IntPtr)kinfo->ki_comm)!;
                 info.BasePriority = kinfo->ki_nice;
                 info.VirtualBytes = (long)kinfo->ki_size;
                 info.WorkingSet = kinfo->ki_rssize;
@@ -169,9 +152,9 @@ internal static partial class Interop
         /// Returns basic info about thread. If tis is 0, it will return
         /// info for process e.g. main thread.
         /// </returns>
-        public static unsafe Process.proc_stats GetThreadInfo(int pid, int tid)
+        public static unsafe proc_stats GetThreadInfo(int pid, int tid)
         {
-            Process.proc_stats ret = default;
+            proc_stats ret = default;
             int count;
 
             kinfo_proc* info = GetProcInfo(pid, (tid != 0), out count);

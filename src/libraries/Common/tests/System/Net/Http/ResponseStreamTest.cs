@@ -37,12 +37,6 @@ namespace System.Net.Http.Functional.Tests
         [Theory, MemberData(nameof(RemoteServersAndReadModes))]
         public async Task GetStreamAsync_ReadToEnd_Success(Configuration.Http.RemoteServer remoteServer, int readMode)
         {
-            if (IsWasiHttpHandler && readMode is 0 or 2 or 4 or 5 or 6)
-            {
-                // WasiHttpHandler's response stream doesn't support synchronous reads.
-                return;
-            }
-
             using (HttpClient client = CreateHttpClientForRemoteServer(remoteServer))
             {
                 string customHeaderValue = Guid.NewGuid().ToString("N");
@@ -184,7 +178,7 @@ namespace System.Net.Http.Functional.Tests
             using (HttpClient client = CreateHttpClientForRemoteServer(remoteServer))
             using (Stream stream = await client.GetStreamAsync(remoteServer.EchoUri))
             {
-                if (PlatformDetection.IsNotBrowser && !IsWasiHttpHandler) // WasiHttpHandler's response stream doesn't support synchronous reads.
+                if (PlatformDetection.IsNotBrowser)
                 {
                     Assert.Equal(0, stream.Read(new byte[1], 0, 0));
 #if !NETFRAMEWORK
@@ -398,7 +392,6 @@ namespace System.Net.Http.Functional.Tests
             }
         }
 
-        [ActiveIssue("https://github.com/dotnet/runtime/issues/123572", typeof(PlatformDetection), nameof(PlatformDetection.IsBrowser), nameof(PlatformDetection.IsCoreCLR))]
         [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsChromium))]
         public async Task BrowserHttpHandler_StreamingRequest()
         {

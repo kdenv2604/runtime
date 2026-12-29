@@ -45,8 +45,6 @@
 #include "gcenv.windows.inl"
 #endif
 
-extern bool s_forcedGCInProgress;
-
 namespace ETW
 {
     typedef  enum _GC_ROOT_KIND {
@@ -62,5 +60,9 @@ namespace ETW
         GC_ROOT_BGC = 9
     } GC_ROOT_KIND;
 };
+
+#ifdef TARGET_UNIX
+#define _tfopen _wfopen
+#endif
 
 #endif // GCENV_H_

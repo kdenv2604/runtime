@@ -33,7 +33,8 @@ namespace ILCompiler.DependencyAnalysis
             bool isObjectType = type.IsObject;
             DefType defType = type.GetClosestDefType();
 
-            IEnumerable<MethodDesc> allSlots = defType.EnumAllVirtualSlots();
+            IEnumerable<MethodDesc> allSlots = type.IsInterface ?
+                type.GetAllVirtualMethods() : defType.EnumAllVirtualSlots();
 
             foreach (var method in allSlots)
             {
@@ -42,7 +43,7 @@ namespace ILCompiler.DependencyAnalysis
                     continue;
 
                 // Finalizers are called via a field on the MethodTable, not through the VTable
-                if (isObjectType && method.Name == "Finalize"u8)
+                if (isObjectType && method.Name == "Finalize")
                     continue;
 
                 // Current type doesn't define this slot.
@@ -77,22 +78,22 @@ namespace ILCompiler.DependencyAnalysis
 
         public override bool StaticDependenciesAreComputed => true;
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
             if (_type.HasBaseType)
             {
-                sink.Add(factory.VTable(_type.BaseType), "Base type VTable");
+                yield return new DependencyListEntry(factory.VTable(_type.BaseType), "Base type VTable");
             }
 
             TypeDesc canonType = _type.ConvertToCanonForm(CanonicalFormKind.Specific);
             if (_type != canonType)
             {
-                sink.Add(factory.VTable(canonType), "Canonical type VTable");
+                yield return new DependencyListEntry(factory.VTable(canonType), "Canonical type VTable");
             }
         }
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory) { }
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory factory) { }
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory) => null;
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory factory) => null;
 
         public override bool InterestingForDynamicDependencyAnalysis => false;
         public override bool HasDynamicDependencies => false;
@@ -122,7 +123,7 @@ namespace ILCompiler.DependencyAnalysis
 
         public override bool IsSlotUsed(MethodDesc slot)
         {
-            Debug.Assert(Array.IndexOf(_slots, slot) >= 0);
+            Debug.Assert(Array.IndexOf(_slots, slot) != -1);
             return true;
         }
 
@@ -175,7 +176,7 @@ namespace ILCompiler.DependencyAnalysis
 
         public override bool IsSlotUsed(MethodDesc slot)
         {
-            Debug.Assert(Array.IndexOf(_slots, slot) >= 0);
+            Debug.Assert(Array.IndexOf(_slots, slot) != -1);
 #if DEBUG
             _isLocked = true;
 #endif
@@ -197,13 +198,13 @@ namespace ILCompiler.DependencyAnalysis
             Debug.Assert(!virtualMethod.HasInstantiation);
             Debug.Assert(virtualMethod.IsVirtual);
             Debug.Assert(virtualMethod.OwningType == _type);
-            Debug.Assert(Array.IndexOf(_slots, virtualMethod) >= 0);
+            Debug.Assert(Array.IndexOf(_slots, virtualMethod) != -1);
 #if DEBUG
             Debug.Assert(!_isLocked);
 #endif
 
             // Finalizers are called via a field on the MethodTable, not through the VTable
-            if (_type.IsObject && virtualMethod.Name == "Finalize"u8)
+            if (_type.IsObject && virtualMethod.Name == "Finalize")
                 return;
 
             _usedMethods.Add(virtualMethod);
@@ -217,13 +218,14 @@ namespace ILCompiler.DependencyAnalysis
             }
         }
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory)
         {
             // VirtualMethodUse of Foo<SomeType>.Method will bring in VirtualMethodUse
             // of Foo<__Canon>.Method. This in turn should bring in Foo<OtherType>.Method.
             DefType defType = _type.GetClosestDefType();
 
-            IEnumerable<MethodDesc> allSlots = defType.EnumAllVirtualSlots();
+            IEnumerable<MethodDesc> allSlots = _type.IsInterface ?
+                _type.GetAllVirtualMethods() : defType.EnumAllVirtualSlots();
 
             foreach (var method in allSlots)
             {
@@ -236,7 +238,7 @@ namespace ILCompiler.DependencyAnalysis
                     continue;
 
                 if (defType.Context.SupportsCanon)
-                    sink.AddConditional(
+                    yield return new CombinedDependencyListEntry(
                         factory.VirtualMethodUse(method),
                         factory.VirtualMethodUse(method.GetCanonMethodTarget(CanonicalFormKind.Specific)),
                         "Canonically equivalent virtual method use");

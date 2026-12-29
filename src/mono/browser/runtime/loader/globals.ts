@@ -4,9 +4,7 @@
 /* eslint-disable @typescript-eslint/triple-slash-reference */
 /// <reference path="../types/sidecar.d.ts" />
 
-import WasmEnableThreads from "consts:wasmEnableThreads";
-
-import { simd, relaxedSimd, exceptionsFinal } from "wasm-feature-detect";
+import { exceptions, simd, relaxedSimd } from "wasm-feature-detect";
 
 import gitHash from "consts:gitHash";
 
@@ -19,19 +17,18 @@ import { mono_log_error, set_thread_prefix, setup_proxy_console } from "./loggin
 import { invokeLibraryInitializers } from "./libraryInitializers";
 import { deep_merge_config, isDebuggingSupported } from "./config";
 
-// If we are a single-threaded build running in a web worker, we are expected to become the sidecar
-if (typeof importScripts === "function" && (!WasmEnableThreads)) {
+// if we are the first script loaded in the web worker, we are expected to become the sidecar
+if (typeof importScripts === "function" && !globalThis.onmessage) {
     (globalThis as any).dotnetSidecar = true;
 }
 
-// keep in sync with src\mono\browser\runtime\globals.ts and src\mono\browser\test-main.mjs
+// keep in sync with src\mono\browser\runtime\globals.ts and src\mono\browser\test-main.js
 export const ENVIRONMENT_IS_NODE = typeof process == "object" && typeof process.versions == "object" && typeof process.versions.node == "string";
 export const ENVIRONMENT_IS_WEB_WORKER = typeof importScripts == "function";
 export const ENVIRONMENT_IS_SIDECAR = ENVIRONMENT_IS_WEB_WORKER && typeof dotnetSidecar !== "undefined"; // sidecar is emscripten main running in a web worker
 export const ENVIRONMENT_IS_WORKER = ENVIRONMENT_IS_WEB_WORKER && !ENVIRONMENT_IS_SIDECAR; // we redefine what ENVIRONMENT_IS_WORKER, we replace it in emscripten internals, so that sidecar works
 export const ENVIRONMENT_IS_WEB = typeof window == "object" || (ENVIRONMENT_IS_WEB_WORKER && !ENVIRONMENT_IS_NODE);
 export const ENVIRONMENT_IS_SHELL = !ENVIRONMENT_IS_WEB && !ENVIRONMENT_IS_NODE;
-export const browserVirtualAppBase = "/"; // keep in sync other places that define browserVirtualAppBase
 
 export let runtimeHelpers: RuntimeHelpers = {} as any;
 export let loaderHelpers: LoaderHelpers = {} as any;
@@ -91,7 +88,6 @@ export function setLoaderGlobals (
     const lh: Partial<LoaderHelpers> = {
         gitHash,
         config: globalObjects.module.config,
-        callbacks: { configLoaded: [] },
         diagnosticTracing: false,
 
         maxParallelDownloads: 16,
@@ -132,7 +128,7 @@ export function setLoaderGlobals (
         isDebuggingSupported,
 
         // from wasm-feature-detect npm package
-        exceptionsFinal,
+        exceptions,
         simd,
         relaxedSimd
     };

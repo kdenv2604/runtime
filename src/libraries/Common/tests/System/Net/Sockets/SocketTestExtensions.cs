@@ -2,7 +2,6 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace System.Net.Sockets.Tests
 {
@@ -41,52 +40,29 @@ namespace System.Net.Sockets.Tests
 
         public static (Socket client, Socket server) CreateConnectedSocketPair(bool ipv6 = false, bool dualModeClient = false)
         {
-            using PortBlocker portBlocker = CreateListenerPortBlocker(ipv6);
-            Socket listener = portBlocker.MainSocket; // PortBlocker shall dispose this
-            Socket client = CreateClientForListener(listener, dualModeClient, out IPEndPoint connectTo);
-            client.Connect(connectTo);
-            Socket server = listener.Accept();
-
-            return (client, server);
-        }
-
-        public static async Task<(Socket client, Socket server)> CreateConnectedSocketPairAsync(bool ipv6 = false, bool dualModeClient = false)
-        {
-            using PortBlocker portBlocker = CreateListenerPortBlocker(ipv6);
-            Socket listener = portBlocker.MainSocket; // PortBlocker shall dispose this
-            Socket client = CreateClientForListener(listener, dualModeClient, out IPEndPoint connectTo);
-            Task<Socket> acceptTask = listener.AcceptAsync();
-            await client.ConnectAsync(connectTo);
-            Socket server = await acceptTask;
-
-            return (client, server);
-        }
-
-        private static PortBlocker CreateListenerPortBlocker(bool ipv6)
-        {
             IPAddress serverAddress = ipv6 ? IPAddress.IPv6Loopback : IPAddress.Loopback;
 
             // PortBlocker creates a temporary socket of the opposite AddressFamily in the background, so parallel tests won't attempt
             // to create their listener sockets on the same port, regardless of address family.
             // This should prevent 'listener' from accepting DualMode connections of unrelated tests.
-            return new PortBlocker(() =>
+            using PortBlocker portBlocker = new PortBlocker(() =>
             {
                 Socket l = new Socket(serverAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
                 l.BindToAnonymousPort(serverAddress);
                 return l;
             });
-        }
-
-        private static Socket CreateClientForListener(Socket listener, bool dualModeClient, out IPEndPoint connectTo)
-        {
+            Socket listener = portBlocker.MainSocket; // PortBlocker shall dispose this
             listener.Listen(1);
 
-            connectTo = (IPEndPoint)listener.LocalEndPoint;
+            IPEndPoint connectTo = (IPEndPoint)listener.LocalEndPoint;
             if (dualModeClient) connectTo = new IPEndPoint(connectTo.Address.MapToIPv6(), connectTo.Port);
 
             Socket client = new Socket(connectTo.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
             if (dualModeClient) client.DualMode = true;
-            return client;
+            client.Connect(connectTo);
+            Socket server = listener.Accept();
+
+            return (client, server);
         }
 
         // Tries to connect within the provided timeout interval
@@ -118,19 +94,16 @@ namespace System.Net.Sockets.Tests
     }
 
     /// <summary>
-    /// A utility to create and bind a socket while blocking its port for both IPv4 and IPv6
-    /// by also creating and binding a "shadow" socket.
+    /// A utility to create and bind a socket while blocking it's port for both IPv4 and IPv6
+    /// by also creating and binding a "shadow" socket of the opposite address family.
     /// </summary>
     internal class PortBlocker : IDisposable
     {
         private const int MaxAttempts = 16;
         private Socket _shadowSocket;
         public Socket MainSocket { get; }
-        public Socket SecondarySocket => _shadowSocket;
 
-        public int Port;
-
-        public PortBlocker(Func<Socket> socketFactory, IPAddress? shadowAddress = null)
+        public PortBlocker(Func<Socket> socketFactory)
         {
             bool success = false;
             for (int i = 0; i < MaxAttempts; i++)
@@ -142,21 +115,18 @@ namespace System.Net.Sockets.Tests
                     throw new Exception($"{nameof(socketFactory)} is expected create and bind the socket.");
                 }
 
-                IPAddress address = shadowAddress ??
-                    (MainSocket.AddressFamily == AddressFamily.InterNetwork ? IPAddress.IPv6Loopback : IPAddress.Loopback);
+                IPAddress shadowAddress = MainSocket.AddressFamily == AddressFamily.InterNetwork ?
+                        IPAddress.IPv6Loopback :
+                        IPAddress.Loopback;
                 int port = ((IPEndPoint)MainSocket.LocalEndPoint).Port;
-                IPEndPoint shadowEndPoint = new IPEndPoint(address, port);
+                IPEndPoint shadowEndPoint = new IPEndPoint(shadowAddress, port);
 
                 try
                 {
-                    _shadowSocket = new Socket(address.AddressFamily, MainSocket.SocketType, MainSocket.ProtocolType);
+                    _shadowSocket = new Socket(shadowAddress.AddressFamily, MainSocket.SocketType, MainSocket.ProtocolType);
                     success = TryBindWithoutReuseAddress(_shadowSocket, shadowEndPoint, out _);
 
-                    if (success)
-                    {
-                        Port = port;
-                        break;
-                    }
+                    if (success) break;
                 }
                 catch (SocketException)
                 {
@@ -182,8 +152,7 @@ namespace System.Net.Sockets.Tests
         // This method is doing a custom P/Invoke to bind() on Unix to achieve that.
         private static unsafe bool TryBindWithoutReuseAddress(Socket socket, IPEndPoint endPoint, out int port)
         {
-            // WASI emulates SO_REUSEADDR as a no-op, so Socket.Bind() already has the desired behavior there.
-            if (PlatformDetection.IsWindows || PlatformDetection.IsWasi)
+            if (PlatformDetection.IsWindows)
             {
                 try
                 {

@@ -10,8 +10,6 @@ using Internal.TypeSystem.Ecma;
 using Internal.TypeSystem.Interop;
 using Internal.ReadyToRunConstants;
 using Internal.CorConstants;
-using Internal.JitInterface;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
@@ -34,7 +32,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
         public override ObjectData GetData(NodeFactory factory, bool relocsOnly = false)
         {
-            ObjectDataSignatureBuilder dataBuilder = new ObjectDataSignatureBuilder(factory, relocsOnly);
+            ObjectDataSignatureBuilder dataBuilder = new ObjectDataSignatureBuilder();
 
             if (!relocsOnly)
             {
@@ -50,23 +48,12 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                 // The global module type has a fixed token even outside the version bubble.
                 bool hasStableToken = fixupKind == ReadyToRunFixupKind.TypeHandle && _typeDesc is EcmaType { IsModuleType: true };
                 SignatureContext innerContext = dataBuilder.EmitFixup(factory, fixupKind, targetModule, factory.SignatureContext, hasStableToken);
+                dataBuilder.EmitTypeSignature(_typeDesc, innerContext);
+
                 if ((fixupKind == ReadyToRunFixupKind.Check_TypeLayout) ||
                     (fixupKind == ReadyToRunFixupKind.Verify_TypeLayout))
                 {
-                    dataBuilder.EmitTypeSignature(_typeDesc, innerContext);
-                    Debug.Assert(_typeDesc.IsValueType);
                     EncodeTypeLayout(dataBuilder, _typeDesc);
-                }
-                else if (fixupKind == ReadyToRunFixupKind.ContinuationLayout)
-                {
-                    var act = _typeDesc as AsyncContinuationType;
-                    // Emit EcmaType Continuation type
-                    dataBuilder.EmitTypeSignature(act.BaseType, innerContext);
-                    EncodeContinuationTypeLayout(dataBuilder, act);
-                }
-                else
-                {
-                    dataBuilder.EmitTypeSignature(_typeDesc, innerContext);
                 }
             }
 
@@ -80,7 +67,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
             int pointerSize = type.Context.Target.PointerSize;
             int size = defType.InstanceFieldSize.AsInt;
-            int alignment = CompilerTypeSystemContext.GetClassAlignmentRequirementStatic(defType);
+            int alignment = Internal.JitInterface.CorInfoImpl.GetClassAlignmentRequirementStatic(defType);
             ReadyToRunTypeLayoutFlags flags = ReadyToRunTypeLayoutFlags.READYTORUN_LAYOUT_Alignment | ReadyToRunTypeLayoutFlags.READYTORUN_LAYOUT_GCLayout;
             if (alignment == pointerSize)
             {
@@ -124,53 +111,6 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                 // Encode the GC pointer map
                 GCPointerMap gcMap = GCPointerMap.FromInstanceLayout(defType);
 
-                byte[] encodedGCRefMap = new byte[((size + (pointerSize - 1)) / pointerSize + 7) / 8];
-                int bitIndex = 0;
-                foreach (bool bit in gcMap)
-                {
-                    if (bit)
-                    {
-                        encodedGCRefMap[bitIndex / 8] |= (byte)(1 << (bitIndex & 7));
-                    }
-
-                    ++bitIndex;
-                }
-
-                dataBuilder.EmitBytes(encodedGCRefMap);
-            }
-        }
-
-        private static void EncodeContinuationTypeLayout(ObjectDataSignatureBuilder dataBuilder, AsyncContinuationType type)
-        {
-            int pointerSize = type.Context.Target.PointerSize;
-            int size = type.PointerMap.Size * pointerSize;
-            int alignment = pointerSize;
-            ReadyToRunTypeLayoutFlags flags = ReadyToRunTypeLayoutFlags.READYTORUN_LAYOUT_Alignment | ReadyToRunTypeLayoutFlags.READYTORUN_LAYOUT_GCLayout;
-            Debug.Assert(alignment == pointerSize);
-            flags |= ReadyToRunTypeLayoutFlags.READYTORUN_LAYOUT_Alignment_Native;
-
-            bool gcLayoutEmpty = true;
-            foreach (bool hasPointer in type.PointerMap)
-            {
-                if (hasPointer)
-                {
-                    gcLayoutEmpty = false;
-                    break;
-                }
-            }
-            if (gcLayoutEmpty)
-            {
-                flags |= ReadyToRunTypeLayoutFlags.READYTORUN_LAYOUT_GCLayout_Empty;
-            }
-
-            dataBuilder.EmitUInt((uint)flags);
-            dataBuilder.EmitUInt((uint)size);
-
-            if (!gcLayoutEmpty)
-            {
-                // Encode the GC pointer map
-                GCPointerMap gcMap = type.PointerMap;
-
                 byte[] encodedGCRefMap = new byte[(size / pointerSize + 7) / 8];
                 int bitIndex = 0;
                 foreach (bool bit in gcMap)
@@ -204,25 +144,26 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             return comparer.Compare(_typeDesc, otherNode._typeDesc);
         }
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
+            DependencyList dependencies = new DependencyList();
+
             if (_typeDesc.HasInstantiation &&
                 !_typeDesc.IsGenericDefinition &&
                 (factory.CompilationCurrentPhase == 0) &&
                 factory.CompilationModuleGroup.VersionsWithType(_typeDesc))
             {
-                sink.Add(factory.AllMethodsOnType(_typeDesc), "Methods on generic type instantiation");
+                dependencies.Add(factory.AllMethodsOnType(_typeDesc), "Methods on generic type instantiation");
             }
-
-            factory.AddVirtualMethodDiscoveryDependencies(sink, _typeDesc);
 
             if (_fixupKind == ReadyToRunFixupKind.TypeHandle)
             {
-                AddDependenciesForAsyncStateMachineBox(sink, factory, _typeDesc);
+                AddDependenciesForAsyncStateMachineBox(ref dependencies, factory, _typeDesc);
             }
+            return dependencies;
         }
 
-        public static void AddDependenciesForAsyncStateMachineBox(DependencySink dependencies, NodeFactory factory, TypeDesc type)
+        public static void AddDependenciesForAsyncStateMachineBox(ref DependencyList dependencies, NodeFactory factory, TypeDesc type)
         {
             ReadyToRunCompilerContext context = (ReadyToRunCompilerContext)type.Context;
             // If adding a typehandle to the AsyncStateMachineBox, pre-compile the most commonly used methods.
@@ -230,13 +171,16 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             // simple examples of async will get compiled
             if (factory.OptimizationFlags.OptimizeAsyncMethods && type.GetTypeDefinition() == context.AsyncStateMachineBoxType && !type.IsGenericDefinition && factory.CompilationCurrentPhase <= 7)
             {
+                if (dependencies == null)
+                    dependencies = new DependencyList();
+
                 // This is the async state machine box, compile the cctor, and the MoveNext method.
                 foreach (MethodDesc method in type.ConvertToCanonForm(CanonicalFormKind.Specific).GetAllMethods())
                 {
                     if (!method.IsGenericMethodDefinition &&
                         factory.CompilationModuleGroup.ContainsMethodBody(method, false))
                     {
-                        switch (method.GetName())
+                        switch (method.Name)
                         {
                             case "MoveNext":
                             case ".cctor":

@@ -1,11 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <CLRTestPriority>1</CLRTestPriority>
-    <!-- TODO: Re-enable when browser OOP host actions can run parallel crashing children and managed threads are available.
-         Tracked by https://github.com/dotnet/runtime/issues/131321. -->
-    <CLRTestTargetUnsupported Condition="'$(TargetOS)' == 'browser'">true</CLRTestTargetUnsupported>
-    <!-- Needed for CLRTestTargetUnsupported, NativeAotIncompatible, ProjectReference CopyToOutputDirectory, and Process.Start -->
+    <!-- Needed for GCStressIncompatible -->
     <RequiresProcessIsolation>true</RequiresProcessIsolation>
+    <!-- Temporarily disabled due to https://github.com/dotnet/runtime/issues/80356 -->
+    <GCStressIncompatible>true</GCStressIncompatible>
     <!-- Test expects corerun -->
     <NativeAotIncompatible>true</NativeAotIncompatible>
   </PropertyGroup>
@@ -13,7 +12,7 @@
     <Compile Include="ParallelCrashTester.cs" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="$(TestLibraryProjectPath)" />
+    <ProjectReference Include="$(TestSourceDir)Common/CoreCLRTestLibrary/CoreCLRTestLibrary.csproj" />
     <ProjectReference Include="ParallelCrash.csproj">
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <OutputItemType>Content</OutputItemType>

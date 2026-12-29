@@ -1,6 +1,6 @@
-# CoreCLR on Android
+# Experimental support of CoreCLR on Android
 
-This documentation outlines developer workflows for CoreCLR on Android platforms.
+This is the internal documentation which outlines experimental support of CoreCLR on Android.
 
 ## Table of Contents
 
@@ -44,7 +44,7 @@ Supported target architectures:
 
 - Download and install [OpenJDK 23](https://openjdk.org/projects/jdk/23/)
 - Download and install [Android Studio](https://developer.android.com/studio/install) and the following:
-  - Android SDK (minimum supported API level is 24)
+  - Android SDK (minimum supported API level is 21)
   - Android NDK r27c
 
 > [!NOTE]
@@ -74,9 +74,6 @@ To build CoreCLR runtime NuGet packages, run the following command from `<repo-r
 
 > [!NOTE]
 > The runtime packages will be located at: `<repo-root>/artifacts/packages/<configuration>/Shipping/`
-
-> [!NOTE]
-> The static CoreCLR runtime for static linking (`libcoreclr_static.a`) is available in inner build artifacts but is not yet shipped in NuGet packages.
 
 ### Windows + WSL2
 
@@ -201,9 +198,9 @@ This can be achieved in `Android Studio` via `Profile or Debug APK`.
 
 > [!NOTE]
 > Steps 5) through 8) can be omitted if the runtime is built without stripping debug symbols to a separate file (e.g., `libcoreclr.so.dbg`).
-> This can be achieved by including `-keepnativesymbols` option when building the runtime, e.g.,:
+> This can be achieved by including `-keepnativesymbols true` option when building the runtime, e.g.,:
 > ```
-> ./build.sh clr.runtime+clr.alljits+clr.corelib+clr.nativecorelib+clr.tools+clr.packages+libs -os android -arch <x64|arm64> -c Debug -keepnativesymbols
+> ./build.sh clr.runtime+clr.alljits+clr.corelib+clr.nativecorelib+clr.tools+clr.packages+libs -os android -arch <x64|arm64> -c Debug -keepnativesymbols true
 > ```
 
 ## See also

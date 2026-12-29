@@ -9,7 +9,6 @@
 #include <cor.h>                // for debugMacros.h
 #include "debugmacros.h"        // for ASSERTE
 #include "opinfo.h"
-#include "check.h"
 
 
 OpInfo::OpInfoData OpInfo::table[] = {
@@ -110,7 +109,11 @@ AGAIN:
             args->phi.vars  = (unsigned short*) instrPtr; instrPtr += (2 * args->phi.count);
             break;
         default:
-            UNREACHABLE();        // we are really certain the default case does not happen
+#ifdef _DEBUG
+            _ASSERTE(!"BadType");
+#else
+            __assume(0);        // we are really certain the default case does not happen
+#endif
             break;
         }
     return(instrPtr);

@@ -6,92 +6,21 @@ using System.Buffers.Text;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace System.Text.Json
 {
     internal static partial class JsonReaderHelper
     {
-        // Characters that require the bracketed property name syntax in JSON Path.
-        private static readonly SearchValues<char> s_specialCharacters = SearchValues.Create("$. '/\"[]()\t\n\r\f\b\\\u0085\u2028\u2029");
-
-        // Characters that need to be escaped in the single-quoted bracket notation.
-        private static readonly SearchValues<char> s_charactersToEscape = SearchValues.Create("'\\");
+        private const string SpecialCharacters = ". '/\"[]()\t\n\r\f\b\\\u0085\u2028\u2029";
+#if NET
+        private static readonly SearchValues<char> s_specialCharacters = SearchValues.Create(SpecialCharacters);
 
         public static bool ContainsSpecialCharacters(this ReadOnlySpan<char> text) =>
             text.ContainsAny(s_specialCharacters);
-
-        /// <summary>
-        /// Appends a property name escaped for use in JSON Path single-quoted bracket notation.
-        /// Escapes single quotes as \' and backslashes as \\.
-        /// </summary>
-        public static void AppendEscapedPropertyName(this ref ValueStringBuilder builder, string propertyName)
-        {
-            ReadOnlySpan<char> span = propertyName.AsSpan();
-
-            int i = span.IndexOfAny(s_charactersToEscape);
-
-            // Fast path: if no characters need escaping, append directly.
-            if (i < 0)
-            {
-                builder.Append(propertyName);
-                return;
-            }
-
-            // Append the portion before the first character needing escaping.
-            if (i > 0)
-            {
-                builder.Append(span.Slice(0, i));
-            }
-
-            // Escape characters from position i onward.
-            for (; i < span.Length; i++)
-            {
-                char c = span[i];
-                if (c is '\\' or '\'')
-                {
-                    builder.Append('\\');
-                }
-
-                builder.Append(c);
-            }
-        }
-
-        /// <summary>
-        /// Appends a property name escaped for use in JSON Path single-quoted bracket notation.
-        /// Escapes single quotes as \' and backslashes as \\.
-        /// </summary>
-        public static void AppendEscapedPropertyName(this StringBuilder builder, string propertyName)
-        {
-            ReadOnlySpan<char> span = propertyName.AsSpan();
-
-            int i = span.IndexOfAny(s_charactersToEscape);
-
-            // Fast path: if no characters need escaping, append directly.
-            if (i < 0)
-            {
-                builder.Append(propertyName);
-                return;
-            }
-
-            // Append the portion before the first character needing escaping.
-            if (i > 0)
-            {
-                builder.Append(span.Slice(0, i));
-            }
-
-            // Escape characters from position i onward.
-            for (; i < span.Length; i++)
-            {
-                char c = span[i];
-                if (c is '\\' or '\'')
-                {
-                    builder.Append('\\');
-                }
-
-                builder.Append(c);
-            }
-        }
+#else
+        public static bool ContainsSpecialCharacters(this ReadOnlySpan<char> text) =>
+            text.IndexOfAny(SpecialCharacters.AsSpan()) >= 0;
+#endif
 
         public static (int, int) CountNewLines(ReadOnlySpan<byte> data)
         {
@@ -102,7 +31,16 @@ namespace System.Text.Json
             {
                 newLines = 1;
                 data = data.Slice(0, lastLineFeedIndex);
+#if NET
                 newLines += data.Count(JsonConstants.LineFeed);
+#else
+                int pos;
+                while ((pos = data.IndexOf(JsonConstants.LineFeed)) >= 0)
+                {
+                    newLines++;
+                    data = data.Slice(pos + 1);
+                }
+#endif
             }
 
             return (newLines, lastLineFeedIndex);
@@ -155,7 +93,7 @@ namespace System.Text.Json
                 return TryGetEscapedDateTime(segment, out value);
             }
 
-            Debug.Assert(!segment.Contains(JsonConstants.BackSlash));
+            Debug.Assert(segment.IndexOf(JsonConstants.BackSlash) == -1);
 
             if (JsonHelpers.TryParseAsISO(segment, out DateTime tmp))
             {
@@ -167,7 +105,7 @@ namespace System.Text.Json
             return false;
         }
 
-        public static unsafe bool TryGetEscapedDateTime(ReadOnlySpan<byte> source, out DateTime value)
+        public static bool TryGetEscapedDateTime(ReadOnlySpan<byte> source, out DateTime value)
         {
             Debug.Assert(source.Length <= JsonConstants.MaximumEscapedDateTimeOffsetParseLength);
             Span<byte> sourceUnescaped = stackalloc byte[JsonConstants.MaximumEscapedDateTimeOffsetParseLength];
@@ -203,7 +141,7 @@ namespace System.Text.Json
                 return TryGetEscapedDateTimeOffset(segment, out value);
             }
 
-            Debug.Assert(!segment.Contains(JsonConstants.BackSlash));
+            Debug.Assert(segment.IndexOf(JsonConstants.BackSlash) == -1);
 
             if (JsonHelpers.TryParseAsISO(segment, out DateTimeOffset tmp))
             {
@@ -215,7 +153,7 @@ namespace System.Text.Json
             return false;
         }
 
-        public static unsafe bool TryGetEscapedDateTimeOffset(ReadOnlySpan<byte> source, out DateTimeOffset value)
+        public static bool TryGetEscapedDateTimeOffset(ReadOnlySpan<byte> source, out DateTimeOffset value)
         {
             Debug.Assert(source.Length <= JsonConstants.MaximumEscapedDateTimeOffsetParseLength);
             Span<byte> sourceUnescaped = stackalloc byte[JsonConstants.MaximumEscapedDateTimeOffsetParseLength];
@@ -251,7 +189,7 @@ namespace System.Text.Json
                 return TryGetEscapedGuid(segment, out value);
             }
 
-            Debug.Assert(!segment.Contains(JsonConstants.BackSlash));
+            Debug.Assert(segment.IndexOf(JsonConstants.BackSlash) == -1);
 
             if (segment.Length == JsonConstants.MaximumFormatGuidLength
                 && Utf8Parser.TryParse(segment, out Guid tmp, out _, 'D'))
@@ -264,7 +202,7 @@ namespace System.Text.Json
             return false;
         }
 
-        public static unsafe bool TryGetEscapedGuid(ReadOnlySpan<byte> source, out Guid value)
+        public static bool TryGetEscapedGuid(ReadOnlySpan<byte> source, out Guid value)
         {
             Debug.Assert(source.Length <= JsonConstants.MaximumEscapedGuidLength);
 

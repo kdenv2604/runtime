@@ -9,9 +9,7 @@ USE_LLVM=true
 DEPLOY_AND_RUN?=true
 APP_SANDBOX?=false
 STRIP_DEBUG_SYMBOLS?=false # only used when measuring SOD via build-appbundle make target
-USE_MONO_RUNTIME?=true
-AOT?=true
-R2R?=false
+HYBRID_GLOBALIZATION?=true
 
 #If DIAGNOSTIC_PORTS is enabled, @(RuntimeComponents) must also include 'diagnostics_tracing'.
 #If @(RuntimeComponents) includes 'diagnostics_tracing', DIAGNOSTIC_PORTS is optional.
@@ -43,9 +41,7 @@ build-appbundle: clean appbuilder
 	/p:MonoEnableLLVM=$(USE_LLVM) \
 	/p:StripDebugSymbols=$(STRIP_DEBUG_SYMBOLS) \
 	/p:DeployAndRun=false \
-	/p:RunAOTCompilation=$(AOT) \
-	/p:UseMonoRuntime=$(USE_MONO_RUNTIME) \
-	/p:PublishReadyToRun=$(R2R) \
+	/p:HybridGlobalization=$(HYBRID_GLOBALIZATION) \
 	/bl
 
 run: clean appbuilder

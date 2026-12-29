@@ -10,8 +10,6 @@
 //*****************************************************************************
 
 #include "stdafx.h"
-#include "CLREventBase.h"
-#include <minipal/time.h>
 
 #include "safewrap.h"
 #include "check.h"
@@ -54,15 +52,16 @@ ShimProcess::ShimProcess() :
 
     m_machineInfo.Clear();
 
-    if (!m_markAttachPendingEvent.CreateManualEventNoThrow(false))
+    m_markAttachPendingEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if (m_markAttachPendingEvent == NULL)
     {
-        ThrowOutOfMemory();
+        ThrowLastError();
     }
 
-    if (!m_terminatingEvent.CreateManualEventNoThrow(false))
+    m_terminatingEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if (m_terminatingEvent == NULL)
     {
-        m_markAttachPendingEvent.CloseEvent();
-        ThrowOutOfMemory();
+        ThrowLastError();
     }
 }
 
@@ -83,8 +82,17 @@ ShimProcess::~ShimProcess()
     _ASSERTE(m_ShimProcessDisposeLock.IsInit());
     m_ShimProcessDisposeLock.Destroy();
 
-    m_markAttachPendingEvent.CloseEvent();
-    m_terminatingEvent.CloseEvent();
+    if (m_markAttachPendingEvent != NULL)
+    {
+        CloseHandle(m_markAttachPendingEvent);
+        m_markAttachPendingEvent = NULL;
+    }
+
+    if (m_terminatingEvent != NULL)
+    {
+        CloseHandle(m_terminatingEvent);
+        m_terminatingEvent = NULL;
+    }
 
     // Dtor will release m_pLiveDataTarget
 }
@@ -604,7 +612,7 @@ void ShimProcess::AddDuplicateCreationEvent(void * pKey)
 {
     NewHolder<DuplicateCreationEventEntry> pEntry(new DuplicateCreationEventEntry(pKey));
     m_pDupeEventsHashTable->Add(pEntry);
-    pEntry.Detach();
+    pEntry.SuppressRelease();
 }
 
 
@@ -866,7 +874,7 @@ HRESULT ShimProcess::HandleWin32DebugEvent(const DEBUG_EVENT * pEvent)
             DWORD fSkipResume = config.val(CLRConfig::UNSUPPORTED_DbgDontResumeThreadsOnUnhandledException);
             if (!fSkipResume)
             {
-                minipal_sleep(500);
+                ::Sleep(500);
             }
         }
     }
@@ -1075,14 +1083,43 @@ void ShimProcess::QueueFakeAssemblyAndModuleEvent(ICorDebugAssembly * pAssembly)
     GetShimCallback()->LoadAssembly(pAppDomain, pAssembly);
     AddDuplicateCreationEvent(pAssembly);
 
-    BOOL isModuleLoaded;
-    CordbAssembly * pAssemblyInternal = static_cast<CordbAssembly *> (pAssembly);
-    VMPTR_Assembly vmAssembly = pAssemblyInternal->GetAssemblyPtr();
-    VMPTR_Module vmModule = VMPTR_Module::NullPtr();
-    static_cast<CordbProcess *>(m_pProcess)->GetDAC()->GetModuleForAssembly(vmAssembly, &vmModule, &isModuleLoaded);
-    if (isModuleLoaded)
+    //
+    // Send Modules - must be in load order
+    //
+    RSExtSmartPtr<ICorDebugModuleEnum> pModuleEnum;
+    hr = pAssembly->EnumerateModules(&pModuleEnum);
+    SIMPLIFYING_ASSUMPTION_SUCCEEDED(hr);
+
+    ULONG countModules;
+    hr = pModuleEnum->GetCount(&countModules);
+    SIMPLIFYING_ASSUMPTION_SUCCEEDED(hr);
+
+    // ISSUE WORKAROUND 835869
+    // The CordbEnumFilter used as the implementation of CordbAssembly::EnumerateModules has
+    // a ref counting bug in it. It adds one ref to each item when it is constructed and never
+    // removes that ref. Expected behavior would be that it adds a ref at construction, another on
+    // every call to next, and releases the construction ref when the enumerator is destroyed. The
+    // user is expected to release the reference they receive from Next. Thus enumerating exactly
+    // one time and calling Release() does the correct thing regardless of whether this bug is present
+    // or not. Note that with the bug the enumerator holds 0 references at the end of this loop,
+    // however the assembly also holds references so the modules will not be prematurely released.
+    for(ULONG i = 0; i < countModules; i++)
     {
-        CordbModule * pModule = pAssemblyInternal->GetAppDomain()->LookupOrCreateModule(vmAssembly, vmModule);
+        ICorDebugModule* pModule = NULL;
+        ULONG countFetched = 0;
+        pModuleEnum->Next(1, &pModule, &countFetched);
+        _ASSERTE(pModule != NULL);
+        if(pModule != NULL)
+        {
+            pModule->Release();
+        }
+    }
+
+    RSExtSmartPtr<ICorDebugModule> * pModules = new RSExtSmartPtr<ICorDebugModule> [countModules];
+    m_pProcess->GetModulesInLoadOrder(pAssembly, pModules, countModules);
+    for(ULONG iModule = 0; iModule < countModules; iModule++)
+    {
+        ICorDebugModule * pModule = pModules[iModule];
 
         GetShimCallback()->FakeLoadModule(pAppDomain, pModule);
         AddDuplicateCreationEvent(pModule);
@@ -1100,10 +1137,11 @@ void ShimProcess::QueueFakeAssemblyAndModuleEvent(ICorDebugAssembly * pAssembly)
         // don't want people taking a dependency on a specific format (to give us the ability
         // to innovate for the RefEmit case).  So we must use a private hook here to get the
         // symbol data.
+        CordbModule * pCordbModule = static_cast<CordbModule *>(pModule);
         IDacDbiInterface::SymbolFormat symFormat = IDacDbiInterface::kSymbolFormatNone;
         EX_TRY
         {
-            symFormat = pModule->GetInMemorySymbolStream(&pSymbolStream);
+            symFormat = pCordbModule->GetInMemorySymbolStream(&pSymbolStream);
         }
         EX_CATCH_HRESULT(hr);
         SIMPLIFYING_ASSUMPTION_SUCCEEDED(hr);   // Shouldn't be any errors trying to read symbols
@@ -1116,7 +1154,9 @@ void ShimProcess::QueueFakeAssemblyAndModuleEvent(ICorDebugAssembly * pAssembly)
             _ASSERTE(pSymbolStream != NULL);    // symFormat should have been kSymbolFormatNone if null stream
             GetShimCallback()->UpdateModuleSymbols(pAppDomain, pModule, pSymbolStream);
         }
+
     }
+    delete [] pModules;
 }
 
 //---------------------------------------------------------------------------------------
@@ -1465,8 +1505,10 @@ ShimStackWalk * ShimProcess::LookupOrCreateShimStackWalk(ICorDebugThread * pThre
             if (pSW == NULL)
             {
                 m_pShimStackWalkHashTable->Add(pNewSW);
+                pSW = pNewSW;
+
                 // don't release the memory if all goes well
-                pSW = pNewSW.Detach();
+                pNewSW.SuppressRelease();
             }
             else
             {
@@ -1602,12 +1644,12 @@ MachineInfo ShimProcess::GetMachineInfo()
 
 void ShimProcess::SetMarkAttachPendingEvent()
 {
-    m_markAttachPendingEvent.Set();
+    SetEvent(m_markAttachPendingEvent);
 }
 
 void ShimProcess::SetTerminatingEvent()
 {
-    m_terminatingEvent.Set();
+    SetEvent(m_terminatingEvent);
 }
 
 RSLock * ShimProcess::GetShimLock()

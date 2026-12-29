@@ -275,10 +275,11 @@ function stringToMonoStringNewRoot (string: string, result: WasmRoot<MonoString>
 }
 
 // When threading is enabled, TextDecoder does not accept a view of a
-// SharedArrayBuffer or resizable, we must make a copy of the array first.
+// SharedArrayBuffer, we must make a copy of the array first.
 // See https://github.com/whatwg/encoding/issues/172
 export function viewOrCopy (view: Uint8Array, start: CharPtr, end: CharPtr): Uint8Array {
-    const needsCopy = isSharedArrayBuffer(view.buffer) || view.buffer.resizable;
+    // this condition should be eliminated by rollup on non-threading builds
+    const needsCopy = isSharedArrayBuffer(view.buffer);
     return needsCopy
         ? view.slice(<any>start >>> 0, <any>end >>> 0)
         : view.subarray(<any>start >>> 0, <any>end >>> 0);

@@ -663,7 +663,7 @@ namespace System.Security.Cryptography.Xml.Tests
             }
         }
 
-#if NET
+#if NET // Remove once netfx has been serviced
         [Fact]
         public void DecryptData_CipherReference_IdUri_Default()
         {

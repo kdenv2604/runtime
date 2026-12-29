@@ -162,7 +162,14 @@ namespace System.Text.Json.Nodes
         {
             List<JsonNode?> list = new(items.Length);
 
+#if NET
             list.AddRange(items);
+#else
+            foreach (JsonNode? item in items)
+            {
+                list.Add(item);
+            }
+#endif
 
             for (int i = 0; i < list.Count; i++)
             {
@@ -231,11 +238,11 @@ namespace System.Text.Json.Nodes
             List[index] = value;
         }
 
-        internal override unsafe void GetPath(ref ValueStringBuilder path, JsonNode? child)
+        internal override void GetPath(ref ValueStringBuilder path, JsonNode? child)
         {
             Parent?.GetPath(ref path, this);
 
-            if (child is not null)
+            if (child != null)
             {
                 int index = List.IndexOf(child);
                 Debug.Assert(index >= 0);
@@ -309,19 +316,10 @@ namespace System.Text.Json.Nodes
                     list = new();
                 }
 
-                // Ensure only one list instance is published using CompareExchange
-                List<JsonNode?>? exchangedList = Interlocked.CompareExchange(ref _list, list, null);
-                if (exchangedList is null)
-                {
-                    // We won the race and published our list
-                    // Ensure _jsonElement is written to after _list
-                    _jsonElement = null;
-                }
-                else
-                {
-                    // Another thread published a list first
-                    list = exchangedList;
-                }
+                // Ensure _jsonElement is written to after _list
+                _list = list;
+                Interlocked.MemoryBarrier();
+                _jsonElement = null;
             }
 
             return list;
@@ -337,7 +335,7 @@ namespace System.Text.Json.Nodes
             // however the order of read/write operations guarantees that that's only
             // possible if the value of _list is non-null.
             jsonElement = _jsonElement;
-            Volatile.ReadBarrier();
+            Interlocked.MemoryBarrier();
             list = _list;
         }
 
@@ -382,7 +380,7 @@ namespace System.Text.Json.Nodes
                 {
                     get
                     {
-                        if (Value is null)
+                        if (Value == null)
                         {
                             return $"null";
                         }

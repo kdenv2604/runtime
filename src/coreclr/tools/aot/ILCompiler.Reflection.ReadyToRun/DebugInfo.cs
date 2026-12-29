@@ -86,26 +86,9 @@ namespace ILCompiler.Reflection.ReadyToRun
                     return ((LoongArch64.Registers)regnum).ToString();
                 case Machine.RiscV64:
                     return ((RiscV64.Registers)regnum).ToString();
-                case WasmMachine.Wasm32:
-                    return GetWasmRegister(regnum);
                 default:
                     throw new NotImplementedException($"No implementation for machine type {machine}.");
             }
-        }
-
-        private static string GetWasmRegister(int regnum)
-        {
-            // Keep in sync with ICorDebugInfo::WASM_LOCAL_REGNUM_BASE in cordebuginfo.h.
-            const int WasmLocalRegisterBase = 3;
-
-            return regnum switch
-            {
-                0 => "PC",
-                1 => "REGNUM_COUNT",
-                2 => "ambient SP",
-                >= WasmLocalRegisterBase => $"${regnum - WasmLocalRegisterBase}",
-                _ => $"Unknown '{regnum}'",
-            };
         }
 
         private void EnsureInitialized()
@@ -133,28 +116,8 @@ namespace ILCompiler.Reflection.ReadyToRun
             }
 
             NibbleReader reader = new NibbleReader(imageReader, (int)debugInfoOffset);
-
-            uint boundsByteCountOrIndicator = reader.ReadUInt();
-
-            uint boundsByteCount = 0;
-            uint variablesByteCount = 0;
-
-            const int DebugInfoFat = 0;
-            if (_runtimeFunction.ReadyToRunReader.ReadyToRunHeader.MajorVersion >= 17 && boundsByteCountOrIndicator == DebugInfoFat)
-            {
-                boundsByteCount = reader.ReadUInt();
-                variablesByteCount = reader.ReadUInt();
-                reader.ReadUInt(); // uninstrumented bounds
-                reader.ReadUInt(); // patchpoint info
-                reader.ReadUInt(); // rich debug info
-                reader.ReadUInt(); // async info
-            }
-            else
-            {
-                boundsByteCount = boundsByteCountOrIndicator;
-                variablesByteCount = reader.ReadUInt();
-            }
-
+            uint boundsByteCount = reader.ReadUInt();
+            uint variablesByteCount = reader.ReadUInt();
             int boundsOffset = reader.GetNextByteOffset();
             int variablesOffset = (int)(boundsOffset + boundsByteCount);
 
@@ -180,8 +143,7 @@ namespace ILCompiler.Reflection.ReadyToRun
             // - IL offsets aren't sorted
             //   They may also include a sentinel value from MappingTypes.
             // - flags is 3 independent bits.
-            int version = _runtimeFunction.ReadyToRunReader.ReadyToRunHeader.MajorVersion;
-            if (version >= 16)
+            if (_runtimeFunction.ReadyToRunReader.ReadyToRunHeader.MajorVersion >= 16)
             {
                 NibbleReader reader = new NibbleReader(imageReader, offset);
                 uint boundsEntryCount = reader.ReadUInt();
@@ -189,15 +151,14 @@ namespace ILCompiler.Reflection.ReadyToRun
                 uint bitsForNativeDelta = reader.ReadUInt() + 1; // Number of bits needed for native deltas
                 uint bitsForILOffsets = reader.ReadUInt() + 1; // Number of bits needed for IL offsets
 
-                uint bitsForSourceType = version >= 17 ? 3u : 2u;
-                uint bitsPerEntry = bitsForNativeDelta + bitsForILOffsets + bitsForSourceType;
+                uint bitsPerEntry = bitsForNativeDelta + bitsForILOffsets + 2; // 2 bits for source type
                 ulong bitsMeaningfulMask = (1UL << ((int)bitsPerEntry)) - 1;
                 int offsetOfActualBoundsData = reader.GetNextByteOffset();
 
                 uint bitsCollected = 0;
                 ulong bitTemp = 0;
                 uint curBoundsProcessed = 0;
-
+                
                 uint previousNativeOffset = 0;
 
                 while (curBoundsProcessed < boundsEntryCount)
@@ -211,14 +172,22 @@ namespace ILCompiler.Reflection.ReadyToRun
                         bitsCollected -= bitsPerEntry;
 
                         var entry = new DebugInfoBoundsEntry();
-                        if ((mappingDataEncoded & 0x1) != 0)
-                            entry.SourceTypes |= SourceTypes.CallInstruction;
-                        if ((mappingDataEncoded & 0x2) != 0)
-                            entry.SourceTypes |= SourceTypes.StackEmpty;
-                        if (version >= 17 && (mappingDataEncoded & 0x4) != 0)
-                            entry.SourceTypes |= SourceTypes.Async;
-
-                        mappingDataEncoded >>= (int)bitsForSourceType;
+                        switch (mappingDataEncoded & 0x3)
+                        {
+                            case 0:
+                                entry.SourceTypes = SourceTypes.SourceTypeInvalid;
+                                break;
+                            case 1:
+                                entry.SourceTypes = SourceTypes.CallInstruction;
+                                break;
+                            case 2:
+                                entry.SourceTypes = SourceTypes.StackEmpty;
+                                break;
+                            case 3:
+                                entry.SourceTypes = SourceTypes.StackEmpty | SourceTypes.CallInstruction;
+                                break;
+                        }
+                        mappingDataEncoded >>= 2;
                         uint nativeOffsetDelta = (uint)(mappingDataEncoded & ((1UL << (int)bitsForNativeDelta) - 1));
                         previousNativeOffset += nativeOffsetDelta;
                         entry.NativeOffset = previousNativeOffset;
@@ -260,39 +229,12 @@ namespace ILCompiler.Reflection.ReadyToRun
             NibbleReader reader = new NibbleReader(imageReader, offset);
             uint nativeVarCount = reader.ReadUInt();
 
-            int version = _runtimeFunction.ReadyToRunReader.ReadyToRunHeader.MajorVersion;
-            int implicitILAdjust = version switch
-            {
-                >= 22 => (int)ImplicitILArguments.MaxV22,
-                >= 20 => (int)ImplicitILArguments.MaxV20,
-                <  20 => (int)ImplicitILArguments.MaxV19,
-            };
-
             for (int i = 0; i < nativeVarCount; ++i)
             {
                 var entry = new NativeVarInfo();
-
-                if (version >= 22)
-                {
-                    entry.VariableNumber = (uint)(reader.ReadUInt() + implicitILAdjust);
-                    entry.StartOffset = reader.ReadUInt();
-
-                    if (entry.VariableNumber == unchecked((uint)ImplicitILArguments.CallReturnValue))
-                    {
-                        entry.CallReturnValueILOffset = reader.ReadUInt();
-                        entry.EndOffset = entry.StartOffset + 1;
-                    }
-                    else
-                    {
-                        entry.EndOffset = entry.StartOffset + reader.ReadUInt();
-                    }
-                }
-                else
-                {
-                    entry.StartOffset = reader.ReadUInt();
-                    entry.EndOffset = entry.StartOffset + reader.ReadUInt();
-                    entry.VariableNumber = (uint)(reader.ReadUInt() + implicitILAdjust);
-                }
+                entry.StartOffset = reader.ReadUInt();
+                entry.EndOffset = entry.StartOffset + reader.ReadUInt();
+                entry.VariableNumber = (uint)(reader.ReadUInt() + (int)ImplicitILArguments.Max);
                 entry.Variable = new Variable();
                 // TODO: This is probably incomplete
                 // This does not handle any implicit arguments or var args

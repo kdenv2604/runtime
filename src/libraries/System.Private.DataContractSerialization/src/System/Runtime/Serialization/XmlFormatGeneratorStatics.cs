@@ -2,7 +2,6 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
@@ -80,7 +79,7 @@ namespace System.Runtime.Serialization
             {
                 if (s_dictionaryEnumeratorCtor == null)
                 {
-                    s_dictionaryEnumeratorCtor = typeof(CollectionDataContract.DictionaryEnumerator).GetConstructor(Globals.ScanAllMembers, new Type[] { typeof(IDictionaryEnumerator) });
+                    s_dictionaryEnumeratorCtor = typeof(CollectionDataContract.DictionaryEnumerator).GetConstructor(Globals.ScanAllMembers, new Type[] { Globals.TypeOfIDictionaryEnumerator });
                     Debug.Assert(s_dictionaryEnumeratorCtor != null);
                 }
                 return s_dictionaryEnumeratorCtor;
@@ -207,11 +206,20 @@ namespace System.Runtime.Serialization
 
         internal static ConstructorInfo ExtensionDataObjectCtor => field ??= typeof(ExtensionDataObject).GetConstructor(Globals.ScanAllMembers, Type.EmptyTypes)!;
 
-        internal static ConstructorInfo DictionaryCtor
+        private static ConstructorInfo? s_hashtableCtor;
+        internal static ConstructorInfo HashtableCtor
         {
             [RequiresDynamicCode(DataContract.SerializerAOTWarning)]
             [RequiresUnreferencedCode(DataContract.SerializerTrimmerWarning)]
-            get => field ??= typeof(Dictionary<object, object>).GetConstructor(Globals.ScanAllMembers, Type.EmptyTypes)!;
+            get
+            {
+                if (s_hashtableCtor == null)
+                {
+                    s_hashtableCtor = Globals.TypeOfHashtable.GetConstructor(Globals.ScanAllMembers, Type.EmptyTypes);
+                    Debug.Assert(s_hashtableCtor != null);
+                }
+                return s_hashtableCtor;
+            }
         }
 
         private static MethodInfo? s_getStreamingContextMethod;

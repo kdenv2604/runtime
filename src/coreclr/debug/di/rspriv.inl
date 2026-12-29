@@ -92,10 +92,7 @@ RSInitHolder<T>::~RSInitHolder()
     if (m_pObject != NULL)
     {
         CordbProcess * pProcess = m_pObject->GetProcess();
-        RSLock *pLock = pProcess == nullptr ? nullptr : pProcess->GetProcessLock();
-        RSLockHolder lockHolder(pLock, FALSE);
-        if (pLock != nullptr)
-            lockHolder.Acquire();
+        RSLockHolder lockHolder(pProcess->GetProcessLock());
 
         m_pObject->Neuter();
 
@@ -507,9 +504,9 @@ inline RSLock::RSLock()
 
 inline RSLock::~RSLock()
 {
-    // If this lock is still initialized, then nobody ever deleted the critical section
-    // for it and we're leaking. cLockAllowLeak opts out of this assert.
-    CONSISTENCY_CHECK_MSGF(!IsInit() || (m_eAttr & cLockAllowLeak), ("Leaking Critical section for RS Lock '%s'", m_szTag));
+    // If this lock is still ininitialized, then no body ever deleted the critical section
+    // for it and we're leaking.
+    CONSISTENCY_CHECK_MSGF(!IsInit(), ("Leaking Critical section for RS Lock '%s'", m_szTag));
 }
 #endif
 
@@ -633,14 +630,19 @@ inline void CordbSafeHashTable<T>::CopyToArray(RSPtrArray<T> * pArray)
     pArray->AllocOrThrow(count);
 
 
+    HASHFIND find;
     UINT32 idx = 0;
 
-    for (Iterator iterator = Begin(), end = End(); iterator != end; iterator++)
+    T * pCordbBase = FindFirst(&find);
+    while(idx < count)
     {
-        pArray->Assign(idx++, static_cast<T *>(*iterator));
+        pArray->Assign(idx, pCordbBase);
+        idx++;
+        pCordbBase = FindNext(&find);
     }
 
-    _ASSERTE(idx == count);
+    // Assert is at end.
+    _ASSERTE(pCordbBase == NULL);
 }
 
 // Empty the contents of the hash to an array. Array gets ownersship.
@@ -658,21 +660,25 @@ inline void CordbSafeHashTable<T>::TransferToArray(RSPtrArray<T> * pArray)
 {
     // Assumes caller has necessary locks
 
+    HASHFIND find;
     UINT32 count = GetCount();
     UINT32 idx = 0;
 
     pArray->AllocOrThrow(count);
 
-    for (Iterator iterator = Begin(), end = End(); iterator != end; iterator++)
+    while(idx < count)
     {
-        T *pCordbBase = static_cast<T *>(*iterator);
-        pArray->Assign(idx++, pCordbBase);
+        T * pCordbBase = FindFirst(&find);
+        _ASSERTE(pCordbBase != NULL);
+        pArray->Assign(idx, pCordbBase);
 
+        idx++;
+        // We're removing while iterating the collection.
+        // But we reset the iteration each time by calling FindFirst.
         RemoveBase((ULONG_PTR)pCordbBase->m_id); // this will call release, adjust GetCount()
     }
 
     // Assert is at end.
-    _ASSERTE(idx == count);
     _ASSERTE(GetCount() == 0);
 }
 
@@ -691,11 +697,19 @@ inline void CordbSafeHashTable<T>::NeuterAndClear(RSLock * pLock)
 {
     _ASSERTE(pLock->HasLock());
 
-    for (Iterator iterator = Begin(), end = End(); iterator != end; iterator++)
-    {
-        T *pCordbBase = static_cast<T *>(*iterator);
-        pCordbBase->Neuter();
+    HASHFIND find;
+    UINT32 count = GetCount();
+    UINT32 idx = 0;
 
+    while(idx < count)
+    {
+        T * pCordbBase = FindFirst(&find);
+        _ASSERTE(pCordbBase != NULL);
+        pCordbBase->Neuter();
+        idx++;
+
+        // We're removing while iterating the collection.
+        // But we reset the iteration each time by calling FindFirst.
         RemoveBase((ULONG_PTR)pCordbBase->m_id); // this will call release, adjust GetCount()
     }
 

@@ -18,13 +18,6 @@ namespace System.Security.Cryptography
 
     public abstract class SHA256 : HashAlgorithm
     {
-        private sealed class HashTrait : IHashStatic
-        {
-            static int IHashStatic.HashSizeInBytes => HashSizeInBytes;
-            static string IHashStatic.HashAlgorithmName => HashAlgorithmNames.SHA256;
-            static bool IHashStatic.IsSupported => true;
-        }
-
         /// <summary>
         /// The hash size produced by the SHA256 algorithm, in bits.
         /// </summary>
@@ -54,14 +47,27 @@ namespace System.Security.Cryptography
         /// <exception cref="ArgumentNullException">
         /// <paramref name="source" /> is <see langword="null" />.
         /// </exception>
-        public static byte[] HashData(byte[] source) => HashStatic<HashTrait>.HashData(source);
+        public static byte[] HashData(byte[] source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+
+            return HashData(new ReadOnlySpan<byte>(source));
+        }
 
         /// <summary>
         /// Computes the hash of data using the SHA256 algorithm.
         /// </summary>
         /// <param name="source">The data to hash.</param>
         /// <returns>The hash of the data.</returns>
-        public static byte[] HashData(ReadOnlySpan<byte> source) => HashStatic<HashTrait>.HashData(source);
+        public static byte[] HashData(ReadOnlySpan<byte> source)
+        {
+            byte[] buffer = GC.AllocateUninitializedArray<byte>(HashSizeInBytes);
+
+            int written = HashData(source, buffer.AsSpan());
+            Debug.Assert(written == buffer.Length);
+
+            return buffer;
+        }
 
         /// <summary>
         /// Computes the hash of data using the SHA256 algorithm.
@@ -75,7 +81,10 @@ namespace System.Security.Cryptography
         /// </exception>
         public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
         {
-            return HashStatic<HashTrait>.HashData(source, destination);
+            if (!TryHashData(source, destination, out int bytesWritten))
+                throw new ArgumentException(SR.Argument_DestinationTooShort, nameof(destination));
+
+            return bytesWritten;
         }
 
 
@@ -93,7 +102,16 @@ namespace System.Security.Cryptography
         /// </returns>
         public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
-            return HashStatic<HashTrait>.TryHashData(source, destination, out bytesWritten);
+            if (destination.Length < HashSizeInBytes)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            bytesWritten = HashProviderDispenser.OneShotHashProvider.HashData(HashAlgorithmNames.SHA256, source, destination);
+            Debug.Assert(bytesWritten == HashSizeInBytes);
+
+            return true;
         }
 
         /// <summary>
@@ -117,7 +135,15 @@ namespace System.Security.Cryptography
         /// </exception>
         public static int HashData(Stream source, Span<byte> destination)
         {
-            return HashStatic<HashTrait>.HashData(source, destination);
+            ArgumentNullException.ThrowIfNull(source);
+
+            if (destination.Length < HashSizeInBytes)
+                throw new ArgumentException(SR.Argument_DestinationTooShort, nameof(destination));
+
+            if (!source.CanRead)
+                throw new ArgumentException(SR.Argument_StreamNotReadable, nameof(source));
+
+            return LiteHashProvider.HashStream(HashAlgorithmNames.SHA256, source, destination);
         }
 
         /// <summary>
@@ -131,7 +157,15 @@ namespace System.Security.Cryptography
         /// <exception cref="ArgumentException">
         ///   <paramref name="source" /> does not support reading.
         /// </exception>
-        public static byte[] HashData(Stream source) => HashStatic<HashTrait>.HashData(source);
+        public static byte[] HashData(Stream source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+
+            if (!source.CanRead)
+                throw new ArgumentException(SR.Argument_StreamNotReadable, nameof(source));
+
+            return LiteHashProvider.HashStream(HashAlgorithmNames.SHA256, HashSizeInBytes, source);
+        }
 
         /// <summary>
         /// Asynchronously computes the hash of a stream using the SHA256 algorithm.
@@ -150,7 +184,12 @@ namespace System.Security.Cryptography
         /// </exception>
         public static ValueTask<byte[]> HashDataAsync(Stream source, CancellationToken cancellationToken = default)
         {
-            return HashStatic<HashTrait>.HashDataAsync(source, cancellationToken);
+            ArgumentNullException.ThrowIfNull(source);
+
+            if (!source.CanRead)
+                throw new ArgumentException(SR.Argument_StreamNotReadable, nameof(source));
+
+            return LiteHashProvider.HashStreamAsync(HashAlgorithmNames.SHA256, source, cancellationToken);
         }
 
         /// <summary>
@@ -181,7 +220,19 @@ namespace System.Security.Cryptography
             Memory<byte> destination,
             CancellationToken cancellationToken = default)
         {
-            return HashStatic<HashTrait>.HashDataAsync(source, destination, cancellationToken);
+            ArgumentNullException.ThrowIfNull(source);
+
+            if (destination.Length < HashSizeInBytes)
+                throw new ArgumentException(SR.Argument_DestinationTooShort, nameof(destination));
+
+            if (!source.CanRead)
+                throw new ArgumentException(SR.Argument_StreamNotReadable, nameof(source));
+
+            return LiteHashProvider.HashStreamAsync(
+                HashAlgorithmNames.SHA256,
+                source,
+                destination,
+                cancellationToken);
         }
 
         private sealed class Implementation : SHA256

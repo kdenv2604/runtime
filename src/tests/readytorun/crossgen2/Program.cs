@@ -8,10 +8,10 @@ using System.Linq.Expressions;
 using System.Numerics;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
 using System.Text;
-using TestLibrary;
 using Xunit;
 
 internal class ClassWithStatic
@@ -569,22 +569,22 @@ public class Program
         return true;
     }
 
-    private static unsafe bool DisposeEnumeratorTestWithConstrainedCall()
+    private static bool DisposeEnumeratorTestWithConstrainedCall()
     {
-        Assembly assembly = Assembly.GetExecutingAssembly();
-        if (!assembly.TryGetRawMetadata(out byte* metadata, out int length))
-        {
-            return false;
-        }
+        string thisAssembly = Assembly.GetExecutingAssembly().Location;
 
-        MetadataReader reader = new MetadataReader(metadata, length);
-        MethodDefinitionHandleCollection methodDefinitionHandleCollection = reader.MethodDefinitions;
-        foreach (MethodDefinitionHandle methodDefinitionHandle in methodDefinitionHandleCollection)
+        using (var fs = new FileStream(thisAssembly, FileMode.Open, FileAccess.Read))
         {
-            break;
+            using (var pereader = new PEReader(fs))
+            {
+                var reader = pereader.GetMetadataReader();
+                var methodDefinitionHandleCollection = reader.MethodDefinitions;
+                foreach (var methodDefinitionHandle in methodDefinitionHandleCollection)
+                {
+                    break;
+                }
+            }
         }
-
-        GC.KeepAlive(assembly);
         return true;
     }
 
@@ -770,9 +770,10 @@ public class Program
         Console.WriteLine("Int result: {0}, expected: {1}", intResult, ExpectedIntResult);
 
         int stringResult = InstanceMethodCaller<string>.Compare("hello", "world");
-        Console.WriteLine("String result: {0}, expected: less than zero", stringResult);
+        const int ExpectedStringResult = -1;
+        Console.WriteLine("String result: {0}, expected: {1}", stringResult, ExpectedStringResult);
 
-        return intResult == ExpectedIntResult && stringResult < 0;
+        return intResult == ExpectedIntResult && stringResult == ExpectedStringResult;
     }
 
     private static string GetTypeName<T>()
@@ -1236,48 +1237,6 @@ public class Program
         if (versionBubbleLocalStruct.StoredValue == null) return false; // ToString method should update struct in place.
 
         return true;
-    }
-
-    private interface IUnboxingStubTest
-    {
-        int GetValue();
-    }
-
-    private readonly struct UnboxingStubTest : IUnboxingStubTest
-    {
-        private readonly int _value;
-
-        public UnboxingStubTest(int value)
-        {
-            _value = value;
-        }
-
-        public int GetValue() => _value;
-    }
-
-    private readonly struct GenericUnboxingStubTest<T> : IUnboxingStubTest
-    {
-        private readonly int _value;
-
-        public GenericUnboxingStubTest(int value)
-        {
-            _value = value;
-        }
-
-        public int GetValue() => _value + typeof(T).Name.Length;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int CallUnboxingStubTest(IUnboxingStubTest value) => value.GetValue();
-
-    private static bool BoxedInterfaceUnboxingStubTest()
-    {
-        return CallUnboxingStubTest(new UnboxingStubTest(42)) == 42;
-    }
-
-    private static bool BoxedInterfaceGenericUnboxingStubTest()
-    {
-        return CallUnboxingStubTest(new GenericUnboxingStubTest<string>(42)) == 42 + nameof(String).Length;
     }
 
     enum TestEnum
@@ -2262,8 +2221,6 @@ public class Program
         RunTest("ObjectGetTypeOnGenericParamTest", ObjectGetTypeOnGenericParamTest());
         RunTest("ObjectToStringOnGenericParamTestSByte", ObjectToStringOnGenericParamTestSByte());
         RunTest("ObjectToStringOnGenericParamTestVersionBubbleLocalStruct", ObjectToStringOnGenericParamTestVersionBubbleLocalStruct());
-        RunTest("BoxedInterfaceUnboxingStubTest", BoxedInterfaceUnboxingStubTest());
-        RunTest("BoxedInterfaceGenericUnboxingStubTest", BoxedInterfaceGenericUnboxingStubTest());
         RunTest("EnumValuesToStringTest", EnumValuesToStringTest());
         RunTest("DelegateFromAnotherModuleTest", DelegateFromAnotherModuleTest());
         RunTest("SealedDefaultInterfaceMethodTest", SealedDefaultInterfaceMethodTest());

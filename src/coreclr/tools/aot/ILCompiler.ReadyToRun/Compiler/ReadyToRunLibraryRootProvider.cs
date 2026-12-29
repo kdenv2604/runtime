@@ -2,21 +2,19 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections.Generic;
-using System.Reflection.Metadata;
 
 using Internal.TypeSystem.Ecma;
 using Internal.TypeSystem;
 using Internal.JitInterface;
+using System.Reflection.Metadata;
 
 namespace ILCompiler
 {
     /// <summary>
-    /// Roots methods in the input IL module, choosing representative instantiations for generic definitions.
+    /// Roots all methods in the input IL module.
     /// </summary>
     public class ReadyToRunLibraryRootProvider : ICompilationRootProvider
     {
-        private const string SuppressCanonicalRootingAttributeName = "SuppressReadyToRunCanonicalRootingAttribute";
-
         private EcmaModule _module;
         private InstructionSetSupport _instructionSetSupport;
 
@@ -30,25 +28,20 @@ namespace ILCompiler
         {
             foreach (MetadataType type in _module.GetAllTypes())
             {
-                bool skipCanonicalInstantiation = SkipCanonicalInstantiation(type);
                 MetadataType typeWithMethods = type;
                 if (type.HasInstantiation)
                 {
-                    if (skipCanonicalInstantiation)
-                        continue;
-
-                    typeWithMethods = InstantiateTypeIfPossible(type);
+                    typeWithMethods = InstantiateIfPossible(type);
                     if (typeWithMethods == null)
                         continue;
                 }
 
-                RootMethods(typeWithMethods, skipCanonicalInstantiation, "Library module method", rootProvider);
+                RootMethods(typeWithMethods, "Library module method", rootProvider);
             }
         }
 
-        private void RootMethods(MetadataType type, bool skipCanonicalInstantiation, string reason, IRootingServiceProvider rootProvider)
+        private void RootMethods(MetadataType type, string reason, IRootingServiceProvider rootProvider)
         {
-            bool typeHasInstantiation = type.HasInstantiation;
             foreach (MethodDesc method in type.GetAllMethods())
             {
                 // Skip methods with no IL
@@ -58,15 +51,10 @@ namespace ILCompiler
                 if (method.IsInternalCall)
                     continue;
 
-                bool methodHasInstantiation = method.HasInstantiation;
-                if ((typeHasInstantiation || methodHasInstantiation)
-                    && SkipCanonicalInstantiation(method, skipCanonicalInstantiation))
-                    continue;
-
                 MethodDesc methodToRoot = method;
-                if (methodHasInstantiation)
+                if (method.HasInstantiation)
                 {
-                    methodToRoot = InstantiateMethodIfPossible(method);
+                    methodToRoot = InstantiateIfPossible(method);
 
                     if (methodToRoot == null)
                         continue;
@@ -126,7 +114,7 @@ namespace ILCompiler
                     // If a method's signature refers to a type with an indeterminate size,
                     // the compilation will eventually fail when we generate the GCRefMap.
                     //
-                    // Therefore we need to avoid adding these methods into the graph
+                    // Therefore we need to avoid adding these method into the graph
                     //
                     ThrowHelper.ThrowTypeLoadException(ExceptionStringID.ClassLoadGeneral, type);
                 }
@@ -157,14 +145,6 @@ namespace ILCompiler
 
         public static InstantiatedType InstantiateIfPossible(MetadataType type)
         {
-            if (SkipCanonicalInstantiation(type))
-                return null;
-
-            return InstantiateTypeIfPossible(type);
-        }
-
-        internal static InstantiatedType InstantiateTypeIfPossible(MetadataType type)
-        {
             Instantiation inst = GetInstantiationThatMeetsConstraints(type.Instantiation);
             if (inst.IsNull)
             {
@@ -176,14 +156,6 @@ namespace ILCompiler
 
         public static MethodDesc InstantiateIfPossible(MethodDesc method)
         {
-            if (SkipCanonicalInstantiation(method, method.OwningType is MetadataType type && SkipCanonicalInstantiation(type)))
-                return null;
-
-            return InstantiateMethodIfPossible(method);
-        }
-
-        internal static MethodDesc InstantiateMethodIfPossible(MethodDesc method)
-        {
             Instantiation inst = GetInstantiationThatMeetsConstraints(method.Instantiation);
             if (inst.IsNull)
             {
@@ -191,24 +163,6 @@ namespace ILCompiler
             }
 
             return method.MakeInstantiatedMethod(inst);
-        }
-
-        internal static bool SkipCanonicalInstantiation(MethodDesc method, bool skipCanonicalInstantiation)
-        {
-            return skipCanonicalInstantiation || method.HasCustomAttribute("System.Runtime", SuppressCanonicalRootingAttributeName);
-        }
-
-        internal static bool SkipCanonicalInstantiation(MetadataType type)
-        {
-            while (type is not null)
-            {
-                if (type.HasCustomAttribute("System.Runtime", SuppressCanonicalRootingAttributeName))
-                    return true;
-
-                type = type.ContainingType as MetadataType;
-            }
-
-            return false;
         }
     }
 }

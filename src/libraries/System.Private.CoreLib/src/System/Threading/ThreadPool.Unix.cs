@@ -1,7 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -20,15 +19,11 @@ namespace System.Threading
 #if !(TARGET_BROWSER && FEATURE_WASM_MANAGED_THREADS)
         // Indicates whether the thread pool should yield the thread from the dispatch loop to the runtime periodically so that
         // the runtime may use the thread for processing other work.
-        internal static bool YieldFromDispatchLoop(int currentTickCount)
-        {
-            PortableThreadPool.ThreadPoolInstance.NotifyDispatchProgress(currentTickCount);
-            return false;
-        }
+        internal static bool YieldFromDispatchLoop => false;
 #endif
 
-        internal static ThreadInt64PersistentCounter.ThreadLocalNode GetOrCreateThreadLocalCompletionCountNode() =>
-            PortableThreadPool.ThreadPoolInstance.GetOrCreateThreadLocalCompletionCountNode();
+        internal static object GetOrCreateThreadLocalCompletionCountObject() =>
+            PortableThreadPool.ThreadPoolInstance.GetOrCreateThreadLocalCompletionCountObject();
 
         public static bool SetMaxThreads(int workerThreads, int completionPortThreads) =>
             PortableThreadPool.ThreadPoolInstance.SetMaxThreads(workerThreads, completionPortThreads);
@@ -66,15 +61,15 @@ namespace System.Threading
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool NotifyWorkItemComplete(ThreadInt64PersistentCounter.ThreadLocalNode threadLocalCompletionCountNode, int currentTimeMs) =>
-            PortableThreadPool.ThreadPoolInstance.NotifyWorkItemComplete(threadLocalCompletionCountNode, currentTimeMs);
+        internal static bool NotifyWorkItemComplete(object threadLocalCompletionCountObject, int currentTimeMs) =>
+            PortableThreadPool.ThreadPoolInstance.NotifyWorkItemComplete(threadLocalCompletionCountObject, currentTimeMs);
 
         /// <summary>
         /// This method is called to request a new thread pool worker to handle pending work.
         /// </summary>
-        internal static unsafe void EnsureWorkerRequested()
+        internal static unsafe void RequestWorkerThread()
         {
-            PortableThreadPool.ThreadPoolInstance.EnsureWorkerRequested();
+            PortableThreadPool.ThreadPoolInstance.RequestWorker();
         }
 
         internal static void ReportThreadStatus(bool isWorking)
@@ -82,7 +77,6 @@ namespace System.Threading
             PortableThreadPool.ThreadPoolInstance.ReportThreadStatus(isWorking);
         }
 
-#if FEATURE_MULTITHREADING
         internal static RegisteredWaitHandle RegisterWaitForSingleObject(
              WaitHandle waitObject,
              WaitOrTimerCallback callBack,
@@ -91,9 +85,9 @@ namespace System.Threading
              bool executeOnlyOnce,
              bool flowExecutionContext)
         {
+            Thread.ThrowIfNoThreadStart();
             return PortableThreadPool.RegisterWaitForSingleObject(waitObject, callBack, state, millisecondsTimeOutInterval, executeOnlyOnce, flowExecutionContext);
         }
-#endif
 
         [CLSCompliant(false)]
         [SupportedOSPlatform("windows")]

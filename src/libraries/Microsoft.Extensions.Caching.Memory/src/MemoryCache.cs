@@ -7,7 +7,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -28,11 +27,10 @@ namespace Microsoft.Extensions.Caching.Memory
 
         private readonly MemoryCacheOptions _options;
 
-        private readonly List<Stats>? _allStats;
+        private readonly List<WeakReference<Stats>>? _allStats;
         private long _accumulatedHits;
         private long _accumulatedMisses;
-        private long _accumulatedEvictions;
-        private readonly ThreadLocal<StatsHandler>? _stats;
+        private readonly ThreadLocal<Stats>? _stats;
         private CoherentState _coherentState;
         private bool _disposed;
         private DateTime _lastExpirationScan;
@@ -49,34 +47,20 @@ namespace Microsoft.Extensions.Caching.Memory
         /// </summary>
         /// <param name="optionsAccessor">The options of the cache.</param>
         /// <param name="loggerFactory">The factory used to create loggers.</param>
-        public MemoryCache(IOptions<MemoryCacheOptions> optionsAccessor, ILoggerFactory? loggerFactory)
-            : this(optionsAccessor, loggerFactory, meterFactory: null) { }
-
-        /// <summary>
-        /// Creates a new <see cref="MemoryCache"/> instance.
-        /// </summary>
-        /// <param name="optionsAccessor">The options of the cache.</param>
-        /// <param name="loggerFactory">The factory used to create loggers.</param>
-        /// <param name="meterFactory">The factory used to create meters for metrics collection.</param>
-        public MemoryCache(IOptions<MemoryCacheOptions> optionsAccessor, ILoggerFactory? loggerFactory, IMeterFactory? meterFactory)
+        public MemoryCache(IOptions<MemoryCacheOptions> optionsAccessor, ILoggerFactory loggerFactory)
         {
             ArgumentNullException.ThrowIfNull(optionsAccessor);
+            ArgumentNullException.ThrowIfNull(loggerFactory);
 
             _options = optionsAccessor.Value;
-            _logger = (loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<MemoryCache>();
+            _logger = loggerFactory.CreateLogger<MemoryCache>();
 
             _coherentState = new CoherentState();
 
             if (_options.TrackStatistics)
             {
-                _allStats = new List<Stats>();
-                _stats = new ThreadLocal<StatsHandler>(() => new StatsHandler(this));
-
-                Meter meter = meterFactory?.Create(new MeterOptions("Microsoft.Extensions.Caching.Memory.MemoryCache")
-                {
-                    Tags = [new("dotnet.cache.name", _options.Name)]
-                }) ?? SharedMeter.Instance;
-                InitializeMetrics(meter);
+                _allStats = new List<WeakReference<Stats>>();
+                _stats = new ThreadLocal<Stats>(() => new Stats(this));
             }
 
             _lastExpirationScan = UtcNow;
@@ -122,11 +106,6 @@ namespace Microsoft.Extensions.Caching.Memory
 
         internal void SetEntry(CacheEntry entry)
         {
-            // Size accounting adds entry.Size here and subtracts it again on removal, so the entry must
-            // already be frozen against further size changes by the time it gets here. CacheEntry.Dispose
-            // sets _isDisposed before calling in, which is what makes those two reads agree.
-            Debug.Assert(entry.IsDisposed, "Entry must be disposed before it is committed to the cache.");
-
             if (_disposed)
             {
                 // No-op instead of throwing since this is called during CacheEntry.Dispose
@@ -191,8 +170,8 @@ namespace Microsoft.Extensions.Caching.Memory
                             // exactly once, tied to the swap we performed. Doing this speculatively
                             // inside UpdateCacheSizeExceedsCapacity (before the swap) races with a
                             // concurrent RemoveEntry of the prior entry and double-counts the decrement,
-                            // drifting CacheSize negative and permanently blocking all future inserts.
-                            Interlocked.Add(ref coherentState.CacheSize, -priorEntry.Size);
+                            // drifting _cacheSize negative and permanently blocking all future inserts.
+                            Interlocked.Add(ref coherentState._cacheSize, -priorEntry.Size);
                         }
                     }
                     else
@@ -214,7 +193,7 @@ namespace Microsoft.Extensions.Caching.Memory
                     if (_options.HasSizeLimit)
                     {
                         // Entry could not be added, roll back the size increment for this entry only.
-                        Interlocked.Add(ref coherentState.CacheSize, -entry.Size);
+                        Interlocked.Add(ref coherentState._cacheSize, -entry.Size);
                     }
                     entry.SetExpired(EvictionReason.Replaced);
                     entry.InvokeEvictionCallbacks();
@@ -247,7 +226,7 @@ namespace Microsoft.Extensions.Caching.Memory
             return PostProcessTryGetValue(coherentState, entry, out result);
         }
 
-#if NET
+#if NET9_0_OR_GREATER
         /// <summary>
         /// Gets the item associated with this key if present.
         /// </summary>
@@ -331,10 +310,7 @@ namespace Microsoft.Extensions.Caching.Memory
                 else
                 {
                     // TODO: For efficiency queue this up for batch removal
-                    if (coherentState.RemoveEntry(entry, _options) && _allStats is not null)
-                    {
-                        Interlocked.Increment(ref _accumulatedEvictions);
-                    }
+                    coherentState.RemoveEntry(entry, _options);
                 }
             }
 
@@ -366,7 +342,7 @@ namespace Microsoft.Extensions.Caching.Memory
             {
                 if (_options.HasSizeLimit)
                 {
-                    Interlocked.Add(ref coherentState.CacheSize, -entry.Size);
+                    Interlocked.Add(ref coherentState._cacheSize, -entry.Size);
                 }
 
                 entry.SetExpired(EvictionReason.Removed);
@@ -405,8 +381,7 @@ namespace Microsoft.Extensions.Caching.Memory
                     TotalMisses = sumTotal.miss,
                     TotalHits = sumTotal.hit,
                     CurrentEntryCount = Count,
-                    CurrentEstimatedSize = _options.HasSizeLimit ? Size : null,
-                    TotalEvictions = Interlocked.Read(ref _accumulatedEvictions)
+                    CurrentEstimatedSize = _options.HasSizeLimit ? Size : null
                 };
             }
 
@@ -416,11 +391,7 @@ namespace Microsoft.Extensions.Caching.Memory
         internal void EntryExpired(CacheEntry entry)
         {
             // TODO: For efficiency consider processing these expirations in batches.
-            if (_coherentState.RemoveEntry(entry, _options) && _allStats is not null)
-            {
-                Interlocked.Increment(ref _accumulatedEvictions);
-            }
-
+            _coherentState.RemoveEntry(entry, _options);
             StartScanForExpiredItemsIfNeeded(UtcNow);
         }
 
@@ -449,37 +420,26 @@ namespace Microsoft.Extensions.Caching.Memory
                 long hits = _accumulatedHits;
                 long misses = _accumulatedMisses;
 
-                foreach (Stats stats in _allStats)
+                foreach (WeakReference<Stats> wr in _allStats)
                 {
-                    hits += Volatile.Read(ref stats.Hits);
-                    misses += Volatile.Read(ref stats.Misses);
+                    if (wr.TryGetTarget(out Stats? stats))
+                    {
+                        hits += Volatile.Read(ref stats.Hits);
+                        misses += Volatile.Read(ref stats.Misses);
+                    }
                 }
 
                 return (hits, misses);
             }
         }
 
-        private Stats GetStats() => _stats!.Value!.Stats;
-
-        internal sealed class StatsHandler
-        {
-            public StatsHandler(MemoryCache memoryCache)
-            {
-                Stats = new Stats(memoryCache);
-            }
-
-            public Stats Stats { get; private set; }
-
-            ~StatsHandler() => Stats.RemoveFromStats();
-        }
-
+        private Stats GetStats() => _stats!.Value!;
 
         internal sealed class Stats
         {
             private readonly MemoryCache _memoryCache;
             public long Hits;
             public long Misses;
-            public int Index;
 
             public Stats(MemoryCache memoryCache)
             {
@@ -487,7 +447,7 @@ namespace Microsoft.Extensions.Caching.Memory
                 _memoryCache.AddToStats(this);
             }
 
-            internal void RemoveFromStats() => _memoryCache.RemoveFromStats(this);
+            ~Stats() => _memoryCache.RemoveFromStats(this);
         }
 
         private void RemoveFromStats(Stats current)
@@ -496,17 +456,14 @@ namespace Microsoft.Extensions.Caching.Memory
             {
                 _accumulatedHits += Volatile.Read(ref current.Hits);
                 _accumulatedMisses += Volatile.Read(ref current.Misses);
-                int indexToOverwrite = current.Index;
-                int lastIndex = _allStats.Count - 1;
 
-                if (indexToOverwrite < lastIndex)
+                List<WeakReference<Stats>> all = _allStats;
+                for (int i = all.Count - 1; i >= 0; i--)
                 {
-                    _allStats[indexToOverwrite] = _allStats[lastIndex];
-                    _allStats[indexToOverwrite].Index = indexToOverwrite;
+                    if (!all[i].TryGetTarget(out _))
+                        all.RemoveAt(i);
                 }
-
-                _allStats.RemoveAt(lastIndex);
-                _allStats.TrimExcess();
+                all.TrimExcess();
             }
         }
 
@@ -514,8 +471,7 @@ namespace Microsoft.Extensions.Caching.Memory
         {
             lock (_allStats!)
             {
-                current.Index = _allStats.Count;
-                _allStats.Add(current);
+                _allStats.Add(new WeakReference<Stats>(current));
             }
         }
 
@@ -529,10 +485,7 @@ namespace Microsoft.Extensions.Caching.Memory
             {
                 if (entry.CheckExpired(utcNow))
                 {
-                    if (coherentState.RemoveEntry(entry, _options) && _allStats is not null)
-                    {
-                        Interlocked.Increment(ref _accumulatedEvictions);
-                    }
+                    coherentState.RemoveEntry(entry, _options);
                 }
             }
         }
@@ -559,11 +512,11 @@ namespace Microsoft.Extensions.Caching.Memory
             {
                 // The capacity decision still accounts for the prior entry being replaced (its size is
                 // freed by the replace), so a same-or-smaller replacement at the size limit is admitted.
-                // However, only the new entry's size is committed to CacheSize here. The prior entry's
+                // However, only the new entry's size is committed to _cacheSize here. The prior entry's
                 // size is decremented by the caller, atomically with the dictionary swap that actually
                 // removes it. Decrementing the prior size here (before the swap) races with a concurrent
                 // RemoveEntry of the same prior entry and double-counts the decrement, drifting
-                // CacheSize negative and permanently blocking all future inserts.
+                // _cacheSize negative and permanently blocking all future inserts.
                 long sizeAfterReplace = sizeRead + entry.Size - priorSize;
 
                 if ((ulong)sizeAfterReplace > (ulong)sizeLimit)
@@ -573,7 +526,7 @@ namespace Microsoft.Extensions.Caching.Memory
                 }
 
                 long committedSize = sizeRead + entry.Size;
-                long original = Interlocked.CompareExchange(ref coherentState.CacheSize, committedSize, sizeRead);
+                long original = Interlocked.CompareExchange(ref coherentState._cacheSize, committedSize, sizeRead);
                 if (sizeRead == original)
                 {
                     return false;
@@ -687,18 +640,9 @@ namespace Microsoft.Extensions.Caching.Memory
             ExpirePriorityBucket(ref removedSize, removalSizeTarget, computeEntrySize, entriesToRemove, normalPriEntries);
             ExpirePriorityBucket(ref removedSize, removalSizeTarget, computeEntrySize, entriesToRemove, highPriEntries);
 
-            int actuallyRemoved = 0;
             foreach (CacheEntry entry in entriesToRemove)
             {
-                if (coherentState.RemoveEntry(entry, _options))
-                {
-                    actuallyRemoved++;
-                }
-            }
-
-            if (actuallyRemoved > 0 && _allStats is not null)
-            {
-                Interlocked.Add(ref _accumulatedEvictions, actuallyRemoved);
+                coherentState.RemoveEntry(entry, _options);
             }
 
             // Policy:
@@ -794,7 +738,7 @@ namespace Microsoft.Extensions.Caching.Memory
 #endif
             private readonly ConcurrentDictionary<object, CacheEntry> _nonStringEntries = [];
 
-#if NET
+#if NET9_0_OR_GREATER
             private readonly ConcurrentDictionary<string, CacheEntry>.AlternateLookup<ReadOnlySpan<char>> _stringAltLookup;
 
             public CoherentState()
@@ -803,26 +747,12 @@ namespace Microsoft.Extensions.Caching.Memory
             }
 #endif
 
-            // CacheSize is Interlocked-updated on every Set/Remove when SizeLimit is set, while
-            // _stringEntries/_nonStringEntries are read on every TryGetValue; the padding keeps the
-            // write-hot atomic off the line holding those read-mostly references. It has to live in
-            // a struct -- layout attributes on a class only affect marshaling, and the runtime
-            // reorders class fields freely. 64 is the size of a cache line on many systems; larger
-            // ones may see a little more false sharing.
-            private CacheSizePadded _cacheSizePadded;
-
-            [StructLayout(LayoutKind.Explicit, Size = 128)]
-            private struct CacheSizePadded
-            {
-                [FieldOffset(64)] public long Value;
-            }
-
-            internal ref long CacheSize => ref _cacheSizePadded.Value;
+            internal long _cacheSize;
 
             internal bool TryGetValue(object key, [NotNullWhen(true)] out CacheEntry? entry)
                 => key is string s ? _stringEntries.TryGetValue(s, out entry) : _nonStringEntries.TryGetValue(key, out entry);
 
-#if NET
+#if NET9_0_OR_GREATER
             internal bool TryGetValue(ReadOnlySpan<char> key, [NotNullWhen(true)] out CacheEntry? entry)
                 => _stringAltLookup.TryGetValue(key, out entry);
 #endif
@@ -867,9 +797,9 @@ namespace Microsoft.Extensions.Caching.Memory
 
             internal int Count => _stringEntries.Count + _nonStringEntries.Count;
 
-            internal long Size => Volatile.Read(ref CacheSize);
+            internal long Size => Volatile.Read(ref _cacheSize);
 
-            internal bool RemoveEntry(CacheEntry entry, MemoryCacheOptions options)
+            internal void RemoveEntry(CacheEntry entry, MemoryCacheOptions options)
             {
 #if NET
                 if (entry.Key is string s ? _stringEntries.TryRemove(KeyValuePair.Create(s, entry))
@@ -881,13 +811,10 @@ namespace Microsoft.Extensions.Caching.Memory
                 {
                     if (options.HasSizeLimit)
                     {
-                        Interlocked.Add(ref CacheSize, -entry.Size);
+                        Interlocked.Add(ref _cacheSize, -entry.Size);
                     }
                     entry.InvokeEvictionCallbacks();
-                    return true;
                 }
-
-                return false;
             }
 
 #if !NET
@@ -913,97 +840,6 @@ namespace Microsoft.Extensions.Caching.Memory
                     => obj is string s ? GetHashCode(s) : 0;
             }
 #endif
-        }
-
-        private void InitializeMetrics(Meter meter)
-        {
-            // Use a weak reference for `this` to avoid keeping it alive indefinitely
-            // due to it being captured in the instrument's lambda and hence kept alive by the Meter.
-            WeakReference<MemoryCache> weakThis = new(this);
-            KeyValuePair<string, object?> cacheNameTag = new("dotnet.cache.name", _options.Name);
-
-            meter.CreateObservableCounter("dotnet.cache.requests",
-                () =>
-                {
-                    if (!weakThis.TryGetTarget(out MemoryCache? cache) || cache._disposed)
-                    {
-                        return [];
-                    }
-
-                    MemoryCacheStatistics? stats = cache.GetCurrentStatistics();
-                    return stats is null
-                        ? []
-                        : new Measurement<long>[]
-                        {
-                            new(stats.TotalHits, cacheNameTag, new("dotnet.cache.request.result", "hit")),
-                            new(stats.TotalMisses, cacheNameTag, new("dotnet.cache.request.result", "miss")),
-                        };
-                },
-                unit: "{request}",
-                description: "Total cache requests.");
-
-            meter.CreateObservableCounter<long>("dotnet.cache.evictions",
-                () =>
-                {
-                    if (!weakThis.TryGetTarget(out MemoryCache? cache) || cache._disposed)
-                    {
-                        return [];
-                    }
-
-                    MemoryCacheStatistics? stats = cache.GetCurrentStatistics();
-                    return stats is null
-                        ? []
-                        : [new Measurement<long>(stats.TotalEvictions, cacheNameTag)];
-                },
-                unit: "{eviction}",
-                description: "Total cache evictions.");
-
-            meter.CreateObservableUpDownCounter<long>("dotnet.cache.entries",
-                () =>
-                {
-                    if (!weakThis.TryGetTarget(out MemoryCache? cache) || cache._disposed)
-                    {
-                        return [];
-                    }
-
-                    MemoryCacheStatistics? stats = cache.GetCurrentStatistics();
-                    return stats is null
-                        ? []
-                        : [new Measurement<long>(stats.CurrentEntryCount, cacheNameTag)];
-                },
-                unit: "{entry}",
-                description: "Current number of cache entries.");
-
-            meter.CreateObservableGauge<long>("dotnet.cache.estimated_size",
-                () =>
-                {
-                    if (!weakThis.TryGetTarget(out MemoryCache? cache) || cache._disposed)
-                    {
-                        return [];
-                    }
-
-                    MemoryCacheStatistics? stats = cache.GetCurrentStatistics();
-                    return stats?.CurrentEstimatedSize is long size
-                        ? [new Measurement<long>(size, cacheNameTag)]
-                        : [];
-                },
-                unit: "1",
-                description: "Estimated size of the cache in application-defined units.");
-        }
-
-        private sealed class SharedMeter : Meter
-        {
-            public static Meter Instance { get; } = new SharedMeter();
-
-            private SharedMeter()
-                : base("Microsoft.Extensions.Caching.Memory.MemoryCache")
-            {
-            }
-
-            protected override void Dispose(bool disposing)
-            {
-                // NOP to prevent disposing the global instance.
-            }
         }
     }
 }

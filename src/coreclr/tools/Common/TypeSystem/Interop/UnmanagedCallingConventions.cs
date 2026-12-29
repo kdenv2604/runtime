@@ -94,10 +94,6 @@ namespace Internal.TypeSystem
 
         public static UnmanagedCallingConventions GetUnmanagedCallersOnlyMethodCallingConventions(this MethodDesc method)
         {
-            // Generic methods and types are invalid here, but must not crash the compiler
-            // when reading the attribute from an instantiated method.
-            method = method.GetTypicalMethodDefinition();
-
             Debug.Assert(method.IsUnmanagedCallersOnly);
             CustomAttributeValue<TypeDesc> unmanagedCallersOnlyAttribute = ((EcmaMethod)method).GetDecodedCustomAttribute("System.Runtime.InteropServices", "UnmanagedCallersOnlyAttribute").Value;
             return GetUnmanagedCallingConventionFromAttribute(unmanagedCallersOnlyAttribute, method.Context) & ~UnmanagedCallingConventions.IsSuppressGcTransition;
@@ -107,7 +103,7 @@ namespace Internal.TypeSystem
         {
             Debug.Assert(method.IsPInvoke);
 
-            UnmanagedCallingConventions result = 0;
+            UnmanagedCallingConventions result;
 
             if (method is Internal.IL.Stubs.PInvokeTargetNativeMethod pinvokeTarget)
                 method = pinvokeTarget.Target;
@@ -120,9 +116,9 @@ namespace Internal.TypeSystem
                     && (int)MethodSignatureFlags.UnmanagedCallingConventionThisCall == (int)UnmanagedCallingConventions.Thiscall);
                 result = (UnmanagedCallingConventions)unmanagedCallConv;
             }
-            else if (method is EcmaMethod ecmaMethod)
+            else
             {
-                CustomAttributeValue<TypeDesc>? unmanagedCallConvAttribute = ecmaMethod.GetDecodedCustomAttribute("System.Runtime.InteropServices", "UnmanagedCallConvAttribute");
+                CustomAttributeValue<TypeDesc>? unmanagedCallConvAttribute = ((EcmaMethod)method).GetDecodedCustomAttribute("System.Runtime.InteropServices", "UnmanagedCallConvAttribute");
                 if (unmanagedCallConvAttribute != null)
                 {
                     result = GetUnmanagedCallingConventionFromAttribute(unmanagedCallConvAttribute.Value, method.Context);
@@ -193,25 +189,20 @@ namespace Internal.TypeSystem
 
         private static UnmanagedCallingConventions AccumulateCallingConventions(UnmanagedCallingConventions existing, MetadataType newConvention)
         {
-            if (newConvention.Namespace != "System.Runtime.CompilerServices"u8)
+            if (newConvention.Namespace != "System.Runtime.CompilerServices")
                 return existing;
 
-            UnmanagedCallingConventions? addedCallConv = null;
-
-            if (newConvention.Name == "CallConvCdecl"u8)
-                addedCallConv = UnmanagedCallingConventions.Cdecl;
-            else if (newConvention.Name == "CallConvStdcall"u8)
-                addedCallConv = UnmanagedCallingConventions.Stdcall;
-            else if (newConvention.Name == "CallConvFastcall"u8)
-                addedCallConv = UnmanagedCallingConventions.Fastcall;
-            else if (newConvention.Name == "CallConvThiscall"u8)
-                addedCallConv = UnmanagedCallingConventions.Thiscall;
-            else if (newConvention.Name == "CallConvSuppressGCTransition"u8)
-                addedCallConv = UnmanagedCallingConventions.IsSuppressGcTransition;
-            else if (newConvention.Name == "CallConvMemberFunction"u8)
-                addedCallConv = UnmanagedCallingConventions.IsMemberFunction;
-            else if (newConvention.Name == "CallConvSwift"u8)
-                addedCallConv = UnmanagedCallingConventions.Swift;
+            UnmanagedCallingConventions? addedCallConv = newConvention.Name switch
+            {
+                "CallConvCdecl" => UnmanagedCallingConventions.Cdecl,
+                "CallConvStdcall" => UnmanagedCallingConventions.Stdcall,
+                "CallConvFastcall" => UnmanagedCallingConventions.Fastcall,
+                "CallConvThiscall" => UnmanagedCallingConventions.Thiscall,
+                "CallConvSuppressGCTransition" => UnmanagedCallingConventions.IsSuppressGcTransition,
+                "CallConvMemberFunction" => UnmanagedCallingConventions.IsMemberFunction,
+                "CallConvSwift" => UnmanagedCallingConventions.Swift,
+                _ => null
+            };
 
             if (addedCallConv == null)
                 return existing;
@@ -243,31 +234,31 @@ namespace Internal.TypeSystem
             {
                 ret[index++] = CreateCallConvEmbeddedSignatureData(context, convention switch
                 {
-                    UnmanagedCallingConventions.Cdecl => "CallConvCdecl"u8,
-                    UnmanagedCallingConventions.Stdcall => "CallConvStdcall"u8,
-                    UnmanagedCallingConventions.Fastcall => "CallConvFastcall"u8,
-                    UnmanagedCallingConventions.Thiscall => "CallConvThiscall"u8,
-                    UnmanagedCallingConventions.Swift => "CallConvSwift"u8,
+                    UnmanagedCallingConventions.Cdecl => "CallConvCdecl",
+                    UnmanagedCallingConventions.Stdcall => "CallConvStdcall",
+                    UnmanagedCallingConventions.Fastcall => "CallConvFastcall",
+                    UnmanagedCallingConventions.Thiscall => "CallConvThiscall",
+                    UnmanagedCallingConventions.Swift => "CallConvSwift",
                     _ => throw new InvalidProgramException()
                 });
             }
 
             if ((modifiers & UnmanagedCallingConventions.IsMemberFunction) != 0)
-                ret[index++] = CreateCallConvEmbeddedSignatureData(context, "CallConvMemberFunction"u8);
+                ret[index++] = CreateCallConvEmbeddedSignatureData(context, "CallConvMemberFunction");
 
             if ((modifiers & UnmanagedCallingConventions.IsSuppressGcTransition) != 0)
-                ret[index++] = CreateCallConvEmbeddedSignatureData(context, "CallConvSuppressGCTransition"u8);
+                ret[index++] = CreateCallConvEmbeddedSignatureData(context, "CallConvSuppressGCTransition");
 
             Debug.Assert(index == count);
 
             return ret;
 
-            static EmbeddedSignatureData CreateCallConvEmbeddedSignatureData(TypeSystemContext context, ReadOnlySpan<byte> name)
+            static EmbeddedSignatureData CreateCallConvEmbeddedSignatureData(TypeSystemContext context, string name)
                 => new()
                 {
                     index = MethodSignature.IndexOfCustomModifiersOnReturnType,
                     kind = EmbeddedSignatureDataKind.OptionalCustomModifier,
-                    type = context.SystemModule.GetKnownType("System.Runtime.CompilerServices"u8, name)
+                    type = context.SystemModule.GetKnownType("System.Runtime.CompilerServices", name)
                 };
         }
 

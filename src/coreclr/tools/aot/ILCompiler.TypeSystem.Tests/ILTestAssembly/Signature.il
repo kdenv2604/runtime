@@ -30,8 +30,7 @@
      ret
   }
 
-  // Specify the zero-length first dimension so both dimension sizes can be encoded.
-  .method public hidebysig instance int32 modopt([CoreTestAssembly]System.Void) [3,1 ... 4] Method4(int32 modopt(FooModifier)[2...1,0...8], int32 modopt(FooModifier)[0...,...], int32 [,,,]) cil managed
+  .method public hidebysig instance int32 modopt([CoreTestAssembly]System.Void) [3,1 ... 4] Method4(int32 modopt(FooModifier)[2 ...,0...8], int32 modopt(FooModifier)[0...,...], int32 [,,,]) cil managed
   {
      ret
   }

@@ -14,14 +14,9 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
         public HashSet<MethodGCInfoNode> Deduplicator;
 
-        protected internal override int Phase => (int)ObjectNodePhase.Ordered;
+        public override int ClassCode => 316678892;
 
-        public override int ClassCode => (int)ObjectNodeOrder.RuntimeFunctionsGCInfoNode;
-
-        public override ObjectNodeSection GetSection(NodeFactory factory)
-        {
-            return ObjectNodeSection.ReadOnlyDataSection;
-        }
+        public override ObjectNodeSection GetSection(NodeFactory factory) => ObjectNodeSection.ReadOnlyDataSection;
 
         public override bool StaticDependenciesAreComputed => true;
 

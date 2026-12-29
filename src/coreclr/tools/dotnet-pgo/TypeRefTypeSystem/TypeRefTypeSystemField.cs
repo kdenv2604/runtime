@@ -6,8 +6,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-
-using Internal.Text;
 using Internal.TypeSystem;
 
 namespace Microsoft.Diagnostics.Tools.Pgo.TypeRefTypeSystem
@@ -15,20 +13,20 @@ namespace Microsoft.Diagnostics.Tools.Pgo.TypeRefTypeSystem
     class TypeRefTypeSystemField : FieldDesc
     {
         TypeRefTypeSystemType _type;
-        byte[] _name;
+        string _name;
         TypeDesc _fieldType;
         EmbeddedSignatureData[] _embeddedSignatureData;
 
-        public TypeRefTypeSystemField(TypeRefTypeSystemType type, ReadOnlySpan<byte> name, TypeDesc fieldType, EmbeddedSignatureData[] embeddedSigData)
+        public TypeRefTypeSystemField(TypeRefTypeSystemType type, string name, TypeDesc fieldType, EmbeddedSignatureData[] embeddedSigData)
         {
             _type = type;
-            _name = name.ToArray();
+            _name = name;
             _fieldType = fieldType;
             _embeddedSignatureData = embeddedSigData;
         }
 
-        public override Utf8Span Name => _name;
-        public override MetadataType OwningType => _type;
+        public override string Name => _name;
+        public override DefType OwningType => _type;
 
         public override TypeDesc FieldType => _fieldType;
 

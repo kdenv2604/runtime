@@ -81,7 +81,7 @@ static IErrorInfo *CheckForFuncEvalAbortNoThrow(HRESULT hr)
             if (SafeQueryInterface(pErrorInfo, IID_IFuncEvalAbort, &pUnk) == S_OK)
             {
                 // QI succeeded, this is a func eval abort
-                return pErrorInfo.Detach();
+                return pErrorInfo.Extract();
             }
             else
             {
@@ -120,15 +120,17 @@ static void CheckForFuncEvalAbort(HRESULT hr)
 //
 STDAPI_(LPSTREAM) CreateMemStm(DWORD cb, BYTE** ppBuf)
 {
-    CONTRACTL
+    CONTRACT(LPSTREAM)
     {
         NOTHROW;
         GC_NOTRIGGER;
         MODE_PREEMPTIVE;
+        INJECT_FAULT(CONTRACT_RETURN NULL);
         PRECONDITION(CheckPointer(ppBuf, NULL_OK));
         PRECONDITION(CheckPointer(ppBuf, NULL_OK));
+        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     LPSTREAM        pstm = NULL;
 
@@ -142,7 +144,7 @@ STDAPI_(LPSTREAM) CreateMemStm(DWORD cb, BYTE** ppBuf)
     if(ppBuf)
         *ppBuf = pMem;
 
-    return pstm;
+    RETURN pstm;
 }
 
 //=====================================================================
@@ -308,7 +310,7 @@ CtxEntry* CtxEntryCache::CreateCtxEntry(LPVOID pCtxCookie, Thread * pSTAThread)
 
     // If we don't already have a context entry for the context cookie,
     // we need to create one.
-    NewHolder<CtxEntry> pNewCtxEntry(new CtxEntry(pCtxCookie, pSTAThread));
+    NewHolder<CtxEntry> pNewCtxEntry = new CtxEntry(pCtxCookie, pSTAThread);
     // tiggers GC, can't happen when we hold spin lock
     pNewCtxEntry->Init();
 
@@ -321,7 +323,7 @@ CtxEntry* CtxEntryCache::CreateCtxEntry(LPVOID pCtxCookie, Thread * pSTAThread)
         {
             // We successfully allocated and initialized the entry.
             m_CtxEntryHash.Add(pNewCtxEntry);
-            pCtxEntry = pNewCtxEntry.Detach();
+            pCtxEntry = pNewCtxEntry.Extract();
         }
         // We must have an entry now; we need to addref it before
         // we leave the lock.
@@ -336,14 +338,18 @@ CtxEntry* CtxEntryCache::FindCtxEntry(LPVOID pCtxCookie, Thread *pThread)
     CtxEntry *pCtxEntry = NULL;
     Thread *pSTAThread = NULL;
 
-    CONTRACTL
+    CONTRACT (CtxEntry*)
     {
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM());
         PRECONDITION(CheckPointer(pCtxCookie));
+        POSTCONDITION(CheckPointer(RETVAL));
+        POSTCONDITION(pCtxCookie == pCtxEntry->GetCtxCookie());
+        POSTCONDITION(pSTAThread == pCtxEntry->GetSTAThread());
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // Find our STA (if any)
     if (pThread->GetApartment() == Thread::AS_InSTA)
@@ -387,9 +393,7 @@ CtxEntry* CtxEntryCache::FindCtxEntry(LPVOID pCtxCookie, Thread *pThread)
     }
 
     // Returned the found or allocated entry.
-    _ASSERTE(pCtxCookie == pCtxEntry->GetCtxCookie());
-    _ASSERTE(pSTAThread == pCtxEntry->GetSTAThread());
-    return pCtxEntry;
+    RETURN pCtxEntry;
 }
 
 
@@ -490,7 +494,7 @@ void IUnkEntry::Init(
 
 //================================================================
 // Release the interface pointer held by the IUnkEntry.
-VOID IUnkEntry::ReleaseInterface()
+VOID IUnkEntry::ReleaseInterface(RCW *pRCW)
 {
     CONTRACTL
     {
@@ -511,7 +515,7 @@ VOID IUnkEntry::ReleaseInterface()
         // now release the IUnknown that we hold
         if ((m_pUnknown != 0) && (m_pUnknown != (IUnknown *)0xBADF00D))
         {
-            ULONG cbRef = SafeReleasePreemp(m_pUnknown);
+            ULONG cbRef = SafeReleasePreemp(m_pUnknown, pRCW);
             LogInteropRelease(m_pUnknown, cbRef, "IUnkEntry::Free: Releasing the held ref");
         }
 
@@ -566,13 +570,14 @@ VOID IUnkEntry::Free()
 // Get IUnknown for the current context from IUnkEntry
 IUnknown* IUnkEntry::GetIUnknownForCurrContext(bool fNoAddRef)
 {
-    CONTRACTL
+    CONTRACT (IUnknown*)
     {
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        POSTCONDITION(CheckPointer(RETVAL, (fNoAddRef ? NULL_OK : NULL_NOT_OK)));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     IUnknown* pUnk = NULL;
     LPVOID pCtxCookie = GetCurrentCtxCookie();
@@ -595,21 +600,22 @@ IUnknown* IUnkEntry::GetIUnknownForCurrContext(bool fNoAddRef)
     if (pUnk == NULL && !fNoAddRef)
         pUnk = UnmarshalIUnknownForCurrContext();
 
-    return pUnk;
+    RETURN pUnk;
 }
 
 //================================================================
 // Unmarshal IUnknown for the current context from IUnkEntry
 IUnknown* IUnkEntry::UnmarshalIUnknownForCurrContext()
 {
-    CONTRACTL
+    CONTRACT (IUnknown*)
     {
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
         PRECONDITION(!IsFreeThreaded());
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     HRESULT     hrCDH               = S_OK;
     IUnknown*   pUnk                = NULL;
@@ -753,7 +759,7 @@ IUnknown* IUnkEntry::UnmarshalIUnknownForCurrContext()
         pUnk = UnmarshalIUnknownForCurrContextHelper();
     }
 
-    return pUnk;
+    RETURN pUnk;
 }
 
 //================================================================
@@ -881,18 +887,19 @@ HRESULT IUnkEntry::MarshalIUnknownToStreamCallback2(LPVOID pData)
 // Unmarshal IUnknown for the current context if the lock is held
 IUnknown* IUnkEntry::UnmarshalIUnknownForCurrContextHelper()
 {
-    CONTRACTL
+    CONTRACT (IUnknown*)
     {
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
         PRECONDITION(!IsFreeThreaded());
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     HRESULT hrCDH = S_OK;
     IUnknown * pUnk = NULL;
-    ReleaseHolderAnyMode<IStream> spStream;
+    SafeComHolder<IStream> spStream;
 
     CheckValidIUnkEntry();
 
@@ -931,7 +938,7 @@ IUnknown* IUnkEntry::UnmarshalIUnknownForCurrContextHelper()
         // GetInterface for the current context
         HRESULT hr;
         hr = CoUnmarshalInterface(spStream, IID_IUnknown, reinterpret_cast<void**>(&pUnk));
-        spStream.Free();
+        spStream.Release();
 
         if (FAILED(hr))
         {
@@ -947,7 +954,7 @@ IUnknown* IUnkEntry::UnmarshalIUnknownForCurrContextHelper()
         }
     }
 
-    return pUnk;
+    RETURN pUnk;
 }
 
 //================================================================
@@ -1005,13 +1012,15 @@ bool IUnkEntry::IsComponentFreeThreaded(IUnknown *pUnk)
 {
     CONTRACTL
     {
-        STANDARD_VM_CHECK;
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
         PRECONDITION(CheckPointer(pUnk));
     }
     CONTRACTL_END;
 
     // First see if the object implements the IAgileObject marker interface
-    ReleaseHolder<IAgileObject> pAgileObject;
+    SafeComHolderPreemp<IAgileObject> pAgileObject;
     HRESULT hr = SafeQueryInterfacePreemp(pUnk, IID_IAgileObject, (IUnknown**)&pAgileObject);
     LogInteropQI(pUnk, IID_IAgileObject, hr, "IUnkEntry::IsComponentFreeThreaded: QI for IAgileObject");
 
@@ -1021,7 +1030,7 @@ bool IUnkEntry::IsComponentFreeThreaded(IUnknown *pUnk)
     }
     else
     {
-        ReleaseHolder<IMarshal> pMarshal;
+        SafeComHolderPreemp<IMarshal> pMarshal = NULL;
 
         // If not, then we can try to determine if the component aggregates the FTM via IMarshal.
         hr = SafeQueryInterfacePreemp(pUnk, IID_IMarshal, (IUnknown **)&pMarshal);
@@ -1106,7 +1115,7 @@ bool IUnkEntry::TryUpdateEntry()
     if (((DWORD_PTR)pOldEntry & 1) == 0)
     {
         CtxEntry *pNewEntry = (CtxEntry *)((DWORD_PTR)pOldEntry | 1);
-        return InterlockedExchangeT(&m_pCtxEntry, pNewEntry) == pOldEntry;
+        return (InterlockedExchangeT(&m_pCtxEntry, pNewEntry) == pOldEntry);
     }
     return false;
 }
@@ -1210,6 +1219,7 @@ VOID CtxEntry::Init()
         THROWS;
         GC_TRIGGERS;
         MODE_ANY;
+        INJECT_FAULT(COMPlusThrowOM());
 
         // Make sure COM has been started
         PRECONDITION(g_fComStarted == TRUE);
@@ -1311,7 +1321,7 @@ HRESULT CtxEntry::EnterContext(PFNCTXCALLBACK pCallbackFunc, LPVOID pData)
     CallbackInfo.m_UserCallbackHR = E_FAIL;
 
     // Retrieve the IContextCallback interface from the IObjectContext.
-    ReleaseHolder<IContextCallback> pCallback;
+    SafeComHolderPreemp<IContextCallback> pCallback;
     hr = SafeQueryInterfacePreemp(m_pObjCtx, IID_IContextCallback, (IUnknown**)&pCallback);
     LogInteropQI(m_pObjCtx, IID_IContextCallback, hr, "QI for IID_IContextCallback");
     _ASSERTE(SUCCEEDED(hr) && pCallback);
@@ -1336,7 +1346,7 @@ HRESULT CtxEntry::EnterContext(PFNCTXCALLBACK pCallbackFunc, LPVOID pData)
     {
         // If the transition failed because of an aborted func eval, simply propagate
         // the HRESULT/IErrorInfo back to the caller as we cannot throw here.
-        ReleaseHolder<IErrorInfo> pErrorInfo{ CheckForFuncEvalAbortNoThrow(hr) };
+        SafeComHolder<IErrorInfo> pErrorInfo = CheckForFuncEvalAbortNoThrow(hr);
         if (pErrorInfo != NULL)
         {
             LOG((LF_INTEROP, LL_INFO100, "Entering into context 0x08X has failed since the debugger is blocking it\n", m_pCtxCookie));

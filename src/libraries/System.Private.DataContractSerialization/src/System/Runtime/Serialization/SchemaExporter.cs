@@ -347,7 +347,7 @@ namespace System.Runtime.Serialization
             Collection<Type> knownTypes = new Collection<Type>();
             if (_dataContractSet.SerializationExtendedSurrogateProvider != null)
                 DataContractSurrogateCaller.GetKnownCustomDataTypes(_dataContractSet.SerializationExtendedSurrogateProvider, knownTypes);
-            DataContractSerializer serializer = new DataContractSerializer(typeof(object),
+            DataContractSerializer serializer = new DataContractSerializer(Globals.TypeOfObject,
                 SurrogateDataAnnotationName.Name, SurrogateDataAnnotationName.Namespace, knownTypes,
                 ignoreExtensionDataObject: false, preserveObjectReferences: true);
             serializer.WriteObject(xmlWriter, surrogateData);
@@ -536,12 +536,15 @@ namespace System.Runtime.Serialization
                 {
                     throw new InvalidDataContractException(SR.Format(SR.MissingSchemaType, typeQName, DataContract.GetClrTypeFullName(clrType)));
                 }
-                xsdType?.Annotation = GetSchemaAnnotation(
-                                        ExportSurrogateData(dataContract),
-                                        dataContract.IsValueType ?
-                                          GetAnnotationMarkup(IsValueTypeName, XmlConvert.ToString(dataContract.IsValueType), schema!) :
-                                          null
-                                      );
+                if (xsdType != null)
+                {
+                    xsdType.Annotation = GetSchemaAnnotation(
+                                           ExportSurrogateData(dataContract),
+                                           dataContract.IsValueType ?
+                                             GetAnnotationMarkup(IsValueTypeName, XmlConvert.ToString(dataContract.IsValueType), schema!) :
+                                             null
+                                         );
+                }
             }
         }
 
@@ -604,7 +607,7 @@ namespace System.Runtime.Serialization
         {
             xsdType = null;
             hasRoot = true;
-            object[] attrs = clrType.GetCustomAttributes(typeof(XmlSchemaProviderAttribute), false);
+            object[] attrs = clrType.GetCustomAttributes(Globals.TypeOfXmlSchemaProviderAttribute, false);
             if (attrs == null || attrs.Length == 0)
             {
                 xmlName = DataContract.GetDefaultXmlName(clrType);
@@ -630,8 +633,8 @@ namespace System.Runtime.Serialization
                 if (getMethod == null)
                     throw new InvalidDataContractException(SR.Format(SR.MissingGetSchemaMethod, DataContract.GetClrTypeFullName(clrType), methodName));
 
-                if (!(typeof(XmlQualifiedName).IsAssignableFrom(getMethod.ReturnType)) && !(typeof(XmlSchemaType).IsAssignableFrom(getMethod.ReturnType)))
-                    throw new InvalidDataContractException(SR.Format(SR.InvalidReturnTypeOnGetSchemaMethod, DataContract.GetClrTypeFullName(clrType), methodName, DataContract.GetClrTypeFullName(getMethod.ReturnType), DataContract.GetClrTypeFullName(typeof(XmlQualifiedName)), typeof(XmlSchemaType)));
+                if (!(Globals.TypeOfXmlQualifiedName.IsAssignableFrom(getMethod.ReturnType)) && !(Globals.TypeOfXmlSchemaType.IsAssignableFrom(getMethod.ReturnType)))
+                    throw new InvalidDataContractException(SR.Format(SR.InvalidReturnTypeOnGetSchemaMethod, DataContract.GetClrTypeFullName(clrType), methodName, DataContract.GetClrTypeFullName(getMethod.ReturnType), DataContract.GetClrTypeFullName(Globals.TypeOfXmlQualifiedName), typeof(XmlSchemaType)));
 
                 object? typeInfo = getMethod.Invoke(null, new object[] { schemas });
 
@@ -745,10 +748,10 @@ namespace System.Runtime.Serialization
         {
             xsdType = null;
             hasRoot = true;
-            if (type == typeof(XmlElement) || type == typeof(XmlNode[]))
+            if (type == Globals.TypeOfXmlElement || type == Globals.TypeOfXmlNodeArray)
             {
                 string? name;
-                if (type == typeof(XmlElement))
+                if (type == Globals.TypeOfXmlElement)
                 {
                     xsdType = CreateAnyElementType();
                     name = "XmlElement";

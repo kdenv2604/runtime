@@ -48,13 +48,11 @@ unsafe class ControlFlowGuardTests
             for (int i = 0; i < s_scenarios.Length; i++)
             {
                 Console.WriteLine($"*** Scenario {i} ***");
-                ProcessExitStatus status = Process.Run(new ProcessStartInfo(Environment.ProcessPath, [i.ToString()])
+                Process p = Process.Start(new ProcessStartInfo(Environment.ProcessPath, i.ToString()));
+                p.WaitForExit();
+                if ((p.ExitCode != -1073740791) && (p.ExitCode != 57005))
                 {
-                    InheritedHandles = [],
-                });
-                if ((status.ExitCode != -1073740791) && (status.ExitCode != 57005))
-                {
-                    Console.WriteLine($"FAIL: Scenario exited with exit code {status.ExitCode}");
+                    Console.WriteLine($"FAIL: Scenario exited with exit code {p.ExitCode}");
                     return 1;
                 }
                 else

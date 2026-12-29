@@ -35,11 +35,11 @@ namespace ILCompiler.DependencyAnalysisFramework
             get;
         }
 
-        void AddStaticDependencies(DependencyNodeCore<DependencyContextType>.DependencySink sink, DependencyContextType context);
+        IEnumerable<DependencyNodeCore<DependencyContextType>.DependencyListEntry> GetStaticDependencies(DependencyContextType context);
 
-        void AddConditionalDependencies(DependencyNodeCore<DependencyContextType>.DependencySink sink, DependencyContextType context);
+        IEnumerable<DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry> GetConditionalStaticDependencies(DependencyContextType context);
 
-        void SearchDynamicDependencies(List<DependencyNodeCore<DependencyContextType>> markedNodes, int firstNode, DependencyNodeCore<DependencyContextType>.DependencySink sink, DependencyContextType context);
+        IEnumerable<DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<DependencyContextType>> markedNodes, int firstNode, DependencyContextType context);
 
         string GetName(DependencyContextType context);
     }

@@ -220,11 +220,6 @@ namespace System.Net.Security
             _sslAuthenticationOptions.SslStreamProxy = new SslStream.JavaProxy(sslStream: this);
 #endif
 
-#if !TARGET_WINDOWS && !SYSNETSECURITY_NO_OPENSSL
-            _sslAuthenticationOptions.SslStream = this;
-            _sslAuthenticationOptions.RemoteCertificateValidator = VerifyRemoteCertificate;
-#endif
-
             if (NetEventSource.Log.IsEnabled()) NetEventSource.Log.SslStreamCtor(this, innerStream);
         }
 
@@ -781,7 +776,6 @@ namespace System.Net.Security
             return bytesRead == 1 ? oneByte : -1;
         }
 
-        /// <inheritdoc />
         public override unsafe int Read(Span<byte> buffer)
         {
             ThrowIfExceptionalOrNotAuthenticated();
@@ -803,7 +797,6 @@ namespace System.Net.Security
             }
         }
 
-        /// <inheritdoc />
         public override int Read(byte[] buffer, int offset, int count)
         {
             ThrowIfExceptionalOrNotAuthenticated();
@@ -813,10 +806,8 @@ namespace System.Net.Security
             return vt.GetAwaiter().GetResult();
         }
 
-        /// <inheritdoc />
         public override void WriteByte(byte value) => Write(new ReadOnlySpan<byte>(ref value));
 
-        /// <inheritdoc />
         public override unsafe void Write(ReadOnlySpan<byte> buffer)
         {
             ThrowIfExceptionalOrNotAuthenticated();
@@ -840,7 +831,6 @@ namespace System.Net.Security
 
         public void Write(byte[] buffer) => Write(buffer, 0, buffer.Length);
 
-        /// <inheritdoc />
         public override void Write(byte[] buffer, int offset, int count)
         {
             ThrowIfExceptionalOrNotAuthenticated();

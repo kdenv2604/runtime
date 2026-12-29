@@ -9,11 +9,11 @@ namespace Internal.TypeSystem
         /// <summary>
         /// Gets the Name of a type. This must not throw
         /// </summary>
-        public string DiagnosticName => GetName();
+        public string DiagnosticName => Name;
 
         /// <summary>
         /// Gets the Namespace of a type. This must not throw
         /// </summary>
-        public string DiagnosticNamespace => GetNamespace();
+        public string DiagnosticNamespace => Namespace;
     }
 }

@@ -4,22 +4,14 @@
 using System;
 using System.Runtime.CompilerServices;
 
-bool success = true;
-if (RuntimeFeature.IsMultithreadingSupported)
-{
-    success &= RunTest(BasicThreading.Run);
-}
+bool success = RunTest(BasicThreading.Run);
 success &= RunTest(Delegates.Run);
 success &= RunTest(Generics.Run);
 success &= RunTest(Interfaces.Run);
-if (RuntimeFeature.IsMultithreadingSupported)
-{
-    success &= RunTest(Threading.Run);
-}
+success &= RunTest(Threading.Run);
 success &= RunTest(Devirtualization.Run);
 success &= RunTest(StackTraces.Run);
 success &= RunTest(Ordering.Run);
-success &= RunTest(MiscTests.Run);
 
 return success ? 100 : 1;
 

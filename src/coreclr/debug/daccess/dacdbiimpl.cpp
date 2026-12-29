@@ -8,7 +8,6 @@
 //*****************************************************************************
 
 #include "stdafx.h"
-#include <minipal/ospagesize.h>
 
 #include "dacdbiinterface.h"
 
@@ -21,7 +20,6 @@
 #include "generics.h"
 #include "stackwalk.h"
 #include "virtualcallstub.h"
-#include "externalmemoryhandle.h"
 
 #include "dacdbiimpl.h"
 
@@ -31,25 +29,11 @@
 #endif // FEATURE_COMINTEROP
 
 #include "request_common.h"
-#include "conditionalweaktable.h"
-
-#include "metamodelro.h"
-#include "metamodelrw.h"
-#include "liteweightstgdb.h"
-#include "mdinternalrw.h"
-#include "stgpool.h"
-
-#ifndef USE_DAC_TABLE_RVA
-#include <clrconfignocache.h>
-#define CAN_USE_CDAC
-#endif
 
 //-----------------------------------------------------------------------------
 // Have standard enter and leave macros at the DacDbi boundary to enforce
 // standard behavior.
-// 1. Methods return HRESULT and wrap their bodies with EX_TRY/EX_CATCH_HRESULT
-//    to catch exceptions inside the DAC and convert them to HRESULTs before
-//    crossing the DSO boundary.
+// 1. catch exceptions and convert them at the boundary.
 // 2. provide a space to hook logging and transitions.
 // 3. provide a hook to verify return values.
 //
@@ -61,15 +45,11 @@
 //  Foo()
 //  {
 //      DD_ENTER_MAY_THROW
-//      HRESULT hr = S_OK;
-//      EX_TRY
-//      {
-//          ...
-//          if (...) { ThrowHR(E_SOME_FAILURE); }
-//          ...
-//      }
-//      EX_CATCH_HRESULT(hr);
-//      return hr;
+//      ...
+//      if (...) { ThrowHr(E_SOME_FAILURE); }
+//      ...
+//      if (...) { return; } // early success case
+//      ...
 //  }
 //-----------------------------------------------------------------------------
 
@@ -235,12 +215,10 @@ template<class T> void DeleteDbiArrayMemory(T *p, int count)
 //    pAllocator  - pointer to client allocator object. This lets DD allocate objects and
 //                  pass them out back to the client, which can then delete them.
 //                  DD takes a weak ref to this, so client must keep it alive until it
-//                  calls Release.
+//                  calls Destroy.
 //    pMetadataLookup - callback interface to do internal metadata lookup. This is because
 //                  metadata is not dac-ized.
 //    ppInterface - mandatory out-parameter
-//    ppLegacyDac - mandatory out-parameter; receives a reference to the native
-//                  DAC when ppInterface receives a cDAC implementation
 //
 // Return Value:
 //    S_OK on success.
@@ -253,7 +231,7 @@ template<class T> void DeleteDbiArrayMemory(T *p, int count)
 //    This will yield an IDacDbiInterface to provide structured access to the
 //    data-target.
 //
-//    Must call Release on each returned interface to free its resources.
+//    Must call Destroy to on interface to free its resources.
 //
 //---------------------------------------------------------------------------------------
 STDAPI
@@ -261,30 +239,22 @@ DLLEXPORT
 DacDbiInterfaceInstance(
     ICorDebugDataTarget * pTarget,
     CORDB_ADDRESS baseAddress,
-    CLRDATA_ADDRESS contractDescriptorAddress,
     IDacDbiInterface::IAllocator * pAllocator,
     IDacDbiInterface::IMetaDataLookup * pMetaDataLookup,
-    IDacDbiInterface ** ppInterface,
-    IUnknown ** ppLegacyDac)
+    IDacDbiInterface ** ppInterface)
 {
-#ifndef CAN_USE_CDAC
-    // Consumed only by the cDAC path, which is compiled out here.
-    (void)contractDescriptorAddress;
-#endif
-
     // No marshalling is done by the instantiationf function - we just need to setup the infrastructure.
     // We don't want to warn if this involves creating and accessing undacized data structures,
     // because it's for the infrastructure, not DACized code itself.
     SUPPORTS_DAC_HOST_ONLY;
 
     // Since this is public, verify it.
-    if ((ppInterface == NULL) || (ppLegacyDac == NULL) || (pTarget == NULL) || (baseAddress == 0))
+    if ((ppInterface == NULL) || (pTarget == NULL) || (baseAddress == 0))
     {
         return E_INVALIDARG;
     }
 
     *ppInterface = NULL;
-    *ppLegacyDac = NULL;
 
     //
     // Actually allocate the real object and initialize it.
@@ -297,59 +267,14 @@ DacDbiInterfaceInstance(
 
     HRESULT hrStatus = pDac->Initialize();
 
-    if (FAILED(hrStatus))
+    if (SUCCEEDED(hrStatus))
+    {
+        *ppInterface = pDac;
+    }
+    else
     {
         delete pDac;
-        return hrStatus;
     }
-
-#ifdef CAN_USE_CDAC
-    CLRConfigNoCache enable = CLRConfigNoCache::Get("ENABLE_CDAC");
-    if (enable.IsSet())
-    {
-        DWORD val;
-        if (enable.TryAsInteger(10, val) && val == 1)
-        {
-            uint64_t contractDescriptorAddr = contractDescriptorAddress;
-            if (contractDescriptorAddr != 0)
-            {
-                IUnknown* legacyImpl;
-                HRESULT qiRes = pDac->QueryInterface(IID_IUnknown, (void**)&legacyImpl);
-                _ASSERTE(SUCCEEDED(qiRes));
-
-                CDAC& cdac = pDac->m_cdac;
-                cdac = CDAC::Create(contractDescriptorAddr, pDac->m_pTarget, legacyImpl);
-                if (cdac.IsValid())
-                {
-                    ReleaseHolder<IUnknown> cdacInterface;
-                    if (cdac.CreateDacDbiInterface(&cdacInterface) == S_OK && cdacInterface != nullptr)
-                    {
-                        IDacDbiInterface* pCDacDbi = nullptr;
-                        HRESULT hr = cdacInterface->QueryInterface(__uuidof(IDacDbiInterface), (void**)&pCDacDbi);
-                        if (SUCCEEDED(hr))
-                        {
-                            // Transfer the QI reference to DBI so the legacy DAC remains alive
-                            // until the managed cDAC interface has been released.
-                            pDac->Release();
-                            *ppInterface = pCDacDbi;
-                            *ppLegacyDac = legacyImpl;
-                            return S_OK;
-                        }
-                    }
-                }
-
-                // Release the AddRef from the QI for legacyImpl
-                pDac->Release();
-            }
-
-            // If we requested to use the cDAC, but failed to create the cDAC interface, return failure
-            pDac->Release();
-            return E_FAIL;
-        }
-    }
-#endif
-
-    *ppInterface = pDac;
     return hrStatus;
 }
 
@@ -363,7 +288,7 @@ DacDbiInterfaceInstance(
 //    pAllocator  - pointer to client allocator object. This lets DD allocate objects and
 //                  pass them out back to the client, which can then delete them.
 //                  DD takes a weak ref to this, so client must keep it alive until it
-//                  calls Release.
+//                  calls Destroy.
 //    pMetadataLookup - callback interface to do internal metadata lookup. This is because
 //                  metadata is not dac-ized.
 //
@@ -388,13 +313,20 @@ DacDbiInterfaceImpl::DacDbiInterfaceImpl(
     _ASSERTE(pMetaDataLookup != NULL);
     _ASSERTE(pAllocator != NULL);
     _ASSERTE(pTarget != NULL);
+
+#ifdef _DEBUG
+    // Enable verification asserts in ICorDebug scenarios.  ICorDebug never guesses at the DAC path, so any
+    // mismatch should be fatal, and so always of interest to the user.
+    // This overrides the assignment in the base class ctor (which runs first).
+    m_fEnableDllVerificationAsserts = true;
+#endif
 }
 
 //-----------------------------------------------------------------------------
 // Destructor.
 //
 // Notes:
-//    This gets invoked when the ref count drops to 0 via Release().
+//    This gets invoked after Destroy().
 //-----------------------------------------------------------------------------
 DacDbiInterfaceImpl::~DacDbiInterfaceImpl()
 {
@@ -502,37 +434,37 @@ interface IMDInternalImport* DacDbiInterfaceImpl::GetMDImport(
 // See DacDbiInterface.h for full descriptions of all of these functions
 //-----------------------------------------------------------------------------
 
-// IUnknown implementation for DacDbiInterfaceImpl.
-// Delegates to ClrDataAccess's ref-counting and adds support for IDacDbiInterface IID.
-STDMETHODIMP
-DacDbiInterfaceImpl::QueryInterface(THIS_ IN REFIID interfaceId, OUT PVOID* iface)
+// Destroy the connection, freeing up any resources.
+void DacDbiInterfaceImpl::Destroy()
 {
-    if (iface == NULL)
-        return E_POINTER;
+    m_pAllocator = NULL;
 
-    if (IsEqualIID(interfaceId, __uuidof(IDacDbiInterface)))
+    this->Release();
+    // Memory is deleted, don't access this object any more
+}
+
+// Check whether the version of the DBI matches the version of the runtime.
+// See code:CordbProcess::CordbProcess#DBIVersionChecking for more information regarding version checking.
+HRESULT DacDbiInterfaceImpl::CheckDbiVersion(const DbiVersion * pVersion)
+{
+    DD_ENTER_MAY_THROW;
+
+    if (pVersion->m_dwFormat != kCurrentDbiVersionFormat)
     {
-        AddRef();
-        *iface = static_cast<IDacDbiInterface*>(this);
-        return S_OK;
+        return CORDBG_E_INCOMPATIBLE_PROTOCOL;
     }
-    return ClrDataAccess::QueryInterface(interfaceId, iface);
-}
 
-STDMETHODIMP_(ULONG)
-DacDbiInterfaceImpl::AddRef(THIS)
-{
-    return ClrDataAccess::AddRef();
-}
+    if ((pVersion->m_dwProtocolBreakingChangeCounter != kCurrentDacDbiProtocolBreakingChangeCounter) ||
+        (pVersion->m_dwReservedMustBeZero1 != 0))
+    {
+        return CORDBG_E_INCOMPATIBLE_PROTOCOL;
+    }
 
-STDMETHODIMP_(ULONG)
-DacDbiInterfaceImpl::Release(THIS)
-{
-    return ClrDataAccess::Release();
+    return S_OK;
 }
 
 // Flush the DAC cache. This should be called when target memory changes.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::FlushCache()
+HRESULT DacDbiInterfaceImpl::FlushCache()
 {
     // Non-reentrant. We don't want to flush cached instances from a callback.
     // That would remove host DAC instances while they're being used.
@@ -549,116 +481,166 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::FlushCache()
     return hr;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::Destroy()
-{
-    return S_OK;
-}
-
 // enable or disable DAC target consistency checks
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::DacSetTargetConsistencyChecks(BOOL fEnableAsserts)
+void DacDbiInterfaceImpl::DacSetTargetConsistencyChecks(bool fEnableAsserts)
 {
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-        // forward on to our ClrDataAccess base class
-        ClrDataAccess::SetTargetConsistencyChecks(fEnableAsserts);
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    // forward on to our ClrDataAccess base class
+    ClrDataAccess::SetTargetConsistencyChecks(fEnableAsserts);
 }
 
 // Query if Left-side is started up?
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsLeftSideInitialized(OUT BOOL * pResult)
+BOOL DacDbiInterfaceImpl::IsLeftSideInitialized()
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    if (g_pDebugger != NULL)
     {
+        // This check is "safe".
+        // The initialize order in the left-side is:
+        // 1) g_pDebugger is an RVA based global initialized to NULL when the module is loaded.
+        // 2) Allocate a "Debugger" object.
+        // 3) run the ctor, which will set m_fLeftSideInitialized = FALSE.
+        // 4) assign the object to g_pDebugger.
+        // 5) later, LS initialization code will assign g_pDebugger->m_fLeftSideInitialized = TRUE.
+        //
+        // The memory write in #5 is atomic.  There is no window where we're reading uninitialized data.
 
-        if (g_pDebugger != NULL)
-        {
-            // This check is "safe".
-            // The initialize order in the left-side is:
-            // 1) g_pDebugger is an RVA based global initialized to NULL when the module is loaded.
-            // 2) Allocate a "Debugger" object.
-            // 3) run the ctor, which will set m_fLeftSideInitialized = FALSE.
-            // 4) assign the object to g_pDebugger.
-            // 5) later, LS initialization code will assign g_pDebugger->m_fLeftSideInitialized = TRUE.
-            //
-            // The memory write in #5 is atomic.  There is no window where we're reading uninitialized data.
-
-            *pResult = (g_pDebugger->m_fLeftSideInitialized != 0);
-        }
-        else
-        {
-            *pResult = FALSE;
-        }
+        return (g_pDebugger->m_fLeftSideInitialized != 0);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    return FALSE;
 }
 
 
-// Gets whether the specified address is managed code.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsManagedCode(CORDB_ADDRESS address, OUT BOOL * pIsManaged)
+// Determines if a given address is a CLR stub.
+BOOL DacDbiInterfaceImpl::IsTransitionStub(CORDB_ADDRESS address)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-        TADDR taAddr = CORDB_ADDRESS_TO_TADDR(address);
-        *pIsManaged = FALSE;
+    BOOL fIsStub = FALSE;
 
-        if (IsPossibleCodeAddress(taAddr) == S_OK && ExecutionManager::IsManagedCode(taAddr))
+#if defined(TARGET_UNIX)
+    // Currently IsIPInModule() is not implemented in the PAL.  Rather than skipping the check, we should
+    // either E_NOTIMPL this API or implement IsIPInModule() in the PAL.  Since ICDProcess::IsTransitionStub()
+    // is only called by VS in mixed-mode debugging scenarios, and mixed-mode debugging is not supported on
+    // POSIX systems, there is really no incentive to implement this API at this point.
+    ThrowHR(E_NOTIMPL);
+
+#else // !TARGET_UNIX
+
+    TADDR ip = (TADDR)address;
+
+    if (ip == NULL)
+    {
+        fIsStub = FALSE;
+    }
+    else
+    {
+        fIsStub = StubManager::IsStub(ip);
+    }
+
+    // If it's in Mscorwks, count that as a stub too.
+    if (fIsStub == FALSE)
+    {
+        fIsStub = IsIPInModule(m_globalBase, ip);
+    }
+
+#endif // TARGET_UNIX
+
+    return fIsStub;
+}
+
+// Gets the type of 'address'.
+IDacDbiInterface::AddressType DacDbiInterfaceImpl::GetAddressType(CORDB_ADDRESS address)
+{
+    DD_ENTER_MAY_THROW;
+    TADDR taAddr = CORDB_ADDRESS_TO_TADDR(address);
+
+    if (IsPossibleCodeAddress(taAddr) == S_OK)
+    {
+        if (ExecutionManager::IsManagedCode(taAddr))
         {
-            *pIsManaged = TRUE;
+            return kAddressManagedMethod;
+        }
+
+        if (StubManager::IsStub(taAddr))
+        {
+            return kAddressRuntimeUnmanagedStub;
         }
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    return kAddressUnrecognized;
+}
+
+
+// Get a VM appdomain pointer that matches the appdomain ID
+VMPTR_AppDomain DacDbiInterfaceImpl::GetAppDomainFromId(ULONG appdomainId)
+{
+    DD_ENTER_MAY_THROW;
+
+    VMPTR_AppDomain vmAppDomain;
+
+    // @dbgtodo   dac support - We would like to wean ourselves off the IXClrData interfaces.
+    IXCLRDataProcess *   pDAC = this;
+    ReleaseHolder<IXCLRDataAppDomain> pDacAppDomain;
+
+    HRESULT hrStatus = pDAC->GetAppDomainByUniqueID(appdomainId, &pDacAppDomain);
+    IfFailThrow(hrStatus);
+
+    IXCLRDataAppDomain * pIAppDomain = pDacAppDomain;
+    AppDomain * pAppDomain = (static_cast<ClrDataAppDomain *> (pIAppDomain))->GetAppDomain();
+    SIMPLIFYING_ASSUMPTION(pAppDomain != NULL);
+    if (pAppDomain == NULL)
+    {
+        ThrowHR(E_FAIL); // corrupted left-side?
+    }
+
+    TADDR addrAppDomain = PTR_HOST_TO_TADDR(pAppDomain);
+    vmAppDomain.SetDacTargetPtr(addrAppDomain);
+
+    return vmAppDomain;
 }
 
 
 // Get the AppDomain ID for an AppDomain.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetAppDomainId(VMPTR_AppDomain vmAppDomain, OUT ULONG * pRetVal)
+ULONG DacDbiInterfaceImpl::GetAppDomainId(VMPTR_AppDomain   vmAppDomain)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    if (vmAppDomain.IsNull())
     {
-
-        if (vmAppDomain.IsNull())
-        {
-            *pRetVal = 0;
-        }
-        else
-        {
-            AppDomain * pAppDomain = vmAppDomain.GetDacPtr();
-            *pRetVal = DefaultADID;
-        }
+        return 0;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else
+    {
+        AppDomain * pAppDomain = vmAppDomain.GetDacPtr();
+        return DefaultADID;
+    }
+}
+
+// Get the managed AppDomain object for an AppDomain.
+VMPTR_OBJECTHANDLE DacDbiInterfaceImpl::GetAppDomainObject(VMPTR_AppDomain vmAppDomain)
+{
+    DD_ENTER_MAY_THROW;
+
+    AppDomain* pAppDomain = vmAppDomain.GetDacPtr();
+    OBJECTHANDLE hAppDomainManagedObject = pAppDomain->GetRawExposedObjectHandleForDebugger();
+    VMPTR_OBJECTHANDLE vmObj = VMPTR_OBJECTHANDLE::NullPtr();
+    vmObj.SetDacTargetPtr(hAppDomainManagedObject);
+    return vmObj;
+
 }
 
 // Get the full AD friendly name for the given EE AppDomain.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetAppDomainFullName(VMPTR_AppDomain vmAppDomain, IStringHolder * pStrName)
+void DacDbiInterfaceImpl::GetAppDomainFullName(
+    VMPTR_AppDomain   vmAppDomain,
+    IStringHolder *   pStrName )
 {
     DD_ENTER_MAY_THROW;
+    AppDomain * pAppDomain = vmAppDomain.GetDacPtr();
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-        AppDomain * pAppDomain = vmAppDomain.GetDacPtr();
-
-        // Get the AppDomain name from the VM without changing anything
-        IfFailThrow(pStrName->AssignCopy(pAppDomain->GetFriendlyName()));
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    // Get the AppDomain name from the VM without changing anything
+    IfFailThrow(pStrName->AssignCopy(pAppDomain->GetFriendlyName()));
 }
 
 //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -666,30 +648,27 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetAppDomainFullName(VMPTR_AppDom
 //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
 // Get the values of the JIT Optimization and EnC flags.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetCompilerFlags(VMPTR_Assembly vmAssembly, OUT BOOL * pfAllowJITOpts, OUT BOOL * pfEnableEnC)
+void DacDbiInterfaceImpl::GetCompilerFlags (
+    VMPTR_DomainAssembly vmDomainAssembly,
+    BOOL *pfAllowJITOpts,
+    BOOL *pfEnableEnC)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    DomainAssembly * pDomainAssembly = vmDomainAssembly.GetDacPtr();
+
+    if (pDomainAssembly == NULL)
     {
-
-        Assembly * pAssembly = vmAssembly.GetDacPtr();
-
-        if (pAssembly == NULL)
-        {
-            ThrowHR(E_FAIL);
-        }
-
-        Module * pModule = pAssembly->GetModule();
-        *pfAllowJITOpts = !pModule->AreJITOptimizationsDisabled();
-        *pfEnableEnC = pModule->IsEditAndContinueEnabled();
-
-
+        ThrowHR(E_FAIL);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+
+    // Get the underlying module - none of this is AppDomain specific
+    Module * pModule = pDomainAssembly->GetAssembly()->GetModule();
+    *pfAllowJITOpts = !pModule->AreJITOptimizationsDisabled();
+    *pfEnableEnC = pModule->IsEditAndContinueEnabled();
+
+
+} //GetCompilerFlags
 
 //-----------------------------------------------------------------------------
 // Helper function for SetCompilerFlags to set EnC status.
@@ -724,16 +703,16 @@ bool DacDbiInterfaceImpl::CanSetEnCBits(Module * pModule)
 } // DacDbiInterfaceImpl::SetEnCBits
 
 // Set the values of the JIT optimization and EnC flags.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::SetCompilerFlags(VMPTR_Assembly vmAssembly,
+HRESULT DacDbiInterfaceImpl::SetCompilerFlags(VMPTR_DomainAssembly vmDomainAssembly,
                                            BOOL             fAllowJitOpts,
                                            BOOL             fEnableEnC)
 {
     DD_ENTER_MAY_THROW;
 
-    DWORD      dwBits    = 0;
-    Assembly * pAssembly = vmAssembly.GetDacPtr();
-    Module *   pModule   = pAssembly->GetModule();
-    HRESULT    hr        = S_OK;
+    DWORD        dwBits      = 0;
+    DomainAssembly * pDomainAssembly = vmDomainAssembly.GetDacPtr();
+    Module *     pModule     = pDomainAssembly->GetAssembly()->GetModule();
+    HRESULT      hr          = S_OK;
 
 
     _ASSERTE(pModule != NULL);
@@ -757,6 +736,8 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::SetCompilerFlags(VMPTR_Assembly v
             hr = CORDBG_S_NOT_ALL_BITS_SET;
         }
     }
+    // Settings from the debugger take precedence over all other settings.
+    dwBits |= DACF_USER_OVERRIDE;
 
     // set flags. This will write back to the target
     pModule->SetDebuggerInfoBits((DebuggerAssemblyControlFlags)dwBits);
@@ -777,72 +758,28 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::SetCompilerFlags(VMPTR_Assembly v
 // sequence points and var info
 //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-// Allocator to pass to the debug-info-stores...
-static BYTE* InfoStoreNew(void * pData, size_t cBytes)
-{
-    return new (nothrow) BYTE[cBytes];
-}
-
-// Get the native/IL sequence points and native var info for a function via callbacks.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetNativeCodeSequencePointsAndVarInfo(VMPTR_MethodDesc vmMethodDesc, CORDB_ADDRESS startAddress, BOOL fCodeAvailable, OUT ULONG32 * pFixedArgCount, FP_NATIVEVARINFO_CALLBACK fpVarInfoCallback, FP_SEQUENCEPOINT_CALLBACK fpSeqPointCallback, CALLBACK_DATA pUserData)
+// Initialize the native/IL sequence points and native var info for a function.
+void DacDbiInterfaceImpl::GetNativeCodeSequencePointsAndVarInfo(VMPTR_MethodDesc  vmMethodDesc,
+                                                                CORDB_ADDRESS     startAddr,
+                                                                BOOL              fCodeAvailable,
+                                                                NativeVarData *   pNativeVarData,
+                                                                SequencePoints *  pSequencePoints)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    _ASSERTE(!vmMethodDesc.IsNull());
 
-        _ASSERTE(!vmMethodDesc.IsNull());
+    MethodDesc * pMD = vmMethodDesc.GetDacPtr();
 
-        MethodDesc * pMD = vmMethodDesc.GetDacPtr();
+    _ASSERTE(fCodeAvailable != 0);
 
-        _ASSERTE(fCodeAvailable != 0);
+    // get information about the locations of arguments and local variables
+    GetNativeVarData(pMD, startAddr, GetArgCount(pMD), pNativeVarData);
 
-        // Return the fixed argument count
-        if (pFixedArgCount != NULL)
-        {
-            *pFixedArgCount = (ULONG32)GetArgCount(pMD);
-        }
+    // get the sequence points
+    GetSequencePoints(pMD, startAddr, pSequencePoints);
 
-        DebugInfoRequest request;
-        request.InitFromStartingAddr(pMD, CORDB_ADDRESS_TO_TADDR(startAddress));
-
-        // Retrieve sequence points and native variable info in a single request
-        NewArrayHolder<ICorDebugInfo::OffsetMapping> mapCopy;
-        NewArrayHolder<ICorDebugInfo::NativeVarInfo> nativeVars;
-        ULONG32 seqEntryCount = 0;
-        ULONG32 varEntryCount = 0;
-
-        BOOL success = DebugInfoManager::GetBoundariesAndVars(request,
-                                                    InfoStoreNew, NULL,
-                                                    BoundsType::Uninstrumented,
-                                                    &seqEntryCount, &mapCopy,
-                                                    &varEntryCount, &nativeVars);
-        if (!success)
-            ThrowHR(E_FAIL);
-
-        // Invoke the native variable info callback for each entry
-        if (fpVarInfoCallback != NULL)
-        {
-            for (ULONG32 i = 0; i < varEntryCount; i++)
-            {
-                fpVarInfoCallback(&nativeVars[i], pUserData);
-            }
-        }
-
-        // Invoke the sequence point callback for each entry
-        if (fpSeqPointCallback != NULL)
-        {
-            for (ULONG32 i = 0; i < seqEntryCount; i++)
-            {
-                fpSeqPointCallback(&mapCopy[i], pUserData);
-            }
-        }
-
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+} // GetNativeCodeSequencePointsAndVarInfo
 
 //-----------------------------------------------------------------------------
 // Get the number of fixed arguments to a function, i.e., the explicit args and the "this" pointer.
@@ -891,6 +828,108 @@ SIZE_T DacDbiInterfaceImpl::GetArgCount(MethodDesc * pMD)
     return NumArguments;
 } //GetArgCount
 
+// Allocator to pass to the debug-info-stores...
+BYTE* InfoStoreNew(void * pData, size_t cBytes)
+{
+    return new BYTE[cBytes];
+}
+
+//-----------------------------------------------------------------------------
+// Get locations and code offsets for local variables and arguments in a function
+// This information is used to find the location of a value at a given IP.
+// Arguments:
+//    input:
+//        pMethodDesc   pointer to the method desc for the function
+//        startAddr     starting address of the function--used to differentiate
+//                      EnC versions
+//        fixedArgCount number of fixed arguments to the function
+//    output:
+//        pVarInfo      data structure containing a list of variable and
+//                      argument locations by range of IP offsets
+// Note: this function may throw
+//-----------------------------------------------------------------------------
+void DacDbiInterfaceImpl::GetNativeVarData(MethodDesc *    pMethodDesc,
+                                           CORDB_ADDRESS   startAddr,
+                                           SIZE_T          fixedArgCount,
+                                           NativeVarData * pVarInfo)
+{
+    // make sure we haven't done this already
+    if (pVarInfo->IsInitialized())
+    {
+        return;
+    }
+
+    NewArrayHolder<ICorDebugInfo::NativeVarInfo> nativeVars(NULL);
+
+    DebugInfoRequest request;
+    request.InitFromStartingAddr(pMethodDesc, CORDB_ADDRESS_TO_TADDR(startAddr));
+
+    ULONG32 entryCount;
+
+    BOOL success = DebugInfoManager::GetBoundariesAndVars(request,
+                                                InfoStoreNew, NULL, // allocator
+                                                BoundsType::Instrumented,
+                                                NULL, NULL,
+                                                &entryCount, &nativeVars);
+
+    if (!success)
+        ThrowHR(E_FAIL);
+
+    // set key fields of pVarInfo
+    pVarInfo->InitVarDataList(nativeVars, (int)fixedArgCount, (int)entryCount);
+} // GetNativeVarData
+
+
+
+
+//-----------------------------------------------------------------------------
+// Get the native/IL sequence points for a function
+// Arguments:
+//    input:
+//        pMethodDesc   pointer to the method desc for the function
+//        startAddr     starting address of the function--used to differentiate
+//    output:
+//        pNativeMap    data structure containing a list of sequence points
+// Note: this function may throw
+//-----------------------------------------------------------------------------
+void DacDbiInterfaceImpl::GetSequencePoints(MethodDesc *     pMethodDesc,
+                                            CORDB_ADDRESS    startAddr,
+                                            SequencePoints * pSeqPoints)
+{
+
+    // make sure we haven't done this already
+    if (pSeqPoints->IsInitialized())
+    {
+        return;
+    }
+
+    // Use the DebugInfoStore to get IL->Native maps.
+    // It doesn't matter whether we're jitted, ngenned etc.
+    DebugInfoRequest request;
+    request.InitFromStartingAddr(pMethodDesc, CORDB_ADDRESS_TO_TADDR(startAddr));
+
+
+    // Bounds info.
+    NewArrayHolder<ICorDebugInfo::OffsetMapping> mapCopy(NULL);
+
+    ULONG32 entryCount;
+    BOOL success = DebugInfoManager::GetBoundariesAndVars(request,
+                                                      InfoStoreNew, 
+                                                      NULL, // allocator
+                                                      BoundsType::Uninstrumented,
+                                                      &entryCount, &mapCopy,
+                                                      NULL, NULL);
+    if (!success)
+        ThrowHR(E_FAIL);
+
+    pSeqPoints->InitSequencePoints(entryCount);
+
+    // mapCopy and pSeqPoints have elements of different types. Thus, we
+    // need to copy the individual members from the elements of mapCopy to the
+    // elements of pSeqPoints. Once we're done, we can release mapCopy
+    pSeqPoints->CopyAndSortSequencePoints(mapCopy);
+
+} // GetSequencePoints
 
 //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 // Function Data
@@ -901,65 +940,61 @@ SIZE_T DacDbiInterfaceImpl::GetArgCount(MethodDesc * pMD)
 // a module and a token. The info will come from a MethodDesc, if
 // one exists or from metadata.
 //
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetILCodeAndSig(VMPTR_Assembly vmAssembly, mdToken functionToken, OUT TargetBuffer * pCodeInfo, OUT mdToken * pLocalSigToken)
+void DacDbiInterfaceImpl::GetILCodeAndSig(VMPTR_DomainAssembly vmDomainAssembly,
+                                          mdToken          functionToken,
+                                          TargetBuffer *   pCodeInfo,
+                                          mdToken *        pLocalSigToken)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    DomainAssembly * pDomainAssembly = vmDomainAssembly.GetDacPtr();
+    Module *     pModule     = pDomainAssembly->GetAssembly()->GetModule();
+    RVA          methodRVA   = 0;
+    DWORD        implFlags;
+
+    // preinitialize out params
+    pCodeInfo->Clear();
+    *pLocalSigToken = mdSignatureNil;
+
+    // Get the RVA and impl flags for this method.
+    IfFailThrow(pModule->GetMDImport()->GetMethodImplProps(functionToken,
+                                                           &methodRVA,
+                                                           &implFlags));
+
+    MethodDesc* pMethodDesc =
+        FindLoadedMethodRefOrDef(pModule, functionToken);
+
+    // If the RVA is 0 or it's native, then the method is not IL
+    if (methodRVA == 0)
     {
+        LOG((LF_CORDB,LL_INFO100000, "DDI::GICAS: Function is not IL - methodRVA == NULL!\n"));
+        // return (CORDBG_E_FUNCTION_NOT_IL);
+        // Sanity check this....
 
-        Assembly * pAssembly  = vmAssembly.GetDacPtr();
-        Module *   pModule    = pAssembly->GetModule();
-        RVA        methodRVA  = 0;
-        DWORD      implFlags;
-
-        // preinitialize out params
-        pCodeInfo->Clear();
-        *pLocalSigToken = mdSignatureNil;
-
-        // Get the RVA and impl flags for this method.
-        IfFailThrow(pModule->GetMDImport()->GetMethodImplProps(functionToken,
-                                                               &methodRVA,
-                                                               &implFlags));
-
-        MethodDesc* pMethodDesc =
-            FindLoadedMethodRefOrDef(pModule, functionToken);
-
-        // If the RVA is 0 or it's native, then the method is not IL
-        if (methodRVA == 0)
+        if(!pMethodDesc || !pMethodDesc->IsIL())
         {
-            LOG((LF_CORDB,LL_INFO100000, "DDI::GICAS: Function is not IL - methodRVA == NULL!\n"));
-            // return (CORDBG_E_FUNCTION_NOT_IL);
-            // Sanity check this....
-
-            if(!pMethodDesc || !pMethodDesc->IsIL())
-            {
-                LOG((LF_CORDB,LL_INFO100000, "DDI::GICAS: And the MD agrees..\n"));
-                ThrowHR(CORDBG_E_FUNCTION_NOT_IL);
-            }
-            else
-            {
-                LOG((LF_CORDB,LL_INFO100000, "DDI::GICAS: But the MD says it's IL..\n"));
-            }
-
-            if (pMethodDesc != NULL && pMethodDesc->GetRVA() == 0)
-            {
-                LOG((LF_CORDB,LL_INFO100000, "DDI::GICAS: Actually, MD says RVA is 0 too - keep going...!\n"));
-            }
-        }
-        if (IsMiNative(implFlags))
-        {
-            LOG((LF_CORDB,LL_INFO100000, "DDI::GICAS: Function is not IL - IsMiNative!\n"));
+            LOG((LF_CORDB,LL_INFO100000, "DDI::GICAS: And the MD agrees..\n"));
             ThrowHR(CORDBG_E_FUNCTION_NOT_IL);
         }
+        else
+        {
+            LOG((LF_CORDB,LL_INFO100000, "DDI::GICAS: But the MD says it's IL..\n"));
+        }
 
-        *pLocalSigToken = GetILCodeAndSigHelper(pModule, pMethodDesc, functionToken, methodRVA, pCodeInfo);
-
+        if (pMethodDesc != NULL && pMethodDesc->GetRVA() == 0)
+        {
+            LOG((LF_CORDB,LL_INFO100000, "DDI::GICAS: Actually, MD says RVA is 0 too - keep going...!\n"));
+        }
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+    if (IsMiNative(implFlags))
+    {
+        LOG((LF_CORDB,LL_INFO100000, "DDI::GICAS: Function is not IL - IsMiNative!\n"));
+        ThrowHR(CORDBG_E_FUNCTION_NOT_IL);
+    }
+
+    *pLocalSigToken = GetILCodeAndSigHelper(pModule, pMethodDesc, functionToken, methodRVA, pCodeInfo);
+
+} // GetILCodeAndSig
 
 //---------------------------------------------------------------------------------------
 //
@@ -989,10 +1024,14 @@ mdSignature DacDbiInterfaceImpl::GetILCodeAndSigHelper(Module *       pModule,
     // If a MethodDesc is provided, it has to be consistent with the MethodDef token and the RVA.
     _ASSERTE((pMD == NULL) || ((pMD->GetMemberDef() == mdMethodToken) && (pMD->GetRVA() == methodRVA)));
 
-    TADDR pTargetIL = pModule->GetDynamicIL(mdMethodToken);
+    TADDR pTargetIL; // target address of start of IL blob
+
+    // This works for methods in dynamic modules, and methods overridden by a profiler.
+    pTargetIL = pModule->GetDynamicIL(mdMethodToken);
 
     // Method not overridden - get the original copy of the IL by going to the PE file/RVA
-    // Dynamic modules have no PE-backed fallback.
+    // If this is in a dynamic module then don't even attempt this since ReflectionModule::GetIL isn't
+    // implemented for DAC.
     if (pTargetIL == 0 && !pModule->IsReflectionEmit())
     {
         pTargetIL = (TADDR)pModule->GetIL(methodRVA);
@@ -1040,44 +1079,32 @@ mdSignature DacDbiInterfaceImpl::GetILCodeAndSigHelper(Module *       pModule,
 }
 
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetModuleMetaDataFileInfo(VMPTR_Module vmModule, DWORD * pTimeStamp, DWORD * pImageSize, IStringHolder* pStrFilename, OUT BOOL * pResult)
+bool DacDbiInterfaceImpl::GetMetaDataFileInfoFromPEFile(VMPTR_PEAssembly vmPEAssembly,
+                                                        DWORD &dwTimeStamp,
+                                                        DWORD &dwSize,
+                                                        IStringHolder* pStrFilename)
 {
-    if (pTimeStamp == NULL || pImageSize == NULL || pStrFilename == NULL || pResult == NULL)
-        return E_POINTER;
-
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    DWORD dwDataSize;
+    DWORD dwRvaHint;
+    PEAssembly * pPEAssembly = vmPEAssembly.GetDacPtr();
+    _ASSERTE(pPEAssembly != NULL);
+    if (pPEAssembly == NULL)
+        return false;
 
-        DWORD dwDataSize;
-        DWORD dwRvaHint;
-        Module * pModule = vmModule.GetDacPtr();
-        _ASSERTE(pModule != NULL);
-        if (pModule == NULL)
-        {
-            *pResult = FALSE;
-            return E_FAIL;
-        }
-        else
-        {
-        WCHAR wszFilePath[MAX_LONGPATH] = {0};
-        DWORD cchFilePath = MAX_LONGPATH;
-        bool ret = ClrDataAccess::GetMetaDataFileInfoFromModule(pModule,
-                                                                *pTimeStamp,
-                                                                *pImageSize,
-                                                                dwDataSize,
-                                                                dwRvaHint,
-                                                                wszFilePath,
-                                                                cchFilePath);
+    WCHAR wszFilePath[MAX_LONGPATH] = {0};
+    DWORD cchFilePath = MAX_LONGPATH;
+    bool ret = ClrDataAccess::GetMetaDataFileInfoFromPEFile(pPEAssembly,
+                                                            dwTimeStamp,
+                                                            dwSize,
+                                                            dwDataSize,
+                                                            dwRvaHint,
+                                                            wszFilePath,
+                                                            cchFilePath);
 
-        IfFailThrow(pStrFilename->AssignCopy(wszFilePath));
-        *pResult = ret;
-        }
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    pStrFilename->AssignCopy(wszFilePath);
+    return ret;
 }
 
 // Get start addresses and sizes for hot and cold regions for a native code blob.
@@ -1100,7 +1127,7 @@ void DacDbiInterfaceImpl::GetMethodRegionInfo(MethodDesc *             pMethodDe
     CONTRACTL_END;
 
     IJitManager::MethodRegionInfo methodRegionInfo = {(TADDR)NULL, 0, (TADDR)NULL, 0};
-    PCODE functionAddress = pMethodDesc->GetCodeForInterpreterOrJitted();
+    PCODE functionAddress = pMethodDesc->GetNativeCode();
 
     // get the start address of the hot region and initialize the jit manager
     pCodeInfo->m_rgCodeRegions[kHot].pAddress = CORDB_ADDRESS(PCODEToPINSTR(functionAddress));
@@ -1135,146 +1162,107 @@ void DacDbiInterfaceImpl::GetMethodRegionInfo(MethodDesc *             pMethodDe
 // isn't currently available. In this case, all values in pCodeInfo will be
 // cleared.
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetNativeCodeInfo(VMPTR_Assembly vmAssembly, mdToken functionToken, OUT NativeCodeFunctionData * pCodeInfo)
+void DacDbiInterfaceImpl::GetNativeCodeInfo(VMPTR_DomainAssembly         vmDomainAssembly,
+                                            mdToken                  functionToken,
+                                            NativeCodeFunctionData * pCodeInfo)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    _ASSERTE(pCodeInfo != NULL);
+
+    // pre-initialize:
+    pCodeInfo->Clear();
+
+    DomainAssembly * pDomainAssembly = vmDomainAssembly.GetDacPtr();
+    Module *     pModule     = pDomainAssembly->GetAssembly()->GetModule();
+
+    MethodDesc* pMethodDesc = FindLoadedMethodRefOrDef(pModule, functionToken);
+    pCodeInfo->vmNativeCodeMethodDescToken.SetHostPtr(pMethodDesc);
+
+    // if we are loading a module and trying to bind a previously set breakpoint, we may not have
+    // a method desc yet, so check for that situation
+    if(pMethodDesc != NULL)
     {
-
-        _ASSERTE(pCodeInfo != NULL);
-
-        // pre-initialize:
-        pCodeInfo->Clear();
-
-        Assembly * pAssembly = vmAssembly.GetDacPtr();
-        Module *   pModule   = pAssembly->GetModule();
-
-        MethodDesc* pMethodDesc = FindLoadedMethodRefOrDef(pModule, functionToken);
-        if (pMethodDesc != NULL && pMethodDesc->IsAsyncThunkMethod())
+        GetMethodRegionInfo(pMethodDesc, pCodeInfo);
+        if (pCodeInfo->m_rgCodeRegions[kHot].pAddress != (CORDB_ADDRESS)NULL)
         {
-            MethodDesc* pAsyncVariant = pMethodDesc->GetAsyncVariantNoCreate();
-            if (pAsyncVariant != NULL)
-            {
-                pMethodDesc = pAsyncVariant;
-            }
-        }
-        pCodeInfo->vmNativeCodeMethodDescToken.SetHostPtr(pMethodDesc);
-
-        // if we are loading a module and trying to bind a previously set breakpoint, we may not have
-        // a method desc yet, so check for that situation
-        if(pMethodDesc != NULL)
-        {
-            GetMethodRegionInfo(pMethodDesc, pCodeInfo);
-            if (pCodeInfo->m_rgCodeRegions[kHot].pAddress != (CORDB_ADDRESS)NULL)
-            {
-                pCodeInfo->isInstantiatedGeneric = pMethodDesc->HasClassOrMethodInstantiation();
-                LookupEnCVersions(pModule,
-                                  pCodeInfo->vmNativeCodeMethodDescToken,
-                                  functionToken,
-                                  pCodeInfo->m_rgCodeRegions[kHot].pAddress,
-                                  &(pCodeInfo->encVersion));
-            }
+            pCodeInfo->isInstantiatedGeneric = pMethodDesc->HasClassOrMethodInstantiation();
+            LookupEnCVersions(pModule,
+                              pCodeInfo->vmNativeCodeMethodDescToken,
+                              functionToken,
+                              pCodeInfo->m_rgCodeRegions[kHot].pAddress,
+                              &(pCodeInfo->encVersion));
         }
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+} // GetNativeCodeInfo
 
 // Gets the following information about a native code blob:
 //    - its method desc
 //    - whether it's an instantiated generic
 //    - its EnC version number
-//    - hot and cold region information
-//    - its module
-//    - its metadata token.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetNativeCodeInfoForAddr(CORDB_ADDRESS codeAddress, NativeCodeFunctionData * pCodeInfo, VMPTR_Module * pVmModule, mdToken * pFunctionToken)
+//    - hot and cold region information.
+void DacDbiInterfaceImpl::GetNativeCodeInfoForAddr(VMPTR_MethodDesc         vmMethodDesc,
+                                                   CORDB_ADDRESS            hotCodeStartAddr,
+                                                   NativeCodeFunctionData * pCodeInfo)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    _ASSERTE(pCodeInfo != NULL);
+
+    if (hotCodeStartAddr == (CORDB_ADDRESS)NULL)
     {
-
-        _ASSERTE(pCodeInfo != NULL);
-
-        if (codeAddress == (CORDB_ADDRESS)NULL)
-        {
-            // if the start address is NULL, the code isn't available yet, so just return
-            _ASSERTE(!pCodeInfo->IsValid());
-            return S_OK;
-        }
-
-        IJitManager::MethodRegionInfo methodRegionInfo = {(TADDR)NULL, 0, (TADDR)NULL, 0};
-        TADDR codeAddr = CORDB_ADDRESS_TO_TADDR(codeAddress);
-
-        EX_TRY_ALLOW_DATATARGET_MISSING_MEMORY
-        {
-            codeAddr = GetInterpreterCodeFromEntryPointIfPresent(codeAddr);
-        }
-        EX_END_CATCH_ALLOW_DATATARGET_MISSING_MEMORY;
-
-    #ifdef TARGET_ARM
-        // TADDR should not have the thumb code bit set.
-        _ASSERTE((codeAddr & THUMB_CODE) == 0);
-        codeAddr &= ~THUMB_CODE;
-    #endif
-
-        EECodeInfo codeInfo(codeAddr);
-        _ASSERTE(codeInfo.IsValid());
-
-        TADDR codeStartAddr = codeInfo.GetStartAddress();
-
-        // We may not have the memory for the cold code region in a minidump.
-        // Do not fail stackwalking because of this.
-        EX_TRY_ALLOW_DATATARGET_MISSING_MEMORY
-        {
-            codeInfo.GetMethodRegionInfo(&methodRegionInfo);
-        }
-        EX_END_CATCH_ALLOW_DATATARGET_MISSING_MEMORY;
-
-        // Even if GetMethodRegionInfo() fails to retrieve the cold code region info,
-        // we should still be able to get the hot code region info.  We are counting on this for
-        // stackwalking to work in dump debugging scenarios.
-        _ASSERTE(methodRegionInfo.hotStartAddress == codeStartAddr);
-
-        // now get the rest of the region information
-        pCodeInfo->m_rgCodeRegions[kHot].Init(PCODEToPINSTR(methodRegionInfo.hotStartAddress),
-                                              (ULONG)methodRegionInfo.hotSize);
-        pCodeInfo->m_rgCodeRegions[kCold].Init(PCODEToPINSTR(methodRegionInfo.coldStartAddress),
-                                                   (ULONG)methodRegionInfo.coldSize);
-        _ASSERTE(pCodeInfo->IsValid());
-
-        VMPTR_MethodDesc vmMethodDesc;
-        vmMethodDesc.SetHostPtr(codeInfo.GetMethodDesc());
-        MethodDesc* pMethodDesc = vmMethodDesc.GetDacPtr();
-        pCodeInfo->isInstantiatedGeneric = pMethodDesc->HasClassOrMethodInstantiation();
-        pCodeInfo->vmNativeCodeMethodDescToken = vmMethodDesc;
-
-        ULONG64 unusedLatestEncVersion;
-        Module * pModule = pMethodDesc->GetModule();
-        _ASSERTE(pModule != NULL);
-        LookupEnCVersions(pModule,
-                          vmMethodDesc,
-                          pMethodDesc->GetMemberDef(),
-                          codeStartAddr,
-                          &unusedLatestEncVersion, //unused by caller
-                          &(pCodeInfo->encVersion));
-
-        if (pVmModule != NULL)
-        {
-            pVmModule->SetDacTargetPtr(dac_cast<TADDR>(pModule));
-        }
-
-        if (pFunctionToken != NULL)
-        {
-            *pFunctionToken = pMethodDesc->GetMemberDef();
-        }
+        // if the start address is NULL, the code isn't available yet, so just return
+        _ASSERTE(!pCodeInfo->IsValid());
+        return;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+
+    IJitManager::MethodRegionInfo methodRegionInfo = {(TADDR)NULL, 0, (TADDR)NULL, 0};
+    TADDR codeAddr = CORDB_ADDRESS_TO_TADDR(hotCodeStartAddr);
+
+#ifdef TARGET_ARM
+    // TADDR should not have the thumb code bit set.
+    _ASSERTE((codeAddr & THUMB_CODE) == 0);
+    codeAddr &= ~THUMB_CODE;
+#endif
+
+    EECodeInfo codeInfo(codeAddr);
+    _ASSERTE(codeInfo.IsValid());
+
+    // We may not have the memory for the cold code region in a minidump.
+    // Do not fail stackwalking because of this.
+    EX_TRY_ALLOW_DATATARGET_MISSING_MEMORY
+    {
+        codeInfo.GetMethodRegionInfo(&methodRegionInfo);
+    }
+    EX_END_CATCH_ALLOW_DATATARGET_MISSING_MEMORY;
+
+    // Even if GetMethodRegionInfo() fails to retrieve the cold code region info,
+    // we should still be able to get the hot code region info.  We are counting on this for
+    // stackwalking to work in dump debugging scenarios.
+    _ASSERTE(methodRegionInfo.hotStartAddress == codeAddr);
+
+    // now get the rest of the region information
+    pCodeInfo->m_rgCodeRegions[kHot].Init(PCODEToPINSTR(methodRegionInfo.hotStartAddress),
+                                          (ULONG)methodRegionInfo.hotSize);
+    pCodeInfo->m_rgCodeRegions[kCold].Init(PCODEToPINSTR(methodRegionInfo.coldStartAddress),
+                                               (ULONG)methodRegionInfo.coldSize);
+    _ASSERTE(pCodeInfo->IsValid());
+
+    MethodDesc* pMethodDesc = vmMethodDesc.GetDacPtr();
+    pCodeInfo->isInstantiatedGeneric = pMethodDesc->HasClassOrMethodInstantiation();
+    pCodeInfo->vmNativeCodeMethodDescToken = vmMethodDesc;
+
+    SIZE_T unusedLatestEncVersion;
+    Module * pModule = pMethodDesc->GetModule();
+    _ASSERTE(pModule != NULL);
+    LookupEnCVersions(pModule,
+                      vmMethodDesc,
+                      pMethodDesc->GetMemberDef(),
+                      codeAddr,
+                      &unusedLatestEncVersion, //unused by caller
+                      &(pCodeInfo->encVersion));
+
+} // GetNativeCodeInfo
 
 
 //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -1320,10 +1308,74 @@ void DacDbiInterfaceImpl::GetTypeHandles(VMPTR_TypeHandle  vmThExact,
  }  // DacDbiInterfaceImpl::GetTypeHandles
 
 //-----------------------------------------------------------------------------
+// DacDbiInterfaceImpl::GetTotalFieldCount
+// Gets the total number of fields for a type.
+// Input Argument: thApprox - type handle used to determine the number of fields
+// Return Value:   count of the total fields of the type.
+//-----------------------------------------------------------------------------
+unsigned int DacDbiInterfaceImpl::GetTotalFieldCount(TypeHandle thApprox)
+{
+    MethodTable *pMT = thApprox.GetMethodTable();
+
+    // Count the instance and static fields for this class (not including parent).
+    // This will not include any newly added EnC fields.
+    unsigned int IFCount = pMT->GetNumIntroducedInstanceFields();
+    unsigned int SFCount = pMT->GetNumStaticFields();
+
+#ifdef FEATURE_METADATA_UPDATER
+    PTR_Module pModule = pMT->GetModule();
+
+    // Stats above don't include EnC fields. So add them now.
+    if (pModule->IsEditAndContinueEnabled())
+    {
+        PTR_EnCEEClassData pEncData =
+            (dac_cast<PTR_EditAndContinueModule>(pModule))->GetEnCEEClassData(pMT, TRUE);
+
+        if (pEncData != NULL)
+        {
+            _ASSERTE(pEncData->GetMethodTable() == pMT);
+
+            // EnC only adds fields, never removes them.
+            IFCount += pEncData->GetAddedInstanceFields();
+            SFCount += pEncData->GetAddedStaticFields();
+        }
+    }
+#endif
+    return IFCount + SFCount;
+} // DacDbiInterfaceImpl::GetTotalFieldCount
+
+//-----------------------------------------------------------------------------
+// DacDbiInterfaceImpl::InitClassData
+// initializes various values of the ClassInfo data structure, including the
+// field count, generic args count, size and value class flag
+// Arguments:
+//     input:  thApprox            - used to get access to all the necessary values
+//             fIsInstantiatedType - used to determine how to compute the size
+//     output: pData               - contains fields to be initialized
+//-----------------------------------------------------------------------------
+void DacDbiInterfaceImpl::InitClassData(TypeHandle  thApprox,
+                                        BOOL        fIsInstantiatedType,
+                                        ClassInfo * pData)
+{
+    pData->m_fieldList.Alloc(GetTotalFieldCount(thApprox));
+
+    // For Generic classes you must get the object size via the type handle, which
+    // will get you to the right information for the particular instantiation
+    // you're working with...
+    pData->m_objectSize = 0;
+    if ((!thApprox.GetNumGenericArgs()) || fIsInstantiatedType)
+    {
+        pData->m_objectSize = thApprox.GetMethodTable()->GetNumInstanceFieldBytes();
+    }
+
+} // DacDbiInterfaceImpl::InitClassData
+
+//-----------------------------------------------------------------------------
 // DacDbiInterfaceImpl::GetStaticsBases
 // Gets the base table addresses for both GC and non-GC statics
 // Arguments:
 //     input:  thExact            - exact type handle for the class
+//             pAppDomain         - AppDomain in which the class is loaded
 //     output: ppGCStaticsBase    - base pointer for GC statics
 //             ppNonGCStaticsBase - base pointer for non GC statics
 // Notes:
@@ -1332,6 +1384,7 @@ void DacDbiInterfaceImpl::GetTypeHandles(VMPTR_TypeHandle  vmThExact,
 // the static bases will be null (since statics are per-instantiation).
 //-----------------------------------------------------------------------------
 void DacDbiInterfaceImpl::GetStaticsBases(TypeHandle thExact,
+                                         AppDomain * pAppDomain,
                                          PTR_BYTE *  ppGCStaticsBase,
                                          PTR_BYTE *  ppNonGCStaticsBase)
  {
@@ -1393,7 +1446,7 @@ void DacDbiInterfaceImpl::ComputeFieldData(PTR_FieldDesc pFD,
                 PTR_VOID addr = pFD->GetStaticAddressHandle(NULL);
                 if (pCurrentFieldData->OkToGetOrSetStaticAddress())
                 {
-                    pCurrentFieldData->SetStaticAddress(PTR_TO_CORDB_ADDRESS(dac_cast<TADDR>(addr)));
+                    pCurrentFieldData->SetStaticAddress(PTR_TO_TADDR(addr));
                 }
             }
             else if (pFD->IsThreadStatic() ||
@@ -1413,7 +1466,7 @@ void DacDbiInterfaceImpl::ComputeFieldData(PTR_FieldDesc pFD,
 
                     if (pCurrentFieldData->OkToGetOrSetStaticAddress())
                     {
-                        pCurrentFieldData->SetStaticAddress((CORDB_ADDRESS)NULL);
+                        pCurrentFieldData->SetStaticAddress((TADDR)NULL);
                     }
                 }
                 else
@@ -1421,7 +1474,7 @@ void DacDbiInterfaceImpl::ComputeFieldData(PTR_FieldDesc pFD,
                     if (pCurrentFieldData->OkToGetOrSetStaticAddress())
                     {
                         // calculate the absolute address using the base and the offset from the base
-                        pCurrentFieldData->SetStaticAddress(PTR_TO_CORDB_ADDRESS(dac_cast<TADDR>(base)) + pFD->GetOffset());
+                        pCurrentFieldData->SetStaticAddress(PTR_TO_TADDR(base) + pFD->GetOffset());
                     }
                 }
             }
@@ -1440,25 +1493,30 @@ void DacDbiInterfaceImpl::ComputeFieldData(PTR_FieldDesc pFD,
 
 //-----------------------------------------------------------------------------
 // DacDbiInterfaceImpl::CollectFields
-// Reports per-field FieldData entries for a given type to the supplied callback.
+// Gets information for all the fields for a given type
 // Arguments:
-//     input:  thExact     - used to determine whether we need to get statics base tables
-//             thApprox    - used to get the field desc iterator
-//             fpCallback  - invoked once per field. Must not throw.
-//             pUserData   - opaque user data passed back to the callback.
+//     input:  thExact         - used to determine whether we need to get statics base tables
+//             thApprox        - used to get the field desc iterator
+//             pAppDomain      - used to get statics base tables
+//     output:
+//             pFieldList      - contains fields to be initialized
+// Note: the caller must ensure that *ppFields is NULL (i.e., any previously allocated memory
+// must have been deallocated.
 //-----------------------------------------------------------------------------
 void DacDbiInterfaceImpl::CollectFields(TypeHandle                   thExact,
                                         TypeHandle                   thApprox,
-                                        FP_FIELDDATA_CALLBACK        fpCallback,
-                                        CALLBACK_DATA                pUserData)
+                                        AppDomain *                  pAppDomain,
+                                        DacDbiArrayList<FieldData> * pFieldList)
 {
     PTR_BYTE pGCStaticsBase = NULL;
     PTR_BYTE pNonGCStaticsBase = NULL;
     if (!thExact.IsNull() && !thExact.GetMethodTable()->Collectible())
     {
         // get base tables for static fields
-        GetStaticsBases(thExact, &pGCStaticsBase, &pNonGCStaticsBase);
+        GetStaticsBases(thExact, pAppDomain, &pGCStaticsBase, &pNonGCStaticsBase);
     }
+
+    unsigned int fieldCount = 0;
 
     // <TODO> we are losing exact type information for static fields in generic types. We have
     // field desc iterators only for approximate types, but statics are per instantiation, so we
@@ -1469,108 +1527,81 @@ void DacDbiInterfaceImpl::CollectFields(TypeHandle                   thExact,
                                           ApproxFieldDescIterator::ALL_FIELDS); // don't fixup EnC (we can't, we're stopped)
 
     PTR_FieldDesc pCurrentFD;
-    while ((pCurrentFD = fdIterator.Next()) != NULL)
+    unsigned int index = 0;
+    while (((pCurrentFD = fdIterator.Next()) != NULL) && (index < pFieldList->Count()))
     {
-        FieldData currentFieldData;
-        ComputeFieldData(pCurrentFD, pGCStaticsBase, pNonGCStaticsBase, &currentFieldData);
-        fpCallback(&currentFieldData, pUserData);
+        // fill in the pCurrentEntry structure
+        ComputeFieldData(pCurrentFD, pGCStaticsBase, pNonGCStaticsBase, &((*pFieldList)[index]));
+
+        // Bump our counts and pointers.
+        fieldCount++;
+        index++;
     }
+    _ASSERTE(fieldCount == (unsigned int)pFieldList->Count());
 
 } // DacDbiInterfaceImpl::CollectFields
 
 
 // Determine if a type is a ValueType
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsValueType(VMPTR_TypeHandle th, OUT BOOL * pResult)
+BOOL DacDbiInterfaceImpl::IsValueType (VMPTR_TypeHandle vmTypeHandle)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-
-        TypeHandle typeHandle = TypeHandle::FromPtr(th.GetDacPtr());
-        *pResult = typeHandle.IsValueType();
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    TypeHandle th = TypeHandle::FromPtr(vmTypeHandle.GetDacPtr());
+    return th.IsValueType();
 }
 
 // Determine if a type has generic parameters
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::HasTypeParams(VMPTR_TypeHandle th, OUT BOOL * pResult)
+BOOL DacDbiInterfaceImpl::HasTypeParams (VMPTR_TypeHandle vmTypeHandle)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-
-        TypeHandle typeHandle = TypeHandle::FromPtr(th.GetDacPtr());
-        *pResult = typeHandle.ContainsGenericVariables();
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    TypeHandle th = TypeHandle::FromPtr(vmTypeHandle.GetDacPtr());
+    return th.ContainsGenericVariables();
 }
 
-// DacDbi API: Enumerate the FieldData entries for a class.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateClassFields(VMPTR_TypeHandle thExact,
-                                                                    OUT SIZE_T *pObjectSize,
-                                                                    FP_FIELDDATA_CALLBACK fpCallback,
-                                                                    CALLBACK_DATA pUserData)
+// DacDbi API: Get type information for a class
+void DacDbiInterfaceImpl::GetClassInfo(VMPTR_AppDomain  vmAppDomain,
+                                       VMPTR_TypeHandle vmThExact,
+                                       ClassInfo *      pData)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    AppDomain * pAppDomain = vmAppDomain.GetDacPtr();
 
-        TypeHandle  typeHandleExact;
-        TypeHandle  thApprox;
+    TypeHandle  thExact;
+    TypeHandle  thApprox;
 
-        GetTypeHandles(thExact, thExact, &typeHandleExact, &thApprox);
+    GetTypeHandles(vmThExact, vmThExact, &thExact, &thApprox);
 
-        // For Generic classes you must get the object size via the type handle, which
-        // will get you to the right information for the particular instantiation
-        // you're working with...
-        *pObjectSize = 0;
-        if (!thApprox.GetNumGenericArgs())
-        {
-            *pObjectSize = thApprox.GetMethodTable()->GetNumInstanceFieldBytes();
-        }
+    // initialize field count, generic args count, size and value class flag
+    InitClassData(thApprox, false, pData);
 
-        CollectFields(typeHandleExact, thApprox, fpCallback, pUserData);
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+    if (pAppDomain != NULL)
+        CollectFields(thExact, thApprox, pAppDomain, &(pData->m_fieldList));
+} // DacDbiInterfaceImpl::GetClassInfo
 
-// DacDbi API: Enumerate the FieldData entries for an instantiated generic type
-//             and report its instantiation-specific object size.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateInstantiationFields(VMPTR_Assembly vmAssembly,
-                                                                            VMPTR_TypeHandle vmThExact,
-                                                                            VMPTR_TypeHandle vmThApprox,
-                                                                            OUT SIZE_T *pObjectSize,
-                                                                            FP_FIELDDATA_CALLBACK fpCallback,
-                                                                            CALLBACK_DATA pUserData)
+// DacDbi API: Get field information and object size for an instantiated generic type
+void DacDbiInterfaceImpl::GetInstantiationFieldInfo (VMPTR_DomainAssembly             vmDomainAssembly,
+                                                     VMPTR_TypeHandle             vmThExact,
+                                                     VMPTR_TypeHandle             vmThApprox,
+                                                     DacDbiArrayList<FieldData> * pFieldList,
+                                                     SIZE_T *                     pObjectSize)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    TypeHandle  thExact;
+    TypeHandle  thApprox;
 
-        TypeHandle  thExact;
-        TypeHandle  thApprox;
+    GetTypeHandles(vmThExact, vmThApprox, &thExact, &thApprox);
 
-        GetTypeHandles(vmThExact, vmThApprox, &thExact, &thApprox);
+    *pObjectSize = thApprox.GetMethodTable()->GetNumInstanceFieldBytes();
 
-        *pObjectSize = thApprox.GetMethodTable()->GetNumInstanceFieldBytes();
+    pFieldList->Alloc(GetTotalFieldCount(thApprox));
 
-        CollectFields(thExact, thApprox, fpCallback, pUserData);
+    CollectFields(thExact, thApprox, AppDomain::GetCurrentDomain(), pFieldList);
 
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+} // DacDbiInterfaceImpl::GetInstantiationFieldInfo
 
 //-----------------------------------------------------------------------------------
 // DacDbiInterfaceImpl::TypeDataWalk member functions
@@ -1680,7 +1711,7 @@ TypeHandle DacDbiInterfaceImpl::TypeDataWalk::ReadLoadedTypeArg(TypeHandleReadTy
     switch (elementType)
     {
         case ELEMENT_TYPE_PTR:
-            _ASSERTE(pData->numTypeArgs == (UINT)1);
+            _ASSERTE(pData->numTypeArgs == 1);
             return PtrOrByRefTypeArg(pData, retrieveWhich);
             break;
 
@@ -1821,7 +1852,7 @@ TypeHandle DacDbiInterfaceImpl::TypeDataWalk::ReadLoadedTypeHandle(TypeHandleRea
         case ELEMENT_TYPE_CLASS:
         case ELEMENT_TYPE_VALUETYPE:
             {
-                Module * pModule = pData->data.ClassTypeData.vmAssembly.GetDacPtr()->GetModule();
+                Module *     pModule = pData->data.ClassTypeData.vmModule.GetDacPtr();
                 typeHandle = ReadLoadedInstantiation(retrieveWhich,
                                                      pModule,
                                                      pData->data.ClassTypeData.metadataToken,
@@ -1949,7 +1980,7 @@ TypeHandle DacDbiInterfaceImpl::TypeDataWalk::PtrOrByRefTypeArg(DebuggerIPCE_Typ
 TypeHandle DacDbiInterfaceImpl::TypeDataWalk::ClassTypeArg(DebuggerIPCE_TypeArgData * pClassTypeInfo,
                                                            TypeHandleReadType         retrieveWhich)
 {
-    Module * pModule = pClassTypeInfo->data.ClassTypeData.vmAssembly.GetDacPtr()->GetModule();
+    Module *     pModule = pClassTypeInfo->data.ClassTypeData.vmModule.GetDacPtr();
     TypeHandle   typeDef = ClassLoader::LookupTypeDefOrRefInModule(pModule,
                                                                    pClassTypeInfo->data.ClassTypeData.metadataToken);
 
@@ -2184,16 +2215,19 @@ TypeHandle DacDbiInterfaceImpl::FindLoadedElementType(CorElementType elementType
 //
 // Arguments:
 //     input:  typeHandle - type handle for the array type
+//             pAppDomain - AppDomain into which the type is loaded
 //     output: pTypeInfo  - information for the array rank and element type
 //
 //-----------------------------------------------------------------------------
 void DacDbiInterfaceImpl::GetArrayTypeInfo(TypeHandle                      typeHandle,
-                                           DebuggerIPCE_ExpandedTypeData * pTypeInfo)
+                                           DebuggerIPCE_ExpandedTypeData * pTypeInfo,
+                                           AppDomain *                     pAppDomain)
 {
     _ASSERTE(typeHandle.IsArray());
     pTypeInfo->ArrayTypeData.arrayRank = typeHandle.GetRank();
     TypeHandleToBasicTypeInfo(typeHandle.GetArrayElementTypeHandle(),
-                              &(pTypeInfo->ArrayTypeData.arrayTypeArg));
+                              &(pTypeInfo->ArrayTypeData.arrayTypeArg),
+                              pAppDomain);
 } // DacDbiInterfaceImpl::GetArrayTypeInfo
 
 //-----------------------------------------------------------------------------
@@ -2205,22 +2239,25 @@ void DacDbiInterfaceImpl::GetArrayTypeInfo(TypeHandle                      typeH
 //     input:  boxed      - indicates what, if anything, is boxed (see code:AreValueTypesBoxed for
 //                          more specific information)
 //             typeHandle - type handle for the address type
+//             pAppDomain - AppDomain into which the type is loaded
 //     output: pTypeInfo  - information for the referent type
 //
 //-----------------------------------------------------------------------------
 void DacDbiInterfaceImpl::GetPtrTypeInfo(AreValueTypesBoxed              boxed,
                                          TypeHandle                      typeHandle,
-                                         DebuggerIPCE_ExpandedTypeData * pTypeInfo)
+                                         DebuggerIPCE_ExpandedTypeData * pTypeInfo,
+                                         AppDomain *                     pAppDomain)
 {
     if (boxed == AllBoxed)
     {
-        GetClassTypeInfo(typeHandle, pTypeInfo);
+        GetClassTypeInfo(typeHandle, pTypeInfo, pAppDomain);
     }
     else
     {
         _ASSERTE(typeHandle.IsTypeDesc());
         TypeHandleToBasicTypeInfo(typeHandle.AsTypeDesc()->GetTypeParam(),
-                                  &(pTypeInfo->UnaryTypeData.unaryTypeArg));
+                                  &(pTypeInfo->UnaryTypeData.unaryTypeArg),
+                                  pAppDomain);
     }
 } // DacDbiInterfaceImpl::GetPtrTypeInfo
 
@@ -2233,16 +2270,18 @@ void DacDbiInterfaceImpl::GetPtrTypeInfo(AreValueTypesBoxed              boxed,
 //     input:  boxed      - indicates what, if anything, is boxed (see code:AreValueTypesBoxed for
 //                          more specific information)
 //             typeHandle - type handle for the address type
+//             pAppDomain - AppDomain into which the type is loaded
 //     output: pTypeInfo  - information for the referent type
 //
 //-----------------------------------------------------------------------------
 void DacDbiInterfaceImpl::GetFnPtrTypeInfo(AreValueTypesBoxed              boxed,
                                            TypeHandle                      typeHandle,
-                                           DebuggerIPCE_ExpandedTypeData * pTypeInfo)
+                                           DebuggerIPCE_ExpandedTypeData * pTypeInfo,
+                                           AppDomain *                     pAppDomain)
 {
     if (boxed == AllBoxed)
     {
-        GetClassTypeInfo(typeHandle, pTypeInfo);
+        GetClassTypeInfo(typeHandle, pTypeInfo, pAppDomain);
     }
     else
     {
@@ -2258,13 +2297,14 @@ void DacDbiInterfaceImpl::GetFnPtrTypeInfo(AreValueTypesBoxed              boxed
 //
 // Arguments
 //     input:  typeHandle - type handle for the address type
+//             pAppDomain - AppDomain into which the type is loaded
 //     output: pTypeInfo  - information for the referent type
 //
 //-----------------------------------------------------------------------------
 void DacDbiInterfaceImpl::GetClassTypeInfo(TypeHandle                      typeHandle,
-                                           DebuggerIPCE_ExpandedTypeData * pTypeInfo)
+                                           DebuggerIPCE_ExpandedTypeData * pTypeInfo,
+                                           AppDomain *                     pAppDomain)
 {
-    typeHandle = typeHandle.UpCastTypeIfNeeded();
     Module * pModule = typeHandle.GetModule();
 
     if (typeHandle.HasInstantiation()) // the type handle represents a generic instantiation
@@ -2279,7 +2319,15 @@ void DacDbiInterfaceImpl::GetClassTypeInfo(TypeHandle                      typeH
     pTypeInfo->ClassTypeData.metadataToken = typeHandle.GetCl();
 
     _ASSERTE(pModule);
-    pTypeInfo->ClassTypeData.vmAssembly.SetDacTargetPtr(PTR_HOST_TO_TADDR(pModule->GetAssembly()));
+    pTypeInfo->ClassTypeData.vmModule.SetDacTargetPtr(PTR_HOST_TO_TADDR(pModule));
+    if (pAppDomain)
+    {
+        pTypeInfo->ClassTypeData.vmDomainAssembly.SetDacTargetPtr(PTR_HOST_TO_TADDR(pModule->GetDomainAssembly()));
+    }
+    else
+    {
+        pTypeInfo->ClassTypeData.vmDomainAssembly = VMPTR_DomainAssembly::NullPtr();
+    }
 } // DacDbiInterfaceImpl::GetClassTypeInfo
 
 //-----------------------------------------------------------------------------
@@ -2319,11 +2367,13 @@ CorElementType DacDbiInterfaceImpl::GetElementType (TypeHandle typeHandle)
 //
 // Arguments:
 //     input:  typeHandle - type handle for the address type
+//             pAppDomain - AppDomain into which the type is loaded
 //     output: pTypeInfo  - information for the referent type
 //
 //-----------------------------------------------------------------------------
 void DacDbiInterfaceImpl::TypeHandleToBasicTypeInfo(TypeHandle                   typeHandle,
-                                                    DebuggerIPCE_BasicTypeData * pTypeInfo)
+                                                    DebuggerIPCE_BasicTypeData * pTypeInfo,
+                                                    AppDomain *                  pAppDomain)
 {
     pTypeInfo->elementType = GetElementType(typeHandle);
 
@@ -2336,16 +2386,15 @@ void DacDbiInterfaceImpl::TypeHandleToBasicTypeInfo(TypeHandle                  
         case ELEMENT_TYPE_BYREF:
             pTypeInfo->vmTypeHandle.SetDacTargetPtr(typeHandle.AsTAddr());
             pTypeInfo->metadataToken = mdTokenNil;
-            pTypeInfo->vmAssembly = VMPTR_Assembly::NullPtr();
+            pTypeInfo->vmDomainAssembly = VMPTR_DomainAssembly::NullPtr();
             break;
 
         case ELEMENT_TYPE_CLASS:
         case ELEMENT_TYPE_VALUETYPE:
         {
-            typeHandle = typeHandle.UpCastTypeIfNeeded();
-
             Module * pModule = typeHandle.GetModule();
-            if (typeHandle.HasInstantiation()) // only set if instantiated
+
+            if (typeHandle.HasInstantiation())   // only set if instantiated
             {
                 pTypeInfo->vmTypeHandle.SetDacTargetPtr(typeHandle.AsTAddr());
             }
@@ -2356,67 +2405,82 @@ void DacDbiInterfaceImpl::TypeHandleToBasicTypeInfo(TypeHandle                  
 
             pTypeInfo->metadataToken = typeHandle.GetCl();
             _ASSERTE(pModule);
-            pTypeInfo->vmAssembly.SetDacTargetPtr(PTR_HOST_TO_TADDR(pModule->GetAssembly()));
+
+            pTypeInfo->vmModule.SetDacTargetPtr(PTR_HOST_TO_TADDR(pModule));
+            if (pAppDomain)
+            {
+                pTypeInfo->vmDomainAssembly.SetDacTargetPtr(PTR_HOST_TO_TADDR(pModule->GetDomainAssembly()));
+            }
+            else
+            {
+                pTypeInfo->vmDomainAssembly = VMPTR_DomainAssembly::NullPtr();
+            }
             break;
         }
 
         default:
             pTypeInfo->vmTypeHandle = VMPTR_TypeHandle::NullPtr();
             pTypeInfo->metadataToken = mdTokenNil;
-            pTypeInfo->vmAssembly = VMPTR_Assembly::NullPtr();
+            pTypeInfo->vmDomainAssembly = VMPTR_DomainAssembly::NullPtr();
             break;
     }
     return;
 } // DacDbiInterfaceImpl::TypeHandleToBasicTypeInfo
 
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetObjectExpandedTypeInfo(AreValueTypesBoxed boxed, CORDB_ADDRESS addr, OUT DebuggerIPCE_ExpandedTypeData * pTypeInfo)
+void DacDbiInterfaceImpl::GetObjectExpandedTypeInfoFromID(AreValueTypesBoxed boxed,
+                                       VMPTR_AppDomain vmAppDomain,
+                                       COR_TYPEID id,
+                                       DebuggerIPCE_ExpandedTypeData *pTypeInfo)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-        PTR_Object obj(TO_TADDR(addr));
-        TypeHandleToExpandedTypeInfoImpl(boxed, obj->GetGCSafeTypeHandle(), pTypeInfo);
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    TypeHandleToExpandedTypeInfoImpl(boxed, vmAppDomain, TypeHandle::FromPtr(TO_TADDR(id.token1)), pTypeInfo);
+}
+
+void DacDbiInterfaceImpl::GetObjectExpandedTypeInfo(AreValueTypesBoxed boxed,
+                                       VMPTR_AppDomain vmAppDomain,
+                                       CORDB_ADDRESS addr,
+                                       DebuggerIPCE_ExpandedTypeData *pTypeInfo)
+{
+    DD_ENTER_MAY_THROW;
+
+    PTR_Object obj(TO_TADDR(addr));
+    TypeHandleToExpandedTypeInfoImpl(boxed, vmAppDomain, obj->GetGCSafeTypeHandle(), pTypeInfo);
 }
 
 // DacDbi API: use a type handle to get the information needed to create the corresponding RS CordbType instance
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::TypeHandleToExpandedTypeInfo(AreValueTypesBoxed boxed, CORDB_ADDRESS vmTypeHandle, DebuggerIPCE_ExpandedTypeData * pTypeInfo)
+void DacDbiInterfaceImpl::TypeHandleToExpandedTypeInfo(AreValueTypesBoxed              boxed,
+                                                       VMPTR_AppDomain                 vmAppDomain,
+                                                       VMPTR_TypeHandle                vmTypeHandle,
+                                                       DebuggerIPCE_ExpandedTypeData * pTypeInfo)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-        TypeHandle typeHandle = TypeHandle::FromPtr((TADDR)vmTypeHandle);
-        TypeHandleToExpandedTypeInfoImpl(boxed, typeHandle, pTypeInfo);
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    TypeHandle typeHandle = TypeHandle::FromPtr(vmTypeHandle.GetDacPtr());
+    TypeHandleToExpandedTypeInfoImpl(boxed, vmAppDomain, typeHandle, pTypeInfo);
 }
 
 
 void DacDbiInterfaceImpl::TypeHandleToExpandedTypeInfoImpl(AreValueTypesBoxed              boxed,
-                                                        TypeHandle                      typeHandle,
-                                                        DebuggerIPCE_ExpandedTypeData * pTypeInfo)
+                                                       VMPTR_AppDomain                 vmAppDomain,
+                                                       TypeHandle                      typeHandle,
+                                                       DebuggerIPCE_ExpandedTypeData * pTypeInfo)
 {
-    *pTypeInfo = {};
+    AppDomain * pAppDomain = vmAppDomain.GetDacPtr();
     pTypeInfo->elementType = GetElementType(typeHandle);
 
     switch (pTypeInfo->elementType)
     {
         case ELEMENT_TYPE_ARRAY:
         case ELEMENT_TYPE_SZARRAY:
-            GetArrayTypeInfo(typeHandle, pTypeInfo);
+            GetArrayTypeInfo(typeHandle, pTypeInfo, pAppDomain);
             break;
 
         case ELEMENT_TYPE_PTR:
         case ELEMENT_TYPE_BYREF:
-            GetPtrTypeInfo(boxed, typeHandle, pTypeInfo);
+            GetPtrTypeInfo(boxed, typeHandle, pTypeInfo, pAppDomain);
             break;
 
         case ELEMENT_TYPE_VALUETYPE:
@@ -2424,21 +2488,21 @@ void DacDbiInterfaceImpl::TypeHandleToExpandedTypeInfoImpl(AreValueTypesBoxed   
             {
                 pTypeInfo->elementType = ELEMENT_TYPE_CLASS;
             }
-            GetClassTypeInfo(typeHandle, pTypeInfo);
-            break;
+            GetClassTypeInfo(typeHandle, pTypeInfo, pAppDomain);
+           break;
 
         case ELEMENT_TYPE_CLASS:
-            GetClassTypeInfo(typeHandle, pTypeInfo);
+            GetClassTypeInfo(typeHandle, pTypeInfo, pAppDomain);
             break;
 
         case ELEMENT_TYPE_FNPTR:
-            GetFnPtrTypeInfo(boxed, typeHandle, pTypeInfo);
-            break;
+                GetFnPtrTypeInfo(boxed, typeHandle, pTypeInfo, pAppDomain);
+                break;
         default:
             if (boxed == AllBoxed)
             {
                 pTypeInfo->elementType = ELEMENT_TYPE_CLASS;
-                GetClassTypeInfo(typeHandle, pTypeInfo);
+                GetClassTypeInfo(typeHandle, pTypeInfo, pAppDomain);
             }
             // else the element type is sufficient
             break;
@@ -2448,74 +2512,58 @@ void DacDbiInterfaceImpl::TypeHandleToExpandedTypeInfoImpl(AreValueTypesBoxed   
 } // DacDbiInterfaceImpl::TypeHandleToExpandedTypeInfo
 
 // Get type handle for a TypeDef token, if one exists. For generics this returns the open type.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTypeHandle(VMPTR_Module vmModule, mdTypeDef metadataToken, OUT VMPTR_TypeHandle * pRetVal)
+VMPTR_TypeHandle DacDbiInterfaceImpl::GetTypeHandle(VMPTR_Module vmModule,
+                                                    mdTypeDef metadataToken)
 {
     DD_ENTER_MAY_THROW;
+    Module* pModule = vmModule.GetDacPtr();
+    VMPTR_TypeHandle vmTypeHandle = VMPTR_TypeHandle::NullPtr();
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    TypeHandle th = ClassLoader::LookupTypeDefOrRefInModule(pModule, metadataToken);
+    if (th.IsNull())
     {
-        Module* pModule = vmModule.GetDacPtr();
-        VMPTR_TypeHandle vmTypeHandle = VMPTR_TypeHandle::NullPtr();
-
-        TypeHandle th = ClassLoader::LookupTypeDefOrRefInModule(pModule, metadataToken);
-        if (th.IsNull())
-        {
-            LOG((LF_CORDB, LL_INFO10000, "D::GTH: class isn't loaded.\n"));
-            ThrowHR(CORDBG_E_CLASS_NOT_LOADED);
-        }
-
-        vmTypeHandle.SetDacTargetPtr(th.AsTAddr());
-        *pRetVal = vmTypeHandle;
+        LOG((LF_CORDB, LL_INFO10000, "D::GTH: class isn't loaded.\n"));
+        ThrowHR(CORDBG_E_CLASS_NOT_LOADED);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    vmTypeHandle.SetDacTargetPtr(th.AsTAddr());
+    return vmTypeHandle;
 }
 
 // DacDbi API: GetAndSendApproxTypeHandle finds the type handle for the layout of the instance fields of an
 // instantiated type if it is available.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetApproxTypeHandle(TypeInfoList * pTypeData, OUT VMPTR_TypeHandle * pRetVal)
+VMPTR_TypeHandle DacDbiInterfaceImpl::GetApproxTypeHandle(TypeInfoList * pTypeData)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    LOG((LF_CORDB, LL_INFO10000, "D::GATH: getting info.\n"));
+
+
+    TypeDataWalk walk(&((*pTypeData)[0]), pTypeData->Count());
+    TypeHandle typeHandle = walk.ReadLoadedTypeHandle(TypeDataWalk::kGetCanonical);
+    VMPTR_TypeHandle vmTypeHandle = VMPTR_TypeHandle::NullPtr();
+
+    vmTypeHandle.SetDacTargetPtr(typeHandle.AsTAddr());
+    if (!typeHandle.IsNull())
     {
-
-        LOG((LF_CORDB, LL_INFO10000, "D::GATH: getting info.\n"));
-
-
-        TypeDataWalk walk(&((*pTypeData)[0]), pTypeData->Count());
-        TypeHandle typeHandle = walk.ReadLoadedTypeHandle(TypeDataWalk::kGetCanonical);
-        VMPTR_TypeHandle vmTypeHandle = VMPTR_TypeHandle::NullPtr();
-
         vmTypeHandle.SetDacTargetPtr(typeHandle.AsTAddr());
-        if (!typeHandle.IsNull())
-        {
-            vmTypeHandle.SetDacTargetPtr(typeHandle.AsTAddr());
-        }
-        else
-        {
-            ThrowHR(CORDBG_E_CLASS_NOT_LOADED);
-        }
-
-        LOG((LF_CORDB, LL_INFO10000,
-            "D::GATH: sending result, result = 0x%0x8\n",
-            typeHandle));
-        *pRetVal = vmTypeHandle;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+    else
+    {
+        ThrowHR(CORDBG_E_CLASS_NOT_LOADED);
+    }
+
+    LOG((LF_CORDB, LL_INFO10000,
+        "D::GATH: sending result, result = 0x%0x8\n",
+        typeHandle));
+    return vmTypeHandle;
+} // DacDbiInterfaceImpl::GetApproxTypeHandle
 
 // DacDbiInterface API: Get the exact type handle from type data
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetExactTypeHandle(DebuggerIPCE_ExpandedTypeData * pTypeData,
+HRESULT DacDbiInterfaceImpl::GetExactTypeHandle(DebuggerIPCE_ExpandedTypeData * pTypeData,
                                                 ArgInfoList *   pArgInfo,
-                                                VMPTR_TypeHandle * pVmTypeHandle)
+                                                VMPTR_TypeHandle& vmTypeHandle)
 {
-    if (pVmTypeHandle == NULL)
-        return E_POINTER;
-
     DD_ENTER_MAY_THROW;
 
     LOG((LF_CORDB, LL_INFO10000, "D::GETH: getting info.\n"));
@@ -2524,12 +2572,12 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetExactTypeHandle(DebuggerIPCE_E
 
     EX_TRY
     {
-        *pVmTypeHandle = VMPTR_TypeHandle::NullPtr();
+        vmTypeHandle = vmTypeHandle.NullPtr();
 
         // convert the type information to a type handle
         TypeHandle typeHandle = ExpandedTypeInfoToTypeHandle(pTypeData, pArgInfo);
         _ASSERTE(!typeHandle.IsNull());
-        pVmTypeHandle->SetDacTargetPtr(typeHandle.AsTAddr());
+        vmTypeHandle.SetDacTargetPtr(typeHandle.AsTAddr());
     }
     EX_CATCH_HRESULT(hr);
 
@@ -2538,111 +2586,114 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetExactTypeHandle(DebuggerIPCE_E
 
 // Retrieve the generic type params for a given MethodDesc.  This function is specifically
 // for stackwalking because it requires the generic type token on the stack.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateMethodDescParams(VMPTR_MethodDesc vmMethodDesc, GENERICS_TYPE_TOKEN genericsToken, OUT UINT32 * pcGenericClassTypeParams, FP_TYPEPARAM_CALLBACK fpCallback, CALLBACK_DATA pUserData)
+void DacDbiInterfaceImpl::GetMethodDescParams(
+    VMPTR_AppDomain     vmAppDomain,
+    VMPTR_MethodDesc    vmMethodDesc,
+    GENERICS_TYPE_TOKEN genericsToken,
+    UINT32 *            pcGenericClassTypeParams,
+    TypeParamsList *    pGenericTypeParams)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    if (vmAppDomain.IsNull() || vmMethodDesc.IsNull())
     {
-
-        if (vmMethodDesc.IsNull())
-        {
-            ThrowHR(E_INVALIDARG);
-        }
-
-        _ASSERTE((pcGenericClassTypeParams != NULL) && (fpCallback != NULL));
-
-        MethodDesc * pMD = vmMethodDesc.GetDacPtr();
-
-        // Retrieve the number of type parameters for the class and
-        // the number of type parameters for the method itself.
-        // For example, the method Foo<T, U>::Bar<V>() has 2 class type parameters and 1 method type parameters.
-        UINT32 cGenericClassTypeParams  = pMD->GetNumGenericClassArgs();
-        UINT32 cGenericMethodTypeParams = pMD->GetNumGenericMethodArgs();
-        UINT32 cTotalGenericTypeParams  = cGenericClassTypeParams + cGenericMethodTypeParams;
-
-        // Set the out parameter.
-        *pcGenericClassTypeParams = cGenericClassTypeParams;
-
-        TypeHandle   thSpecificClass;
-        MethodDesc * pSpecificMethod = NULL;
-
-        // Try to retrieve a more specific MethodDesc and TypeHandle via the generics type token.
-        // The generics token is not always guaranteed to be available.
-        // For example, it may be unavailable in prologs and epilogs.
-        // In dumps, not available can also mean a thrown exception for missing memory.
-        BOOL fExact = FALSE;
-        ALLOW_DATATARGET_MISSING_MEMORY(
-            fExact = Generics::GetExactInstantiationsOfMethodAndItsClassFromCallInformation(
-                pMD,
-                PTR_VOID((TADDR)genericsToken),
-                &thSpecificClass,
-                &pSpecificMethod);
-                );
-        if (!fExact ||
-            !thSpecificClass.GetMethodTable()->SanityCheck() ||
-            !pSpecificMethod->GetMethodTable()->SanityCheck())
-        {
-            // Use the canonical MethodTable and MethodDesc if the exact generics token is not available.
-            thSpecificClass = TypeHandle(pMD->GetMethodTable());
-            pSpecificMethod = pMD;
-        }
-
-        // Retrieve the array of class type parameters and the array of method type parameters.
-        Instantiation classInst  = pSpecificMethod->GetExactClassInstantiation(thSpecificClass);
-        Instantiation methodInst = pSpecificMethod->GetMethodInstantiation();
-
-        _ASSERTE((classInst.IsEmpty())  == (cGenericClassTypeParams  == 0));
-        _ASSERTE((methodInst.IsEmpty()) == (cGenericMethodTypeParams == 0));
-
-        for (UINT32 i = 0; i < cTotalGenericTypeParams; i++)
-        {
-            // Retrieve the current type parameter depending on the index.
-            TypeHandle thCurrent;
-            if (i < cGenericClassTypeParams)
-            {
-                thCurrent = classInst[i];
-            }
-            else
-            {
-                thCurrent = methodInst[i - cGenericClassTypeParams];
-            }
-
-            DebuggerIPCE_ExpandedTypeData entry;
-
-            // There is the possibility that we'll get this far with a dump and not fail, but still
-            // not be able to get full info for a particular param.
-            EX_TRY_ALLOW_DATATARGET_MISSING_MEMORY_WITH_HANDLER
-            {
-                // Fill in the struct using the TypeHandle of the current type parameter if we can.
-                IfFailThrow(TypeHandleToExpandedTypeInfo(NoValueTypeBoxing,
-                                                         (CORDB_ADDRESS)thCurrent.AsTAddr(),
-                                                         &entry));
-            }
-            EX_CATCH_ALLOW_DATATARGET_MISSING_MEMORY_WITH_HANDLER
-            {
-                // On failure for a particular type, default it back to System.__Canon.
-                TypeHandle thCanon = TypeHandle(g_pCanonMethodTableClass);
-                IfFailThrow(TypeHandleToExpandedTypeInfo(NoValueTypeBoxing,
-                                                         (CORDB_ADDRESS)thCanon.AsTAddr(),
-                                                         &entry));
-            }
-            EX_END_CATCH_ALLOW_DATATARGET_MISSING_MEMORY_WITH_HANDLER
-
-            fpCallback(&entry, pUserData);
-        }
+        ThrowHR(E_INVALIDARG);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    _ASSERTE((pcGenericClassTypeParams != NULL) && (pGenericTypeParams != NULL));
+
+    MethodDesc * pMD = vmMethodDesc.GetDacPtr();
+
+    // Retrieve the number of type parameters for the class and
+    // the number of type parameters for the method itself.
+    // For example, the method Foo<T, U>::Bar<V>() has 2 class type parameters and 1 method type parameters.
+    UINT32 cGenericClassTypeParams  = pMD->GetNumGenericClassArgs();
+    UINT32 cGenericMethodTypeParams = pMD->GetNumGenericMethodArgs();
+    UINT32 cTotalGenericTypeParams  = cGenericClassTypeParams + cGenericMethodTypeParams;
+
+    // Set the out parameter.
+    *pcGenericClassTypeParams = cGenericClassTypeParams;
+
+    TypeHandle   thSpecificClass;
+    MethodDesc * pSpecificMethod = NULL;
+
+    // Try to retrieve a more specific MethodDesc and TypeHandle via the generics type token.
+    // The generics token is not always guaranteed to be available.
+    // For example, it may be unavailable in prologs and epilogs.
+    // In dumps, not available can also mean a thrown exception for missing memory.
+    BOOL fExact = FALSE;
+    ALLOW_DATATARGET_MISSING_MEMORY(
+        fExact = Generics::GetExactInstantiationsOfMethodAndItsClassFromCallInformation(
+            pMD,
+            PTR_VOID((TADDR)genericsToken),
+            &thSpecificClass,
+            &pSpecificMethod);
+            );
+    if (!fExact ||
+        !thSpecificClass.GetMethodTable()->SanityCheck() ||
+        !pSpecificMethod->GetMethodTable()->SanityCheck())
+    {
+        // Use the canonical MethodTable and MethodDesc if the exact generics token is not available.
+        thSpecificClass = TypeHandle(pMD->GetMethodTable());
+        pSpecificMethod = pMD;
+    }
+
+    // Retrieve the array of class type parameters and the array of method type parameters.
+    Instantiation classInst  = pSpecificMethod->GetExactClassInstantiation(thSpecificClass);
+    Instantiation methodInst = pSpecificMethod->GetMethodInstantiation();
+
+    _ASSERTE((classInst.IsEmpty())  == (cGenericClassTypeParams  == 0));
+    _ASSERTE((methodInst.IsEmpty()) == (cGenericMethodTypeParams == 0));
+
+    // allocate memory for the return array
+    pGenericTypeParams->Alloc(cTotalGenericTypeParams);
+
+    for (UINT32 i = 0; i < cTotalGenericTypeParams; i++)
+    {
+        // Retrieve the current type parameter depending on the index.
+        TypeHandle thCurrent;
+        if (i < cGenericClassTypeParams)
+        {
+            thCurrent = classInst[i];
+        }
+        else
+        {
+            thCurrent = methodInst[i - cGenericClassTypeParams];
+        }
+
+        // There is the possibility that we'll get this far with a dump and not fail, but still
+        // not be able to get full info for a particular param.
+        EX_TRY_ALLOW_DATATARGET_MISSING_MEMORY_WITH_HANDLER
+        {
+            // Fill in the struct using the TypeHandle of the current type parameter if we can.
+            VMPTR_TypeHandle vmTypeHandle = VMPTR_TypeHandle::NullPtr();
+            vmTypeHandle.SetDacTargetPtr(thCurrent.AsTAddr());
+            TypeHandleToExpandedTypeInfo(NoValueTypeBoxing,
+                                         vmAppDomain,
+                                         vmTypeHandle,
+                                         &((*pGenericTypeParams)[i]));
+        }
+        EX_CATCH_ALLOW_DATATARGET_MISSING_MEMORY_WITH_HANDLER
+        {
+            // On failure for a particular type, default it back to System.__Canon.
+            VMPTR_TypeHandle vmTHCanon = VMPTR_TypeHandle::NullPtr();
+            TypeHandle thCanon = TypeHandle(g_pCanonMethodTableClass);
+            vmTHCanon.SetDacTargetPtr(thCanon.AsTAddr());
+            TypeHandleToExpandedTypeInfo(NoValueTypeBoxing,
+                                         vmAppDomain,
+                                         vmTHCanon,
+                                         &((*pGenericTypeParams)[i]));
+        }
+        EX_END_CATCH_ALLOW_DATATARGET_MISSING_MEMORY_WITH_HANDLER
+    }
 }
 
 //-----------------------------------------------------------------------------
 // DacDbiInterfaceImpl::GetClassOrValueTypeHandle
 // get a typehandle for a class or valuetype from basic type data (metadata token
-// and assembly).
+// and domain file).
 // Arguments:
-//     input: pData - contains the metadata token and assembly
+//     input: pData - contains the metadata token and domain file
 // Return value: the type handle for the corresponding type
 //-----------------------------------------------------------------------------
 TypeHandle DacDbiInterfaceImpl::GetClassOrValueTypeHandle(DebuggerIPCE_BasicTypeData * pData)
@@ -2654,11 +2705,11 @@ TypeHandle DacDbiInterfaceImpl::GetClassOrValueTypeHandle(DebuggerIPCE_BasicType
     {
         typeHandle = TypeHandle::FromPtr(pData->vmTypeHandle.GetDacPtr());
     }
-    // otherwise, have the loader look it up using the metadata token and assembly
+    // otherwise, have the loader look it up using the metadata token and domain file
     else
     {
-        Assembly * pAssembly = pData->vmAssembly.GetDacPtr();
-        Module *   pModule   = pAssembly->GetModule();
+        DomainAssembly * pDomainAssembly = pData->vmDomainAssembly.GetDacPtr();
+        Module *     pModule = pDomainAssembly->GetAssembly()->GetModule();
 
         typeHandle = ClassLoader::LookupTypeDefOrRefInModule(pModule, pData->metadataToken);
         if (typeHandle.IsNull())
@@ -2741,7 +2792,7 @@ TypeHandle DacDbiInterfaceImpl::GetExactPtrOrByRefTypeHandle(DebuggerIPCE_Expand
 TypeHandle DacDbiInterfaceImpl::GetExactClassTypeHandle(DebuggerIPCE_ExpandedTypeData * pTopLevelTypeData,
                                                         ArgInfoList *                   pArgInfo)
 {
-    Module * pModule = pTopLevelTypeData->ClassTypeData.vmAssembly.GetDacPtr()->GetModule();
+    Module *     pModule = pTopLevelTypeData->ClassTypeData.vmModule.GetDacPtr();
     int          argCount = pArgInfo->Count();
 
     TypeHandle typeConstructor =
@@ -2832,7 +2883,7 @@ TypeHandle DacDbiInterfaceImpl::GetExactFnPtrTypeHandle(ArgInfoList * pArgInfo)
 // the corresponding type handle. If the type parameter is an array or pointer
 // type, we simply extract the LS type handle from the VMPTR_TypeHandle that is
 // part of the type information. If the type parameter is a class or value type,
-// we use the metadata token and assembly in the type info to look up the
+// we use the metadata token and domain file in the type info to look up the
 // appropriate type handle. If the type parameter is any other types, we get the
 // type handle by having the loader look up the type handle for the element type.
 // Arguments:
@@ -2945,177 +2996,166 @@ TypeHandle DacDbiInterfaceImpl::ExpandedTypeInfoToTypeHandle(DebuggerIPCE_Expand
 //
 // This can commonly fail, in which case, it will return NULL.
 // ----------------------------------------------------------------------------
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetThreadStaticAddress(VMPTR_FieldDesc vmField, VMPTR_Thread vmRuntimeThread, OUT CORDB_ADDRESS * pRetVal)
+CORDB_ADDRESS DacDbiInterfaceImpl::GetThreadStaticAddress(VMPTR_FieldDesc vmField,
+                                                          VMPTR_Thread    vmRuntimeThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    Thread * pRuntimeThread = vmRuntimeThread.GetDacPtr();
+    PTR_FieldDesc pFieldDesc = vmField.GetDacPtr();
+    TADDR fieldAddress = (TADDR)NULL;
+
+    _ASSERTE(pRuntimeThread != NULL);
+
+    // Find out whether the field is thread local and get its address.
+    if (pFieldDesc->IsThreadStatic())
     {
-
-        Thread * pRuntimeThread = vmRuntimeThread.GetDacPtr();
-        PTR_FieldDesc pFieldDesc = vmField.GetDacPtr();
-        TADDR fieldAddress = (TADDR)NULL;
-
-        _ASSERTE(pRuntimeThread != NULL);
-
-        // Find out whether the field is thread local and get its address.
-        if (pFieldDesc->IsThreadStatic())
-        {
-            fieldAddress = pRuntimeThread->GetStaticFieldAddrNoCreate(pFieldDesc);
-        }
-        else
-        {
-            // In case we have more special cases added later, this will allow us to notice the need to
-            // update this function.
-            ThrowHR(E_NOTIMPL);
-        }
-        *pRetVal = fieldAddress;
-
+        fieldAddress = pRuntimeThread->GetStaticFieldAddrNoCreate(pFieldDesc);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+    else
+    {
+        // In case we have more special cases added later, this will allow us to notice the need to
+        // update this function.
+        ThrowHR(E_NOTIMPL);
+    }
+    return fieldAddress;
+
+} // DacDbiInterfaceImpl::GetThreadStaticAddress
 
     // Get the target field address of a collectible types static.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetCollectibleTypeStaticAddress(VMPTR_FieldDesc vmField, OUT CORDB_ADDRESS * pRetVal)
+CORDB_ADDRESS DacDbiInterfaceImpl::GetCollectibleTypeStaticAddress(VMPTR_FieldDesc vmField,
+                                                                   VMPTR_AppDomain vmAppDomain)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    AppDomain * pAppDomain = vmAppDomain.GetDacPtr();
+    PTR_FieldDesc pFieldDesc = vmField.GetDacPtr();
+    _ASSERTE(pAppDomain != NULL);
+
+    //
+    // Verify this field is of the right type
+    //
+    if(!pFieldDesc->IsStatic() ||
+       pFieldDesc->IsSpecialStatic())
     {
-
-        PTR_FieldDesc pFieldDesc = vmField.GetDacPtr();
-
-        //
-        // Verify this field is of the right type
-        //
-        if(!pFieldDesc->IsStatic() ||
-           pFieldDesc->IsSpecialStatic())
-        {
-            _ASSERTE(!"BUG: Unsupported static field type for collectible types");
-        }
-
-        //
-        // Check that the data is available
-        //
-        /* TODO: Ideally we should be checking if the class is allocated first, however
-                 we don't appear to be doing this even for non-collectible statics and
-                 we have never seen an issue.
-        */
-
-        //
-        // Get the address
-        //
-        PTR_VOID base = pFieldDesc->GetBase();
-        if (base == PTR_NULL)
-        {
-            *pRetVal = PTR_HOST_TO_TADDR(NULL);
-        }
-        else
-        {
-            //
-            // Store the result and return
-            //
-            PTR_VOID addr = pFieldDesc->GetStaticAddressHandle(base);
-            *pRetVal = PTR_TO_TADDR(addr);
-        }
-
+        _ASSERTE(!"BUG: Unsupported static field type for collectible types");
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
 
-// DacDbi API: EnumerateTypeHandleParams
+    //
+    // Check that the data is available
+    //
+    /* TODO: Ideally we should be checking if the class is allocated first, however
+             we don't appear to be doing this even for non-collectible statics and
+             we have never seen an issue.
+    */
+
+    //
+    // Get the address
+    //
+    PTR_VOID base = pFieldDesc->GetBase();
+    if (base == PTR_NULL)
+    {
+        return PTR_HOST_TO_TADDR(NULL);
+    }
+
+    //
+    // Store the result and return
+    //
+    PTR_VOID addr = pFieldDesc->GetStaticAddressHandle(base);
+    return PTR_TO_TADDR(addr);
+
+} // DacDbiInterfaceImpl::GetCollectibleTypeStaticAddress
+
+// DacDbi API: GetTypeHandleParams
 // - gets the necessary data for a type handle, i.e. its type parameters, e.g. "String" and "List<int>" from the type handle
-//   for "Dict<String,List<int>>", and sends it back to the right side via the callback.
+//   for "Dict<String,List<int>>", and sends it back to the right side.
+// - pParams is allocated and initialized by this function
 // - This should not fail except for OOM
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateTypeHandleParams(VMPTR_TypeHandle vmTypeHandle, FP_TYPEPARAM_CALLBACK fpCallback, CALLBACK_DATA pUserData)
+void DacDbiInterfaceImpl::GetTypeHandleParams(VMPTR_AppDomain  vmAppDomain,
+                                              VMPTR_TypeHandle vmTypeHandle,
+                                              TypeParamsList * pParams)
 {
     DD_ENTER_MAY_THROW
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    TypeHandle typeHandle = TypeHandle::FromPtr(vmTypeHandle.GetDacPtr());
+    LOG((LF_CORDB, LL_INFO10000, "D::GTHP: getting type parameters for 0x%08x 0x%0x8.\n",
+         vmAppDomain.GetDacPtr(), typeHandle.AsPtr()));
+
+
+    // Find the class given its type handle.
+    _ASSERTE(pParams->IsEmpty());
+    pParams->Alloc(typeHandle.GetNumGenericArgs());
+
+    // collect type information for each type parameter
+    for (unsigned int i = 0; i < pParams->Count(); ++i)
     {
-        _ASSERTE(fpCallback != NULL);
+        VMPTR_TypeHandle thInst = VMPTR_TypeHandle::NullPtr();
+        thInst.SetDacTargetPtr(typeHandle.GetInstantiation()[i].AsTAddr());
 
-        TypeHandle typeHandle = TypeHandle::FromPtr(vmTypeHandle.GetDacPtr());
-        LOG((LF_CORDB, LL_INFO10000, "D::ETHP: enumerating type parameters for 0x%p.\n", typeHandle.AsPtr()));
-
-        unsigned int count = typeHandle.GetNumGenericArgs();
-        Instantiation inst = typeHandle.GetInstantiation();
-
-        for (unsigned int i = 0; i < count; ++i)
-        {
-            DebuggerIPCE_ExpandedTypeData entry;
-            IfFailThrow(TypeHandleToExpandedTypeInfo(NoValueTypeBoxing,
-                                                     (CORDB_ADDRESS)inst[i].AsTAddr(),
-                                                     &entry));
-            fpCallback(&entry, pUserData);
-        }
-
-        LOG((LF_CORDB, LL_INFO10000, "D::ETHP: sending result"));
+        TypeHandleToExpandedTypeInfo(NoValueTypeBoxing,
+                                     vmAppDomain,
+                                     thInst,
+                                     &((*pParams)[i]));
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+
+    LOG((LF_CORDB, LL_INFO10000, "D::GTHP: sending  result"));
+} // DacDbiInterfaceImpl::GetTypeHandleParams
 
 //-----------------------------------------------------------------------------
 // DacDbi API: GetSimpleType
-// gets the metadata token and assembly corresponding to a simple type
+// gets the metadata token and domain file corresponding to a simple type
 //-----------------------------------------------------------------------------
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetSimpleType(CorElementType simpleType, OUT mdTypeDef * pMetadataToken, OUT VMPTR_Module * pVmModule)
+void DacDbiInterfaceImpl::GetSimpleType(VMPTR_AppDomain    vmAppDomain,
+                                        CorElementType     simpleType,
+                                        mdTypeDef         *pMetadataToken,
+                                        VMPTR_Module      *pVmModule,
+                                        VMPTR_DomainAssembly  *pVmDomainAssembly)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    AppDomain *pAppDomain = vmAppDomain.GetDacPtr();
+
+    // if we fail to get either a valid type handle or module, we will want to send back
+    // a NULL domain file too, so we'll to preinitialize this here.
+    _ASSERTE(pVmDomainAssembly != NULL);
+    *pVmDomainAssembly = VMPTR_DomainAssembly::NullPtr();
+    // FindLoadedElementType will return NULL if the type hasn't been loaded yet.
+    TypeHandle typeHandle =  FindLoadedElementType(simpleType);
+
+    if (typeHandle.IsNull())
     {
-        // if we fail to get either a valid type handle or module, we will want to send back
-        // a NULL module too, so we'll to preinitialize this here.
-        _ASSERTE(pVmModule != NULL);
-        *pVmModule = VMPTR_Module::NullPtr();
-        // FindLoadedElementType will return NULL if the type hasn't been loaded yet.
-        TypeHandle typeHandle =  FindLoadedElementType(simpleType);
+        ThrowHR(CORDBG_E_CLASS_NOT_LOADED);
+    }
+    else
+    {
+        _ASSERTE(pMetadataToken != NULL);
+        *pMetadataToken = typeHandle.GetCl();
 
-        if (typeHandle.IsNull())
-        {
-            ThrowHR(CORDBG_E_CLASS_NOT_LOADED);
-        }
-        else
-        {
-            _ASSERTE(pMetadataToken != NULL);
-            *pMetadataToken = typeHandle.GetCl();
+        Module * pModule = typeHandle.GetModule();
+        if (pModule == NULL)
+            ThrowHR(CORDBG_E_TARGET_INCONSISTENT);
 
-            Module * pModule = typeHandle.GetModule();
-            if (pModule == NULL)
+        pVmModule->SetHostPtr(pModule);
+
+        if (pAppDomain)
+        {
+            pVmDomainAssembly->SetHostPtr(pModule->GetDomainAssembly());
+            if (pVmDomainAssembly->IsNull())
                 ThrowHR(CORDBG_E_TARGET_INCONSISTENT);
-
-            pVmModule->SetHostPtr(pModule);
         }
-
-        LOG((LF_CORDB, LL_INFO10000, "D::STI: sending result.\n"));
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsExceptionObject(VMPTR_Object vmObject, OUT BOOL * pResult)
+    LOG((LF_CORDB, LL_INFO10000, "D::STI: sending result.\n"));
+} // DacDbiInterfaceImpl::GetSimpleType
+
+BOOL DacDbiInterfaceImpl::IsExceptionObject(VMPTR_Object vmObject)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    Object* objPtr = vmObject.GetDacPtr();
+    MethodTable* pMT = objPtr->GetMethodTable();
 
-        Object* objPtr = vmObject.GetDacPtr();
-        MethodTable* pMT = objPtr->GetMethodTable();
-
-        *pResult = IsExceptionObject(pMT);
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    return IsExceptionObject(pMT);
 }
 
 BOOL DacDbiInterfaceImpl::IsExceptionObject(MethodTable* pMT)
@@ -3137,7 +3177,7 @@ BOOL DacDbiInterfaceImpl::IsExceptionObject(MethodTable* pMT)
     return FALSE;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetMethodDescPtrFromIpEx(TADDR funcIp, VMPTR_MethodDesc* ppMD)
+HRESULT DacDbiInterfaceImpl::GetMethodDescPtrFromIpEx(TADDR funcIp, VMPTR_MethodDesc* ppMD)
 {
     DD_ENTER_MAY_THROW;
 
@@ -3151,7 +3191,7 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetMethodDescPtrFromIpEx(TADDR fu
     }
 
     // Otherwise try to see if a method desc is available for the method that isn't jitted by walking the code stubs.
-    MethodDesc* pMD = NonVirtualEntry2MethodDesc(PINSTRToPCODE(funcIp));
+    MethodDesc* pMD = MethodTable::GetMethodDescForSlotAddress(PINSTRToPCODE(funcIp));
 
     if (pMD == NULL)
         return E_INVALIDARG;
@@ -3160,179 +3200,355 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetMethodDescPtrFromIpEx(TADDR fu
     return S_OK;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsDelegate(VMPTR_Object vmObject, OUT BOOL * pResult)
+BOOL DacDbiInterfaceImpl::IsDelegate(VMPTR_Object vmObject)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    if (vmObject.IsNull())
+        return FALSE;
 
-        if (vmObject.IsNull())
-        {
-            *pResult = FALSE;
-        }
-        else
-        {
-            Object *pObj = vmObject.GetDacPtr();
-            *pResult = pObj->GetGCSafeMethodTable()->IsDelegate();
-        }
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    Object *pObj = vmObject.GetDacPtr();
+    return pObj->GetGCSafeMethodTable()->IsDelegate();
 }
 
+
 //-----------------------------------------------------------------------------
+// DacDbi API: GetDelegateType
 // Given a delegate pointer, compute the type of delegate according to the data held in it.
 //-----------------------------------------------------------------------------
-DacDbiInterfaceImpl::DelegateType DacDbiInterfaceImpl::GetDelegateType(VMPTR_Object delegateObject)
+HRESULT DacDbiInterfaceImpl::GetDelegateType(VMPTR_Object delegateObject, DelegateType *delegateType)
 {
+    DD_ENTER_MAY_THROW;
+
     _ASSERTE(!delegateObject.IsNull());
+    _ASSERTE(delegateType != NULL);
 
-    DelegateType delegateType = DelegateType::kUnknownDelegateType;
+#ifdef _DEBUG
+    // ensure we have a Delegate object
+    IsDelegate(delegateObject);
+#endif
+
+    // Ideally, we would share the implementation of this method with the runtime, or get the same information
+    // we are getting from here from other EE methods. Nonetheless, currently the implementation is sharded across
+    // several pieces of logic so this replicates the logic mostly due to time constraints. The Mainly from:
+    // - System.Private.CoreLib!System.Delegate.GetMethodImpl and System.Private.CoreLib!System.MulticastDelegate.GetMethodImpl
+    // - System.Private.CoreLib!System.Delegate.GetTarget and System.Private.CoreLib!System.MulticastDelegate.GetTarget
+    // - coreclr!COMDelegate::GetMethodDesc and coreclr!COMDelegate::FindMethodHandle
+    // - coreclr!Delegate_Construct and the delegate type table in
+    // - DELEGATE KINDS TABLE in comdelegate.cpp
+
+    *delegateType = DelegateType::kUnknownDelegateType;
     PTR_DelegateObject pDelObj = dac_cast<PTR_DelegateObject>(delegateObject.GetDacPtr());
+    INT_PTR invocationCount = pDelObj->GetInvocationCount();
 
-    INT_PTR extraData = pDelObj->GetExtraData();
-    OBJECTREF helperObject = pDelObj->GetHelperObject();
-    if (((helperObject == NULL) || !helperObject->GetMethodTable()->IsArray()) && (extraData != DELEGATE_MARKER_UNMANAGEDFPTR))
+    if (invocationCount == -1)
     {
-        // If this delegate is open, this should be non-null
-        TADDR targetMethodPtr = PCODEToPINSTR(pDelObj->GetMethodPtrAux());
-        delegateType = targetMethodPtr == (TADDR)NULL ? DelegateType::kClosedDelegate : DelegateType::kOpenDelegate;
+        // We could get a native code for this case from _methodPtr, but not a methodDef as we'll need.
+        // We can also get the shuffling thunk. However, this doesn't have a token and there's
+        // no easy way to expose through the DBI now.
+        *delegateType = kUnmanagedFunctionDelegate;
+        return S_OK;
     }
-    return delegateType;
+
+    PTR_Object pInvocationList = OBJECTREFToObject(pDelObj->GetInvocationList());
+
+    if (invocationCount == 0)
+    {
+        if (pInvocationList == NULL)
+        {
+            // If this delegate points to a static function or this is a open virtual delegate, this should be non-null
+            // Special case: This might fail in a VSD delegate (instance open virtual)...
+            // TODO: There is the special signatures cases missing.
+            TADDR targetMethodPtr = PCODEToPINSTR(pDelObj->GetMethodPtrAux());
+            if (targetMethodPtr == (TADDR)NULL)
+            {
+                // Static extension methods, other closed static delegates, and instance delegates fall into this category.
+                *delegateType = kClosedDelegate;
+            }
+            else {
+                *delegateType = kOpenDelegate;
+            }
+
+            return S_OK;
+        }
+    }
+    else
+    {
+        if (pInvocationList != NULL)
+        {
+            PTR_MethodTable invocationListMT = pInvocationList->GetGCSafeMethodTable();
+
+            if (invocationListMT->IsArray())
+                *delegateType = kTrueMulticastDelegate;
+
+            if (invocationListMT->IsDelegate())
+                *delegateType = kWrapperDelegate;
+
+            // Cases missing: Loader allocator, or dynamic resolver.
+            return S_OK;
+        }
+
+        // According to the table in comdelegates.cpp, there shouldn't be a case where .
+        // Multicast falls outside of the table, so not
+    }
+
+    _ASSERT(FALSE);
+    *delegateType = kUnknownDelegateType;
+    return CORDBG_E_UNSUPPORTED_DELEGATE;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetDelegateFunctionData(
+HRESULT DacDbiInterfaceImpl::GetDelegateFunctionData(
+    DelegateType delegateType,
     VMPTR_Object delegateObject,
-    OUT VMPTR_Assembly *ppFunctionAssembly,
+    OUT VMPTR_DomainAssembly *ppFunctionDomainAssembly,
     OUT mdMethodDef *pMethodDef)
 {
     DD_ENTER_MAY_THROW;
+
+#ifdef _DEBUG
+    // ensure we have a Delegate object
+    IsDelegate(delegateObject);
+#endif
+
     HRESULT hr = S_OK;
+    PTR_DelegateObject pDelObj = dac_cast<PTR_DelegateObject>(delegateObject.GetDacPtr());
+    TADDR targetMethodPtr = (TADDR)NULL;
+    VMPTR_MethodDesc pMD;
 
-    EX_TRY
+    switch (delegateType)
     {
-        BOOL fIsDelegate = FALSE;
-        IsDelegate(delegateObject, &fIsDelegate);
-        if (!fIsDelegate)
-        {
-            ThrowHR(CORDBG_E_UNSUPPORTED_DELEGATE);
-        }
-
-        PTR_DelegateObject pDelObj = dac_cast<PTR_DelegateObject>(delegateObject.GetDacPtr());
-        TADDR targetMethodPtr = (TADDR)NULL;
-
-        switch (GetDelegateType(delegateObject))
-        {
-            case kClosedDelegate:
-                targetMethodPtr = PCODEToPINSTR(pDelObj->GetMethodPtr());
-                break;
-            case kOpenDelegate:
-                targetMethodPtr = PCODEToPINSTR(pDelObj->GetMethodPtrAux());
-                break;
-            default:
-                ThrowHR(CORDBG_E_UNSUPPORTED_DELEGATE);
-        }
-
-        VMPTR_MethodDesc pMD;
-        IfFailThrow(GetMethodDescPtrFromIpEx(targetMethodPtr, &pMD));
-        ppFunctionAssembly->SetDacTargetPtr(dac_cast<TADDR>(pMD.GetDacPtr()->GetModule()->GetAssembly()));
-        *pMethodDef = pMD.GetDacPtr()->GetMemberDef();
+    case kClosedDelegate:
+        targetMethodPtr = PCODEToPINSTR(pDelObj->GetMethodPtr());
+        break;
+    case kOpenDelegate:
+        targetMethodPtr = PCODEToPINSTR(pDelObj->GetMethodPtrAux());
+        break;
+    default:
+        return E_FAIL;
     }
-    EX_CATCH_HRESULT(hr);
+
+    hr = GetMethodDescPtrFromIpEx(targetMethodPtr, &pMD);
+    if (hr != S_OK)
+        return hr;
+
+    ppFunctionDomainAssembly->SetDacTargetPtr(dac_cast<TADDR>(pMD.GetDacPtr()->GetModule()->GetDomainAssembly()));
+    *pMethodDef = pMD.GetDacPtr()->GetMemberDef();
 
     return hr;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetDelegateTargetObject(
+HRESULT DacDbiInterfaceImpl::GetDelegateTargetObject(
+    DelegateType delegateType,
     VMPTR_Object delegateObject,
-    OUT VMPTR_Object *ppTargetObj)
+    OUT VMPTR_Object *ppTargetObj,
+    OUT VMPTR_AppDomain *ppTargetAppDomain)
 {
     DD_ENTER_MAY_THROW;
+
+#ifdef _DEBUG
+    // ensure we have a Delegate object
+    IsDelegate(delegateObject);
+#endif
+
     HRESULT hr = S_OK;
-    EX_TRY
+    PTR_DelegateObject pDelObj = dac_cast<PTR_DelegateObject>(delegateObject.GetDacPtr());
+
+    switch (delegateType)
     {
-        BOOL fIsDelegate = FALSE;
-        IsDelegate(delegateObject, &fIsDelegate);
-        if (!fIsDelegate)
+        case kClosedDelegate:
         {
-            ThrowHR(CORDBG_E_UNSUPPORTED_DELEGATE);
+            PTR_Object pRemoteTargetObj = OBJECTREFToObject(pDelObj->GetTarget());
+            ppTargetObj->SetDacTargetPtr(pRemoteTargetObj.GetAddr());
+            break;
         }
 
-        PTR_DelegateObject pDelObj = dac_cast<PTR_DelegateObject>(delegateObject.GetDacPtr());
-        switch (GetDelegateType(delegateObject))
+        default:
+            ppTargetObj->SetDacTargetPtr((TADDR)NULL);
+            break;
+    }
+
+    ppTargetAppDomain->SetDacTargetPtr(dac_cast<TADDR>(AppDomain::GetCurrentDomain()));
+    return hr;
+}
+
+static bool TrackMemoryRangeHelper(PTR_VOID pvArgs, PTR_VOID pvAllocationBase, SIZE_T cbReserved)
+{
+    // The pvArgs is really pointing to a debugger-side container. Sadly the callback only takes a PTR_VOID.
+    CQuickArrayList<COR_MEMORY_RANGE> *rangeCollection =
+                                        (CQuickArrayList<COR_MEMORY_RANGE>*)(dac_cast<TADDR>(pvArgs));
+    TADDR rangeStart = dac_cast<TADDR>(pvAllocationBase);
+    TADDR rangeEnd = rangeStart + cbReserved;
+    rangeCollection->Push({rangeStart, rangeEnd});
+
+    // This is a tracking function, not a search callback. Pretend we never found what we were looking for
+    // to get all possible ranges.
+    return false;
+}
+
+void DacDbiInterfaceImpl::EnumerateMemRangesForLoaderAllocator(PTR_LoaderAllocator pLoaderAllocator, CQuickArrayList<COR_MEMORY_RANGE> *rangeAcummulator)
+{
+    CQuickArrayList<PTR_LoaderHeap> heapsToEnumerate;
+
+    // We always expect to see these three heaps
+    _ASSERTE(pLoaderAllocator->GetLowFrequencyHeap() != NULL);
+    heapsToEnumerate.Push(pLoaderAllocator->GetLowFrequencyHeap());
+
+    _ASSERTE(pLoaderAllocator->GetHighFrequencyHeap() != NULL);
+    heapsToEnumerate.Push(pLoaderAllocator->GetHighFrequencyHeap());
+
+    _ASSERTE(pLoaderAllocator->GetStubHeap() != NULL);
+    heapsToEnumerate.Push(pLoaderAllocator->GetStubHeap());
+
+    // GetVirtualCallStubManager returns VirtualCallStubManager*, but it's really an address to target as
+    // pLoaderAllocator is DACized. Cast it so we don't try to a Host to Target translation.
+    VirtualCallStubManager *pVcsMgr = pLoaderAllocator->GetVirtualCallStubManager();
+    LOG((LF_CORDB, LL_INFO10000, "DDBII::EMRFLA: VirtualCallStubManager 0x%x\n", PTR_HOST_TO_TADDR(pVcsMgr)));
+    if (pVcsMgr)
+    {
+        if (pVcsMgr->indcell_heap != NULL) heapsToEnumerate.Push(pVcsMgr->indcell_heap);
+#ifdef FEATURE_VIRTUAL_STUB_DISPATCH
+        if (pVcsMgr->cache_entry_heap != NULL) heapsToEnumerate.Push(pVcsMgr->cache_entry_heap);
+#endif // FEATURE_VIRTUAL_STUB_DISPATCH
+    }
+
+    TADDR rangeAccumAsTaddr = TO_TADDR(rangeAcummulator);
+    for (uint32_t i = 0; i < (uint32_t)heapsToEnumerate.Size(); i++)
+    {
+        LOG((LF_CORDB, LL_INFO10000, "DDBII::EMRFLA: LoaderHeap 0x%x\n", heapsToEnumerate[i].GetAddr()));
+        heapsToEnumerate[i]->EnumPageRegions(TrackMemoryRangeHelper, rangeAccumAsTaddr);
+    }
+}
+
+void DacDbiInterfaceImpl::EnumerateMemRangesForJitCodeHeaps(CQuickArrayList<COR_MEMORY_RANGE> *rangeAcummulator)
+{
+    // We should always have a valid EEJitManager with at least one code heap.
+    EEJitManager *pEM = ExecutionManager::GetEEJitManager();
+    _ASSERTE(pEM != NULL && pEM->m_pAllCodeHeaps.IsValid());
+
+    PTR_HeapList pHeapList = pEM->m_pAllCodeHeaps;
+    while (pHeapList != NULL)
+    {
+        CodeHeap *pHeap = pHeapList->pHeap;
+        DacpJitCodeHeapInfo jitCodeHeapInfo = DACGetHeapInfoForCodeHeap(pHeap);
+
+        switch (jitCodeHeapInfo.codeHeapType)
         {
-            case kClosedDelegate:
+            case CODEHEAP_LOADER:
             {
-                PTR_Object pRemoteTargetObj = OBJECTREFToObject(pDelObj->GetTarget());
-                ppTargetObj->SetDacTargetPtr(pRemoteTargetObj.GetAddr());
+                TADDR targetLoaderHeap = CLRDATA_ADDRESS_TO_TADDR(jitCodeHeapInfo.LoaderHeap);
+                LOG((LF_CORDB, LL_INFO10000,
+                    "DDBII::EMRFJCH: LoaderCodeHeap 0x%x with LoaderHeap at 0x%x\n",
+                    PTR_HOST_TO_TADDR(pHeap), targetLoaderHeap));
+                PTR_ExplicitControlLoaderHeap pLoaderHeap = PTR_ExplicitControlLoaderHeap(targetLoaderHeap);
+                pLoaderHeap->EnumPageRegions(TrackMemoryRangeHelper, TO_TADDR(rangeAcummulator));
                 break;
             }
-            case kOpenDelegate:
-                ppTargetObj->SetDacTargetPtr((TADDR)NULL);
+
+            case CODEHEAP_HOST:
+            {
+                LOG((LF_CORDB, LL_INFO10000,
+                    "DDBII::EMRFJCH: HostCodeHeap 0x%x\n",
+                    PTR_HOST_TO_TADDR(pHeap)));
+                rangeAcummulator->Push({
+                    CLRDATA_ADDRESS_TO_TADDR(jitCodeHeapInfo.HostData.baseAddr),
+                    CLRDATA_ADDRESS_TO_TADDR(jitCodeHeapInfo.HostData.currentAddr)
+                });
                 break;
+            }
+
             default:
-                ThrowHR(CORDBG_E_UNSUPPORTED_DELEGATE);
+            {
+                LOG((LF_CORDB, LL_INFO10000, "DDBII::EMRFJCH: unknown heap type at 0x%x\n\n", pHeap));
+                _ASSERTE("Unknown heap type enumerating code ranges.");
+                break;
+            }
         }
+
+        pHeapList = pHeapList->GetNext();
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateStackFramesFromException(VMPTR_Object vmObject, FP_EXCEPTION_STACK_FRAME_CALLBACK fpCallback, CALLBACK_DATA pUserData)
+HRESULT DacDbiInterfaceImpl::GetLoaderHeapMemoryRanges(DacDbiArrayList<COR_MEMORY_RANGE> *pRanges)
 {
-    if (fpCallback == NULL)
-        return E_POINTER;
-
+    LOG((LF_CORDB, LL_INFO10000, "DDBII::GLHMR\n"));
     DD_ENTER_MAY_THROW;
 
     HRESULT hr = S_OK;
+
     EX_TRY
     {
+        CQuickArrayList<COR_MEMORY_RANGE> memoryRanges;
 
-        PTR_Object objPtr = vmObject.GetDacPtr();
+        // Anything that's loaded in the SystemDomain or into the main AppDomain's default context in .NET Core
+        // and after uses only one global allocator. Enumerating that one is enough for most purposes.
+        // This doesn't consider any uses of AssemblyLoadingContexts (Unloadable or not). Each context has
+        // it's own LoaderAllocator, but there's no easy way of getting a hand at them other than going through
+        // the heap, getting a managed LoaderAllocators, from there getting a Scout, and from there getting a native
+        // pointer to the LoaderAllocator tos enumerate.
+        PTR_LoaderAllocator pGlobalAllocator = SystemDomain::GetGlobalLoaderAllocator();
+        _ASSERTE(pGlobalAllocator);
+        EnumerateMemRangesForLoaderAllocator(pGlobalAllocator, &memoryRanges);
 
-    #ifdef _DEBUG
-        // ensure we have an Exception object
-        MethodTable* pMT = objPtr->GetMethodTable();
-        _ASSERTE(IsExceptionObject(pMT));
-    #endif
+        EnumerateMemRangesForJitCodeHeaps(&memoryRanges);
 
-        OBJECTREF objRef = ObjectToOBJECTREF(objPtr);
+        // This code doesn't enumerate module thunk heaps to support IJW.
+        // It's a fairly rare scenario and requires to enumerate all modules.
+        // The return for such added time is minimal.
 
-        DebugStackTrace::GetStackFramesData stackFramesData;
+        _ASSERTE(memoryRanges.Size() < INT_MAX);
+        pRanges->Init(memoryRanges.Ptr(), (UINT) memoryRanges.Size());
+    }
+    EX_CATCH_HRESULT(hr);
 
-        stackFramesData.pDomain = NULL;
-        stackFramesData.NumFramesRequested = 0;
+    return hr;
+}
 
-        DebugStackTrace::GetStackFramesFromException(&objRef, &stackFramesData);
+void DacDbiInterfaceImpl::GetStackFramesFromException(VMPTR_Object vmObject, DacDbiArrayList<DacExceptionCallStackData>& dacStackFrames)
+{
+    DD_ENTER_MAY_THROW;
 
-        INT32 dacStackFramesLength = stackFramesData.cElements;
+    PTR_Object objPtr = vmObject.GetDacPtr();
 
-        AppDomain* pDomain = AppDomain::GetCurrentDomain();
-        _ASSERTE(pDomain != NULL);
+#ifdef _DEBUG
+    // ensure we have an Exception object
+    MethodTable* pMT = objPtr->GetMethodTable();
+    _ASSERTE(IsExceptionObject(pMT));
+#endif
 
-        VMPTR_AppDomain vmAppDomain = VMPTR_AppDomain::NullPtr();
-        vmAppDomain.SetHostPtr(pDomain);
+    OBJECTREF objRef = ObjectToOBJECTREF(objPtr);
+
+    DebugStackTrace::GetStackFramesData stackFramesData;
+
+    stackFramesData.pDomain = NULL;
+    stackFramesData.NumFramesRequested = 0;
+
+    DebugStackTrace::GetStackFramesFromException(&objRef, &stackFramesData);
+
+    INT32 dacStackFramesLength = stackFramesData.cElements;
+
+    if (dacStackFramesLength > 0)
+    {
+        dacStackFrames.Alloc(dacStackFramesLength);
 
         for (INT32 index = 0; index < dacStackFramesLength; ++index)
         {
             DebugStackTrace::Element const& currentElement = stackFramesData.pElements[index];
+            DacExceptionCallStackData& currentFrame = dacStackFrames[index];
+
+            AppDomain* pDomain = AppDomain::GetCurrentDomain();
+            _ASSERTE(pDomain != NULL);
 
             Module* pModule = currentElement.pFunc->GetModule();
-            Assembly* pAssembly = pModule->GetAssembly();
-            _ASSERTE(pAssembly != NULL);
+            DomainAssembly* pDomainAssembly = pModule->GetDomainAssembly();
+            _ASSERTE(pDomainAssembly != NULL);
 
-            VMPTR_Assembly vmAssembly = VMPTR_Assembly::NullPtr();
-            vmAssembly.SetHostPtr(pAssembly);
-
-            BOOL isLastForeignExceptionFrame = (currentElement.flags & STEF_LAST_FRAME_FROM_FOREIGN_STACK_TRACE) != 0;
-            fpCallback(vmAppDomain, vmAssembly, currentElement.ip, currentElement.pFunc->GetMemberDef(), isLastForeignExceptionFrame, pUserData);
+            currentFrame.vmAppDomain.SetHostPtr(pDomain);
+            currentFrame.vmDomainAssembly.SetHostPtr(pDomainAssembly);
+            currentFrame.ip = currentElement.ip;
+            currentFrame.methodDef = currentElement.pFunc->GetMemberDef();
+            currentFrame.isLastForeignExceptionFrame = (currentElement.flags & STEF_LAST_FRAME_FROM_FOREIGN_STACK_TRACE) != 0;
         }
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
 }
 
 #ifdef FEATURE_COMINTEROP
@@ -3360,59 +3576,74 @@ PTR_RCW GetRcwFromVmptrObject(VMPTR_Object vmObject)
 
 #endif
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsRcw(VMPTR_Object vmObject, OUT BOOL * pResult)
+BOOL DacDbiInterfaceImpl::IsRcw(VMPTR_Object vmObject)
 {
 #ifdef FEATURE_COMINTEROP
     DD_ENTER_MAY_THROW;
-
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-        *pResult = GetRcwFromVmptrObject(vmObject) != NULL;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    return GetRcwFromVmptrObject(vmObject) != NULL;
 #else
-    *pResult = FALSE;
-    return S_OK;
+    return FALSE;
 #endif // FEATURE_COMINTEROP
+
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateRcwCachedInterfacePointers(VMPTR_Object vmObject, FP_RCW_INTERFACE_CALLBACK fpCallback, CALLBACK_DATA pUserData)
+void DacDbiInterfaceImpl::GetRcwCachedInterfaceTypes(
+                        VMPTR_Object vmObject,
+                        VMPTR_AppDomain vmAppDomain,
+                        BOOL bIInspectableOnly,
+                        DacDbiArrayList<DebuggerIPCE_ExpandedTypeData> * pDacInterfaces)
+{
+    // Legacy WinRT API.
+    pDacInterfaces->Alloc(0);
+}
+
+void DacDbiInterfaceImpl::GetRcwCachedInterfacePointers(
+                    VMPTR_Object vmObject,
+                    BOOL bIInspectableOnly,
+                    DacDbiArrayList<CORDB_ADDRESS> * pDacItfPtrs)
 {
 #ifdef FEATURE_COMINTEROP
 
     DD_ENTER_MAY_THROW;
 
-    if (fpCallback == NULL)
-        return E_POINTER;
+    Object* objPtr = vmObject.GetDacPtr();
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    InlineSArray<TADDR, INTERFACE_ENTRY_CACHE_SIZE> rgUnks;
+
+    PTR_RCW pRCW = GetRcwFromVmptrObject(vmObject);
+    if (pRCW != NULL)
     {
-        PTR_RCW pRCW = GetRcwFromVmptrObject(vmObject);
-        if (pRCW != NULL)
+        pRCW->GetCachedInterfacePointers(bIInspectableOnly, &rgUnks);
+
+        pDacItfPtrs->Alloc(rgUnks.GetCount());
+
+        for (COUNT_T i = 0; i < rgUnks.GetCount(); ++i)
         {
-            RCW::CachedInterfaceEntryIterator it = pRCW->IterateCachedInterfacePointers();
-            while (it.Next())
-            {
-                PTR_MethodTable pMT = dac_cast<PTR_MethodTable>((TADDR)(it.GetEntry()->m_pMT.Load()));
-                if (pMT != NULL)
-                {
-                    TADDR taUnk = (TADDR)(it.GetEntry()->m_pUnknown.Load());
-                    if (taUnk != NULL)
-                    {
-                        fpCallback((CORDB_ADDRESS)taUnk, pUserData);
-                    }
-                }
-            }
+            (*pDacItfPtrs)[i] = (CORDB_ADDRESS)(rgUnks[i]);
         }
+
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-#else
-    return S_OK;
+    else
 #endif // FEATURE_COMINTEROP
+    {
+        pDacItfPtrs->Alloc(0);
+    }
+}
+
+void DacDbiInterfaceImpl::GetCachedWinRTTypesForIIDs(
+                    VMPTR_AppDomain vmAppDomain,
+					DacDbiArrayList<GUID> & iids,
+    				OUT DacDbiArrayList<DebuggerIPCE_ExpandedTypeData> * pTypes)
+{
+    pTypes->Alloc(0);
+}
+
+void DacDbiInterfaceImpl::GetCachedWinRTTypes(
+                    VMPTR_AppDomain vmAppDomain,
+                    OUT DacDbiArrayList<GUID> * pGuids,
+                    OUT DacDbiArrayList<DebuggerIPCE_ExpandedTypeData> * pTypes)
+{
+    pTypes->Alloc(0);
 }
 
 //-----------------------------------------------------------------------------
@@ -3455,8 +3686,8 @@ FieldDesc * DacDbiInterfaceImpl::GetEnCFieldDesc(const EnCHangingFieldInfo * pEn
 {
         FieldDesc * pFD = NULL;
 
-        Assembly * pAssembly = pEnCFieldInfo->GetObjectTypeData().vmAssembly.GetDacPtr();
-        Module     * pModule     = pAssembly->GetModule();
+        DomainAssembly * pDomainAssembly = pEnCFieldInfo->GetObjectTypeData().vmDomainAssembly.GetDacPtr();
+        Module     * pModule     = pDomainAssembly->GetAssembly()->GetModule();
 
         // get the type handle for the object
         TypeHandle typeHandle = ClassLoader::LookupTypeDefOrRefInModule(pModule,
@@ -3494,8 +3725,8 @@ PTR_CBYTE DacDbiInterfaceImpl::GetPtrToEnCField(FieldDesc * pFD, const EnCHangin
 #else
 
     PTR_EditAndContinueModule pEnCModule;
-    Assembly * pAssembly = pEnCFieldInfo->GetObjectTypeData().vmAssembly.GetDacPtr();
-    Module     * pModule     = pAssembly->GetModule();
+    DomainAssembly * pDomainAssembly = pEnCFieldInfo->GetObjectTypeData().vmDomainAssembly.GetDacPtr();
+    Module     * pModule     = pDomainAssembly->GetAssembly()->GetModule();
 
     // make sure we actually have an EditAndContinueModule
     _ASSERTE(pModule->IsEditAndContinueCapable());
@@ -3562,7 +3793,7 @@ void DacDbiInterfaceImpl::InitFieldData(const FieldDesc *           pFD,
         _ASSERTE(!pFieldData->m_fFldIsRVA);
 
         // pORField contains the absolute address
-        pFieldData->SetStaticAddress(PTR_TO_CORDB_ADDRESS(PTR_TO_TADDR(pORField)));
+        pFieldData->SetStaticAddress(PTR_TO_TADDR(pORField));
     }
     else
     {
@@ -3584,195 +3815,174 @@ void DacDbiInterfaceImpl::InitFieldData(const FieldDesc *           pFD,
 // GENERICS: TODO: this method will need to be modified if we ever support EnC on
 // generic classes.
 //-----------------------------------------------------------------------------
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetEnCHangingFieldInfo(const EnCHangingFieldInfo * pEnCFieldInfo, OUT FieldData * pFieldData)
+void DacDbiInterfaceImpl::GetEnCHangingFieldInfo(const EnCHangingFieldInfo * pEnCFieldInfo,
+                                                 FieldData *           pFieldData,
+                                                 BOOL *                pfStatic)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    LOG((LF_CORDB, LL_INFO100000, "DDI::IEnCHFI: Obj:0x%x, objType"
+        ":0x%x, offset:0x%x\n", pEnCFieldInfo->m_pObject, pEnCFieldInfo->m_objectTypeData.elementType,
+        pEnCFieldInfo->m_offsetToVars));
 
-        LOG((LF_CORDB, LL_INFO100000, "DDI::IEnCHFI: Obj:0x%x, objType"
-            ":0x%x, offset:0x%x\n", pEnCFieldInfo->m_pObject, pEnCFieldInfo->m_objectTypeData.elementType,
-            pEnCFieldInfo->m_offsetToVars));
+    FieldDesc *  pFD      = NULL;
+    PTR_CBYTE    pORField = NULL;
 
-        FieldDesc *  pFD      = NULL;
-        PTR_CBYTE    pORField = NULL;
+    pFD = GetEnCFieldDesc(pEnCFieldInfo);
+    _ASSERTE(pFD->IsEnCNew()); // We shouldn't be here if it wasn't added to an
+                               // already loaded class.
 
-        pFD = GetEnCFieldDesc(pEnCFieldInfo);
-        _ASSERTE(pFD->IsEnCNew()); // We shouldn't be here if it wasn't added to an
-                                   // already loaded class.
+#ifdef FEATURE_METADATA_UPDATER
+    pORField = GetPtrToEnCField(pFD, pEnCFieldInfo);
+#else
+    _ASSERTE(!"We shouldn't be here: EnC not supported");
+#endif // FEATURE_METADATA_UPDATER
 
-    #ifdef FEATURE_METADATA_UPDATER
-        pORField = GetPtrToEnCField(pFD, pEnCFieldInfo);
-    #else
-        _ASSERTE(!"We shouldn't be here: EnC not supported");
-    #endif // FEATURE_METADATA_UPDATER
+    InitFieldData(pFD, pORField, pEnCFieldInfo, pFieldData);
+    *pfStatic = (pFD->IsStatic() != 0);
 
-        InitFieldData(pFD, pORField, pEnCFieldInfo, pFieldData);
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+} // DacDbiInterfaceImpl::GetEnCHangingFieldInfo
 
 //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
 
-// Get the full path and file name to the assembly's manifest module.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetAssemblyPath(VMPTR_Assembly vmAssembly, IStringHolder * pStrFilename, OUT BOOL * pResult)
+void DacDbiInterfaceImpl::GetAssemblyFromDomainAssembly(VMPTR_DomainAssembly vmDomainAssembly, VMPTR_Assembly *vmAssembly)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    _ASSERTE(vmAssembly != NULL);
+
+    DomainAssembly * pDomainAssembly = vmDomainAssembly.GetDacPtr();
+    vmAssembly->SetHostPtr(pDomainAssembly->GetAssembly());
+}
+
+// Determines whether the runtime security system has assigned full-trust to this assembly.
+BOOL DacDbiInterfaceImpl::IsAssemblyFullyTrusted(VMPTR_DomainAssembly vmDomainAssembly)
+{
+    DD_ENTER_MAY_THROW;
+
+    return TRUE;
+}
+
+// Get the full path and file name to the assembly's manifest module.
+BOOL DacDbiInterfaceImpl::GetAssemblyPath(
+    VMPTR_Assembly  vmAssembly,
+    IStringHolder * pStrFilename)
+{
+    DD_ENTER_MAY_THROW;
+
+    // Get the manifest module for this assembly
+    Assembly * pAssembly = vmAssembly.GetDacPtr();
+    Module * pManifestModule = pAssembly->GetModule();
+
+    // Get the path for the manifest module.
+    // since we no longer support Win9x, we assume all paths will be in unicode format already
+    const WCHAR * szPath = pManifestModule->GetPath().DacGetRawUnicode();
+    HRESULT hrStatus = pStrFilename->AssignCopy(szPath);
+    IfFailThrow(hrStatus);
+
+    if(szPath == NULL || *szPath=='\0')
     {
-
-        // Get the manifest module for this assembly
-        Assembly * pAssembly = vmAssembly.GetDacPtr();
-        Module * pManifestModule = pAssembly->GetModule();
-
-        // Get the path for the manifest module.
-        // since we no longer support Win9x, we assume all paths will be in unicode format already
-        const WCHAR * szPath = pManifestModule->GetPath().DacGetRawUnicode();
-        HRESULT hrStatus = pStrFilename->AssignCopy(szPath);
-        IfFailThrow(hrStatus);
-
-        if(szPath == NULL || *szPath=='\0')
-        {
-            // The asembly has no (and will never have a) file name, but we didn't really fail
-            *pResult = FALSE;
-        }
-        else
-        {
-            *pResult = TRUE;
-        }
+        // The asembly has no (and will never have a) file name, but we didn't really fail
+        return FALSE;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    return TRUE;
 }
 
 // DAC/DBI API
 // Get a resolved type def from a type ref. The type ref may come from a module other than the
 // referencing module.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::ResolveTypeReference(const TypeRefData * pTypeRefInfo, TypeRefData * pTargetRefInfo)
+void DacDbiInterfaceImpl::ResolveTypeReference(const TypeRefData * pTypeRefInfo,
+                                               TypeRefData *       pTargetRefInfo)
 {
     DD_ENTER_MAY_THROW;
+    DomainAssembly * pDomainAssembly        = pTypeRefInfo->vmDomainAssembly.GetDacPtr();
+    Module *     pReferencingModule = pDomainAssembly->GetAssembly()->GetModule();
+    BOOL         fSuccess = FALSE;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    // Resolve the type ref
+    // g_pEEInterface->FindLoadedClass is almost what we want, but it isn't guaranteed to work if
+    // the typeRef was originally loaded from a different assembly.  Also, we need to ensure that
+    // we can resolve even unloaded types in fully loaded assemblies, so APIs such as
+    // LoadTypeDefOrRefThrowing aren't acceptable.
+
+    Module * pTargetModule = NULL;
+    mdTypeDef targetTypeDef = mdTokenNil;
+
+    // The loader won't need to trigger a GC or throw because we've told it not to load anything
+    ENABLE_FORBID_GC_LOADER_USE_IN_THIS_SCOPE();
+
+    fSuccess = ClassLoader::ResolveTokenToTypeDefThrowing(pReferencingModule,
+                                                          pTypeRefInfo->typeToken,
+                                                          &pTargetModule,
+                                                          &targetTypeDef,
+                                                          Loader::SafeLookup   //don't load, no locks/allocations
+                                                          );
+    if (fSuccess)
     {
-        Assembly * pAssembly          = pTypeRefInfo->vmAssembly.GetDacPtr();
-        Module *   pReferencingModule = pAssembly->GetModule();
-        BOOL       fSuccess           = FALSE;
+        _ASSERTE(pTargetModule != NULL);
+        _ASSERTE( TypeFromToken(targetTypeDef) == mdtTypeDef );
 
-        // Resolve the type ref
-        // g_pEEInterface->FindLoadedClass is almost what we want, but it isn't guaranteed to work if
-        // the typeRef was originally loaded from a different assembly.  Also, we need to ensure that
-        // we can resolve even unloaded types in fully loaded assemblies, so APIs such as
-        // LoadTypeDefOrRefThrowing aren't acceptable.
-
-        Module * pTargetModule = NULL;
-        mdTypeDef targetTypeDef = mdTokenNil;
-
-        // The loader won't need to trigger a GC or throw because we've told it not to load anything
-        ENABLE_FORBID_GC_LOADER_USE_IN_THIS_SCOPE();
-
-        fSuccess = ClassLoader::ResolveTokenToTypeDefThrowing(pReferencingModule,
-                                                              pTypeRefInfo->typeToken,
-                                                              &pTargetModule,
-                                                              &targetTypeDef,
-                                                              Loader::SafeLookup   //don't load, no locks/allocations
-                                                              );
-        if (fSuccess)
-        {
-            _ASSERTE(pTargetModule != NULL);
-            _ASSERTE( TypeFromToken(targetTypeDef) == mdtTypeDef );
-
-            pTargetRefInfo->vmAssembly.SetDacTargetPtr(PTR_HOST_TO_TADDR(pTargetModule->GetAssembly()));
-            pTargetRefInfo->typeToken = targetTypeDef;
-        }
-        else
-        {
-            // failed - presumably because the target assembly isn't loaded
-            ThrowHR(CORDBG_E_CLASS_NOT_LOADED);
-        }
+        pTargetRefInfo->vmDomainAssembly.SetDacTargetPtr(PTR_HOST_TO_TADDR(pTargetModule->GetDomainAssembly()));
+        pTargetRefInfo->typeToken = targetTypeDef;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+    else
+    {
+        // failed - presumably because the target assembly isn't loaded
+        ThrowHR(CORDBG_E_CLASS_NOT_LOADED);
+    }
+} // DacDbiInterfaceImpl::ResolveTypeReference
 
 
 // Get the full path and file name to the module (if any).
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetModulePath(VMPTR_Module vmModule, IStringHolder * pStrFilename, OUT BOOL * pResult)
+BOOL DacDbiInterfaceImpl::GetModulePath(VMPTR_Module vmModule,
+                                        IStringHolder *  pStrFilename)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    Module * pModule = vmModule.GetDacPtr();
+    PEAssembly * pPEAssembly = pModule->GetPEAssembly();
+    if (pPEAssembly != NULL)
     {
-
-        Module * pModule = vmModule.GetDacPtr();
-        PEAssembly * pPEAssembly = pModule->GetPEAssembly();
-        if (pPEAssembly != NULL)
+        if( !pPEAssembly->GetPath().IsEmpty() )
         {
-            if( !pPEAssembly->GetPath().IsEmpty() )
+            // Module has an on-disk path
+            const WCHAR * szPath = pPEAssembly->GetPath().DacGetRawUnicode();
+            if (szPath == NULL)
             {
-                // Module has an on-disk path
-                const WCHAR * szPath = pPEAssembly->GetPath().DacGetRawUnicode();
+                szPath = pPEAssembly->GetModuleFileNameHint().DacGetRawUnicode();
                 if (szPath == NULL)
                 {
-                    szPath = pPEAssembly->GetModuleFileNameHint().DacGetRawUnicode();
-                }
-                if (szPath != NULL)
-                {
-                    IfFailThrow(pStrFilename->AssignCopy(szPath));
-                    *pResult = TRUE;
-                }
-                else
-                {
-                    IfFailThrow(pStrFilename->AssignCopy(W("")));
-                    *pResult = FALSE;
+                    goto NoFileName;
                 }
             }
-            else
-            {
-                IfFailThrow(pStrFilename->AssignCopy(W("")));
-                *pResult = FALSE;
-            }
-        }
-        else
-        {
-            // no filename
-            IfFailThrow(pStrFilename->AssignCopy(W("")));
-            *pResult = FALSE;
+            IfFailThrow(pStrFilename->AssignCopy(szPath));
+            return TRUE;
         }
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+NoFileName:
+    // no filename
+    IfFailThrow(pStrFilename->AssignCopy(W("")));
+    return FALSE;
 }
 
 // Implementation of IDacDbiInterface::GetModuleSimpleName
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetModuleSimpleName(VMPTR_Module vmModule, IStringHolder * pStrFilename)
+void DacDbiInterfaceImpl::GetModuleSimpleName(VMPTR_Module vmModule, IStringHolder * pStrFilename)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    _ASSERTE(pStrFilename != NULL);
 
-        _ASSERTE(pStrFilename != NULL);
+    Module * pModule = vmModule.GetDacPtr();
+    LPCUTF8 szNameUtf8 = pModule->GetSimpleName();
 
-        Module * pModule = vmModule.GetDacPtr();
-        LPCUTF8 szNameUtf8 = pModule->GetSimpleName();
-
-        SString convert(SString::Utf8, szNameUtf8);
-        IfFailThrow(pStrFilename->AssignCopy(convert.GetUnicode()));
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    SString convert(SString::Utf8, szNameUtf8);
+    IfFailThrow(pStrFilename->AssignCopy(convert.GetUnicode()));
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsModuleMapped(VMPTR_Module pModule, OUT BOOL *isModuleMapped)
+HRESULT DacDbiInterfaceImpl::IsModuleMapped(VMPTR_Module pModule, OUT BOOL *isModuleMapped)
 {
     LOG((LF_CORDB, LL_INFO10000, "DDBII::IMM - TADDR 0x%x\n", pModule));
     DD_ENTER_MAY_THROW;
@@ -3796,21 +4006,14 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsModuleMapped(VMPTR_Module pModu
     return hr;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::MetadataUpdatesApplied(OUT BOOL * pResult)
+bool DacDbiInterfaceImpl::MetadataUpdatesApplied()
 {
     DD_ENTER_MAY_THROW;
-
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-    #ifdef FEATURE_METADATA_UPDATER
-        *pResult = g_metadataUpdatesApplied;
-    #else
-        *pResult = FALSE;
-    #endif
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+#ifdef FEATURE_METADATA_UPDATER
+    return g_metadataUpdatesApplied;
+#else
+    return false;
+#endif
 }
 
 // Helper to initialize a TargetBuffer from a MemoryRange
@@ -3867,689 +4070,270 @@ void InitTargetBufferFromTargetSBuffer(PTR_SBuffer pBuffer, TargetBuffer * pTarg
 
 
 // Implementation of IDacDbiInterface::GetMetadata
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetMetadata(VMPTR_Module vmModule, OUT TargetBuffer * pTargetBuffer)
+void DacDbiInterfaceImpl::GetMetadata(VMPTR_Module vmModule, TargetBuffer * pTargetBuffer)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    pTargetBuffer->Clear();
+
+    Module     * pModule = vmModule.GetDacPtr();
+
+    // Target should only be asking about modules that are visible to debugger.
+    _ASSERTE(pModule->IsVisibleToDebugger());
+
+    // For dynamic modules, metadata is stored as an eagerly-serialized buffer hanging off the Reflection Module.
+    if (pModule->IsReflectionEmit())
     {
+        // Here is the fetch.
+        ReflectionModule * pReflectionModule = pModule->GetReflectionModule();
 
-        pTargetBuffer->Clear();
-
-        Module     * pModule = vmModule.GetDacPtr();
-
-        // For dynamic modules, metadata is stored as an eagerly-serialized buffer hanging off the Reflection Module.
-        if (pModule->IsReflectionEmit())
-        {
-            // Here is the fetch.
-            ReflectionModule * pReflectionModule = pModule->GetReflectionModule();
-
-            TADDR metadataBuffer = pReflectionModule->GetDynamicMetadataBuffer();
-            CORDB_ADDRESS addr = PTR_TO_CORDB_ADDRESS(metadataBuffer + offsetof(DynamicMetadata, Data));
-            pTargetBuffer->Init(addr, dac_cast<DPTR(DynamicMetadata)>(metadataBuffer)->Size);
-        }
-        else
-        {
-            PEAssembly * pPEAssembly = pModule->GetPEAssembly();
-
-            // For non-dynamic modules, metadata is in the pe-image.
-            COUNT_T size;
-            CORDB_ADDRESS address = PTR_TO_CORDB_ADDRESS(dac_cast<TADDR>(pPEAssembly->GetLoadedMetadata(&size)));
-
-            pTargetBuffer->Init(address, (ULONG) size);
-        }
-
-        if (pTargetBuffer->IsEmpty())
-        {
-            // We never expect this to happen in a well-behaved scenario. But just in case.
-            ThrowHR(CORDBG_E_MISSING_METADATA);
-        }
-
+        TADDR metadataBuffer = pReflectionModule->GetDynamicMetadataBuffer();
+        CORDB_ADDRESS addr = PTR_TO_CORDB_ADDRESS(metadataBuffer + offsetof(DynamicMetadata, Data));
+        pTargetBuffer->Init(addr, dac_cast<DPTR(DynamicMetadata)>(metadataBuffer)->Size);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else
+    {
+        PEAssembly * pPEAssembly = pModule->GetPEAssembly();
+
+        // For non-dynamic modules, metadata is in the pe-image.
+        COUNT_T size;
+        CORDB_ADDRESS address = PTR_TO_CORDB_ADDRESS(dac_cast<TADDR>(pPEAssembly->GetLoadedMetadata(&size)));
+
+        pTargetBuffer->Init(address, (ULONG) size);
+    }
+
+    if (pTargetBuffer->IsEmpty())
+    {
+        // We never expect this to happen in a well-behaved scenario. But just in case.
+        ThrowHR(CORDBG_E_MISSING_METADATA);
+    }
+
 }
 
-//-----------------------------------------------------------------------------
-// Serialization of the target's writable (MDInternalRW) metadata into a
-// single contiguous ECMA-335 metadata image.
-//-----------------------------------------------------------------------------
-namespace
-{
-    // Heap index size flags (ECMA-335 II.24.2.6)
-    const BYTE HEAP_STRING_4 = 0x01;
-    const BYTE HEAP_GUID_4 = 0x02;
-    const BYTE HEAP_BLOB_4 = 0x04;
-
-    const ULONG64 MaxPoolBytes = 100000000;
-    const ULONG32 MaxPoolSegments = 1000;
-    const ULONG32 MaxTableCount = 64;
-
-    FORCEINLINE ULONG32 AlignUp4(ULONG32 value)
-    {
-        return (value + 3) & ~(ULONG32)3;
-    }
-
-    // Owns a copy of a coalesced storage pool.
-    struct PoolData
-    {
-        NewArrayHolder<BYTE> Data;
-        ULONG32 Size;
-
-        PoolData() : Data{}, Size(0) {}
-    };
-
-    void ReadStoragePool(TADDR poolAddress, PoolData & result)
-    {
-        TADDR segData[MaxPoolSegments];
-        ULONG32 segSize[MaxPoolSegments];
-        ULONG32 segCount = 0;
-        ULONG64 totalSize = 0;
-
-        StgPool * pPool = dac_cast<DPTR(StgPool)>(poolAddress);
-        StgPoolSeg * pSeg = pPool;
-        for (ULONG32 iteration = 0; ; iteration++)
-        {
-            ULONG32 dataSize = pSeg->GetDataSize();
-            if (iteration >= MaxPoolSegments ||
-                totalSize > MaxPoolBytes ||
-                dataSize > MaxPoolBytes - totalSize)
-            {
-                ThrowHR(CLDB_E_FILE_CORRUPT);
-            }
-            if (dataSize > 0)
-            {
-                segData[segCount] = (TADDR)pSeg->GetSegData();
-                segSize[segCount] = dataSize;
-                segCount++;
-                totalSize += dataSize;
-            }
-
-            TADDR nextSegment = (TADDR)pSeg->GetNextSeg();
-            if (nextSegment == (TADDR)NULL)
-            {
-                break;
-            }
-            pSeg = dac_cast<DPTR(StgPoolSeg)>(nextSegment);
-        }
-
-        result.Size = (ULONG32)totalSize;
-        result.Data = new BYTE[result.Size == 0 ? 1 : result.Size];
-        ULONG32 offset = 0;
-        for (ULONG32 i = 0; i < segCount; i++)
-        {
-            DacReadAll(segData[i], result.Data + offset, segSize[i], true);
-            offset += segSize[i];
-        }
-    }
-
-    // Minimal growable byte buffer used to assemble the ECMA-335 metadata image.
-    class MetadataBlobBuilder
-    {
-    public:
-        MetadataBlobBuilder() : m_pData(NULL), m_count(0), m_capacity(0) {}
-        ~MetadataBlobBuilder() { delete[] m_pData; }
-
-        ULONG32 Count() const { return m_count; }
-        const BYTE * Data() const { return m_pData; }
-
-        void WriteByte(BYTE value) { EnsureCapacity(m_count + 1); m_pData[m_count++] = value; }
-        void WriteUInt16(UINT16 value) { WriteRaw(&value, sizeof(value)); }
-        void WriteUInt32(UINT32 value) { WriteRaw(&value, sizeof(value)); }
-        void WriteUInt64(UINT64 value) { WriteRaw(&value, sizeof(value)); }
-        void WriteBytes(const BYTE * pData, ULONG32 size) { if (size != 0) WriteRaw(pData, size); }
-
-        void WriteZeros(ULONG32 count)
-        {
-            EnsureCapacity(m_count + count);
-            memset(m_pData + m_count, 0, count);
-            m_count += count;
-        }
-
-        // Reserve a 4-byte slot to be patched later; returns its offset.
-        ULONG32 Reserve4()
-        {
-            ULONG32 offset = m_count;
-            WriteUInt32(0);
-            return offset;
-        }
-
-        void PatchUInt32(ULONG32 offset, UINT32 value)
-        {
-            memcpy(m_pData + offset, &value, sizeof(value));
-        }
-
-        // Writes a null-terminated ASCII string padded with zeros to a 4-byte boundary,
-        // occupying AlignUp(length + 1, 4) bytes total.
-        void WriteAlignedString(const char * value, ULONG32 length)
-        {
-            ULONG32 total = AlignUp4(length + 1);
-            EnsureCapacity(m_count + total);
-            if (length != 0)
-            {
-                memcpy(m_pData + m_count, value, length);
-            }
-            memset(m_pData + m_count + length, 0, total - length);
-            m_count += total;
-        }
-
-        // Writes a heap's bytes padded with zeros to a 4-byte boundary.
-        void WriteAlignedHeap(const BYTE * pData, ULONG32 size)
-        {
-            WriteBytes(pData, size);
-            WriteZeros(AlignUp4(size) - size);
-        }
-
-    private:
-        void WriteRaw(const void * pData, ULONG32 size)
-        {
-            EnsureCapacity(m_count + size);
-            memcpy(m_pData + m_count, pData, size);
-            m_count += size;
-        }
-
-        void EnsureCapacity(ULONG32 needed)
-        {
-            if (needed <= m_capacity)
-            {
-                return;
-            }
-            ULONG32 newCapacity = (m_capacity == 0) ? 256 : m_capacity;
-            while (newCapacity < needed)
-            {
-                newCapacity *= 2;
-            }
-            BYTE * pNew = new BYTE[newCapacity];
-            if (m_count != 0)
-            {
-                memcpy(pNew, m_pData, m_count);
-            }
-            delete[] m_pData;
-            m_pData = pNew;
-            m_capacity = newCapacity;
-        }
-
-        BYTE * m_pData;
-        ULONG32 m_count;
-        ULONG32 m_capacity;
-    };
-
-    // Writes an ECMA-335 stream header (offset placeholder, size, name) and returns
-    // the offset of the placeholder for the caller to patch with the stream start.
-    ULONG32 WriteStreamHeader(MetadataBlobBuilder & builder, const char * name, ULONG32 size)
-    {
-        ULONG32 offsetField = builder.Reserve4();
-        builder.WriteUInt32(size);
-        builder.WriteAlignedString(name, (ULONG32)strlen(name));
-        return offsetField;
-    }
-}
-
-// Reconstruct and serialize the writable metadata of a module into a freshly allocated
-// ECMA-335 image. On success *ppBlob is a new[]-allocated buffer of *pcbBlob bytes that
-// the caller owns.
-void DacDbiInterfaceImpl::SerializeReadWriteMetadata(Module * pModule, BYTE ** ppBlob, ULONG32 * pcbBlob)
-{
-    PEAssembly * pPEAssembly = pModule->GetPEAssembly();
-    TADDR mdRWAddr = pPEAssembly->GetMDInternalRWAddress();
-    if (mdRWAddr == (TADDR)NULL)
-    {
-        ThrowHR(E_INVALIDARG);
-    }
-
-    MDInternalRW * pMDInternalRW = dac_cast<DPTR(MDInternalRW)>(mdRWAddr);
-    CLiteWeightStgdbRW * pStgdb = dac_cast<DPTR(CLiteWeightStgdbRW)>((TADDR)pMDInternalRW->m_pStgdb);
-    CMiniMdRW * pMiniMd = dac_cast<DPTR(CMiniMdRW)>(PTR_HOST_MEMBER_TADDR(CLiteWeightStgdbRW, pStgdb, m_MiniMd));
-
-    ULONG32 tableCount = pMiniMd->GetCountTables();
-    if (tableCount > MaxTableCount)
-    {
-        ThrowHR(CLDB_E_FILE_CORRUPT);
-    }
-
-    // ECMA-335 II.24.2.6
-    ULONG32 rowCounts[MaxTableCount];
-    for (ULONG32 i = 0; i < tableCount; i++)
-    {
-        rowCounts[i] = pMiniMd->m_Schema.m_cRecs[i];
-    }
-
-    ULONG64 sorted = pMiniMd->m_Schema.m_sorted;
-    BYTE heaps = pMiniMd->m_Schema.m_heaps;
-
-    bool largeStringHeap = (heaps & HEAP_STRING_4) != 0;
-    bool largeGuidHeap = (heaps & HEAP_GUID_4) != 0;
-    bool largeBlobHeap = (heaps & HEAP_BLOB_4) != 0;
-    bool all4ByteColumns = pMiniMd->m_fAll4ByteColumns != FALSE;
-
-    PoolData stringHeap;
-    PoolData blobHeap;
-    PoolData userStringHeap;
-    PoolData guidHeap;
-    ReadStoragePool(PTR_HOST_MEMBER_TADDR(CMiniMdRW, pMiniMd, m_StringHeap), stringHeap);
-    ReadStoragePool(PTR_HOST_MEMBER_TADDR(CMiniMdRW, pMiniMd, m_BlobHeap), blobHeap);
-    ReadStoragePool(PTR_HOST_MEMBER_TADDR(CMiniMdRW, pMiniMd, m_UserStringHeap), userStringHeap);
-    ReadStoragePool(PTR_HOST_MEMBER_TADDR(CMiniMdRW, pMiniMd, m_GuidHeap), guidHeap);
-
-    // Coalesce the record data for each table.
-    NewArrayHolder<PoolData> tables(new PoolData[tableCount == 0 ? 1 : tableCount]);
-    TADDR tablesBase = PTR_HOST_MEMBER_TADDR(CMiniMdRW, pMiniMd, m_Tables);
-    ULONG32 tableStride = (ULONG32)sizeof(MetaData::TableRW);
-    for (ULONG32 i = 0; i < tableCount; i++)
-    {
-        ReadStoragePool(tablesBase + i * tableStride, tables[i]);
-    }
-
-    // Read the metadata version string (ECMA-335 II.24.2.1 metadata root):
-    // Signature(4) | MajorVersion(2) | MinorVersion(2) | Reserved(4) | VersionLength(4) | Version[VersionLength]
-    const ULONG32 MetadataRootVersionLengthOffset = 12;
-    const ULONG32 MetadataRootVersionStringOffset = 16;
-    const ULONG32 MaxMetadataVersionLength = 256;
-    BYTE versionBuffer[MaxMetadataVersionLength];
-    ULONG32 versionLength = 0;
-    TADDR metadataRootAddress = (TADDR)pStgdb->m_pvMd;
-    if (metadataRootAddress != (TADDR)NULL)
-    {
-        ULONG32 rawVersionLength = *dac_cast<DPTR(ULONG32)>(metadataRootAddress + MetadataRootVersionLengthOffset);
-        if (rawVersionLength != 0)
-        {
-            ULONG32 toRead = rawVersionLength < MaxMetadataVersionLength ? rawVersionLength : MaxMetadataVersionLength;
-            DacReadAll(metadataRootAddress + MetadataRootVersionStringOffset, versionBuffer, toRead, true);
-            for (versionLength = 0; versionLength < toRead; versionLength++)
-            {
-                if (versionBuffer[versionLength] == 0)
-                {
-                    break;
-                }
-            }
-        }
-    }
-
-    // From the multiple different storage pools, build a single contiguous ECMA-335 metadata blob.
-    MetadataBlobBuilder builder;
-    builder.WriteUInt32(0x424A5342);
-
-    // major version
-    builder.WriteUInt16(1);
-
-    // minor version
-    builder.WriteUInt16(1);
-
-    // reserved
-    builder.WriteUInt32(0);
-
-    builder.WriteUInt32(AlignUp4(versionLength + 1));
-    builder.WriteAlignedString((const char *)versionBuffer, versionLength);
-
-    // reserved
-    builder.WriteUInt16(0);
-
-    // number of streams
-    UINT16 numStreams = 5; // #Strings, #US, #Blob, #GUID, #~ (metadata)
-    if (all4ByteColumns)
-    {
-        // The #JTD marker stream directs the reader to a "minimal delta" image
-        // in which all variable-sized columns are 4 bytes long.
-        numStreams++;
-    }
-    builder.WriteUInt16(numStreams);
-
-    // Write stream headers
-    if (all4ByteColumns)
-    {
-        ULONG32 jtdOffset = WriteStreamHeader(builder, "#JTD", 0);
-        builder.PatchUInt32(jtdOffset, builder.Count());
-    }
-
-    ULONG32 stringsOffset = WriteStreamHeader(builder, "#Strings", AlignUp4(stringHeap.Size));
-    ULONG32 blobOffset = WriteStreamHeader(builder, "#Blob", AlignUp4(blobHeap.Size));
-    ULONG32 guidOffset = WriteStreamHeader(builder, "#GUID", AlignUp4(guidHeap.Size));
-    ULONG32 userStringOffset = WriteStreamHeader(builder, "#US", AlignUp4(userStringHeap.Size));
-
-    // Use the "uncompressed" tables stream name as the runtime may have created the *Ptr tables
-    // that are only present in the uncompressed tables stream.
-    ULONG32 tablesOffset = builder.Reserve4();
-    ULONG32 tablesSize = builder.Reserve4();
-    builder.WriteAlignedString("#-", 2);
-
-    // Write the heap-style streams
-    builder.PatchUInt32(stringsOffset, builder.Count());
-    builder.WriteAlignedHeap(stringHeap.Data, stringHeap.Size);
-
-    builder.PatchUInt32(blobOffset, builder.Count());
-    builder.WriteAlignedHeap(blobHeap.Data, blobHeap.Size);
-
-    builder.PatchUInt32(guidOffset, builder.Count());
-    builder.WriteAlignedHeap(guidHeap.Data, guidHeap.Size);
-
-    builder.PatchUInt32(userStringOffset, builder.Count());
-    builder.WriteAlignedHeap(userStringHeap.Data, userStringHeap.Size);
-
-    // Write tables stream
-    ULONG32 tableStreamStart = builder.Count();
-    builder.PatchUInt32(tablesOffset, tableStreamStart);
-
-    // Write tables stream header
-    builder.WriteUInt32(0); // reserved
-    // ECMA-335 II.24.2.6: MajorVersion shall be 2, MinorVersion shall be 0.
-    builder.WriteByte(2); // major version
-    builder.WriteByte(0); // minor version
-    BYTE heapSizes =
-        (BYTE)((largeStringHeap ? HEAP_STRING_4 : 0) |
-               (largeGuidHeap ? HEAP_GUID_4 : 0) |
-               (largeBlobHeap ? HEAP_BLOB_4 : 0));
-    builder.WriteByte(heapSizes);
-    builder.WriteByte(1); // reserved
-
-    ULONG64 validTables = 0;
-    for (ULONG32 i = 0; i < tableCount; i++)
-    {
-        if (rowCounts[i] != 0)
-        {
-            validTables |= (ULONG64)1 << i;
-        }
-    }
-
-    ULONG64 sortedTables = 0;
-    for (ULONG32 i = 0; i < tableCount; i++)
-    {
-        if ((sorted & ((ULONG64)1 << i)) != 0)
-        {
-            sortedTables |= (ULONG64)1 << i;
-        }
-    }
-
-    builder.WriteUInt64(validTables);
-    builder.WriteUInt64(sortedTables);
-
-    for (ULONG32 i = 0; i < tableCount; i++)
-    {
-        if (rowCounts[i] != 0)
-        {
-            builder.WriteUInt32(rowCounts[i]);
-        }
-    }
-
-    // Write the tables
-    for (ULONG32 i = 0; i < tableCount; i++)
-    {
-        builder.WriteBytes(tables[i].Data, tables[i].Size);
-    }
-
-    // Patch the #- stream size now that the full table stream has been written.
-    builder.PatchUInt32(tablesSize, builder.Count() - tableStreamStart);
-
-    ULONG32 blobSize = builder.Count();
-    BYTE * pBlob = new BYTE[blobSize == 0 ? 1 : blobSize];
-    memcpy(pBlob, builder.Data(), blobSize);
-    *ppBlob = pBlob;
-    *pcbBlob = blobSize;
-}
-
-// Implementation of IDacDbiInterface::GetReadWriteMetadataSize
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetReadWriteMetadataSize(VMPTR_Module vmModule, OUT ULONG32 * pSize)
+// Implementation of IDacDbiInterface::GetSymbolsBuffer
+void DacDbiInterfaceImpl::GetSymbolsBuffer(VMPTR_Module vmModule, TargetBuffer * pTargetBuffer, SymbolFormat * pSymbolFormat)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    pTargetBuffer->Clear();
+    *pSymbolFormat = kSymbolFormatNone;
+
+    Module * pModule = vmModule.GetDacPtr();
+
+    // Target should only be asking about modules that are visible to debugger.
+    _ASSERTE(pModule->IsVisibleToDebugger());
+
+    PTR_CGrowableStream pStream = pModule->GetInMemorySymbolStream();
+    if (pStream == NULL)
     {
-        if (pSize == NULL)
-        {
-            ThrowHR(E_POINTER);
-        }
-
-        *pSize = 0;
-
-        Module * pModule = vmModule.GetDacPtr();
-        BYTE * pRawBlob = NULL;
-        ULONG32 blobSize = 0;
-        SerializeReadWriteMetadata(pModule, &pRawBlob, &blobSize);
-        NewArrayHolder<BYTE> blob(pRawBlob);
-        *pSize = blobSize;
+        // Common case is to not have PDBs in-memory.
+        return;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
 
-// Implementation of IDacDbiInterface::FillReadWriteMetadata
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::FillReadWriteMetadata(VMPTR_Module vmModule, BYTE * pBuffer, ULONG32 cbBuffer)
-{
-    DD_ENTER_MAY_THROW;
-
-    HRESULT hr = S_OK;
-    EX_TRY
+    const MemoryRange m = pStream->GetRawBuffer();
+    if (m.Size() == 0)
     {
-        if (pBuffer == NULL)
-        {
-            ThrowHR(E_POINTER);
-        }
-
-        Module * pModule = vmModule.GetDacPtr();
-        BYTE * pRawBlob = NULL;
-        ULONG32 blobSize = 0;
-        SerializeReadWriteMetadata(pModule, &pRawBlob, &blobSize);
-        NewArrayHolder<BYTE> blob(pRawBlob);
-
-        if (cbBuffer < blobSize)
-        {
-            ThrowHR(HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER));
-        }
-
-        memcpy(pBuffer, pRawBlob, blobSize);
+        // We may be prepared to store symbols (in some particular format) but none are there yet.
+        // We treat this the same as not having any symbols above.
+        return;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+    InitTargetBufferFromMemoryRange(m, pTargetBuffer);
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetSymbolsBuffer(VMPTR_Module vmModule, OUT TargetBuffer * pTargetBuffer, OUT SymbolFormat * pSymbolFormat)
-{
-    DD_ENTER_MAY_THROW;
-
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-
-        pTargetBuffer->Clear();
-        *pSymbolFormat = kSymbolFormatNone;
-
-        Module * pModule = vmModule.GetDacPtr();
-
-        PTR_CGrowableStream pStream = pModule->GetInMemorySymbolStream();
-        if (pStream == NULL)
-        {
-            // Common case is to not have PDBs in-memory.
-            return hr;
-        }
-
-        const MemoryRange m = pStream->GetRawBuffer();
-        if (m.Size() == 0)
-        {
-            // We may be prepared to store symbols (in some particular format) but none are there yet.
-            // We treat this the same as not having any symbols above.
-            return hr;
-        }
-        InitTargetBufferFromMemoryRange(m, pTargetBuffer);
-
-        *pSymbolFormat = kSymbolFormatPDB;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    *pSymbolFormat = kSymbolFormatPDB;
 }
 
 
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetModuleForAssembly(VMPTR_Assembly vmAssembly, OUT VMPTR_Module * pModule, OUT BOOL * pIsModuleLoaded)
+void DacDbiInterfaceImpl::GetModuleForDomainAssembly(VMPTR_DomainAssembly vmDomainAssembly, OUT VMPTR_Module * pModule)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    _ASSERTE(pModule != NULL);
 
-        _ASSERTE(pModule != NULL);
+    DomainAssembly * pDomainAssembly = vmDomainAssembly.GetDacPtr();
+    pModule->SetHostPtr(pDomainAssembly->GetAssembly()->GetModule());
+}
 
-        // Initialize out params up front so callers don't observe stale/uninitialized
-        // values if we throw below.
-        *pModule = VMPTR_Module::NullPtr();
-        if (pIsModuleLoaded != NULL)
-        {
-            *pIsModuleLoaded = FALSE;
-        }
 
-        Assembly * pAssembly = vmAssembly.GetDacPtr();
-        if (pAssembly == NULL)
-        {
-            ThrowHR(E_INVALIDARG);
-        }
+// Implement IDacDbiInterface::GetDomainAssemblyData
+void DacDbiInterfaceImpl::GetDomainAssemblyData(VMPTR_DomainAssembly vmDomainAssembly, DomainAssemblyInfo * pData)
+{
+    DD_ENTER_MAY_THROW;
 
-        pModule->SetHostPtr(pAssembly->GetModule());
+    _ASSERTE(pData != NULL);
 
-        if (pIsModuleLoaded != NULL)
-        {
-            *pIsModuleLoaded = pAssembly->IsLoaded() ? TRUE : FALSE;
-        }
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    ZeroMemory(pData, sizeof(*pData));
+
+    DomainAssembly * pDomainAssembly  = vmDomainAssembly.GetDacPtr();
+
+    // @dbgtodo - is this efficient DAC usage (perhaps a dac-cop rule)? Are we round-tripping the pointer?
+    pData->vmDomainAssembly.SetHostPtr(pDomainAssembly);
+    pData->vmAppDomain.SetHostPtr(AppDomain::GetCurrentDomain());
 }
 
 // Implement IDacDbiInterface::GetModuleData
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetModuleData(VMPTR_Module vmModule, OUT ModuleInfo * pData)
+void DacDbiInterfaceImpl::GetModuleData(VMPTR_Module vmModule, ModuleInfo * pData)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    _ASSERTE(pData != NULL);
+
+    ZeroMemory(pData, sizeof(*pData));
+
+    Module     * pModule      = vmModule.GetDacPtr();
+    PEAssembly * pPEAssembly        = pModule->GetPEAssembly();
+
+    pData->vmPEAssembly.SetHostPtr(pPEAssembly);
+    pData->vmAssembly.SetHostPtr(pModule->GetAssembly());
+
+    // Is it dynamic?
+    BOOL fIsDynamic = pModule->IsReflectionEmit();
+    pData->fIsDynamic = fIsDynamic;
+
+    // Get PE BaseAddress and Size
+    // For dynamic modules, these are 0. Else,
+    pData->pPEBaseAddress = (CORDB_ADDRESS)NULL;
+    pData->nPESize = 0;
+
+    if (!fIsDynamic)
     {
-
-        _ASSERTE(pData != NULL);
-
-        ZeroMemory(pData, sizeof(*pData));
-
-        Module     * pModule      = vmModule.GetDacPtr();
-        PEAssembly * pPEAssembly        = pModule->GetPEAssembly();
-
-        pData->vmPEAssembly.SetHostPtr(pPEAssembly);
-        pData->vmAssembly.SetHostPtr(pModule->GetAssembly());
-
-        // Is it dynamic?
-        BOOL fIsDynamic = pModule->IsReflectionEmit();
-        pData->fIsDynamic = fIsDynamic;
-
-        // Get PE BaseAddress and Size
-        // For dynamic modules, these are 0. Else,
-        pData->pPEBaseAddress = (CORDB_ADDRESS)NULL;
-        pData->nPESize = 0;
-
-        if (!fIsDynamic)
-        {
-            COUNT_T size = 0;
-            pData->pPEBaseAddress = PTR_TO_TADDR(pPEAssembly->GetDebuggerContents(&size));
-            pData->nPESize = (ULONG) size;
-        }
-
-        // In-memory is determined by whether the module has a filename.
-        pData->fInMemory = FALSE;
-        if (pPEAssembly != NULL)
-        {
-            pData->fInMemory = pPEAssembly->GetPath().IsEmpty();
-        }
+        COUNT_T size = 0;
+        pData->pPEBaseAddress = PTR_TO_TADDR(pPEAssembly->GetDebuggerContents(&size));
+        pData->nPESize = (ULONG) size;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    // In-memory is determined by whether the module has a filename.
+    pData->fInMemory = FALSE;
+    if (pPEAssembly != NULL)
+    {
+        pData->fInMemory = pPEAssembly->GetPath().IsEmpty();
+    }
 }
 
 
-// Implementation of IDacDbiInterface::EnumerateAssembliesInAppDomain.
-// Enumerate all the assemblies in the appdomain.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateAssembliesInAppDomain(VMPTR_AppDomain vmAppDomain, FP_ASSEMBLY_ENUMERATION_CALLBACK fpCallback, CALLBACK_DATA pUserData)
+// Enumerate all AppDomains in the process.
+void DacDbiInterfaceImpl::EnumerateAppDomains(
+    FP_APPDOMAIN_ENUMERATION_CALLBACK fpCallback,
+    void * pUserData)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    _ASSERTE(fpCallback != NULL);
+
+    // It's critical that we don't yield appdomains after the unload event has been sent.
+    // See code:IDacDbiInterface#Enumeration for details.
+    AppDomain * pAppDomain = AppDomain::GetCurrentDomain();
+
+    VMPTR_AppDomain vmAppDomain = VMPTR_AppDomain::NullPtr();
+    vmAppDomain.SetHostPtr(pAppDomain);
+    fpCallback(vmAppDomain, pUserData);
+}
+
+// Enumerate all Assemblies in an appdomain.
+void  DacDbiInterfaceImpl::EnumerateAssembliesInAppDomain(
+    VMPTR_AppDomain vmAppDomain,
+    FP_ASSEMBLY_ENUMERATION_CALLBACK fpCallback,
+    void * pUserData
+)
+{
+    DD_ENTER_MAY_THROW;
+
+    _ASSERTE(fpCallback != NULL);
+
+    // Iterate through all Assemblies (including shared) in the appdomain.
+    AppDomain::AssemblyIterator iterator;
+
+    // If the containing appdomain is unloading, then don't enumerate any assemblies
+    // in the domain. This is to enforce rules at code:IDacDbiInterface#Enumeration.
+    // See comment in code:DacDbiInterfaceImpl::EnumerateModulesInAssembly code for details.
+    AppDomain * pAppDomain = vmAppDomain.GetDacPtr();
+
+    if (pAppDomain == nullptr)
     {
-
-        _ASSERTE(fpCallback != NULL);
-
-        // Iterate through all Assemblies (including shared) in the appdomain.
-        AppDomain::AssemblyIterator iterator;
-
-        AppDomain * pAppDomain = vmAppDomain.GetDacPtr();
-
-        if (pAppDomain == nullptr)
-        {
-            return hr;
-        }
-
-        // Pass the magical flags to the loader enumerator to get all Execution-only assemblies.
-        iterator = pAppDomain->IterateAssembliesEx((AssemblyIterationFlags)(kIncludeLoading | kIncludeLoaded | kIncludeExecution));
-        CollectibleAssemblyHolder pAssembly;
-
-        while (iterator.Next(&pAssembly))
-        {
-            VMPTR_Assembly vmAssembly = VMPTR_Assembly::NullPtr();
-            vmAssembly.SetHostPtr(pAssembly);
-
-            fpCallback(vmAssembly, pUserData);
-        }
+        return;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    // Pass the magical flags to the loader enumerator to get all Execution-only assemblies.
+    iterator = pAppDomain->IterateAssembliesEx((AssemblyIterationFlags)(kIncludeLoading | kIncludeLoaded | kIncludeExecution));
+    CollectibleAssemblyHolder<Assembly *> pAssembly;
+
+    while (iterator.Next(pAssembly.This()))
+    {
+        VMPTR_DomainAssembly vmDomainAssembly = VMPTR_DomainAssembly::NullPtr();
+        vmDomainAssembly.SetHostPtr(pAssembly->GetDomainAssembly());
+
+        fpCallback(vmDomainAssembly, pUserData);
+    }
+}
+
+// Implementation of IDacDbiInterface::EnumerateModulesInAssembly,
+// Enumerate all the modules (non-resource) in an assembly.
+void DacDbiInterfaceImpl::EnumerateModulesInAssembly(
+    VMPTR_DomainAssembly vmAssembly,
+    FP_MODULE_ENUMERATION_CALLBACK fpCallback,
+    void * pUserData)
+{
+    DD_ENTER_MAY_THROW;
+
+    _ASSERTE(fpCallback != NULL);
+
+    DomainAssembly * pDomainAssembly = vmAssembly.GetDacPtr();
+
+    // Debugger isn't notified of Resource / Inspection-only modules.
+    if (pDomainAssembly->GetAssembly()->GetModule()->IsVisibleToDebugger())
+    {
+        // If domain assembly isn't yet loaded, just return
+        if (!pDomainAssembly->GetAssembly()->IsLoaded())
+            return;
+
+        VMPTR_DomainAssembly vmDomainAssembly = VMPTR_DomainAssembly::NullPtr();
+        vmDomainAssembly.SetHostPtr(pDomainAssembly);
+
+        fpCallback(vmDomainAssembly, pUserData);
+    }
 }
 
 // Implementation of IDacDbiInterface::ResolveAssembly
 // Returns NULL if not found.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::ResolveAssembly(VMPTR_Assembly vmScope, mdToken tkAssemblyRef, OUT VMPTR_Assembly * pRetVal)
+VMPTR_DomainAssembly DacDbiInterfaceImpl::ResolveAssembly(
+    VMPTR_DomainAssembly vmScope,
+    mdToken tkAssemblyRef)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+
+    DomainAssembly * pDomainAssembly  = vmScope.GetDacPtr();
+    Module     * pModule      = pDomainAssembly->GetAssembly()->GetModule();
+
+    VMPTR_DomainAssembly vmDomainAssembly = VMPTR_DomainAssembly::NullPtr();
+
+    Assembly * pAssembly = pModule->LookupAssemblyRef(tkAssemblyRef);
+    if (pAssembly != NULL)
     {
-        Assembly * pScopeAssembly = vmScope.GetDacPtr();
-        Module *   pModule        = pScopeAssembly->GetModule();
-
-        VMPTR_Assembly vmAssembly = VMPTR_Assembly::NullPtr();
-
-        Assembly * pReferencedAssembly = pModule->LookupAssemblyRef(tkAssemblyRef);
-        if (pReferencedAssembly != NULL)
-        {
-            vmAssembly.SetHostPtr(pReferencedAssembly);
-        }
-        *pRetVal = vmAssembly;
+        DomainAssembly * pDomainAssembly = pAssembly->GetDomainAssembly();
+        vmDomainAssembly.SetHostPtr(pDomainAssembly);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    return vmDomainAssembly;
 }
 
 // When stopped at an event, request a synchronization.
 // See DacDbiInterface.h for full comments
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::RequestSyncAtEvent()
+void DacDbiInterfaceImpl::RequestSyncAtEvent()
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    // To request a sync, we just need to set g_pDebugger->m_RSRequestedSync high.
+    if (g_pDebugger != NULL)
     {
+        TADDR addr = PTR_HOST_MEMBER_TADDR(Debugger, g_pDebugger, m_RSRequestedSync);
 
-        // To request a sync, we just need to set g_pDebugger->m_RSRequestedSync high.
-        if (g_pDebugger != NULL)
-        {
-            TADDR addr = PTR_HOST_MEMBER_TADDR(Debugger, g_pDebugger, m_RSRequestedSync);
+        BOOL fTrue = TRUE;
+        SafeWriteStructOrThrow<BOOL>(addr, &fTrue);
 
-            BOOL fTrue = TRUE;
-            SafeWriteStructOrThrow<BOOL>(addr, &fTrue);
-
-        }
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::SetSendExceptionsOutsideOfJMC(BOOL sendExceptionsOutsideOfJMC)
+HRESULT DacDbiInterfaceImpl::SetSendExceptionsOutsideOfJMC(BOOL sendExceptionsOutsideOfJMC)
 {
     DD_ENTER_MAY_THROW
 
@@ -4568,452 +4352,353 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::SetSendExceptionsOutsideOfJMC(BOO
 
 // Notify the debuggee that a debugger attach is pending.
 // See DacDbiInterface.h for full comments
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::MarkDebuggerAttachPending()
+void DacDbiInterfaceImpl::MarkDebuggerAttachPending()
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    if (g_pDebugger != NULL)
     {
+        DWORD flags = g_CORDebuggerControlFlags;
+        flags |= DBCF_PENDING_ATTACH;
 
-        if (g_pDebugger != NULL)
-        {
-            DWORD flags = g_CORDebuggerControlFlags;
-            flags |= DBCF_PENDING_ATTACH;
-
-            // Uses special DAC writing. PTR_TO_TADDR doesn't fetch for globals.
-            // @dbgtodo  dac support - the exact mechanism of writing to the target needs to be flushed out,
-            // especially as it relates to DAC cop and enforcing undac-ized writes.
-            g_CORDebuggerControlFlags = flags;
-        }
-        else
-        {
-            // Caller should have guaranteed that the LS is loaded.
-            // If we're detaching, then don't throw because we don't care.
-            ThrowHR(CORDBG_E_NOTREADY);
-        }
+        // Uses special DAC writing. PTR_TO_TADDR doesn't fetch for globals.
+        // @dbgtodo  dac support - the exact mechanism of writing to the target needs to be flushed out,
+        // especially as it relates to DAC cop and enforcing undac-ized writes.
+        g_CORDebuggerControlFlags = flags;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else
+    {
+        // Caller should have guaranteed that the LS is loaded.
+        // If we're detaching, then don't throw because we don't care.
+        ThrowHR(CORDBG_E_NOTREADY);
+    }
 }
 
 
 // Notify the debuggee that a debugger is attached.
 // See DacDbiInterface.h for full comments
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::MarkDebuggerAttached(BOOL fAttached)
+void DacDbiInterfaceImpl::MarkDebuggerAttached(BOOL fAttached)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    if (g_pDebugger != NULL)
     {
+        // To be attached, we need to set the following
+        //   g_CORDebuggerControlFlags |= DBCF_ATTACHED;
+        // To detach (if !fAttached), we need to do the opposite.
 
-        if (g_pDebugger != NULL)
+        DWORD flags = g_CORDebuggerControlFlags;
+        if (fAttached)
         {
-            // To be attached, we need to set the following
-            //   g_CORDebuggerControlFlags |= DBCF_ATTACHED;
-            // To detach (if !fAttached), we need to do the opposite.
-
-            DWORD flags = g_CORDebuggerControlFlags;
-            if (fAttached)
-            {
-                flags |= DBCF_ATTACHED;
-            }
-            else
-            {
-                flags &= ~ (DBCF_ATTACHED | DBCF_PENDING_ATTACH);
-            }
-
-            // Uses special DAC writing. PTR_TO_TADDR doesn't fetch for globals.
-            // @dbgtodo  dac support - the exact mechanism of writing to the target needs to be flushed out,
-            // especially as it relates to DAC cop and enforcing undac-ized writes.
-            g_CORDebuggerControlFlags = flags;
+            flags |= DBCF_ATTACHED;
         }
-        else if (fAttached)
+        else
         {
-            // Caller should have guaranteed that the LS is loaded.
-            // If we're detaching, then don't throw because we don't care.
-            ThrowHR(CORDBG_E_NOTREADY);
+            flags &= ~ (DBCF_ATTACHED | DBCF_PENDING_ATTACH);
         }
 
+        // Uses special DAC writing. PTR_TO_TADDR doesn't fetch for globals.
+        // @dbgtodo  dac support - the exact mechanism of writing to the target needs to be flushed out,
+        // especially as it relates to DAC cop and enforcing undac-ized writes.
+        g_CORDebuggerControlFlags = flags;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else if (fAttached)
+    {
+        // Caller should have guaranteed that the LS is loaded.
+        // If we're detaching, then don't throw because we don't care.
+        ThrowHR(CORDBG_E_NOTREADY);
+    }
+
 }
 
 
 
 // Enumerate all threads in the process.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateThreads(FP_THREAD_ENUMERATION_CALLBACK fpCallback, CALLBACK_DATA pUserData)
+void DacDbiInterfaceImpl::EnumerateThreads(FP_THREAD_ENUMERATION_CALLBACK fpCallback, void * pUserData)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    if (ThreadStore::s_pThreadStore == NULL)
+    {
+        return;
+    }
+
+    Thread *pThread = ThreadStore::GetThreadList(NULL);
+
+    while (pThread != NULL)
     {
 
-        if (ThreadStore::s_pThreadStore == NULL)
+        // Don't want to publish threads via enumeration before they're ready to be inspected.
+        // Use the same window that we used in whidbey.
+        Thread::ThreadState threadState = pThread->GetSnapshotState();
+        if (!((IsThreadMarkedDeadWorker(pThread)) || (threadState & Thread::TS_Unstarted)))
         {
-            return hr;
+            VMPTR_Thread vmThread = VMPTR_Thread::NullPtr();
+            vmThread.SetHostPtr(pThread);
+            fpCallback(vmThread, pUserData);
         }
 
-        Thread *pThread = ThreadStore::GetThreadList(NULL);
-
-        while (pThread != NULL)
-        {
-
-            // Don't want to publish threads via enumeration before they're ready to be inspected.
-            // Use the same window that we used in whidbey.
-            Thread::ThreadState threadState = pThread->GetState();
-            if (!((threadState & Thread::TS_Stopped) || (threadState & Thread::TS_Unstarted)))
-            {
-                VMPTR_Thread vmThread = VMPTR_Thread::NullPtr();
-                vmThread.SetHostPtr(pThread);
-                fpCallback(vmThread, pUserData);
-            }
-
-            pThread = ThreadStore::GetThreadList(pThread);
-        }
+        pThread = ThreadStore::GetThreadList(pThread);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
 }
 
 // public implementation of IsThreadMarkedDead
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsThreadMarkedDead(VMPTR_Thread vmThread, OUT BOOL * pResult)
+bool DacDbiInterfaceImpl::IsThreadMarkedDead(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
-
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-        Thread * pThread = vmThread.GetDacPtr();
-        *pResult = (pThread->GetState() & Thread::TS_Stopped) != 0;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    Thread * pThread = vmThread.GetDacPtr();
+    return IsThreadMarkedDeadWorker(pThread);
 }
 
+// Private worker for IsThreadMarkedDead
+//
+// Arguments:
+//    pThread - valid thread to check if dead
+//
+// Returns:
+//    true iff thread is marked as dead.
+//
+// Notes:
+//    This is an internal method that skips public validation.
+//    See code:IDacDbiInterface::#IsThreadMarkedDead for purpose.
+bool DacDbiInterfaceImpl::IsThreadMarkedDeadWorker(Thread * pThread)
+{
+    _ASSERTE(pThread != NULL);
+
+    Thread::ThreadState threadState = pThread->GetSnapshotState();
+
+    bool fIsDead = (threadState & Thread::TS_Dead) != 0;
+
+    return fIsDead;
+}
+
+
 // Return the handle of the specified thread.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetThreadHandle(VMPTR_Thread vmThread, OUT HANDLE * pRetVal)
+HANDLE DacDbiInterfaceImpl::GetThreadHandle(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-#ifdef TARGET_WINDOWS
-        Thread * pThread = vmThread.GetDacPtr();
-        *pRetVal = pThread->GetThreadHandle();
-#else
-        *pRetVal = NULL;
-#endif // TARGET_WINDOWS
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    Thread * pThread = vmThread.GetDacPtr();
+    return pThread->GetThreadHandle();
 }
 
 // Return the object handle for the managed Thread object corresponding to the specified thread.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetThreadObject(VMPTR_Thread vmThread, OUT VMPTR_OBJECTHANDLE * pRetVal)
+VMPTR_OBJECTHANDLE DacDbiInterfaceImpl::GetThreadObject(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    Thread * pThread = vmThread.GetDacPtr();
+    Thread::ThreadState threadState = pThread->GetSnapshotState();
+
+    if ( (threadState & Thread::TS_Dead) ||
+         (threadState & Thread::TS_Unstarted) ||
+         (threadState & Thread::TS_Detached) ||
+         g_fProcessDetach )
     {
-
-        Thread * pThread = vmThread.GetDacPtr();
-        Thread::ThreadState threadState = pThread->GetState();
-
-        if ( (threadState & Thread::TS_Stopped) ||
-             (threadState & Thread::TS_Unstarted) ||
-             (threadState & Thread::TS_Detached) ||
-             g_fProcessDetach )
-        {
-            ThrowHR(CORDBG_E_BAD_THREAD_STATE);
-        }
-        else
-        {
-            VMPTR_OBJECTHANDLE vmObjHandle = VMPTR_OBJECTHANDLE::NullPtr();
-            vmObjHandle.SetDacTargetPtr(pThread->GetExposedObjectHandleForDebugger());
-            *pRetVal = vmObjHandle;
-        }
+        ThrowHR(CORDBG_E_BAD_THREAD_STATE);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else
+    {
+        VMPTR_OBJECTHANDLE vmObjHandle = VMPTR_OBJECTHANDLE::NullPtr();
+        vmObjHandle.SetDacTargetPtr(pThread->GetExposedObjectHandleForDebugger());
+        return vmObjHandle;
+    }
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetThreadAllocInfo(VMPTR_Thread vmThread, DacThreadAllocInfo* threadAllocInfo)
+void DacDbiInterfaceImpl::GetThreadAllocInfo(VMPTR_Thread        vmThread,
+                                             DacThreadAllocInfo* threadAllocInfo)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    Thread * pThread = vmThread.GetDacPtr();
+    gc_alloc_context* allocContext = pThread->GetAllocContext();
+    if (allocContext != nullptr)
     {
-
-        Thread * pThread = vmThread.GetDacPtr();
-        gc_alloc_context* allocContext = pThread->GetAllocContext();
-        if (allocContext != nullptr)
-        {
-            threadAllocInfo->m_allocBytesSOH = allocContext->alloc_bytes - (allocContext->alloc_limit - allocContext->alloc_ptr);
-            threadAllocInfo->m_allocBytesUOH = allocContext->alloc_bytes_uoh;
-        }
-        else
-        {
-                threadAllocInfo->m_allocBytesSOH = 0;
-                threadAllocInfo->m_allocBytesUOH = 0;
-        }
+        threadAllocInfo->m_allocBytesSOH = allocContext->alloc_bytes - (allocContext->alloc_limit - allocContext->alloc_ptr);
+        threadAllocInfo->m_allocBytesUOH = allocContext->alloc_bytes_uoh;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else
+    {
+            threadAllocInfo->m_allocBytesSOH = 0;
+            threadAllocInfo->m_allocBytesUOH = 0;
+    }
 }
 
-// Set and reset the DCTS_UserSuspend bit on the DebuggerControlledThreadState of the specified thread
+// Set and reset the TSNC_DebuggerUserSuspend bit on the state of the specified thread
 // according to the CorDebugThreadState.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::SetDebugState(VMPTR_Thread vmThread, CorDebugThreadState debugState)
+void DacDbiInterfaceImpl::SetDebugState(VMPTR_Thread        vmThread,
+                                        CorDebugThreadState debugState)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    Thread * pThread = vmThread.GetDacPtr();
+
+    // update the field on the host copy
+    if (debugState == THREAD_SUSPEND)
     {
-
-        Thread * pThread = vmThread.GetDacPtr();
-
-        // update the field on the host copy
-        if (debugState == THREAD_SUSPEND)
-        {
-            pThread->SetDebuggerControlledThreadState(Thread::DCTS_UserSuspend);
-        }
-        else if (debugState == THREAD_RUN)
-        {
-            pThread->ResetDebuggerControlledThreadState(Thread::DCTS_UserSuspend);
-        }
-        else
-        {
-            ThrowHR(E_INVALIDARG);
-        }
-
-        // update the field on the target copy
-        TADDR taThreadState = PTR_HOST_MEMBER_TADDR(Thread, pThread, m_DebuggerControlledThreadState);
-        Thread::DebuggerControlledThreadState localState = pThread->m_DebuggerControlledThreadState.Load();
-        SafeWriteStructOrThrow<Thread::DebuggerControlledThreadState>(taThreadState, &localState);
+        pThread->SetThreadStateNC(Thread::TSNC_DebuggerUserSuspend);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else if (debugState == THREAD_RUN)
+    {
+        pThread->ResetThreadStateNC(Thread::TSNC_DebuggerUserSuspend);
+    }
+    else
+    {
+        ThrowHR(E_INVALIDARG);
+    }
+
+    // update the field on the target copy
+    TADDR taThreadState = PTR_HOST_MEMBER_TADDR(Thread, pThread, m_StateNC);
+    SafeWriteStructOrThrow<Thread::ThreadStateNoConcurrency>(taThreadState, &(pThread->m_StateNC));
 }
 
 // Gets the debugger unhandled exception threadstate flag
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::HasUnhandledException(VMPTR_Thread vmThread, OUT BOOL * pResult)
+BOOL DacDbiInterfaceImpl::HasUnhandledException(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    Thread * pThread = vmThread.GetDacPtr();
+
+    // some managed exceptions don't have any underlying
+    // native exception processing going on. They just consist
+    // of a managed throwable that we have stashed away followed
+    // by a debugger notification and some form of failfast.
+    // Everything that comes through EEFatalError is in this category
+    if(pThread->IsLastThrownObjectUnhandled())
     {
-
-        Thread * pThread = vmThread.GetDacPtr();
-
-        // some managed exceptions don't have any underlying
-        // native exception processing going on. They just consist
-        // of a managed throwable that we have stashed away followed
-        // by a debugger notification and some form of failfast.
-        // Everything that comes through EEFatalError is in this category
-        if(pThread->IsLastThrownObjectUnhandled())
-        {
-            *pResult = TRUE;
-        }
-        else
-        {
-            // most managed exceptions are just a throwable bound to a
-            // native exception. In that case this handle will be non-null
-            OBJECTHANDLE ohException = pThread->GetThrowableAsPseudoHandle();
-            if (ohException != (OBJECTHANDLE)NULL)
-            {
-                // during the UEF we set the unhandled bit, if it is set the exception
-                // was unhandled
-                // however if the exception has intercept info then we consider it handled
-                // again
-                *pResult = pThread->GetExceptionState()->GetFlags()->IsUnhandled() &&
-                    !(pThread->GetExceptionState()->GetFlags()->DebuggerInterceptInfo());
-            }
-            else
-            {
-                *pResult = FALSE;
-            }
-        }
+        return TRUE;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    // most managed exceptions are just a throwable bound to a
+    // native exception. In that case this handle will be non-null
+    OBJECTHANDLE ohException = pThread->GetThrowableAsHandle();
+    if (ohException != (OBJECTHANDLE)NULL)
+    {
+        // during the UEF we set the unhandled bit, if it is set the exception
+        // was unhandled
+        // however if the exception has intercept info then we consider it handled
+        // again
+        return pThread->GetExceptionState()->GetFlags()->IsUnhandled() &&
+            !(pThread->GetExceptionState()->GetFlags()->DebuggerInterceptInfo());
+    }
+
+    return FALSE;
 }
 
 // Return the user state of the specified thread.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetUserState(VMPTR_Thread vmThread, OUT CorDebugUserState * pRetVal)
+CorDebugUserState DacDbiInterfaceImpl::GetUserState(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    UINT result = 0;
+    result = GetPartialUserState(vmThread);
+
+    if (!IsThreadAtGCSafePlace(vmThread))
     {
-
-        UINT result = 0;
-        CorDebugUserState partialState;
-        IfFailThrow(GetPartialUserState(vmThread, &partialState));
-        result = (UINT)partialState;
-
-        if (!IsThreadAtGCSafePlace(vmThread))
-        {
-            result |= USER_UNSAFE_POINT;
-        }
-
-        *pRetVal = (CorDebugUserState)result;
+        result |= USER_UNSAFE_POINT;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    return (CorDebugUserState)result;
 }
 
 
 // Return the connection ID of the specified thread.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetConnectionID(VMPTR_Thread vmThread, OUT CONNID * pRetVal)
+CONNID DacDbiInterfaceImpl::GetConnectionID(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-
-        *pRetVal = INVALID_CONNECTION_ID;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    return INVALID_CONNECTION_ID;
 }
 
 // Return the task ID of the specified thread.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTaskID(VMPTR_Thread vmThread, OUT TASKID * pRetVal)
+TASKID DacDbiInterfaceImpl::GetTaskID(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-
-        *pRetVal = INVALID_TASK_ID;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    return INVALID_TASK_ID;
 }
 
 // Return the OS thread ID of the specified thread
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::TryGetVolatileOSThreadID(VMPTR_Thread vmThread, OUT DWORD * pRetVal)
+DWORD DacDbiInterfaceImpl::TryGetVolatileOSThreadID(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    Thread * pThread = vmThread.GetDacPtr();
+    _ASSERTE(pThread != NULL);
+
+    DWORD dwThreadId = pThread->GetOSThreadIdForDebugger();
+
+    // If the thread ID is a the magical cookie value, then this is really
+    // a switched out thread and doesn't have an OS tid. In that case, the
+    // DD contract is to return 0 (a much more sane value)
+    const DWORD dwSwitchedOutThreadId = SWITCHED_OUT_FIBER_OSID;
+    if (dwThreadId == dwSwitchedOutThreadId)
     {
-
-        Thread * pThread = vmThread.GetDacPtr();
-        _ASSERTE(pThread != NULL);
-
-        DWORD dwThreadId = pThread->GetOSThreadIdForDebugger();
-
-        // If the thread ID is a the magical cookie value, then this is really
-        // a switched out thread and doesn't have an OS tid. In that case, the
-        // DD contract is to return 0 (a much more sane value)
-        const DWORD dwSwitchedOutThreadId = SWITCHED_OUT_FIBER_OSID;
-        if (dwThreadId == dwSwitchedOutThreadId)
-        {
-            *pRetVal = 0;
-        }
-        else
-        {
-            *pRetVal = dwThreadId;
-        }
+        return 0;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    return dwThreadId;
 }
 
 // Return the unique thread ID of the specified thread.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetUniqueThreadID(VMPTR_Thread vmThread, OUT DWORD * pRetVal)
+DWORD DacDbiInterfaceImpl::GetUniqueThreadID(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    Thread * pThread = vmThread.GetDacPtr();
+    _ASSERTE(pThread != NULL);
 
-        Thread * pThread = vmThread.GetDacPtr();
-        _ASSERTE(pThread != NULL);
-
-        *pRetVal = pThread->GetOSThreadId();
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    return pThread->GetOSThreadId();
 }
 
 // Return the object handle to the managed Exception object of the current exception
 // on the specified thread.  The return value could be NULL if there is no current exception.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetCurrentException(VMPTR_Thread vmThread, OUT VMPTR_OBJECTHANDLE * pRetVal)
+VMPTR_OBJECTHANDLE DacDbiInterfaceImpl::GetCurrentException(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    Thread * pThread = vmThread.GetDacPtr();
+
+    // OBJECTHANDLEs are really just TADDRs.
+    OBJECTHANDLE ohException = pThread->GetThrowableAsHandle();        // ohException can be NULL
+
+    if (ohException == (OBJECTHANDLE)NULL)
     {
-
-        Thread * pThread = vmThread.GetDacPtr();
-
-        OBJECTHANDLE ohException = pThread->GetThrowableAsPseudoHandle();
-
-        if (ohException == (OBJECTHANDLE)NULL)
+        if (pThread->IsLastThrownObjectUnhandled())
         {
-            if (pThread->IsLastThrownObjectUnhandled())
-            {
-                ohException = pThread->LastThrownObjectHandle();
-            }
+            ohException = pThread->LastThrownObjectHandle();
         }
-
-        VMPTR_OBJECTHANDLE vmObjHandle;
-        vmObjHandle.SetDacTargetPtr(ohException);
-        *pRetVal = vmObjHandle;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    VMPTR_OBJECTHANDLE vmObjHandle;
+    vmObjHandle.SetDacTargetPtr(ohException);
+    return vmObjHandle;
 }
 
 // Return the object handle to the managed object for a given CCW pointer.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetObjectForCCW(CORDB_ADDRESS ccwPtr, OUT VMPTR_OBJECTHANDLE * pRetVal)
+VMPTR_OBJECTHANDLE DacDbiInterfaceImpl::GetObjectForCCW(CORDB_ADDRESS ccwPtr)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    OBJECTHANDLE ohCCW = (OBJECTHANDLE)NULL;
+
+#ifdef FEATURE_COMWRAPPERS
+    if (DACTryGetComWrappersHandleFromCCW(ccwPtr, &ohCCW) != S_OK)
     {
-
-        OBJECTHANDLE ohCCW = (OBJECTHANDLE)NULL;
-
-    #ifdef FEATURE_COMWRAPPERS
-        if (DACTryGetComWrappersHandleFromCCW(ccwPtr, &ohCCW) != S_OK)
-        {
-    #endif
-    #ifdef FEATURE_COMINTEROP
-        ComCallWrapper *pCCW = DACGetCCWFromAddress(ccwPtr);
-        if (pCCW)
-        {
-            ohCCW = pCCW->GetObjectHandle();
-        }
-    #endif
-    #ifdef FEATURE_COMWRAPPERS
-        }
-    #endif
-
-        VMPTR_OBJECTHANDLE vmObjHandle;
-        vmObjHandle.SetDacTargetPtr(ohCCW);
-        *pRetVal = vmObjHandle;
+#endif
+#ifdef FEATURE_COMINTEROP
+    ComCallWrapper *pCCW = DACGetCCWFromAddress(ccwPtr);
+    if (pCCW)
+    {
+        ohCCW = pCCW->GetObjectHandle();
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+#endif
+#ifdef FEATURE_COMWRAPPERS
+    }
+#endif
+
+    VMPTR_OBJECTHANDLE vmObjHandle;
+    vmObjHandle.SetDacTargetPtr(ohCCW);
+    return vmObjHandle;
 }
 
 // Return the object handle to the managed CustomNotification object of the current notification
@@ -5024,72 +4709,51 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetObjectForCCW(CORDB_ADDRESS ccw
 // if and only if we are currently inside a CustomNotification Callback (or a dump was generated while in this
 // callback)
 //
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetCurrentCustomDebuggerNotification(VMPTR_Thread vmThread, OUT VMPTR_OBJECTHANDLE * pRetVal)
+VMPTR_OBJECTHANDLE DacDbiInterfaceImpl::GetCurrentCustomDebuggerNotification(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    Thread * pThread = vmThread.GetDacPtr();
 
-        Thread * pThread = vmThread.GetDacPtr();
+    // OBJECTHANDLEs are really just TADDRs.
+    OBJECTHANDLE ohNotification = pThread->GetThreadCurrNotification();        // ohNotification can be NULL
 
-        // OBJECTHANDLEs are really just TADDRs.
-        OBJECTHANDLE ohNotification = pThread->GetThreadCurrNotification();        // ohNotification can be NULL
-
-        VMPTR_OBJECTHANDLE vmObjHandle;
-        vmObjHandle.SetDacTargetPtr(ohNotification);
-        *pRetVal = vmObjHandle;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    VMPTR_OBJECTHANDLE vmObjHandle;
+    vmObjHandle.SetDacTargetPtr(ohNotification);
+    return vmObjHandle;
 }
 
 // Return the current appdomain.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetCurrentAppDomain(OUT VMPTR_AppDomain * pRetVal)
+VMPTR_AppDomain DacDbiInterfaceImpl::GetCurrentAppDomain()
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-
-        AppDomain * pAppDomain = AppDomain::GetCurrentDomain();
-        VMPTR_AppDomain vmAppDomain = VMPTR_AppDomain::NullPtr();
-        vmAppDomain.SetDacTargetPtr(PTR_HOST_TO_TADDR(pAppDomain));
-        *pRetVal = vmAppDomain;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    AppDomain * pAppDomain = AppDomain::GetCurrentDomain();
+    VMPTR_AppDomain vmAppDomain = VMPTR_AppDomain::NullPtr();
+    vmAppDomain.SetDacTargetPtr(PTR_HOST_TO_TADDR(pAppDomain));
+    return vmAppDomain;
 }
 
 
 // Returns a bitfield reflecting the managed debugging state at the time of
 // the jit attach.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetAttachStateFlags(OUT CLR_DEBUGGING_PROCESS_FLAGS * pRetVal)
+CLR_DEBUGGING_PROCESS_FLAGS DacDbiInterfaceImpl::GetAttachStateFlags()
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    CLR_DEBUGGING_PROCESS_FLAGS res = (CLR_DEBUGGING_PROCESS_FLAGS)0;
+    if (g_pDebugger != NULL)
     {
-
-        CLR_DEBUGGING_PROCESS_FLAGS res = (CLR_DEBUGGING_PROCESS_FLAGS)0;
-        if (g_pDebugger != NULL)
-        {
-            res = g_pDebugger->GetAttachStateFlags();
-        }
-        else
-        {
-            // When launching the process under a managed debugger we
-            // request these flags when CLR is loaded (before g_pDebugger
-            // had a chance to be initialized). In these cases simply
-            // return 0
-        }
-        *pRetVal = res;
+        res = g_pDebugger->GetAttachStateFlags();
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else
+    {
+        // When launching the process under a managed debugger we
+        // request these flags when CLR is loaded (before g_pDebugger
+        // had a chance to be initialized). In these cases simply
+        // return 0
+    }
+    return res;
 }
 
 //---------------------------------------------------------------------------------------
@@ -5255,417 +4919,360 @@ void DacDbiInterfaceImpl::WriteExceptionRecordHelper(CORDB_ADDRESS pRemotePtr,
 }
 
 // Implement IDacDbiInterface::Hijack
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::Hijack(VMPTR_Thread vmThread, ULONG32 dwThreadId, const EXCEPTION_RECORD * pRecord, T_CONTEXT * pOriginalContext, ULONG32 cbSizeContext, EHijackReason::EHijackReason reason, void * pUserData, CORDB_ADDRESS * pRemoteContextAddr)
+void DacDbiInterfaceImpl::Hijack(
+    VMPTR_Thread                 vmThread,
+    ULONG32                      dwThreadId,
+    const EXCEPTION_RECORD *     pRecord,
+    T_CONTEXT *                  pOriginalContext,
+    ULONG32                      cbSizeContext,
+    EHijackReason::EHijackReason reason,
+    void *                       pUserData,
+    CORDB_ADDRESS *              pRemoteContextAddr)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    //
+    // Validate parameters
+    //
+
+    // pRecord may be NULL if we're not hijacking at an exception
+    // pOriginalContext may be NULL if caller doesn't want a copy of the context.
+    // (The hijack function already has the context)
+    _ASSERTE((pOriginalContext == NULL) == (cbSizeContext == 0));
+    _ASSERTE(EHijackReason::IsValid(reason));
+#ifdef TARGET_UNIX
+    _ASSERTE(!"Not supported on this platform");
+#endif
+
+    //
+    // If we hijack a thread which might not be managed we can set vmThread = NULL
+    // The only side-effect in this case is that we can't reuse CONTEXT and
+    // EXCEPTION_RECORD space on the stack by an already underway in-process exception
+    // filter. If you depend on those being used and updated you must provide the vmThread
+    //
+    Thread* pThread = NULL;
+    if(!vmThread.IsNull())
     {
-
-        //
-        // Validate parameters
-        //
-
-        // pRecord may be NULL if we're not hijacking at an exception
-        // pOriginalContext may be NULL if caller doesn't want a copy of the context.
-        // (The hijack function already has the context)
-        _ASSERTE((pOriginalContext == NULL) == (cbSizeContext == 0));
-        _ASSERTE(EHijackReason::IsValid(reason));
-    #ifdef TARGET_UNIX
-        _ASSERTE(!"Not supported on this platform");
-    #endif
-
-        //
-        // If we hijack a thread which might not be managed we can set vmThread = NULL
-        // The only side-effect in this case is that we can't reuse CONTEXT and
-        // EXCEPTION_RECORD space on the stack by an already underway in-process exception
-        // filter. If you depend on those being used and updated you must provide the vmThread
-        //
-        Thread* pThread = NULL;
-        if(!vmThread.IsNull())
-        {
-            pThread = vmThread.GetDacPtr();
-            _ASSERTE(pThread->GetOSThreadIdForDebugger() == dwThreadId);
-        }
-
-        TADDR pfnHijackFunction = GetHijackAddress();
-
-        //
-        // Setup context for hijack
-        //
-        T_CONTEXT ctx;
-    #if !defined(CROSS_COMPILE) && !defined(TARGET_WINDOWS) && (defined(DTCONTEXT_IS_AMD64) || defined(DTCONTEXT_IS_ARM64))
-        // If the host or target is not Windows, then we can assume that the DT_CONTEXT
-        // is the same as the T_CONTEXT, except for the XSTATE registers.
-        static_assert(sizeof(DT_CONTEXT) == offsetof(T_CONTEXT, XStateFeaturesMask), "DT_CONTEXT does not include the XSTATE registers");
-    #else
-        // Since Dac + DBI are tightly coupled, context sizes should be the same.
-        static_assert(sizeof(DT_CONTEXT) == sizeof(T_CONTEXT), "DT_CONTEXT size must equal the T_CONTEXT size");
-    #endif
-        HRESULT hr = m_pTarget->GetThreadContext(
-            dwThreadId,
-            CONTEXT_FULL | CONTEXT_FLOATING_POINT
-    #ifdef CONTEXT_EXTENDED_REGISTERS
-            | CONTEXT_EXTENDED_REGISTERS
-    #endif
-            ,
-            sizeof(DT_CONTEXT),
-            (BYTE*) &ctx);
-        IfFailThrow(hr);
-
-        // If caller requested, copy back the original context that we're hijacking from.
-        if (pOriginalContext != NULL)
-        {
-            // Since Dac + DBI are tightly coupled, context sizes should be the same.
-            if (cbSizeContext != sizeof(T_CONTEXT))
-            {
-                ThrowHR(E_INVALIDARG);
-            }
-
-            memcpy(pOriginalContext, &ctx, cbSizeContext);
-        }
-
-        // Make sure the trace flag isn't on. This can happen if we were single stepping the thread when we faulted. This
-        // will ensure that we don't try to single step through the OS's exception logic, which greatly confuses our second
-        // chance hijack logic. This also mimics what the OS does for us automaically when single stepping in process, i.e.,
-        // when you turn the trace flag on in-process and go, if there is a fault, the fault is reported and the trace flag
-        // is automatically turned off.
-        //
-        // The debugger could always re-enable the single-step flag if it wants to.
-    #ifndef FEATURE_EMULATE_SINGLESTEP
-        UnsetSSFlag(&ctx);
-    #endif
-
-        // Push pointers
-        void* espContext = NULL;
-        void* espRecord = NULL;
-        const void* pData = pUserData;
-
-        // @dbgtodo  cross-plat - this is not cross plat
-        CORDB_ADDRESS esp = GetSP(&ctx);
-
-        //
-        // Find out where the OS exception dispatcher has pushed the EXCEPTION_RECORD and CONTEXT. The ExInfo
-        // has pointers to these data structures, but when we get the unhandled exception notification,
-        // the OS exception dispatcher is no longer on the stack, so these pointers are no longer
-        // valid.  We need to either update these pointers in the ExInfo/ExcepionTracker, or reuse the stack
-        // space used by the OS exception dispatcher.  We are using the latter approach here.
-        //
-
-        CORDB_ADDRESS espOSContext = (CORDB_ADDRESS)NULL;
-        CORDB_ADDRESS espOSRecord  = (CORDB_ADDRESS)NULL;
-        if (pThread != NULL && pThread->IsExceptionInProgress())
-        {
-            espOSContext = (CORDB_ADDRESS)PTR_TO_TADDR(pThread->GetExceptionState()->GetContextRecord());
-            espOSRecord  = (CORDB_ADDRESS)PTR_TO_TADDR(pThread->GetExceptionState()->GetExceptionRecord());
-
-            // The managed exception may not be related to the unhandled exception for which we are trying to
-            // hijack.  An example would be when a thread hits a managed exception, VS tries to do func eval on
-            // the thread, but the func eval causes an unhandled exception (e.g. AV in mscorwks.dll).  In this
-            // case, the pointers stored on the ExInfo are closer to the root than the current SP of the thread.
-            // The check below makes sure we don't reuse the pointers in this case.
-            if (espOSContext < esp)
-            {
-                SafeWriteStructOrThrow(espOSContext, &ctx);
-                espContext = CORDB_ADDRESS_TO_PTR(espOSContext);
-
-                // We should have an EXCEPTION_RECORD if we are hijacked at an exception.
-                // We need to be careful when we overwrite the exception record.  On x86, the OS doesn't
-                // always push the full record onto the stack, and so we can't blindly use sizeof(EXCEPTION_RECORD).
-                // Instead, we have to look at the number of exception parameters and calculate the size.
-                _ASSERTE(pRecord != NULL);
-                WriteExceptionRecordHelper(espOSRecord, pRecord);
-                espRecord  = CORDB_ADDRESS_TO_PTR(espOSRecord);
-
-                esp = min(espOSContext, espOSRecord);
-            }
-        }
-
-        // If we haven't reused the pointers, then push everything at the leaf of the stack.
-        if (espContext == NULL)
-        {
-            _ASSERTE(espRecord == NULL);
-
-            // Push on full Context and ExceptionRecord structures. We'll then push pointers to these,
-            // and those pointers will serve as the actual args to the function.
-            espContext = CORDB_ADDRESS_TO_PTR(PushHelper(&esp, &ctx, TRUE));
-
-            // If caller didn't pass an exception-record, then we're not being hijacked at an exception.
-            // We'll just pass NULL for the exception-record to the Hijack function.
-            if (pRecord != NULL)
-            {
-                espRecord  = CORDB_ADDRESS_TO_PTR(PushHelper(&esp, pRecord, TRUE));
-            }
-        }
-
-        if(pRemoteContextAddr != NULL)
-        {
-            *pRemoteContextAddr = PTR_TO_CORDB_ADDRESS(espContext);
-        }
-
-        //
-        // Push args onto the stack to be able to call the hijack function
-        //
-
-        // Prototype of hijack is:
-        //     void __stdcall ExceptionHijackWorker(CONTEXT * pContext, EXCEPTION_RECORD * pRecord, EHijackReason, void * pData)
-        // Set up everything so that the hijack stub can just do a "call" instruction.
-        //
-        // Regarding stack overflow: We could do an explicit check against the thread's stack base limit.
-        // However, we don't need an explicit overflow check because if the stack does overflow,
-        // the hijack will just hit a regular stack-overflow exception.
-    #if defined(TARGET_X86)  // TARGET
-        // X86 calling convention is to push args on the stack in reverse order.
-        // If we fail here, the stack is written, but esp hasn't been committed yet so it shouldn't matter.
-        PushHelper(&esp, &pData, TRUE);
-        PushHelper(&esp, &reason, TRUE);
-        PushHelper(&esp, &espRecord, TRUE);
-        PushHelper(&esp, &espContext, TRUE);
-    #elif defined (TARGET_AMD64) // TARGET
-        // AMD64 calling convention is to place first 4 parameters in: rcx, rdx, r8 and r9
-        ctx.Rcx = (DWORD64) espContext;
-        ctx.Rdx = (DWORD64) espRecord;
-        ctx.R8  = (DWORD64) reason;
-        ctx.R9  = (DWORD64) pData;
-
-        // Caller must allocate stack space to spill for args.
-        // Push the arguments onto the outgoing argument homes.
-        // Make sure we push pointer-sized values to keep the stack aligned.
-        PushHelper(&esp, reinterpret_cast<SIZE_T *>(&(ctx.R9)), FALSE);
-        PushHelper(&esp, reinterpret_cast<SIZE_T *>(&(ctx.R8)), FALSE);
-        PushHelper(&esp, reinterpret_cast<SIZE_T *>(&(ctx.Rdx)), FALSE);
-        PushHelper(&esp, reinterpret_cast<SIZE_T *>(&(ctx.Rcx)), FALSE);
-    #elif defined(TARGET_ARM)
-        ctx.R0 = (DWORD)espContext;
-        ctx.R1 = (DWORD)espRecord;
-        ctx.R2 = (DWORD)reason;
-        ctx.R3 = (DWORD)pData;
-    #elif defined(TARGET_ARM64)
-        ctx.X0 = (DWORD64)espContext;
-        ctx.X1 = (DWORD64)espRecord;
-        ctx.X2 = (DWORD64)reason;
-        ctx.X3 = (DWORD64)pData;
-    #elif defined(TARGET_RISCV64)
-        ctx.A0 = (DWORD64)espContext;
-        ctx.A1 = (DWORD64)espRecord;
-        ctx.A2 = (DWORD64)reason;
-        ctx.A3 = (DWORD64)pData;
-    #elif defined(TARGET_LOONGARCH64)
-        ctx.A0 = (DWORD64)espContext;
-        ctx.A1 = (DWORD64)espRecord;
-        ctx.A2 = (DWORD64)reason;
-        ctx.A3 = (DWORD64)pData;
-    #else
-        PORTABILITY_ASSERT("CordbThread::HijackForUnhandledException is not implemented on this platform.");
-    #endif
-        SetSP(&ctx, CORDB_ADDRESS_TO_TADDR(esp));
-
-        // @dbgtodo  cross-plat - not cross-platform safe
-        SetIP(&ctx, pfnHijackFunction);
-
-        //
-        // Commit the context.
-        //
-        hr = m_pMutableTarget->SetThreadContext(dwThreadId, sizeof(DT_CONTEXT), reinterpret_cast<BYTE*> (&ctx));
-        IfFailThrow(hr);
+        pThread = vmThread.GetDacPtr();
+        _ASSERTE(pThread->GetOSThreadIdForDebugger() == dwThreadId);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    TADDR pfnHijackFunction = GetHijackAddress();
+
+    //
+    // Setup context for hijack
+    //
+    T_CONTEXT ctx;
+#if !defined(CROSS_COMPILE) && !defined(TARGET_WINDOWS) && (defined(DTCONTEXT_IS_AMD64) || defined(DTCONTEXT_IS_ARM64))
+    // If the host or target is not Windows, then we can assume that the DT_CONTEXT
+    // is the same as the T_CONTEXT, except for the XSTATE registers.
+    static_assert(sizeof(DT_CONTEXT) == offsetof(T_CONTEXT, XStateFeaturesMask), "DT_CONTEXT does not include the XSTATE registers");
+#else
+    // Since Dac + DBI are tightly coupled, context sizes should be the same.
+    static_assert(sizeof(DT_CONTEXT) == sizeof(T_CONTEXT), "DT_CONTEXT size must equal the T_CONTEXT size");
+#endif
+    HRESULT hr = m_pTarget->GetThreadContext(
+        dwThreadId,
+        CONTEXT_FULL | CONTEXT_FLOATING_POINT
+#ifdef CONTEXT_EXTENDED_REGISTERS
+        | CONTEXT_EXTENDED_REGISTERS
+#endif
+        ,
+        sizeof(DT_CONTEXT),
+        (BYTE*) &ctx);
+    IfFailThrow(hr);
+
+    // If caller requested, copy back the original context that we're hijacking from.
+    if (pOriginalContext != NULL)
+    {
+        // Since Dac + DBI are tightly coupled, context sizes should be the same.
+        if (cbSizeContext != sizeof(T_CONTEXT))
+        {
+            ThrowHR(E_INVALIDARG);
+        }
+
+        memcpy(pOriginalContext, &ctx, cbSizeContext);
+    }
+
+    // Make sure the trace flag isn't on. This can happen if we were single stepping the thread when we faulted. This
+    // will ensure that we don't try to single step through the OS's exception logic, which greatly confuses our second
+    // chance hijack logic. This also mimics what the OS does for us automaically when single stepping in process, i.e.,
+    // when you turn the trace flag on in-process and go, if there is a fault, the fault is reported and the trace flag
+    // is automatically turned off.
+    //
+    // The debugger could always re-enable the single-step flag if it wants to.
+#ifndef FEATURE_EMULATE_SINGLESTEP
+    UnsetSSFlag(reinterpret_cast<DT_CONTEXT *>(&ctx));
+#endif
+
+    // Push pointers
+    void* espContext = NULL;
+    void* espRecord = NULL;
+    const void* pData = pUserData;
+
+    // @dbgtodo  cross-plat - this is not cross plat
+    CORDB_ADDRESS esp = GetSP(&ctx);
+
+    //
+    // Find out where the OS exception dispatcher has pushed the EXCEPTION_RECORD and CONTEXT. The ExInfo
+    // has pointers to these data structures, but when we get the unhandled exception notification,
+    // the OS exception dispatcher is no longer on the stack, so these pointers are no longer
+    // valid.  We need to either update these pointers in the ExInfo/ExcepionTracker, or reuse the stack
+    // space used by the OS exception dispatcher.  We are using the latter approach here.
+    //
+
+    CORDB_ADDRESS espOSContext = (CORDB_ADDRESS)NULL;
+    CORDB_ADDRESS espOSRecord  = (CORDB_ADDRESS)NULL;
+    if (pThread != NULL && pThread->IsExceptionInProgress())
+    {
+        espOSContext = (CORDB_ADDRESS)PTR_TO_TADDR(pThread->GetExceptionState()->GetContextRecord());
+        espOSRecord  = (CORDB_ADDRESS)PTR_TO_TADDR(pThread->GetExceptionState()->GetExceptionRecord());
+
+        // The managed exception may not be related to the unhandled exception for which we are trying to
+        // hijack.  An example would be when a thread hits a managed exception, VS tries to do func eval on
+        // the thread, but the func eval causes an unhandled exception (e.g. AV in mscorwks.dll).  In this
+        // case, the pointers stored on the ExInfo are closer to the root than the current SP of the thread.
+        // The check below makes sure we don't reuse the pointers in this case.
+        if (espOSContext < esp)
+        {
+            SafeWriteStructOrThrow(espOSContext, &ctx);
+            espContext = CORDB_ADDRESS_TO_PTR(espOSContext);
+
+            // We should have an EXCEPTION_RECORD if we are hijacked at an exception.
+            // We need to be careful when we overwrite the exception record.  On x86, the OS doesn't
+            // always push the full record onto the stack, and so we can't blindly use sizeof(EXCEPTION_RECORD).
+            // Instead, we have to look at the number of exception parameters and calculate the size.
+            _ASSERTE(pRecord != NULL);
+            WriteExceptionRecordHelper(espOSRecord, pRecord);
+            espRecord  = CORDB_ADDRESS_TO_PTR(espOSRecord);
+
+            esp = min(espOSContext, espOSRecord);
+        }
+    }
+
+    // If we haven't reused the pointers, then push everything at the leaf of the stack.
+    if (espContext == NULL)
+    {
+        _ASSERTE(espRecord == NULL);
+
+        // Push on full Context and ExceptionRecord structures. We'll then push pointers to these,
+        // and those pointers will serve as the actual args to the function.
+        espContext = CORDB_ADDRESS_TO_PTR(PushHelper(&esp, &ctx, TRUE));
+
+        // If caller didn't pass an exception-record, then we're not being hijacked at an exception.
+        // We'll just pass NULL for the exception-record to the Hijack function.
+        if (pRecord != NULL)
+        {
+            espRecord  = CORDB_ADDRESS_TO_PTR(PushHelper(&esp, pRecord, TRUE));
+        }
+    }
+
+    if(pRemoteContextAddr != NULL)
+    {
+        *pRemoteContextAddr = PTR_TO_CORDB_ADDRESS(espContext);
+    }
+
+    //
+    // Push args onto the stack to be able to call the hijack function
+    //
+
+    // Prototype of hijack is:
+    //     void __stdcall ExceptionHijackWorker(CONTEXT * pContext, EXCEPTION_RECORD * pRecord, EHijackReason, void * pData)
+    // Set up everything so that the hijack stub can just do a "call" instruction.
+    //
+    // Regarding stack overflow: We could do an explicit check against the thread's stack base limit.
+    // However, we don't need an explicit overflow check because if the stack does overflow,
+    // the hijack will just hit a regular stack-overflow exception.
+#if defined(TARGET_X86)  // TARGET
+    // X86 calling convention is to push args on the stack in reverse order.
+    // If we fail here, the stack is written, but esp hasn't been committed yet so it shouldn't matter.
+    PushHelper(&esp, &pData, TRUE);
+    PushHelper(&esp, &reason, TRUE);
+    PushHelper(&esp, &espRecord, TRUE);
+    PushHelper(&esp, &espContext, TRUE);
+#elif defined (TARGET_AMD64) // TARGET
+    // AMD64 calling convention is to place first 4 parameters in: rcx, rdx, r8 and r9
+    ctx.Rcx = (DWORD64) espContext;
+    ctx.Rdx = (DWORD64) espRecord;
+    ctx.R8  = (DWORD64) reason;
+    ctx.R9  = (DWORD64) pData;
+
+    // Caller must allocate stack space to spill for args.
+    // Push the arguments onto the outgoing argument homes.
+    // Make sure we push pointer-sized values to keep the stack aligned.
+    PushHelper(&esp, reinterpret_cast<SIZE_T *>(&(ctx.R9)), FALSE);
+    PushHelper(&esp, reinterpret_cast<SIZE_T *>(&(ctx.R8)), FALSE);
+    PushHelper(&esp, reinterpret_cast<SIZE_T *>(&(ctx.Rdx)), FALSE);
+    PushHelper(&esp, reinterpret_cast<SIZE_T *>(&(ctx.Rcx)), FALSE);
+#elif defined(TARGET_ARM)
+    ctx.R0 = (DWORD)espContext;
+    ctx.R1 = (DWORD)espRecord;
+    ctx.R2 = (DWORD)reason;
+    ctx.R3 = (DWORD)pData;
+#elif defined(TARGET_ARM64)
+    ctx.X0 = (DWORD64)espContext;
+    ctx.X1 = (DWORD64)espRecord;
+    ctx.X2 = (DWORD64)reason;
+    ctx.X3 = (DWORD64)pData;
+#else
+    PORTABILITY_ASSERT("CordbThread::HijackForUnhandledException is not implemented on this platform.");
+#endif
+    SetSP(&ctx, CORDB_ADDRESS_TO_TADDR(esp));
+
+    // @dbgtodo  cross-plat - not cross-platform safe
+    SetIP(&ctx, pfnHijackFunction);
+
+    //
+    // Commit the context.
+    //
+    hr = m_pMutableTarget->SetThreadContext(dwThreadId, sizeof(DT_CONTEXT), reinterpret_cast<BYTE*> (&ctx));
+    IfFailThrow(hr);
 }
 
 // Return the filter CONTEXT on the LS.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetManagedStoppedContext(VMPTR_Thread vmThread, OUT CORDB_ADDRESS * pRetVal)
+VMPTR_CONTEXT DacDbiInterfaceImpl::GetManagedStoppedContext(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    VMPTR_CONTEXT vmContext = VMPTR_CONTEXT::NullPtr();
+
+    Thread * pThread = vmThread.GetDacPtr();
+    if (pThread->GetInteropDebuggingHijacked())
     {
-
-        CORDB_ADDRESS contextAddr = (CORDB_ADDRESS)NULL;
-
-        Thread * pThread = vmThread.GetDacPtr();
-        if (pThread->GetInteropDebuggingHijacked())
+        _ASSERTE(!ISREDIRECTEDTHREAD(pThread));
+        vmContext = VMPTR_CONTEXT::NullPtr();
+    }
+    else
+    {
+        DT_CONTEXT * pLSContext = reinterpret_cast<DT_CONTEXT *>(pThread->GetFilterContext());
+        if (pLSContext != NULL)
         {
             _ASSERTE(!ISREDIRECTEDTHREAD(pThread));
-            contextAddr = (CORDB_ADDRESS)NULL;
+            vmContext.SetHostPtr(pLSContext);
         }
-        else
+        else if (ISREDIRECTEDTHREAD(pThread))
         {
-            DT_CONTEXT * pLSContext = reinterpret_cast<DT_CONTEXT *>(pThread->GetFilterContext());
+            pLSContext = reinterpret_cast<DT_CONTEXT *>(GETREDIRECTEDCONTEXT(pThread));
+            _ASSERTE(pLSContext != NULL);
+
             if (pLSContext != NULL)
             {
-                _ASSERTE(!ISREDIRECTEDTHREAD(pThread));
-                contextAddr = (CORDB_ADDRESS)PTR_HOST_TO_TADDR(pLSContext);
-            }
-            else if (ISREDIRECTEDTHREAD(pThread))
-            {
-                pLSContext = reinterpret_cast<DT_CONTEXT *>(GETREDIRECTEDCONTEXT(pThread));
-                _ASSERTE(pLSContext != NULL);
-
-                if (pLSContext != NULL)
-                {
-                    contextAddr = (CORDB_ADDRESS)PTR_HOST_TO_TADDR(pLSContext);
-                }
+                vmContext.SetHostPtr(pLSContext);
             }
         }
-
-        *pRetVal = contextAddr;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    return vmContext;
 }
 
 // Return a TargetBuffer for the raw vararg signature.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetVarArgSig(CORDB_ADDRESS VASigCookieAddr, OUT CORDB_ADDRESS * pArgBase, OUT TargetBuffer * pRetVal)
+TargetBuffer DacDbiInterfaceImpl::GetVarArgSig(CORDB_ADDRESS   VASigCookieAddr,
+                                               CORDB_ADDRESS * pArgBase)
 {
     DD_ENTER_MAY_THROW;
 
-#ifndef FEATURE_VARARGS
+    _ASSERTE(pArgBase != NULL);
     *pArgBase = (CORDB_ADDRESS)NULL;
-    *pRetVal = TargetBuffer();
-    return E_NOTIMPL;
-#else // FEATURE_VARARGS
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
 
-        _ASSERTE(pArgBase != NULL);
-        *pArgBase = (CORDB_ADDRESS)NULL;
+    // First, read the VASigCookie pointer.
+    TADDR taVASigCookie = (TADDR)NULL;
+    SafeReadStructOrThrow(VASigCookieAddr, &taVASigCookie);
 
-        // First, read the VASigCookie pointer.
-        TADDR taVASigCookie = (TADDR)NULL;
-        SafeReadStructOrThrow(VASigCookieAddr, &taVASigCookie);
+    // Now create a DAC copy of VASigCookie.
+    VASigCookie * pVACookie = PTR_VASigCookie(taVASigCookie);
 
-        // Now create a DAC copy of VASigCookie.
-        VASigCookie * pVACookie = PTR_VASigCookie(taVASigCookie);
+    // Figure out where the first argument is.
+#if defined(TARGET_X86) // (STACK_GROWS_DOWN_ON_ARGS_WALK)
+    *pArgBase = VASigCookieAddr + pVACookie->sizeOfArgs;
+#else  // !TARGET_X86 (STACK_GROWS_UP_ON_ARGS_WALK)
+    *pArgBase = VASigCookieAddr + sizeof(VASigCookie *);
+#endif // !TARGET_X86 (STACK_GROWS_UP_ON_ARGS_WALK)
 
-        // Figure out where the first argument is.
-    #if defined(TARGET_X86) // (STACK_GROWS_DOWN_ON_ARGS_WALK)
-        *pArgBase = VASigCookieAddr + pVACookie->sizeOfArgs;
-    #else  // !TARGET_X86 (STACK_GROWS_UP_ON_ARGS_WALK)
-        *pArgBase = VASigCookieAddr + sizeof(VASigCookie *);
-    #endif // !TARGET_X86 (STACK_GROWS_UP_ON_ARGS_WALK)
-
-        *pRetVal = TargetBuffer(PTR_TO_CORDB_ADDRESS(pVACookie->signature.GetRawSig()),
-                            pVACookie->signature.GetRawSigLen());
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-#endif // FEATURE_VARARGS
+    return TargetBuffer(PTR_TO_CORDB_ADDRESS(pVACookie->signature.GetRawSig()),
+                        pVACookie->signature.GetRawSigLen());
 }
 
 // returns TRUE if the type requires 8-byte alignment
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::RequiresAlign8(VMPTR_TypeHandle thExact, OUT BOOL * pResult)
+BOOL DacDbiInterfaceImpl::RequiresAlign8(VMPTR_TypeHandle thExact)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+#ifdef FEATURE_64BIT_ALIGNMENT
+    TypeHandle th = TypeHandle::FromPtr(thExact.GetDacPtr());
+    PTR_MethodTable mt = th.AsMethodTable();
 
-    #ifdef FEATURE_64BIT_ALIGNMENT
-        TypeHandle th = TypeHandle::FromPtr(thExact.GetDacPtr());
-        PTR_MethodTable mt = th.AsMethodTable();
-
-        *pResult = mt->RequiresAlign8();
-    #else
-        ThrowHR(E_NOTIMPL);
-    #endif
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    return mt->RequiresAlign8();
+#else
+    ThrowHR(E_NOTIMPL);
+#endif
 }
 
 // Resolve the raw generics token to the real generics type token.  The resolution is based on the
 // given index.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::ResolveExactGenericArgsToken(DWORD dwExactGenericArgsTokenIndex, GENERICS_TYPE_TOKEN rawToken, OUT GENERICS_TYPE_TOKEN * pRetVal)
+GENERICS_TYPE_TOKEN DacDbiInterfaceImpl::ResolveExactGenericArgsToken(DWORD               dwExactGenericArgsTokenIndex,
+                                                                      GENERICS_TYPE_TOKEN rawToken)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    if (dwExactGenericArgsTokenIndex == 0)
     {
-
-        if (dwExactGenericArgsTokenIndex == 0)
+        // In a rare case of VS4Mac debugging VS4Mac ARM64 optimized code we get a null generics argument token. We aren't sure
+        // why the token is null, it may be a bug or it may be by design in the runtime. In the interest of time we are working
+        // around the issue rather than investigating the root cause. This workaround should only cause us to degrade generic
+        // types from exact type parameters to approximate or canonical type parameters. In the future if we discover this issue
+        // is happening more frequently than we expect or the workaround is more impactful than we expect we may need to remove
+        // this workaround and resolve the underlying issue.
+        if (rawToken == 0)
         {
-            // In a rare case of VS4Mac debugging VS4Mac ARM64 optimized code we get a null generics argument token. We aren't sure
-            // why the token is null, it may be a bug or it may be by design in the runtime. In the interest of time we are working
-            // around the issue rather than investigating the root cause. This workaround should only cause us to degrade generic
-            // types from exact type parameters to approximate or canonical type parameters. In the future if we discover this issue
-            // is happening more frequently than we expect or the workaround is more impactful than we expect we may need to remove
-            // this workaround and resolve the underlying issue.
-            if (rawToken == 0)
-            {
-                *pRetVal = rawToken;
-            }
-            else
-            {
-                // In this case the real generics type token is the MethodTable of the "this" object.
-                // Note that we want the target address here.
-
-                // Incoming rawToken is actually a PTR_Object for the 'this' pointer.
-                // Need to do some casting to convert GENERICS_TYPE_TOKEN --> PTR_Object
-                TADDR addrObjThis = CORDB_ADDRESS_TO_TADDR(rawToken);
-                PTR_Object pObjThis = dac_cast<PTR_Object>(addrObjThis);
-
-
-                PTR_MethodTable pMT = pObjThis->GetMethodTable();
-
-                // Now package up the PTR_MethodTable back into a GENERICS_TYPE_TOKEN
-                TADDR addrMT = dac_cast<TADDR>(pMT);
-                GENERICS_TYPE_TOKEN realToken = (GENERICS_TYPE_TOKEN) addrMT;
-                *pRetVal = realToken;
-            }
+            return rawToken;
         }
-        else if (dwExactGenericArgsTokenIndex == (DWORD)ICorDebugInfo::TYPECTXT_ILNUM)
-        {
-            // rawToken is already initialized correctly.  Nothing to do here.
-            *pRetVal = rawToken;
-        }
-        else
-        {
-            // The index of the generics type token should not be anything else.
-            // This is indeed an error condition, and so we throw here.
-            _ASSERTE(!"DDII::REGAT - Unexpected generics type token index.");
-            ThrowHR(CORDBG_E_TARGET_INCONSISTENT);
-        }
+        // In this case the real generics type token is the MethodTable of the "this" object.
+        // Note that we want the target address here.
+
+        // Incoming rawToken is actually a PTR_Object for the 'this' pointer.
+        // Need to do some casting to convert GENERICS_TYPE_TOKEN --> PTR_Object
+        TADDR addrObjThis = CORDB_ADDRESS_TO_TADDR(rawToken);
+        PTR_Object pObjThis = dac_cast<PTR_Object>(addrObjThis);
+
+
+        PTR_MethodTable pMT = pObjThis->GetMethodTable();
+
+        // Now package up the PTR_MethodTable back into a GENERICS_TYPE_TOKEN
+        TADDR addrMT = dac_cast<TADDR>(pMT);
+        GENERICS_TYPE_TOKEN realToken = (GENERICS_TYPE_TOKEN) addrMT;
+        return realToken;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else if (dwExactGenericArgsTokenIndex == (DWORD)ICorDebugInfo::TYPECTXT_ILNUM)
+    {
+        // rawToken is already initialized correctly.  Nothing to do here.
+        return  rawToken;
+    }
+
+    // The index of the generics type token should not be anything else.
+    // This is indeed an error condition, and so we throw here.
+    _ASSERTE(!"DDII::REGAT - Unexpected generics type token index.");
+    ThrowHR(CORDBG_E_TARGET_INCONSISTENT);
 }
 
-// Check if the given method is a DiagnosticHidden or an LCG method.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsDiagnosticsHiddenOrLCGMethod(VMPTR_MethodDesc vmMethodDesc, OUT DynamicMethodType * pRetVal)
+// Check if the given method is an IL stub or an LCD method.
+IDacDbiInterface::DynamicMethodType DacDbiInterfaceImpl::IsILStubOrLCGMethod(VMPTR_MethodDesc vmMethodDesc)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    MethodDesc * pMD = vmMethodDesc.GetDacPtr();
+
+    if (pMD->IsILStub())
     {
-
-        MethodDesc * pMD = vmMethodDesc.GetDacPtr();
-
-        if (pMD->IsDiagnosticsHiddenLCGMethod())
-        {
-            *pRetVal = kDiagnosticHiddenLCGMethod;
-        }
-        else if (pMD->IsDiagnosticsHidden())
-        {
-            *pRetVal = kDiagnosticHidden;
-        }
-        else if (pMD->IsLCGMethod())
-        {
-            *pRetVal = kLCGMethod;
-        }
-        else
-        {
-            *pRetVal = kNone;
-        }
+        return kILStub;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else if (pMD->IsLCGMethod())
+    {
+        return kLCGMethod;
+    }
+    else
+    {
+        return kNone;
+    }
 }
 
 //---------------------------------------------------------------------------------------
@@ -5698,7 +5305,7 @@ BOOL DacDbiInterfaceImpl::IsThreadAtGCSafePlace(VMPTR_Thread vmThread)
     ULONG32 flags = (QUICKUNWIND | HANDLESKIPPEDFRAMES | DISABLE_MISSING_FRAME_DETECTION);
 
     StackFrameIterator iter;
-    iter.Init(pThread, NULL, &rd, flags);
+    iter.Init(pThread, pThread->GetFrame(), &rd, flags);
 
     CrawlFrame * pCF = &(iter.m_crawl);
     if (pCF->IsFrameless() && pCF->IsActiveFunc())
@@ -5725,48 +5332,47 @@ BOOL DacDbiInterfaceImpl::IsThreadAtGCSafePlace(VMPTR_Thread vmThread)
 //    Return the partial user state except for USER_UNSAFE_POINT
 //
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetPartialUserState(VMPTR_Thread vmThread, OUT CorDebugUserState * pRetVal)
+CorDebugUserState DacDbiInterfaceImpl::GetPartialUserState(VMPTR_Thread vmThread)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    Thread * pThread = vmThread.GetDacPtr();
+    Thread::ThreadState ts = pThread->GetSnapshotState();
+
+    UINT result = 0;
+    if (ts & Thread::TS_Background)
     {
-
-        Thread * pThread = vmThread.GetDacPtr();
-        Thread::ThreadState ts = pThread->GetState();
-
-        UINT result = 0;
-        if (ts & Thread::TS_Background)
-        {
-            result |= USER_BACKGROUND;
-        }
-
-        if (ts & Thread::TS_Unstarted)
-        {
-            result |= USER_UNSTARTED;
-        }
-
-        // Don't report a StopRequested if the thread has actually stopped.
-        if (ts & Thread::TS_Stopped)
-        {
-            result |= USER_STOPPED;
-        }
-
-        if (ts & Thread::TS_WaitSleepJoin)
-        {
-            result |= USER_WAIT_SLEEP_JOIN;
-        }
-
-        if (pThread->IsThreadPoolThread())
-        {
-            result |= USER_THREADPOOL;
-        }
-
-        *pRetVal = (CorDebugUserState)result;
+        result |= USER_BACKGROUND;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    if (ts & Thread::TS_Unstarted)
+    {
+        result |= USER_UNSTARTED;
+    }
+
+    // Don't report a StopRequested if the thread has actually stopped.
+    if (ts & Thread::TS_Dead)
+    {
+        result |= USER_STOPPED;
+    }
+
+    // Don't report Thread::TS_AbortRequested
+
+    // The interruptible flag is unreliable (see issue 699245)
+    // The Debugger_SleepWaitJoin is always accurate when it is present, but it is still
+    // just a band-aid fix to cover some of the race conditions interruptible has.
+
+    if (ts & Thread::TS_Interruptible || pThread->HasThreadStateNC(Thread::TSNC_DebuggerSleepWaitJoin))
+    {
+        result |= USER_WAIT_SLEEP_JOIN;
+    }
+
+    if (pThread->IsThreadPoolThread())
+    {
+        result |= USER_THREADPOOL;
+    }
+
+    return (CorDebugUserState)result;
 }
 
 //---------------------------------------------------------------------------------------
@@ -5799,8 +5405,8 @@ void DacDbiInterfaceImpl::LookupEnCVersions(Module*          pModule,
                                             VMPTR_MethodDesc vmMethodDesc,
                                             mdMethodDef      mdMethod,
                                             CORDB_ADDRESS    pNativeStartAddress,
-                                            ULONG64 *        pLatestEnCVersion,
-                                            ULONG64 *        pJittedInstanceEnCVersion /* = NULL */)
+                                            SIZE_T *         pLatestEnCVersion,
+                                            SIZE_T *         pJittedInstanceEnCVersion /* = NULL */)
 {
     MethodDesc * pMD     = vmMethodDesc.GetDacPtr();
 
@@ -5809,924 +5415,161 @@ void DacDbiInterfaceImpl::LookupEnCVersions(Module*          pModule,
 
     _ASSERTE(pLatestEnCVersion != NULL);
 
-#ifdef FEATURE_CODE_VERSIONING
-    CodeVersionManager * pCodeVersionManager = pModule->GetCodeVersionManager();
+    // @dbgtodo  inspection - once we do EnC, stop using DMIs.
+    // If the method wasn't EnCed, DMIs may not exist. And since this is DAC, we can't create them.
 
-    // Latest EnC version: the active IL code version for this method.
-    ILCodeVersion activeILVersion = pCodeVersionManager->GetActiveILCodeVersion(dac_cast<PTR_Module>(pModule), mdMethod);
-    *pLatestEnCVersion = activeILVersion.IsNull()
-        ? (SIZE_T)CorDB_DEFAULT_ENC_FUNCTION_VERSION
-        : activeILVersion.GetEnCVersion();
-
-    // Jitted-instance EnC version: the version the native code at pNativeStartAddress was built from.
-    if (pJittedInstanceEnCVersion != NULL)
+    // We may not have the memory for the DebuggerMethodInfos in a minidump.
+    // When dump debugging EnC information isn't very useful so just fallback
+    // to default version.
+    DebuggerMethodInfo * pDMI = NULL;
+    DebuggerJitInfo * pDJI = NULL;
+    EX_TRY_ALLOW_DATATARGET_MISSING_MEMORY
     {
-        *pJittedInstanceEnCVersion = CorDB_DEFAULT_ENC_FUNCTION_VERSION;
-        if (pNativeStartAddress != (CORDB_ADDRESS)NULL)
+        if (g_pDebugger != NULL)
         {
-            NativeCodeVersion nativeCodeVersion = pCodeVersionManager->GetNativeCodeVersion(
-                dac_cast<PTR_MethodDesc>(pMD),
-                PINSTRToPCODE(CORDB_ADDRESS_TO_TADDR(pNativeStartAddress)));
-            if (!nativeCodeVersion.IsNull())
+            pDMI = g_pDebugger->GetOrCreateMethodInfo(pModule, mdMethod);
+            if (pDMI != NULL)
             {
-                *pJittedInstanceEnCVersion = nativeCodeVersion.GetILCodeVersion().GetEnCVersion();
+                pDJI = pDMI->FindJitInfo(pMD, CORDB_ADDRESS_TO_TADDR(pNativeStartAddress));
             }
         }
     }
-#else // !FEATURE_CODE_VERSIONING
-    *pLatestEnCVersion = CorDB_DEFAULT_ENC_FUNCTION_VERSION;
-    if (pJittedInstanceEnCVersion != NULL)
+    EX_END_CATCH_ALLOW_DATATARGET_MISSING_MEMORY;
+    if (pDJI != NULL)
     {
-        *pJittedInstanceEnCVersion = CorDB_DEFAULT_ENC_FUNCTION_VERSION;
+        if (pJittedInstanceEnCVersion != NULL)
+        {
+            *pJittedInstanceEnCVersion = pDJI->m_encVersion;
+        }
+        *pLatestEnCVersion = pDMI->GetCurrentEnCVersion();
     }
-#endif // FEATURE_CODE_VERSIONING
+    else
+    {
+        // If we have no DMI/DJI, then we must never have EnCed. So we can use default EnC info
+        // Several cases where we don't have a DMI/DJI:
+        // - LCG methods
+        // - method was never "touched" by debugger. (DJIs are created lazily).
+        if (pJittedInstanceEnCVersion != NULL)
+        {
+            *pJittedInstanceEnCVersion = CorDB_DEFAULT_ENC_FUNCTION_VERSION;
+        }
+        *pLatestEnCVersion = CorDB_DEFAULT_ENC_FUNCTION_VERSION;
+    }
 }
 
 // Get the address of the Debugger control block on the helper thread
 // Arguments: none
 // Return Value: The remote address of the Debugger control block allocated on the helper thread
 //               if it has been successfully allocated or NULL otherwise.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetDebuggerControlBlockAddress(OUT CORDB_ADDRESS * pRetVal)
+CORDB_ADDRESS DacDbiInterfaceImpl::GetDebuggerControlBlockAddress()
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    if ((g_pDebugger != NULL) &&
+        (g_pDebugger->m_pRCThread != NULL))
     {
-
-        if ((g_pDebugger != NULL) &&
-            (g_pDebugger->m_pRCThread != NULL))
-        {
-            *pRetVal = CORDB_ADDRESS(dac_cast<TADDR>(g_pDebugger->m_pRCThread->GetDCB()));
-        }
-        else
-        {
-            *pRetVal = (CORDB_ADDRESS)NULL;
-        }
+    return CORDB_ADDRESS(dac_cast<TADDR>(g_pDebugger->m_pRCThread->GetDCB()));
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    return (CORDB_ADDRESS)NULL;
 }
 
 // DacDbi API: Get the context for a particular thread of the target process
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetContext(VMPTR_Thread vmThread, ContextBuffer contextBuffer)
+void DacDbiInterfaceImpl::GetContext(VMPTR_Thread vmThread, DT_CONTEXT * pContextBuffer)
 {
     DD_ENTER_MAY_THROW
 
-    if ((contextBuffer.pContextBytes == NULL) || (contextBuffer.contextSize < sizeof(DT_CONTEXT)))
+    _ASSERTE(pContextBuffer != NULL);
+
+    Thread *  pThread  = vmThread.GetDacPtr();
+
+    // @dbgtodo  Once the filter context is removed, then we should always
+    // start with the leaf CONTEXT.
+    DT_CONTEXT * pFilterContext = reinterpret_cast<DT_CONTEXT *>(pThread->GetFilterContext());
+
+    if (pFilterContext == NULL)
     {
-        return E_INVALIDARG;
-    }
-
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-
-        DT_CONTEXT * pContextBuffer = reinterpret_cast<DT_CONTEXT *>(contextBuffer.pContextBytes);
-
-        Thread *  pThread  = vmThread.GetDacPtr();
-
-        // @dbgtodo  Once the filter context is removed, then we should always
-        // start with the leaf CONTEXT.
-        DT_CONTEXT * pFilterContext = reinterpret_cast<DT_CONTEXT *>(pThread->GetFilterContext());
-
-        if (pFilterContext == NULL)
+        // If the filter context is NULL, then we use the true context of the thread.
+        pContextBuffer->ContextFlags = DT_CONTEXT_ALL;
+        HRESULT hr = m_pTarget->GetThreadContext(pThread->GetOSThreadId(),
+                                                pContextBuffer->ContextFlags,
+                                                sizeof(DT_CONTEXT),
+                                                reinterpret_cast<BYTE *>(pContextBuffer));
+        if (hr == E_NOTIMPL)
         {
-            // If the filter context is NULL, then we use the true context of the thread.
-            pContextBuffer->ContextFlags = DT_CONTEXT_ALL;
-            HRESULT hrContext = m_pTarget->GetThreadContext(pThread->GetOSThreadId(),
-                                                    pContextBuffer->ContextFlags,
-                                                    sizeof(DT_CONTEXT),
-                                                    reinterpret_cast<BYTE *>(pContextBuffer));
-            if (hrContext == E_NOTIMPL)
+            // GetThreadContext is not implemented on this data target.
+            // That's why we have to make do with context we can obtain from Frames explicitly stored in Thread object.
+            // It suffices for managed debugging stackwalk.
+            REGDISPLAY tmpRd = {};
+            T_CONTEXT tmpContext = {};
+            FillRegDisplay(&tmpRd, &tmpContext);
+
+            // Going through thread Frames and looking for first (deepest one) one that
+            // that has context available for stackwalking (SP and PC)
+            // For example: RedirectedThreadFrame, InlinedCallFrame, DynamicHelperFrame, CLRToCOMMethodFrame
+            Frame *frame = pThread->GetFrame();
+            while (frame != NULL && frame != FRAME_TOP)
             {
-                // GetThreadContext is not implemented on this data target (e.g. Linux).
-                // That's why we have to make do with context we can obtain from Frames explicitly stored in Thread object.
-                // It suffices for managed debugging stackwalk.
-                REGDISPLAY tmpRd = {};
-                T_CONTEXT tmpContext = {};
-                FillRegDisplay(&tmpRd, &tmpContext);
-
-                // Going through thread Frames and looking for first (deepest one) one that
-                // that has context available for stackwalking (SP and PC)
-                // For example: RedirectedThreadFrame, InlinedCallFrame, DynamicHelperFrame
-                Frame *frame = pThread->GetFrame();
-
-                while (frame != NULL && frame != FRAME_TOP)
+                frame->UpdateRegDisplay(&tmpRd);
+                if (GetRegdisplaySP(&tmpRd) != 0 && GetControlPC(&tmpRd) != 0)
                 {
-#ifdef FEATURE_INTERPRETER
-                    if (frame->GetFrameIdentifier() == FrameIdentifier::InterpreterFrame)
-                    {
-                        PTR_InterpreterFrame pInterpreterFrame = dac_cast<PTR_InterpreterFrame>(frame);
-                        pInterpreterFrame->SetContextToInterpMethodContextFrame(&tmpContext);
-                        CopyMemory(pContextBuffer, &tmpContext, sizeof(*pContextBuffer));
-                        return S_OK;
-                    }
-#endif // FEATURE_INTERPRETER
-                    frame->UpdateRegDisplay(&tmpRd);
-                    if (GetRegdisplaySP(&tmpRd) != 0 && GetControlPC(&tmpRd) != 0)
-                    {
-                        UpdateContextFromRegDisp(&tmpRd, &tmpContext);
-                        CopyMemory(pContextBuffer, &tmpContext, sizeof(*pContextBuffer));
-                        pContextBuffer->ContextFlags = DT_CONTEXT_CONTROL
-    #if defined(TARGET_AMD64) || defined(TARGET_ARM)
-                                                    | DT_CONTEXT_INTEGER
-    #endif
-                        ;
-#ifdef FEATURE_INTERPRETER
-                        EECodeInfo codeInfo(GetIP(&tmpContext));
-                        if (codeInfo.IsInterpretedCode())
-                        {
-                            pContextBuffer->ContextFlags |= DT_CONTEXT_INTEGER;
-                        }
-#endif // FEATURE_INTERPRETER
-                        return S_OK;
-                    }
-                    frame = frame->Next();
+                    UpdateContextFromRegDisp(&tmpRd, &tmpContext);
+                    CopyMemory(pContextBuffer, &tmpContext, sizeof(*pContextBuffer));
+                    pContextBuffer->ContextFlags = DT_CONTEXT_CONTROL 
+#if defined(TARGET_AMD64) || defined(TARGET_ARM)
+                                                | DT_CONTEXT_INTEGER  // DT_CONTEXT_INTEGER is needed to include the frame register on ARM32 and AMD64 architectures
+                                                                      // DT_CONTEXT_CONTROL already includes the frame register for X86 and ARM64 architectures
+#endif
+                    ;
+                    return;
                 }
+                frame = frame->Next();
+            }
 
-                // It looks like this thread is not running managed code.
-                ZeroMemory(pContextBuffer, sizeof(*pContextBuffer));
-            }
-            else
-            {
-                IfFailThrow(hrContext);
-            }
+            // It looks like this thread is not running managed code.
+            ZeroMemory(pContextBuffer, sizeof(*pContextBuffer));
         }
         else
         {
-            *pContextBuffer = *pFilterContext;
+            IfFailThrow(hr);
         }
-
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetFullContextFlags(OUT ULONG32 * pFlags)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (pFlags == NULL)
-        return E_INVALIDARG;
-
-    *pFlags = DT_CONTEXT_FULL;
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTargetContextSize(ULONG32 contextFlags, OUT ULONG32 * pSize)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (pSize == NULL)
-        return E_INVALIDARG;
-
-#if defined(DT_CONTEXT_EXTENDED_REGISTERS)
-    if ((contextFlags & DT_CONTEXT_EXTENDED_REGISTERS) != DT_CONTEXT_EXTENDED_REGISTERS)
-    {
-        *pSize = offsetof(DT_CONTEXT, ExtendedRegisters);
     }
     else
-#endif
     {
-        *pSize = sizeof(DT_CONTEXT);
+        *pContextBuffer = *pFilterContext;
     }
 
-    return S_OK;
-}
-
-static UINT_PTR * GetRegisterSlotFromContext(BYTE * ctxBuf, CorDebugRegister reg)
-{
-    DT_CONTEXT * pCtx = (DT_CONTEXT *)ctxBuf;
-
-#if defined(TARGET_X86)
-    switch (reg)
-    {
-    case REGISTER_INSTRUCTION_POINTER: return (UINT_PTR *)&pCtx->Eip;
-    case REGISTER_STACK_POINTER:       return (UINT_PTR *)&pCtx->Esp;
-    case REGISTER_FRAME_POINTER:       return (UINT_PTR *)&pCtx->Ebp;
-    case REGISTER_X86_EAX:             return (UINT_PTR *)&pCtx->Eax;
-    case REGISTER_X86_ECX:             return (UINT_PTR *)&pCtx->Ecx;
-    case REGISTER_X86_EDX:             return (UINT_PTR *)&pCtx->Edx;
-    case REGISTER_X86_EBX:             return (UINT_PTR *)&pCtx->Ebx;
-    case REGISTER_X86_ESI:             return (UINT_PTR *)&pCtx->Esi;
-    case REGISTER_X86_EDI:             return (UINT_PTR *)&pCtx->Edi;
-    default: return NULL;
-    }
-#elif defined(TARGET_AMD64)
-    switch (reg)
-    {
-    case REGISTER_INSTRUCTION_POINTER: return (UINT_PTR *)&pCtx->Rip;
-    case REGISTER_STACK_POINTER:       return (UINT_PTR *)&pCtx->Rsp;
-    case REGISTER_AMD64_RBP:           return (UINT_PTR *)&pCtx->Rbp;
-    case REGISTER_AMD64_RAX:           return (UINT_PTR *)&pCtx->Rax;
-    case REGISTER_AMD64_RCX:           return (UINT_PTR *)&pCtx->Rcx;
-    case REGISTER_AMD64_RDX:           return (UINT_PTR *)&pCtx->Rdx;
-    case REGISTER_AMD64_RBX:           return (UINT_PTR *)&pCtx->Rbx;
-    case REGISTER_AMD64_RSI:           return (UINT_PTR *)&pCtx->Rsi;
-    case REGISTER_AMD64_RDI:           return (UINT_PTR *)&pCtx->Rdi;
-    case REGISTER_AMD64_R8:            return (UINT_PTR *)&pCtx->R8;
-    case REGISTER_AMD64_R9:            return (UINT_PTR *)&pCtx->R9;
-    case REGISTER_AMD64_R10:           return (UINT_PTR *)&pCtx->R10;
-    case REGISTER_AMD64_R11:           return (UINT_PTR *)&pCtx->R11;
-    case REGISTER_AMD64_R12:           return (UINT_PTR *)&pCtx->R12;
-    case REGISTER_AMD64_R13:           return (UINT_PTR *)&pCtx->R13;
-    case REGISTER_AMD64_R14:           return (UINT_PTR *)&pCtx->R14;
-    case REGISTER_AMD64_R15:           return (UINT_PTR *)&pCtx->R15;
-    default: return NULL;
-    }
-#elif defined(TARGET_ARM)
-    switch (reg)
-    {
-    case REGISTER_INSTRUCTION_POINTER: return (UINT_PTR *)&pCtx->Pc;
-    case REGISTER_STACK_POINTER:       return (UINT_PTR *)&pCtx->Sp;
-    case REGISTER_ARM_R0:              return (UINT_PTR *)&pCtx->R0;
-    case REGISTER_ARM_R1:              return (UINT_PTR *)&pCtx->R1;
-    case REGISTER_ARM_R2:              return (UINT_PTR *)&pCtx->R2;
-    case REGISTER_ARM_R3:              return (UINT_PTR *)&pCtx->R3;
-    case REGISTER_ARM_R4:              return (UINT_PTR *)&pCtx->R4;
-    case REGISTER_ARM_R5:              return (UINT_PTR *)&pCtx->R5;
-    case REGISTER_ARM_R6:              return (UINT_PTR *)&pCtx->R6;
-    case REGISTER_ARM_R7:              return (UINT_PTR *)&pCtx->R7;
-    case REGISTER_ARM_R8:              return (UINT_PTR *)&pCtx->R8;
-    case REGISTER_ARM_R9:              return (UINT_PTR *)&pCtx->R9;
-    case REGISTER_ARM_R10:             return (UINT_PTR *)&pCtx->R10;
-    case REGISTER_ARM_R11:             return (UINT_PTR *)&pCtx->R11;
-    case REGISTER_ARM_R12:             return (UINT_PTR *)&pCtx->R12;
-    case REGISTER_ARM_LR:              return (UINT_PTR *)&pCtx->Lr;
-    default: return NULL;
-    }
-#elif defined(TARGET_ARM64)
-    switch (reg)
-    {
-    case REGISTER_INSTRUCTION_POINTER: return (UINT_PTR *)&pCtx->Pc;
-    case REGISTER_STACK_POINTER:       return (UINT_PTR *)&pCtx->Sp;
-    case REGISTER_ARM64_FP:            return (UINT_PTR *)&pCtx->Fp;
-    case REGISTER_ARM64_LR:            return (UINT_PTR *)&pCtx->Lr;
-    default:
-        if (reg >= REGISTER_ARM64_X0 && reg <= REGISTER_ARM64_X28)
-            return (UINT_PTR *)&pCtx->X[reg - REGISTER_ARM64_X0];
-        return NULL;
-    }
-#elif defined(TARGET_LOONGARCH64)
-    switch (reg)
-    {
-    case REGISTER_INSTRUCTION_POINTER: return (UINT_PTR *)&pCtx->Pc;
-    case REGISTER_STACK_POINTER:       return (UINT_PTR *)&pCtx->Sp;
-    case REGISTER_LOONGARCH64_FP:      return (UINT_PTR *)&pCtx->Fp;
-    case REGISTER_LOONGARCH64_RA:      return (UINT_PTR *)&pCtx->Ra;
-    case REGISTER_LOONGARCH64_TP:      return (UINT_PTR *)&pCtx->Tp;
-    case REGISTER_LOONGARCH64_X0:       return (UINT_PTR *)&pCtx->X0;
-    default:
-        if (reg >= REGISTER_LOONGARCH64_A0 && reg <= REGISTER_LOONGARCH64_A7)
-            return (UINT_PTR *)&pCtx->A0 + (reg - REGISTER_LOONGARCH64_A0);
-        if (reg >= REGISTER_LOONGARCH64_T0 && reg <= REGISTER_LOONGARCH64_T8)
-            return (UINT_PTR *)&pCtx->T0 + (reg - REGISTER_LOONGARCH64_T0);
-        if (reg >= REGISTER_LOONGARCH64_S0 && reg <= REGISTER_LOONGARCH64_S8)
-            return (UINT_PTR *)&pCtx->S0 + (reg - REGISTER_LOONGARCH64_S0);
-        return NULL;
-    }
-#elif defined(TARGET_RISCV64)
-    switch (reg)
-    {
-    case REGISTER_INSTRUCTION_POINTER: return (UINT_PTR *)&pCtx->Pc;
-    case REGISTER_STACK_POINTER:       return (UINT_PTR *)&pCtx->Sp;
-    case REGISTER_RISCV64_FP:          return (UINT_PTR *)&pCtx->Fp;
-    case REGISTER_RISCV64_RA:          return (UINT_PTR *)&pCtx->Ra;
-    case REGISTER_RISCV64_GP:          return (UINT_PTR *)&pCtx->Gp;
-    case REGISTER_RISCV64_TP:          return (UINT_PTR *)&pCtx->Tp;
-    case REGISTER_RISCV64_S1:          return (UINT_PTR *)&pCtx->S1;
-    default:
-        if (reg >= REGISTER_RISCV64_T0 && reg <= REGISTER_RISCV64_T2)
-            return (UINT_PTR *)&pCtx->T0 + (reg - REGISTER_RISCV64_T0);
-        if (reg >= REGISTER_RISCV64_A0 && reg <= REGISTER_RISCV64_A7)
-            return (UINT_PTR *)&pCtx->A0 + (reg - REGISTER_RISCV64_A0);
-        if (reg >= REGISTER_RISCV64_S2 && reg <= REGISTER_RISCV64_S11)
-            return (UINT_PTR *)&pCtx->S2 + (reg - REGISTER_RISCV64_S2);
-        if (reg >= REGISTER_RISCV64_T3 && reg <= REGISTER_RISCV64_T6)
-            return (UINT_PTR *)&pCtx->T3 + (reg - REGISTER_RISCV64_T3);
-        return NULL;
-    }
-#else
-    return NULL;
-#endif
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::WriteRegistersToContext(
-    IN ContextBuffer contextBuffer,
-    IN const CorDebugRegister * regs,
-    IN ULONG32 nRegs,
-    IN const TADDR * values)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (contextBuffer.pContextBytes == NULL || (nRegs > 0 && (regs == NULL || values == NULL)))
-        return E_INVALIDARG;
-    if (contextBuffer.contextSize < sizeof(DT_CONTEXT))
-        return E_INVALIDARG;
-
-    for (ULONG32 i = 0; i < nRegs; i++)
-    {
-        // Registers with no CONTEXT slot (e.g. float / SIMD registers) are skipped.
-        UINT_PTR * pSlot = GetRegisterSlotFromContext(contextBuffer.pContextBytes, regs[i]);
-        if (pSlot != NULL)
-            *pSlot = (UINT_PTR)values[i];
-    }
-    return S_OK;
-}
-
-namespace
-{
-    bool TryReadFloatRegisterFromContext(BYTE * ctxBuf, CorDebugRegister reg, DOUBLE * pValue);
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::ReadRegistersFromContext(
-    IN ContextBuffer contextBuffer,
-    IN const CorDebugRegister * regs,
-    IN ULONG32 nRegs,
-    OUT CORDB_REGISTER * pValues)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (contextBuffer.pContextBytes == NULL || (nRegs > 0 && (regs == NULL || pValues == NULL)))
-        return E_INVALIDARG;
-    if (contextBuffer.contextSize < sizeof(DT_CONTEXT))
-        return E_INVALIDARG;
-
-    for (ULONG32 i = 0; i < nRegs; i++)
-    {
-        UINT_PTR * pSlot = GetRegisterSlotFromContext(contextBuffer.pContextBytes, regs[i]);
-        if (pSlot != NULL)
-        {
-            pValues[i] = (CORDB_REGISTER)(UINT_PTR)*pSlot;
-            continue;
-        }
-
-        DOUBLE floatValue = 0.0;
-        if (TryReadFloatRegisterFromContext(contextBuffer.pContextBytes, regs[i], &floatValue))
-            memcpy(&pValues[i], &floatValue, sizeof(CORDB_REGISTER));
-        else
-            pValues[i] = (CORDB_REGISTER)0;
-    }
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetAvailableRegistersMask(
-    IN BOOL fActive,
-    IN BOOL fQuickUnwind,
-    IN ULONG32 regCount,
-    OUT BYTE pAvailable[])
-{
-    DD_ENTER_MAY_THROW;
-
-    if (pAvailable == NULL || regCount == 0)
-        return E_INVALIDARG;
-
-    ZeroMemory(pAvailable, regCount);
-
-    auto setBit = [pAvailable, regCount](int reg)
-    {
-        ULONG32 byteIdx = (ULONG32)reg / 8;
-        if (byteIdx < regCount)
-            pAvailable[byteIdx] |= (BYTE)(1 << (reg % 8));
-    };
-
-#if defined(TARGET_X86)
-    setBit(REGISTER_INSTRUCTION_POINTER);
-    setBit(REGISTER_STACK_POINTER);
-    setBit(REGISTER_FRAME_POINTER);
-    if (!fQuickUnwind || fActive)
-    {
-        setBit(REGISTER_X86_EAX);
-        setBit(REGISTER_X86_ECX);
-        setBit(REGISTER_X86_EDX);
-        setBit(REGISTER_X86_EBX);
-        setBit(REGISTER_X86_ESI);
-        setBit(REGISTER_X86_EDI);
-    }
-    if (fActive)
-    {
-        for (int r = REGISTER_X86_FPSTACK_0; r <= REGISTER_X86_FPSTACK_7; r++)
-            setBit(r);
-    }
-#elif defined(TARGET_AMD64)
-    setBit(REGISTER_INSTRUCTION_POINTER);
-    setBit(REGISTER_STACK_POINTER);
-    if (!fQuickUnwind || fActive)
-    {
-        setBit(REGISTER_AMD64_RBP);
-        setBit(REGISTER_AMD64_RAX);
-        setBit(REGISTER_AMD64_RCX);
-        setBit(REGISTER_AMD64_RDX);
-        setBit(REGISTER_AMD64_RBX);
-        setBit(REGISTER_AMD64_RSI);
-        setBit(REGISTER_AMD64_RDI);
-        for (int r = REGISTER_AMD64_R8; r <= REGISTER_AMD64_R15; r++)
-            setBit(r);
-    }
-    if (fActive)
-    {
-        for (int r = REGISTER_AMD64_XMM0; r <= REGISTER_AMD64_XMM15; r++)
-            setBit(r);
-    }
-#elif defined(TARGET_ARM)
-    UNREFERENCED_PARAMETER(fActive);
-    UNREFERENCED_PARAMETER(fQuickUnwind);
-    setBit(REGISTER_INSTRUCTION_POINTER);
-    setBit(REGISTER_STACK_POINTER);
-    for (int r = REGISTER_ARM_R0; r <= REGISTER_ARM_R12; r++)
-        setBit(r);
-    setBit(REGISTER_ARM_LR);
-#elif defined(TARGET_ARM64)
-    UNREFERENCED_PARAMETER(fActive);
-    UNREFERENCED_PARAMETER(fQuickUnwind);
-    setBit(REGISTER_ARM64_PC);
-    setBit(REGISTER_ARM64_SP);
-    setBit(REGISTER_ARM64_FP);
-    setBit(REGISTER_ARM64_LR);
-    for (int r = REGISTER_ARM64_X0; r <= REGISTER_ARM64_X28; r++)
-        setBit(r);
-    for (int r = REGISTER_ARM64_V0; r <= REGISTER_ARM64_V31; r++)
-        setBit(r);
-#elif defined(TARGET_LOONGARCH64)
-    UNREFERENCED_PARAMETER(fActive);
-    UNREFERENCED_PARAMETER(fQuickUnwind);
-    setBit(REGISTER_LOONGARCH64_PC);
-    setBit(REGISTER_LOONGARCH64_SP);
-    setBit(REGISTER_LOONGARCH64_FP);
-    setBit(REGISTER_LOONGARCH64_RA);
-    setBit(REGISTER_LOONGARCH64_TP);
-    setBit(REGISTER_LOONGARCH64_X0);
-    for (int r = REGISTER_LOONGARCH64_A0; r <= REGISTER_LOONGARCH64_A7; r++)
-        setBit(r);
-    for (int r = REGISTER_LOONGARCH64_T0; r <= REGISTER_LOONGARCH64_T8; r++)
-        setBit(r);
-    for (int r = REGISTER_LOONGARCH64_S0; r <= REGISTER_LOONGARCH64_S8; r++)
-        setBit(r);
-    for (int r = REGISTER_LOONGARCH64_F0; r <= REGISTER_LOONGARCH64_F31; r++)
-        setBit(r);
-#elif defined(TARGET_RISCV64)
-    UNREFERENCED_PARAMETER(fActive);
-    UNREFERENCED_PARAMETER(fQuickUnwind);
-    setBit(REGISTER_RISCV64_PC);
-    setBit(REGISTER_RISCV64_RA);
-    setBit(REGISTER_RISCV64_SP);
-    setBit(REGISTER_RISCV64_GP);
-    setBit(REGISTER_RISCV64_TP);
-    setBit(REGISTER_RISCV64_FP);
-    setBit(REGISTER_RISCV64_S1);
-    for (int r = REGISTER_RISCV64_T0; r <= REGISTER_RISCV64_T2; r++)
-        setBit(r);
-    for (int r = REGISTER_RISCV64_A0; r <= REGISTER_RISCV64_A7; r++)
-        setBit(r);
-    for (int r = REGISTER_RISCV64_S2; r <= REGISTER_RISCV64_S11; r++)
-        setBit(r);
-    for (int r = REGISTER_RISCV64_T3; r <= REGISTER_RISCV64_T6; r++)
-        setBit(r);
-    for (int r = REGISTER_RISCV64_F0; r <= REGISTER_RISCV64_F31; r++)
-        setBit(r);
-#else
-    UNREFERENCED_PARAMETER(fActive);
-    UNREFERENCED_PARAMETER(fQuickUnwind);
-    return E_NOTIMPL;
-#endif
-
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::ContextHasExtendedRegisters(
-    IN ContextBuffer contextBuffer,
-    OUT BOOL * pResult)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (contextBuffer.pContextBytes == NULL || pResult == NULL)
-        return E_INVALIDARG;
-    if (contextBuffer.contextSize < sizeof(DT_CONTEXT))
-        return E_INVALIDARG;
-
-    *pResult = FALSE;
-#if defined(DT_CONTEXT_EXTENDED_REGISTERS)
-    DT_CONTEXT * pCtx = (DT_CONTEXT *)contextBuffer.pContextBytes;
-    *pResult = (pCtx->ContextFlags & DT_CONTEXT_EXTENDED_REGISTERS) == DT_CONTEXT_EXTENDED_REGISTERS;
-#endif
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::CompareControlRegisters(
-    IN ContextBuffer contextBuffer1,
-    IN ContextBuffer contextBuffer2,
-    OUT BOOL * pResult)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (contextBuffer1.pContextBytes == NULL || contextBuffer2.pContextBytes == NULL || pResult == NULL)
-        return E_INVALIDARG;
-    if (contextBuffer1.contextSize < sizeof(DT_CONTEXT) || contextBuffer2.contextSize < sizeof(DT_CONTEXT))
-        return E_INVALIDARG;
-
-    *pResult = ::CompareControlRegisters(
-        reinterpret_cast<const DT_CONTEXT *>(contextBuffer1.pContextBytes),
-        reinterpret_cast<const DT_CONTEXT *>(contextBuffer2.pContextBytes));
-    return S_OK;
-}
-
-// DT_CONTEXT has no XSTATE area, so size these buffers by DT_CONTEXT rather than by
-// ContextSizeForFlags, which sizes T_CONTEXT and requires the XSTATE area when CONTEXT_XSTATE is set.
-static bool DTContextSizeForFlagsSufficient(ULONG32 size, ULONG32 contextFlags)
-{
-#if defined(DT_CONTEXT_EXTENDED_REGISTERS)
-    if ((contextFlags & DT_CONTEXT_EXTENDED_REGISTERS) != DT_CONTEXT_EXTENDED_REGISTERS)
-        return size >= offsetof(DT_CONTEXT, ExtendedRegisters);
-#endif
-    return size >= sizeof(DT_CONTEXT);
-}
-
-static bool DTContextBufferSufficient(ContextBuffer context)
-{
-    return DTContextSizeForFlagsSufficient(context.contextSize,
-        reinterpret_cast<const DT_CONTEXT *>(context.pContextBytes)->ContextFlags);
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::CopyContext(
-    IN ContextBuffer destinationContext,
-    IN ContextBuffer sourceContext,
-    IN ContextCopyMode copyMode,
-    IN ULONG32 flags)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (destinationContext.pContextBytes == NULL || sourceContext.pContextBytes == NULL)
-        return E_INVALIDARG;
-
-    // The chunk-wise copy below only touches the CONTEXT regions selected by the
-    // ContextFlags.
-    if (!DTContextBufferSufficient(sourceContext))
-        return E_INVALIDARG;
-    if (copyMode != kCopyContextUseExplicitFlags && flags != 0)
-        return E_INVALIDARG;
-
-    switch (copyMode)
-    {
-        case kCopyContextPreserveDestinationFlags:
-            if (!DTContextBufferSufficient(destinationContext))
-                return E_INVALIDARG;
-            break;
-
-        case kCopyContextMergeSourceFlags:
-        {
-            if (!DTContextBufferSufficient(destinationContext))
-                return E_INVALIDARG;
-
-            DT_CONTEXT * pDestination = reinterpret_cast<DT_CONTEXT *>(destinationContext.pContextBytes);
-            const DT_CONTEXT * pSource = reinterpret_cast<const DT_CONTEXT *>(sourceContext.pContextBytes);
-            DWORD mergedFlags = pDestination->ContextFlags | pSource->ContextFlags;
-            if (!DTContextSizeForFlagsSufficient(destinationContext.contextSize, mergedFlags))
-                return E_INVALIDARG;
-            pDestination->ContextFlags = mergedFlags;
-            break;
-        }
-
-        case kCopyContextUseExplicitFlags:
-            if (!DTContextSizeForFlagsSufficient(destinationContext.contextSize, flags))
-                return E_INVALIDARG;
-            reinterpret_cast<DT_CONTEXT *>(destinationContext.pContextBytes)->ContextFlags = flags;
-            break;
-
-        default:
-            return E_INVALIDARG;
-    }
-
-    CORDbgCopyThreadContext(
-        destinationContext.pContextBytes, destinationContext.contextSize,
-        sourceContext.pContextBytes, sourceContext.contextSize);
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::ConvertJitRegNumToCorDebugRegister(
-    IN ULONG32 jitRegNum,
-    OUT CorDebugRegister * pReg,
-    OUT BOOL * pIsAmbientSP)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (pReg == NULL)
-        return E_INVALIDARG;
-
-    BOOL isAmbientSP = jitRegNum == static_cast<ULONG32>(ICorDebugInfo::REGNUM_AMBIENT_SP);
-    if (pIsAmbientSP != NULL)
-        *pIsAmbientSP = isAmbientSP;
-
-    if (isAmbientSP)
-    {
-        *pReg = REGISTER_STACK_POINTER;
-        return S_OK;
-    }
-    if (jitRegNum >= ARRAY_SIZE(g_JITToCorDbgReg))
-        return E_INVALIDARG;
-
-    *pReg = ConvertRegNumToCorDebugRegister(static_cast<ICorDebugInfo::RegNum>(jitRegNum));
-    return S_OK;
-}
-
-namespace
-{
-    double BitsToDouble(UINT64 bits)
-    {
-        double d;
-        memcpy(&d, &bits, sizeof(double));
-        return d;
-    }
-
-    // Convert an x87 80-bit double-extended value to IEEE-754 binary64 with
-    // round-to-nearest-even, matching the hardware FSTP conversion the legacy
-    // x86 path used (gradual underflow to subnormals, overflow to infinity).
-    // Layout (Intel SDM Vol 1 sec 8.2.2): bytes 0-7 = 64-bit significand with an
-    // explicit integer bit at 63; bytes 8-9 = 15-bit biased exponent (bias
-    // 16383) in bits 0-14 and the sign in bit 15.
-    double X87ExtendedToDouble(const BYTE * slot10)
-    {
-        UINT64 significand = 0;
-        memcpy(&significand, slot10, sizeof(UINT64));
-        UINT16 signExp = 0;
-        memcpy(&signExp, slot10 + 8, sizeof(UINT16));
-
-        UINT64 sign  = (UINT64)((signExp >> 15) & 1) << 63;
-        UINT32 exp80 = (UINT32)(signExp & 0x7FFF);
-
-        if (exp80 == 0x7FFF)
-        {
-            UINT64 frac = significand & ~(1ULL << 63);
-            if (frac == 0)
-                return BitsToDouble(sign | ((UINT64)0x7FF << 52));
-            // Force a quiet NaN (keeping the high payload bits) so a signaling
-            // NaN is never misencoded as an infinity.
-            UINT64 payload = (frac >> 12) & ((1ULL << 51) - 1);
-            return BitsToDouble(sign | ((UINT64)0x7FF << 52) | (1ULL << 51) | payload);
-        }
-
-        // Zero, extended denormals and unnormals all fall below the binary64
-        // subnormal floor (2^-1074) and map to signed zero.
-        if (exp80 == 0 || (significand & (1ULL << 63)) == 0)
-            return BitsToDouble(sign);
-
-        int expD = (int)exp80 - 16383 + 1023;   // pre-rounding binary64 biased exponent
-
-        if (expD >= 0x7FF)
-            return BitsToDouble(sign | ((UINT64)0x7FF << 52));   // overflow -> infinity
-
-        if (expD > 0)
-        {
-            // Normal: keep the top 52 fraction bits and round the low 11 to even.
-            UINT64 frac      = significand & ~(1ULL << 63);   // 63 fraction bits
-            UINT64 result    = frac >> 11;                    // top 52 bits
-            UINT64 discarded = frac & 0x7FF;                  // low 11 bits
-            if (discarded > 0x400 || (discarded == 0x400 && (result & 1)))
-            {
-                result++;
-                if (result >> 52)                             // carry out of the fraction
-                {
-                    result = 0;
-                    expD++;
-                    if (expD >= 0x7FF)
-                        return BitsToDouble(sign | ((UINT64)0x7FF << 52));
-                }
-            }
-            return BitsToDouble(sign | ((UINT64)expD << 52) | (result & ((1ULL << 52) - 1)));
-        }
-
-        // Subnormal / underflow (expD <= 0): right-shift the significand by
-        // (12 - expD) and round to nearest-even. A carry into bit 52 promotes the
-        // value to the smallest normal, which the encoding produces for free.
-        int shift = 12 - expD;                                // >= 12
-        if (shift > 64)                                       // below half the smallest subnormal
-            return BitsToDouble(sign);
-
-        UINT64 result;
-        UINT64 discarded;
-        UINT64 half;
-        if (shift == 64)
-        {
-            result    = 0;
-            discarded = significand;
-            half      = 1ULL << 63;
-        }
-        else
-        {
-            result    = significand >> shift;
-            discarded = significand & ((1ULL << shift) - 1);
-            half      = 1ULL << (shift - 1);
-        }
-        if (discarded > half || (discarded == half && (result & 1)))
-            result++;
-        return BitsToDouble(sign | result);
-    }
-
-    UINT64 DoubleToBits(double d)
-    {
-        UINT64 bits;
-        memcpy(&bits, &d, sizeof(UINT64));
-        return bits;
-    }
-
-    void X87DoubleToExtended(double value, BYTE * slot10)
-    {
-        UINT64 bits = DoubleToBits(value);
-        UINT64 sign = (bits >> 63) & 1;
-        UINT32 exp  = (UINT32)((bits >> 52) & 0x7FF);
-        UINT64 frac = bits & ((1ULL << 52) - 1);
-
-        UINT64 mant;      // 64-bit significand with explicit integer bit at 63
-        UINT16 signExp;   // sign (bit 15) + 15-bit biased exponent
-
-        if (exp == 0x7FF)
-        {
-            // Infinity or NaN: max exponent, integer bit set. Preserve the NaN
-            // payload (shifted into the extended fraction) and force it quiet.
-            mant = (1ULL << 63) | (frac << 11);
-            if (frac != 0)
-                mant |= (1ULL << 62);   // quiet bit
-            signExp = (UINT16)((sign << 15) | 0x7FFF);
-        }
-        else if (exp == 0 && frac == 0)
-        {
-            // Signed zero.
-            mant    = 0;
-            signExp = (UINT16)(sign << 15);
-        }
-        else if (exp == 0)
-        {
-            // Binary64 subnormal: normalize into the wider extended exponent range.
-            // value = frac * 2^(-1074); shift the leading fraction bit up to bit 63.
-            int leadingZeros = 0;
-            UINT64 m = frac;
-            while ((m & (1ULL << 51)) == 0)
-            {
-                m <<= 1;
-                leadingZeros++;
-            }
-            mant = m << 12;                                  // integer bit lands at 63
-            int e = -1023 - leadingZeros + 16383;            // rebias to extended
-            signExp = (UINT16)((sign << 15) | (UINT32)(e & 0x7FFF));
-        }
-        else
-        {
-            // Normal: prepend the implicit integer bit, align to bit 63, rebias.
-            mant = ((1ULL << 52) | frac) << 11;
-            int e = (int)exp - 1023 + 16383;
-            signExp = (UINT16)((sign << 15) | (UINT32)(e & 0x7FFF));
-        }
-
-        memcpy(slot10, &mant, sizeof(UINT64));
-        memcpy(slot10 + 8, &signExp, sizeof(UINT16));
-    }
-
-    // Read a single floating-point / SIMD register from a target CONTEXT buffer.
-    bool TryReadFloatRegisterFromContext(BYTE * ctxBuf, CorDebugRegister reg, DOUBLE * pValue)
-    {
-        DT_CONTEXT * pCtx = (DT_CONTEXT *)ctxBuf;
-
-#if defined(TARGET_X86)
-        if ((int)reg < REGISTER_X86_FPSTACK_0 || (int)reg > REGISTER_X86_FPSTACK_7)
-            return false;
-
-        const DT_FLOATING_SAVE_AREA * pFp = &pCtx->FloatSave;
-        ULONG32 rawTop        = (pFp->StatusWord >> 11) & 0x7;
-        ULONG32 floatStackTop = 7 - rawTop;
-        ULONG32 logical       = (ULONG32)((int)reg - REGISTER_X86_FPSTACK_0);
-
-        // The availability mask exposes all 8 FPSTACK registers even when the
-        // live stack is shallower; those out-of-depth slots read 0.
-        if (logical > floatStackTop)
-        {
-            *pValue = 0.0;
-            return true;
-        }
-
-        // REGISTER_X86_FPSTACK_0 names the bottom of the logical stack, so a
-        // logical index counts up from the bottom: ST(i) with i = top - logical.
-        ULONG32 slotIndex = floatStackTop - logical;
-        *pValue = X87ExtendedToDouble((const BYTE *)pFp->RegisterArea + slotIndex * 10);
-        return true;
-#elif defined(TARGET_AMD64)
-        if ((int)reg < REGISTER_AMD64_XMM0 || (int)reg > REGISTER_AMD64_XMM0 + 15)
-            return false;
-        memcpy(pValue, (const BYTE *)&pCtx->Xmm0 + (ULONG32)((int)reg - REGISTER_AMD64_XMM0) * 16, sizeof(DOUBLE));
-        return true;
-#elif defined(TARGET_ARM64)
-        if ((int)reg < REGISTER_ARM64_V0 || (int)reg > REGISTER_ARM64_V0 + 31)
-            return false;
-        memcpy(pValue, (const BYTE *)&pCtx->V + (ULONG32)((int)reg - REGISTER_ARM64_V0) * 16, sizeof(DOUBLE));
-        return true;
-#elif defined(TARGET_LOONGARCH64)
-        if ((int)reg < REGISTER_LOONGARCH64_F0 || (int)reg > REGISTER_LOONGARCH64_F0 + 31)
-            return false;
-        memcpy(pValue, (const BYTE *)&pCtx->F + (ULONG32)((int)reg - REGISTER_LOONGARCH64_F0) * 32, sizeof(DOUBLE));
-        return true;
-#elif defined(TARGET_RISCV64)
-        if ((int)reg < REGISTER_RISCV64_F0 || (int)reg > REGISTER_RISCV64_F0 + 31)
-            return false;
-        memcpy(pValue, (const BYTE *)&pCtx->F + (ULONG32)((int)reg - REGISTER_RISCV64_F0) * 8, sizeof(DOUBLE));
-        return true;
-#elif defined(TARGET_ARM)
-        if ((int)reg < REGISTER_ARM_D0 || (int)reg > REGISTER_ARM_D0 + 31)
-            return false;
-        memcpy(pValue, (const BYTE *)&pCtx->D + (ULONG32)((int)reg - REGISTER_ARM_D0) * 8, sizeof(DOUBLE));
-        return true;
-#else
-        UNREFERENCED_PARAMETER(pCtx);
-        UNREFERENCED_PARAMETER(reg);
-        UNREFERENCED_PARAMETER(pValue);
-        return false;
-#endif
-    }
-}
-
-// Write a single floating-point / SIMD register into a target CONTEXT buffer.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::WriteFloatRegisterToContext(
-    IN  ContextBuffer contextBuffer,
-    IN  CorDebugRegister reg,
-    IN  const BYTE * pValue,
-    IN  ULONG32 valueSize)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (contextBuffer.pContextBytes == NULL || pValue == NULL ||
-        (valueSize != sizeof(float) && valueSize != sizeof(double)))
-    {
-        return E_INVALIDARG;
-    }
-    if (contextBuffer.contextSize < sizeof(DT_CONTEXT))
-        return E_INVALIDARG;
-
-    DT_CONTEXT * pCtx = reinterpret_cast<DT_CONTEXT *>(contextBuffer.pContextBytes);
-
-#if defined(TARGET_X86)
-    if ((int)reg < REGISTER_X86_FPSTACK_0 || (int)reg > REGISTER_X86_FPSTACK_7)
-        return E_INVALIDARG;
-
-    DT_FLOATING_SAVE_AREA * pFp = &pCtx->FloatSave;
-    ULONG32 rawTop        = (pFp->StatusWord >> 11) & 0x7;
-    ULONG32 floatStackTop = 7 - rawTop;
-    ULONG32 logical       = (ULONG32)((int)reg - REGISTER_X86_FPSTACK_0);
-    if (logical > floatStackTop)
-        return E_INVALIDARG;
-
-    // REGISTER_X86_FPSTACK_0 names the bottom of the logical stack: ST(i) with
-    // i = top - logical. FNSAVE stores slots in logical ST order.
-    ULONG32 slotIndex = floatStackTop - logical;
-    BYTE * slot      = (BYTE *)pFp->RegisterArea + slotIndex * 10;
-    double d = (valueSize == sizeof(float)) ? (double)(*(const float *)pValue)
-                                            : *(const double *)pValue;
-    X87DoubleToExtended(d, slot);
-#elif defined(TARGET_AMD64)
-    if ((int)reg < REGISTER_AMD64_XMM0 || (int)reg > REGISTER_AMD64_XMM0 + 15)
-        return E_INVALIDARG;
-    memcpy((BYTE *)&pCtx->Xmm0 + (ULONG32)((int)reg - REGISTER_AMD64_XMM0) * 16, pValue, valueSize);
-#elif defined(TARGET_ARM64)
-    if ((int)reg < REGISTER_ARM64_V0 || (int)reg > REGISTER_ARM64_V0 + 31)
-        return E_INVALIDARG;
-    memcpy((BYTE *)&pCtx->V + (ULONG32)((int)reg - REGISTER_ARM64_V0) * 16, pValue, valueSize);
-#elif defined(TARGET_LOONGARCH64)
-    if ((int)reg < REGISTER_LOONGARCH64_F0 || (int)reg > REGISTER_LOONGARCH64_F0 + 31)
-        return E_INVALIDARG;
-    memcpy((BYTE *)&pCtx->F + (ULONG32)((int)reg - REGISTER_LOONGARCH64_F0) * 32, pValue, valueSize);
-#elif defined(TARGET_RISCV64)
-    if ((int)reg < REGISTER_RISCV64_F0 || (int)reg > REGISTER_RISCV64_F0 + 31)
-        return E_INVALIDARG;
-    memcpy((BYTE *)&pCtx->F + (ULONG32)((int)reg - REGISTER_RISCV64_F0) * 8, pValue, valueSize);
-#elif defined(TARGET_ARM)
-    if ((int)reg < REGISTER_ARM_D0 || (int)reg > REGISTER_ARM_D0 + 31)
-        return E_INVALIDARG;
-    memcpy((BYTE *)&pCtx->D + (ULONG32)((int)reg - REGISTER_ARM_D0) * 8, pValue, valueSize);
-#else
-    UNREFERENCED_PARAMETER(pCtx);
-    UNREFERENCED_PARAMETER(reg);
-    UNREFERENCED_PARAMETER(pValue);
-    UNREFERENCED_PARAMETER(valueSize);
-    return E_NOTIMPL;
-#endif
-
-    return S_OK;
-}
+} // DacDbiInterfaceImpl::GetContext
 
 // Create a VMPTR_Object from a target object address
 // @dbgtodo validate the VMPTR_Object is in fact a object, possibly by DACizing
 //          Object::Validate
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetObject(CORDB_ADDRESS ptr, OUT VMPTR_Object * pRetVal)
+VMPTR_Object DacDbiInterfaceImpl::GetObject(CORDB_ADDRESS ptr)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    VMPTR_Object vmObj = VMPTR_Object::NullPtr();
+    vmObj.SetDacTargetPtr(CORDB_ADDRESS_TO_TADDR(ptr));
+    return vmObj;
+}
 
-        VMPTR_Object vmObj = VMPTR_Object::NullPtr();
-        vmObj.SetDacTargetPtr(CORDB_ADDRESS_TO_TADDR(ptr));
-        *pRetVal = vmObj;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+HRESULT DacDbiInterfaceImpl::EnableNGENPolicy(CorDebugNGENPolicy ePolicy)
+{
+    return E_NOTIMPL;
+}
+
+HRESULT DacDbiInterfaceImpl::SetNGENCompilerFlags(DWORD dwFlags)
+{
+    DD_ENTER_MAY_THROW;
+
+    return CORDBG_E_NGEN_NOT_SUPPORTED;
+}
+
+HRESULT DacDbiInterfaceImpl::GetNGENCompilerFlags(DWORD *pdwFlags)
+{
+    DD_ENTER_MAY_THROW;
+
+    return CORDBG_E_NGEN_NOT_SUPPORTED;
 }
 
 typedef DPTR(OBJECTREF) PTR_ObjectRef;
@@ -6734,94 +5577,95 @@ typedef DPTR(OBJECTREF) PTR_ObjectRef;
 // Create a VMPTR_Object from an address which points to a reference to an object
 // @dbgtodo validate the VMPTR_Object is in fact a object, possibly by DACizing
 //          Object::Validate
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetObjectFromRefPtr(CORDB_ADDRESS ptr, OUT VMPTR_Object * pRetVal)
+VMPTR_Object DacDbiInterfaceImpl::GetObjectFromRefPtr(CORDB_ADDRESS ptr)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    VMPTR_Object vmObj = VMPTR_Object::NullPtr();
+    PTR_ObjectRef objRef = PTR_ObjectRef(CORDB_ADDRESS_TO_TADDR(ptr));
+    vmObj.SetDacTargetPtr(PTR_TO_TADDR(*objRef));
 
-        VMPTR_Object vmObj = VMPTR_Object::NullPtr();
-        PTR_ObjectRef objRef = PTR_ObjectRef(CORDB_ADDRESS_TO_TADDR(ptr));
-        vmObj.SetDacTargetPtr(PTR_TO_TADDR(*objRef));
-
-        *pRetVal = vmObj;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    return vmObj;
 }
 
 // Create a VMPTR_OBJECTHANDLE from a handle
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetVmObjectHandle(CORDB_ADDRESS handleAddress, OUT VMPTR_OBJECTHANDLE * pRetVal)
+VMPTR_OBJECTHANDLE DacDbiInterfaceImpl::GetVmObjectHandle(CORDB_ADDRESS handleAddress)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    VMPTR_OBJECTHANDLE vmObjHandle = VMPTR_OBJECTHANDLE::NullPtr();
+    vmObjHandle.SetDacTargetPtr(CORDB_ADDRESS_TO_TADDR(handleAddress));
 
-        VMPTR_OBJECTHANDLE vmObjHandle = VMPTR_OBJECTHANDLE::NullPtr();
-        vmObjHandle.SetDacTargetPtr(CORDB_ADDRESS_TO_TADDR(handleAddress));
-
-        *pRetVal = vmObjHandle;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    return vmObjHandle;
 }
 
 
 // Validate that the VMPTR_OBJECTHANDLE refers to a legitimate managed object
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsVmObjectHandleValid(VMPTR_OBJECTHANDLE vmHandle, OUT BOOL * pResult)
+BOOL DacDbiInterfaceImpl::IsVmObjectHandleValid(VMPTR_OBJECTHANDLE vmHandle)
+{
+    DD_ENTER_MAY_THROW;
+
+    BOOL ret = FALSE;
+    // this may cause unallocated debuggee memory to be read
+    // SEH exceptions will be caught
+    EX_TRY
+    {
+        OBJECTREF objRef = ObjectFromHandle((OBJECTHANDLE)vmHandle.GetDacPtr());
+
+        // NULL is certainly valid...
+        if (objRef != NULL)
+        {
+            if (objRef->ValidateObjectWithPossibleAV())
+            {
+                ret = TRUE;
+            }
+        }
+    }
+    EX_CATCH
+    {
+    }
+    EX_END_CATCH
+
+    return ret;
+}
+
+// determines if the specified module is a WinRT module
+HRESULT DacDbiInterfaceImpl::IsWinRTModule(VMPTR_Module vmModule, BOOL& isWinRT)
 {
     DD_ENTER_MAY_THROW;
 
     HRESULT hr = S_OK;
-    EX_TRY
-    {
+    isWinRT = FALSE;
 
-        BOOL ret = FALSE;
-        // this may cause unallocated debuggee memory to be read
-        // SEH exceptions will be caught
-        EX_TRY
-        {
-            OBJECTREF objRef = ObjectFromHandle((OBJECTHANDLE)vmHandle.GetDacPtr());
-
-            // NULL is certainly valid...
-            if (objRef != NULL)
-            {
-                if (objRef->ValidateObjectWithPossibleAV())
-                {
-                    ret = TRUE;
-                }
-            }
-        }
-        EX_CATCH
-        {
-        }
-        EX_END_CATCH
-
-        *pResult = ret;
-    }
-    EX_CATCH_HRESULT(hr);
     return hr;
 }
 
-// Get the target address from a VMPTR_OBJECTHANDLE, i.e., the handle address
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetHandleAddressFromVmHandle(VMPTR_OBJECTHANDLE vmHandle, OUT CORDB_ADDRESS * pRetVal)
+// Determines the app domain id for the object referred to by a given VMPTR_OBJECTHANDLE
+ULONG DacDbiInterfaceImpl::GetAppDomainIdFromVmObjectHandle(VMPTR_OBJECTHANDLE vmHandle)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    return DefaultADID;
+}
 
-        CORDB_ADDRESS handle = vmHandle.GetDacPtr();
+// Get the target address from a VMPTR_OBJECTHANDLE, i.e., the handle address
+CORDB_ADDRESS DacDbiInterfaceImpl::GetHandleAddressFromVmHandle(VMPTR_OBJECTHANDLE vmHandle)
+{
+    DD_ENTER_MAY_THROW;
 
-        *pRetVal = handle;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    CORDB_ADDRESS handle = vmHandle.GetDacPtr();
+
+    return handle;
+}
+
+// Create a TargetBuffer which describes the location of the object
+TargetBuffer DacDbiInterfaceImpl::GetObjectContents(VMPTR_Object vmObj)
+{
+    DD_ENTER_MAY_THROW;
+    PTR_Object objPtr = vmObj.GetDacPtr();
+
+    _ASSERTE(objPtr->GetSize() <= 0xffffffff);
+    return TargetBuffer(PTR_TO_TADDR(objPtr), (ULONG)objPtr->GetSize());
 }
 
 // ============================================================================
@@ -6838,7 +5682,7 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetHandleAddressFromVmHandle(VMPT
 // Arguments:
 //     input: objPtr - address of the object we are checking
 // Return Value: E_INVALIDARG or S_OK.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::FastSanityCheckObject(PTR_Object objPtr)
+HRESULT DacDbiInterfaceImpl::FastSanityCheckObject(PTR_Object objPtr)
 {
     CONTRACTL
     {
@@ -6909,6 +5753,40 @@ bool DacDbiInterfaceImpl::CheckRef(PTR_Object objPtr)
     return objRefBad;
 } // DacDbiInterfaceImpl::CheckRef
 
+// DacDbiInterfaceImpl::InitObjectData
+// Initialize basic object information: type handle, object size, offset to fields and expanded type
+// information.
+// Arguments:
+//     input:  objPtr      - address of object of interest
+//             vmAppDomain - AppDomain for the type f the object
+//     output: pObjectData - object information
+// Note: It is assumed that pObjectData is non-null.
+void DacDbiInterfaceImpl::InitObjectData(PTR_Object                objPtr,
+                                         VMPTR_AppDomain           vmAppDomain,
+                                         DebuggerIPCE_ObjectData * pObjectData)
+{
+    _ASSERTE(pObjectData != NULL);
+    // @todo - this is still dangerous because the object may still be invalid.
+    VMPTR_TypeHandle vmTypeHandle = VMPTR_TypeHandle::NullPtr();
+    vmTypeHandle.SetDacTargetPtr(objPtr->GetGCSafeTypeHandle().AsTAddr());
+
+    // Save basic object info.
+    pObjectData->objSize = objPtr->GetSize();
+    pObjectData->objOffsetToVars = dac_cast<TADDR>((objPtr)->GetData()) - dac_cast<TADDR>(objPtr);
+
+    TypeHandleToExpandedTypeInfo(AllBoxed, vmAppDomain, vmTypeHandle, &(pObjectData->objTypeData));
+
+    // If this is a string object, set the type to ELEMENT_TYPE_STRING.
+    if (objPtr->GetGCSafeMethodTable() == g_pStringClass)
+    {
+        pObjectData->objTypeData.elementType = ELEMENT_TYPE_STRING;
+        if(pObjectData->objSize < MIN_OBJECT_SIZE)
+        {
+            pObjectData->objSize = PtrAlign(pObjectData->objSize);
+        }
+    }
+} // DacDbiInterfaceImpl::InitObjectData
+
 // DAC/DBI API
 
 // Get object information for a TypedByRef object (System.TypedReference).
@@ -6953,219 +5831,264 @@ bool DacDbiInterfaceImpl::CheckRef(PTR_Object objPtr)
 // }
 
 // Initializes the objRef and typedByRefType fields of pObjectData (type info for the referent).
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTypedByRefInfo(CORDB_ADDRESS pTypedByRef, CORDB_ADDRESS * pObjRef, DebuggerIPCE_BasicTypeData * pTypedByRefType)
+void DacDbiInterfaceImpl::GetTypedByRefInfo(CORDB_ADDRESS             pTypedByRef,
+                                            VMPTR_AppDomain           vmAppDomain,
+                                            DebuggerIPCE_ObjectData * pObjectData)
 {
      DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    // pTypedByRef is really the address of a TypedByRef struct rather than of a normal object.
+    // The data field of the TypedByRef struct is the actual object ref.
+    PTR_TypedByRef refAddr = PTR_TypedByRef(TADDR(pTypedByRef));
 
-        // pTypedByRef is really the address of a TypedByRef struct rather than of a normal object.
-        // The data field of the TypedByRef struct is the actual object ref.
-        PTR_TypedByRef refAddr = PTR_TypedByRef(TADDR(pTypedByRef));
+    _ASSERTE(refAddr != NULL);
+    _ASSERTE(pObjectData != NULL);
 
-        _ASSERTE(refAddr != NULL);
-        _ASSERTE(pObjRef != NULL);
-        _ASSERTE(pTypedByRefType != NULL);
+    // The type of the referent is in the type field of the TypedByRef. We need to initialize the object
+    // data type information.
+    TypeHandleToBasicTypeInfo(refAddr->type,
+                              &(pObjectData->typedByrefInfo.typedByrefType),
+                              vmAppDomain.GetDacPtr());
 
-        // The type of the referent is in the type field of the TypedByRef. We need to initialize the object
-        // data type information.
-        TypeHandleToBasicTypeInfo(refAddr->type, pTypedByRefType);
+    // The reference to the object is in the data field of the TypedByRef.
+    CORDB_ADDRESS tempRef = dac_cast<TADDR>(refAddr->data);
+    pObjectData->objRef = CORDB_ADDRESS_TO_PTR(tempRef);
 
-        // The reference to the object is in the data field of the TypedByRef.
-        *pObjRef = dac_cast<TADDR>(refAddr->data);
+    LOG((LF_CORDB, LL_INFO10000, "D::GASOI: sending REFANY result: "
+         "ref=0x%08x, cls=0x%08x, mod=0x%p\n",
+         pObjectData->objRef,
+         pObjectData->typedByrefType.metadataToken,
+         pObjectData->typedByrefType.vmDomainAssembly.GetDacPtr()));
+} // DacDbiInterfaceImpl::GetTypedByRefInfo
 
-        LOG((LF_CORDB, LL_INFO10000, "D::GASOI: sending REFANY result: "
-             "ref=0x%08x, cls=0x%08x, mod=0x%p\n",
-             *pObjRef,
-             pTypedByRefType->metadataToken,
-             pTypedByRefType->vmAssembly.GetDacPtr()));
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
-
-// Get the string data associated with obj and put it into the pointers
+// Get the string data associated withn obj and put it into the pointers
 // DAC/DBI API
 // Get the string length and offset to string base for a string object
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetStringData(CORDB_ADDRESS objectAddress, UINT * pLength, UINT * pOffsetToStringBase)
+void DacDbiInterfaceImpl::GetStringData(CORDB_ADDRESS objectAddress, DebuggerIPCE_ObjectData * pObjectData)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    PTR_Object objPtr = PTR_Object(TADDR(objectAddress));
+    LOG((LF_CORDB, LL_INFO10000, "D::GOI: The referent is a string.\n"));
+
+    if (objPtr->GetGCSafeMethodTable() != g_pStringClass)
     {
-
-        PTR_Object objPtr = PTR_Object(TADDR(objectAddress));
-        LOG((LF_CORDB, LL_INFO10000, "D::GOI: The referent is a string.\n"));
-
-        if (objPtr->GetGCSafeMethodTable() != g_pStringClass)
-        {
-            ThrowHR(CORDBG_E_TARGET_INCONSISTENT);
-        }
-
-        PTR_StringObject pStrObj = dac_cast<PTR_StringObject>(objPtr);
-
-        _ASSERTE(pStrObj != NULL);
-        *pLength = pStrObj->GetStringLength();
-        *pOffsetToStringBase = (UINT_PTR) pStrObj->GetBufferOffset();
-
+        ThrowHR(CORDBG_E_TARGET_INCONSISTENT);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+
+    PTR_StringObject pStrObj = dac_cast<PTR_StringObject>(objPtr);
+
+    _ASSERTE(pStrObj != NULL);
+    pObjectData->stringInfo.length = pStrObj->GetStringLength();
+    pObjectData->stringInfo.offsetToStringBase = (UINT_PTR) pStrObj->GetBufferOffset();
+
+} // DacDbiInterfaceImpl::GetStringData
 
 
 // DAC/DBI API
 // Get information for an array type referent of an objRef, including rank, upper and lower
 // bounds, element size and type, and the number of elements.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetArrayData(CORDB_ADDRESS objectAddress, BOOL * pIsValidArray, DacDbiArrayInfo * pArrayInfo)
+void DacDbiInterfaceImpl::GetArrayData(CORDB_ADDRESS objectAddress, DebuggerIPCE_ObjectData * pObjectData)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    PTR_Object objPtr = PTR_Object(TADDR(objectAddress));
+    PTR_MethodTable pMT = objPtr->GetGCSafeMethodTable();
+
+    if (!objPtr->GetGCSafeTypeHandle().IsArray())
     {
+        LOG((LF_CORDB, LL_INFO10000,
+             "D::GASOI: object should be an array.\n"));
 
-        PTR_Object objPtr = PTR_Object(TADDR(objectAddress));
-        PTR_MethodTable pMT = objPtr->GetGCSafeMethodTable();
+        pObjectData->objRefBad = true;
+    }
+    else
+    {
+        PTR_ArrayBase arrPtr = dac_cast<PTR_ArrayBase>(objPtr);
 
-        if (!objPtr->GetGCSafeTypeHandle().IsArray())
+        // this is also returned in the type information for the array - we return both for sanity checking...
+        pObjectData->arrayInfo.rank = arrPtr->GetRank();
+        pObjectData->arrayInfo.componentCount = arrPtr->GetNumComponents();
+        pObjectData->arrayInfo.offsetToArrayBase = arrPtr->GetDataPtrOffset(pMT);
+
+        if (arrPtr->IsMultiDimArray())
         {
-            LOG((LF_CORDB, LL_INFO10000,
-                 "D::GASOI: object should be an array.\n"));
+            pObjectData->arrayInfo.offsetToUpperBounds = SIZE_T(arrPtr->GetBoundsOffset(pMT));
 
-            *pIsValidArray = FALSE;
+            pObjectData->arrayInfo.offsetToLowerBounds = SIZE_T(arrPtr->GetLowerBoundsOffset(pMT));
         }
         else
         {
-            *pIsValidArray = TRUE;
-            PTR_ArrayBase arrPtr = dac_cast<PTR_ArrayBase>(objPtr);
-
-            // this is also returned in the type information for the array - we return both for sanity checking...
-            pArrayInfo->rank = arrPtr->GetRank();
-            pArrayInfo->componentCount = arrPtr->GetNumComponents();
-            pArrayInfo->offsetToArrayBase = arrPtr->GetDataPtrOffset(pMT);
-
-            if (arrPtr->IsMultiDimArray())
-            {
-                pArrayInfo->offsetToUpperBounds = SIZE_T(arrPtr->GetBoundsOffset(pMT));
-
-                pArrayInfo->offsetToLowerBounds = SIZE_T(arrPtr->GetLowerBoundsOffset(pMT));
-            }
-            else
-            {
-                pArrayInfo->offsetToUpperBounds = 0;
-                pArrayInfo->offsetToLowerBounds = 0;
-            }
-
-            pArrayInfo->elementSize = (UINT)arrPtr->GetComponentSize();
-
-            LOG((LF_CORDB, LL_INFO10000, "D::GOI: array info: "
-                "baseOff=%u, lowerOff=%u, upperOff=%u, cnt=%u, rank=%u, "
-                 "eleSize=%u\n",
-                 pArrayInfo->offsetToArrayBase,
-                 pArrayInfo->offsetToLowerBounds,
-                 pArrayInfo->offsetToUpperBounds,
-                 pArrayInfo->componentCount,
-                 pArrayInfo->rank,
-                 pArrayInfo->elementSize));
+            pObjectData->arrayInfo.offsetToUpperBounds = 0;
+            pObjectData->arrayInfo.offsetToLowerBounds = 0;
         }
+
+        pObjectData->arrayInfo.elementSize = arrPtr->GetComponentSize();
+
+        LOG((LF_CORDB, LL_INFO10000, "D::GOI: array info: "
+            "baseOff=%d, lowerOff=%d, upperOff=%d, cnt=%d, rank=%d, rank (2) = %d,"
+             "eleSize=%d, eleType=0x%02x\n",
+             pObjectData->arrayInfo.offsetToArrayBase,
+             pObjectData->arrayInfo.offsetToLowerBounds,
+             pObjectData->arrayInfo.offsetToUpperBounds,
+             pObjectData->arrayInfo.componentCount,
+             pObjectData->arrayInfo.rank,
+             pObjectData->objTypeData.ArrayTypeData.arrayRank,
+             pObjectData->arrayInfo.elementSize,
+             pObjectData->objTypeData.ArrayTypeData.arrayTypeArg.elementType));
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
+} // DacDbiInterfaceImpl::GetArrayData
 
 // DAC/DBI API: Get information about an object for which we have a reference, including the object size and
 // type information.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetBasicObjectInfo(CORDB_ADDRESS objectAddress, BOOL * pIsValidRef, UINT * pObjSize, UINT * pObjOffsetToVars, DebuggerIPCE_ExpandedTypeData * pObjTypeData)
+void DacDbiInterfaceImpl::GetBasicObjectInfo(CORDB_ADDRESS             objectAddress,
+                                             CorElementType            type,
+                                             VMPTR_AppDomain           vmAppDomain,
+                                             DebuggerIPCE_ObjectData * pObjectData)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    PTR_Object objPtr = PTR_Object(TADDR(objectAddress));
+    pObjectData->objRefBad = CheckRef(objPtr);
+    if (pObjectData->objRefBad != true)
     {
-
-        PTR_Object objPtr = PTR_Object(TADDR(objectAddress));
-        BOOL objRefBad = CheckRef(objPtr);
-        *pIsValidRef = !objRefBad;
-        if (!objRefBad)
-        {
-            // initialize object type, size, offset information. Note: We may have a different element type
-            // after this. For example, we may start with E_T_CLASS but return with something more specific.
-            *pObjSize = (UINT)objPtr->GetSize();
-            *pObjOffsetToVars = (UINT)(dac_cast<TADDR>((objPtr)->GetData()) - dac_cast<TADDR>(objPtr));
-
-            IfFailThrow(TypeHandleToExpandedTypeInfo(AllBoxed, (CORDB_ADDRESS)objPtr->GetGCSafeTypeHandle().AsTAddr(), pObjTypeData));
-
-            // If this is a string object, set the type to ELEMENT_TYPE_STRING.
-            if (objPtr->GetGCSafeMethodTable() == g_pStringClass)
-            {
-                pObjTypeData->elementType = ELEMENT_TYPE_STRING;
-            }
-        }
+        // initialize object type, size, offset information. Note: We may have a different element type
+        // after this. For example, we may start with E_T_CLASS but return with something more specific.
+        InitObjectData (objPtr, vmAppDomain, pObjectData);
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+} // DacDbiInterfaceImpl::GetBasicObjectInfo
+
+// This is the data passed to EnumerateBlockingObjectsCallback below
+struct BlockingObjectUserDataWrapper
+{
+    CALLBACK_DATA pUserData;
+    IDacDbiInterface::FP_BLOCKINGOBJECT_ENUMERATION_CALLBACK fpCallback;
+};
+
+// The callback helper used by EnumerateBlockingObjects below, this
+// callback in turn invokes the user's callback with the right arguments
+void EnumerateBlockingObjectsCallback(PTR_DebugBlockingItem obj, VOID* pUserData)
+{
+    BlockingObjectUserDataWrapper* wrapper = (BlockingObjectUserDataWrapper*)pUserData;
+    DacBlockingObject dacObj;
+
+    // init to an arbitrary value to avoid mac compiler error about uninitialized use
+    // it will be correctly set in the switch and is never used with only this init here
+    dacObj.blockingReason = DacBlockReason_MonitorCriticalSection;
+
+    dacObj.vmBlockingObject.SetDacTargetPtr(dac_cast<TADDR>(OBJECTREFToObject(obj->pMonitor->GetOwningObject())));
+    dacObj.dwTimeout = obj->dwTimeout;
+    dacObj.vmAppDomain.SetDacTargetPtr(dac_cast<TADDR>(obj->pAppDomain));
+    switch(obj->type)
+    {
+        case DebugBlock_MonitorCriticalSection:
+            dacObj.blockingReason = DacBlockReason_MonitorCriticalSection;
+            break;
+        case DebugBlock_MonitorEvent:
+            dacObj.blockingReason = DacBlockReason_MonitorEvent;
+            break;
+        default:
+            _ASSERTE(!"obj->type has an invalid value");
+            return;
+    }
+
+    wrapper->fpCallback(dacObj, wrapper->pUserData);
+}
+
+// DAC/DBI API:
+// Enumerate all monitors blocking a thread
+void DacDbiInterfaceImpl::EnumerateBlockingObjects(VMPTR_Thread                           vmThread,
+                                                   FP_BLOCKINGOBJECT_ENUMERATION_CALLBACK fpCallback,
+                                                   CALLBACK_DATA                          pUserData)
+{
+    DD_ENTER_MAY_THROW;
+
+    Thread * pThread = vmThread.GetDacPtr();
+    _ASSERTE(pThread != NULL);
+
+    BlockingObjectUserDataWrapper wrapper;
+    wrapper.fpCallback = fpCallback;
+    wrapper.pUserData = pUserData;
+
+    pThread->DebugBlockingInfo.VisitBlockingItems((DebugBlockingItemVisitor)EnumerateBlockingObjectsCallback,
+        (VOID*)&wrapper);
 }
 
 // DAC/DBI API:
 // Returns the thread which owns the monitor lock on an object and the acquisition count
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetThreadOwningMonitorLock(VMPTR_Object vmObject, OUT MonitorLockInfo * pRetVal)
+MonitorLockInfo DacDbiInterfaceImpl::GetThreadOwningMonitorLock(VMPTR_Object vmObject)
 {
     DD_ENTER_MAY_THROW;
+    MonitorLockInfo info;
+    info.lockOwner = VMPTR_Thread::NullPtr();
+    info.acquisitionCount = 0;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    Object* pObj = vmObject.GetDacPtr();
+    DWORD threadId;
+    DWORD acquisitionCount;
+    if(!pObj->GetHeader()->GetThreadOwningMonitorLock(&threadId, &acquisitionCount))
     {
-        MonitorLockInfo info;
-        info.lockOwner = VMPTR_Thread::NullPtr();
-        info.acquisitionCount = 0;
-
-        Object* pObj = vmObject.GetDacPtr();
-
-        DWORD threadId = 0;
-        DWORD recursionCount = 0;
-        SyncBlock* psb = pObj->GetHeader()->PassiveGetSyncBlock();
-        BOOL isLockHeld = psb != NULL && psb->TryGetLockInfo(&threadId, &recursionCount);
-
-        if (!isLockHeld)
-        {
-            *pRetVal = info;
-        }
-        else
-        {
-            Thread *pThread = ThreadStore::GetThreadList(NULL);
-            while (pThread != NULL)
-            {
-                if(pThread->GetThreadId() == threadId)
-                {
-                    info.lockOwner.SetDacTargetPtr(PTR_HOST_TO_TADDR(pThread));
-                    info.acquisitionCount = recursionCount + 1; // The runtime tracks recursion count starting at 0, but diagnostics users expect it to start at 1.
-                    break;
-                }
-                pThread = ThreadStore::GetThreadList(pThread);
-            }
-            if (pThread == NULL)
-            {
-                _ASSERTE(!"A thread should have been found");
-            }
-            *pRetVal = info;
-        }
+        return info;
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    Thread *pThread = ThreadStore::GetThreadList(NULL);
+    while (pThread != NULL)
+    {
+        if(pThread->GetThreadId() == threadId)
+        {
+            info.lockOwner.SetDacTargetPtr(PTR_HOST_TO_TADDR(pThread));
+            info.acquisitionCount = acquisitionCount;
+            return info;
+        }
+        pThread = ThreadStore::GetThreadList(pThread);
+    }
+    _ASSERTE(!"A thread should have been found");
+    return info;
+}
+
+// The data passed to EnumerateThreadsCallback below
+struct ThreadUserDataWrapper
+{
+    CALLBACK_DATA pUserData;
+    IDacDbiInterface::FP_THREAD_ENUMERATION_CALLBACK fpCallback;
+};
+
+// The callback helper used for EnumerateMonitorEventWaitList below. This callback
+// invokes the user's callback with the correct arguments.
+void EnumerateThreadsCallback(PTR_Thread pThread, VOID* pUserData)
+{
+    ThreadUserDataWrapper* wrapper = (ThreadUserDataWrapper*)pUserData;
+    VMPTR_Thread vmThread = VMPTR_Thread::NullPtr();
+    vmThread.SetDacTargetPtr(dac_cast<TADDR>(pThread));
+    wrapper->fpCallback(vmThread, wrapper->pUserData);
 }
 
 // DAC/DBI API:
-// Enumerate all threads waiting on the monitor event for an object.
-// Not implemented as this API is not believed to be called by any current consumers.
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateMonitorEventWaitList(VMPTR_Object vmObject, FP_THREAD_ENUMERATION_CALLBACK fpCallback, CALLBACK_DATA pUserData)
+// Enumerate all threads waiting on the monitor event for an object
+void DacDbiInterfaceImpl::EnumerateMonitorEventWaitList(VMPTR_Object                   vmObject,
+                                                        FP_THREAD_ENUMERATION_CALLBACK fpCallback,
+                                                        CALLBACK_DATA                  pUserData)
 {
-    return E_NOTIMPL;
+    DD_ENTER_MAY_THROW;
+
+    Object* pObj = vmObject.GetDacPtr();
+    SyncBlock* psb = pObj->PassiveGetSyncBlock();
+
+    // no sync block means no wait list
+    if(psb == NULL)
+        return;
+
+    ThreadUserDataWrapper wrapper;
+    wrapper.fpCallback = fpCallback;
+    wrapper.pUserData = pUserData;
+    ThreadQueue::EnumerateThreads(psb, (FP_TQ_THREAD_ENUMERATION_CALLBACK)EnumerateThreadsCallback, (VOID*) &wrapper);
 }
 
+
+bool DacDbiInterfaceImpl::AreGCStructuresValid()
+{
+    return true;
+}
 
 HeapData::HeapData()
     : YoungestGenPtr(0), YoungestGenLimit(0), Gen0Start(0), Gen0End(0), SegmentCount(0), Segments(0)
@@ -7181,7 +6104,10 @@ HeapData::~HeapData()
 LinearReadCache::LinearReadCache()
     : mCurrPageStart(0), mPageSize(0), mCurrPageSize(0), mPage(0)
 {
-    mPageSize = minipal_getpagesize();
+    SYSTEM_INFO si;
+	GetSystemInfo(&si);
+
+    mPageSize = si.dwPageSize;
     mPage = new (nothrow) BYTE[mPageSize];
 }
 
@@ -7211,7 +6137,7 @@ CORDB_ADDRESS DacHeapWalker::HeapStart = 0;
 CORDB_ADDRESS DacHeapWalker::HeapEnd = ~0;
 
 DacHeapWalker::DacHeapWalker()
-    : mAllocContextCount(0), mAllocInfo(0), mHeapCount(0), mHeaps(0),
+    : mThreadCount(0), mAllocInfo(0), mHeapCount(0), mHeaps(0),
         mCurrObj(0), mCurrSize(0), mCurrMT(0),
         mCurrHeap(0), mCurrSeg(0), mStart((TADDR)HeapStart), mEnd((TADDR)HeapEnd)
 {
@@ -7250,24 +6176,43 @@ HRESULT DacHeapWalker::Next(CORDB_ADDRESS *pValue, CORDB_ADDRESS *pMT, ULONG64 *
     if (pSize)
         *pSize = (ULONG64)mCurrSize;
 
-    mCurrObj += mCurrSize;
+    HRESULT hr = MoveToNextObject();
+    return FAILED(hr) ? hr : S_OK;
+}
 
-    bool isGen0 = IsRegionGCEnabled() ? (mHeaps[mCurrHeap].Segments[mCurrSeg].Generation == 0) :
+
+
+HRESULT DacHeapWalker::MoveToNextObject()
+{
+    do
+    {
+        // Move to the next object
+        mCurrObj += mCurrSize;
+
+        // Check to see if we are in the correct bounds.
+        bool isGen0 = IsRegionGCEnabled() ? (mHeaps[mCurrHeap].Segments[mCurrSeg].Generation == 0) :
                                    (mHeaps[mCurrHeap].Gen0Start <= mCurrObj && mHeaps[mCurrHeap].Gen0End > mCurrObj);
-    if (isGen0)
-        CheckAllocAndSegmentRange();
 
-    if (mCurrObj >= mHeaps[mCurrHeap].Segments[mCurrSeg].End || mCurrObj > mEnd)
-    {
-        return AdvanceToNextValidSegment();
-    }
+        if (isGen0)
+            CheckAllocAndSegmentRange();
 
-    if (!mCache.ReadMT(mCurrObj, &mCurrMT) || !GetSize(mCurrMT, mCurrSize))
-    {
-        (void)AdvanceToNextValidSegment();
-        return E_FAIL;
-    }
+        // Check to see if we've moved off the end of a segment
+        if (mCurrObj >= mHeaps[mCurrHeap].Segments[mCurrSeg].End || mCurrObj > mEnd)
+        {
+            HRESULT hr = NextSegment();
+            if (FAILED(hr) || hr == S_FALSE)
+                return hr;
+        }
 
+        // Get the method table pointer
+        if (!mCache.ReadMT(mCurrObj, &mCurrMT))
+            return E_FAIL;
+
+        if (!GetSize(mCurrMT, mCurrSize))
+            return E_FAIL;
+    } while (mCurrObj < mStart);
+
+    _ASSERTE(mStart <= mCurrObj && mCurrObj <= mEnd);
     return S_OK;
 }
 
@@ -7318,17 +6263,14 @@ bool DacHeapWalker::GetSize(TADDR tMT, size_t &size)
 }
 
 
-HRESULT DacHeapWalker::AdvanceToNextValidSegment()
+HRESULT DacHeapWalker::NextSegment()
 {
-    HRESULT hr = S_OK;
     mCurrObj = 0;
     mCurrMT = 0;
     mCurrSize = 0;
 
-    bool gotValidStart = false;
     do
     {
-        // If we run out of segments entirely, we're done.
         do
         {
             mCurrSeg++;
@@ -7339,19 +6281,10 @@ HRESULT DacHeapWalker::AdvanceToNextValidSegment()
 
                 if (mCurrHeap >= mHeapCount)
                 {
-                    // If we accumulated an E_FAIL while trying
-                    // to skip a corrupt segment, propagate it so the caller
-                    // knows the walk didn't end cleanly.
-                    return (hr == S_OK) ? S_FALSE : hr;
+                    return S_FALSE;
                 }
             }
         } while (mHeaps[mCurrHeap].Segments[mCurrSeg].Start >= mHeaps[mCurrHeap].Segments[mCurrSeg].End);
-
-        if ((mHeaps[mCurrHeap].Segments[mCurrSeg].Start > mEnd)
-            || (mHeaps[mCurrHeap].Segments[mCurrSeg].End < mStart))
-        {
-            continue;
-        }
 
         mCurrObj = mHeaps[mCurrHeap].Segments[mCurrSeg].Start;
 
@@ -7361,26 +6294,25 @@ HRESULT DacHeapWalker::AdvanceToNextValidSegment()
         if (isGen0)
             CheckAllocAndSegmentRange();
 
-        gotValidStart = mCache.ReadMT(mCurrObj, &mCurrMT) && GetSize(mCurrMT, mCurrSize);
-        if (!gotValidStart)
+        if (!mCache.ReadMT(mCurrObj, &mCurrMT))
         {
-            mCurrObj = 0;
-            mCurrMT = 0;
-            mCurrSize = 0;
-            // Remember that we skipped over corruption so callers can distinguish
-            // "advanced cleanly" (S_OK) from "advanced past a target-read failure.
-            hr = E_FAIL;
+            return E_FAIL;
         }
-    } while (!gotValidStart);
 
-    return hr;
+        if (!GetSize(mCurrMT, mCurrSize))
+        {
+            return E_FAIL;
+        }
+    } while((mHeaps[mCurrHeap].Segments[mCurrSeg].Start > mEnd) || (mHeaps[mCurrHeap].Segments[mCurrSeg].End < mStart));
+
+    return S_OK;
 }
 
 void DacHeapWalker::CheckAllocAndSegmentRange()
 {
     const size_t MinObjSize = sizeof(TADDR)*3;
 
-    for (int i = 0; i < mAllocContextCount; ++i)
+    for (int i = 0; i < mThreadCount; ++i)
         if (mCurrObj == mAllocInfo[i].Ptr)
         {
             mCurrObj = mAllocInfo[i].Limit + Align(MinObjSize);
@@ -7400,7 +6332,7 @@ HRESULT DacHeapWalker::Init(CORDB_ADDRESS start, CORDB_ADDRESS end)
     if (threadStore != NULL)
     {
         int count = (int)threadStore->ThreadCountInEE();
-        mAllocInfo = new (nothrow) AllocInfo[count];
+        mAllocInfo = new (nothrow) AllocInfo[count + 1];
         if (mAllocInfo == NULL)
             return E_OUTOFMEMORY;
 
@@ -7427,7 +6359,14 @@ HRESULT DacHeapWalker::Init(CORDB_ADDRESS start, CORDB_ADDRESS end)
                 j++;
             }
         }
-        mAllocContextCount = j;
+        gc_alloc_context globalCtx = ((ee_alloc_context)g_global_alloc_context).m_GCAllocContext;
+        if (globalCtx.alloc_ptr != nullptr)
+        {
+            mAllocInfo[j].Ptr = (CORDB_ADDRESS)globalCtx.alloc_ptr;
+            mAllocInfo[j].Limit = (CORDB_ADDRESS)globalCtx.alloc_limit;
+        }
+
+        mThreadCount = j;
     }
 
 #ifdef FEATURE_SVR_GC
@@ -7465,7 +6404,7 @@ HRESULT DacHeapWalker::Reset(CORDB_ADDRESS start, CORDB_ADDRESS end)
 
     // it's possible the first segment is empty
     if (mCurrObj >= mHeaps[0].Segments[0].End)
-        hr = AdvanceToNextValidSegment();
+        hr = MoveToNextObject();
 
     if (!mCache.ReadMT(mCurrObj, &mCurrMT))
         return E_FAIL;
@@ -7474,7 +6413,7 @@ HRESULT DacHeapWalker::Reset(CORDB_ADDRESS start, CORDB_ADDRESS end)
         return E_FAIL;
 
     if (mCurrObj < mStart || mCurrObj > mEnd)
-        hr = AdvanceToNextValidSegment();
+        hr = MoveToNextObject();
 
     return hr;
 }
@@ -7687,23 +6626,16 @@ HRESULT DacHeapWalker::InitHeapDataWks(HeapData *&pHeaps, size_t &pCount)
     return hr;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::DeleteHeapWalk(HeapWalkHandle handle)
+void DacDbiInterfaceImpl::DeleteHeapWalk(HeapWalkHandle handle)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-
-        DacHeapWalker *data = reinterpret_cast<DacHeapWalker*>(handle);
-        if (data)
-            delete data;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    DacHeapWalker *data = reinterpret_cast<DacHeapWalker*>(handle);
+    if (data)
+        delete data;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::WalkHeap(HeapWalkHandle handle,
+HRESULT DacDbiInterfaceImpl::WalkHeap(HeapWalkHandle handle,
                     ULONG count,
                     OUT COR_HEAPOBJECT * objects,
                     OUT ULONG *fetched)
@@ -7729,7 +6661,9 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::WalkHeap(HeapWalkHandle handle,
     {
         hr = walk->Next(&addr, &mt, &size);
 
-        // On a FAILED return Next() still has a valid prior object.
+        if (FAILED(hr))
+            break;
+
         if (mt != freeMT)
         {
             objects[i].address = addr;
@@ -7738,9 +6672,6 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::WalkHeap(HeapWalkHandle handle,
             objects[i].size = size;
             i++;
         }
-
-        if (FAILED(hr))
-            break;
     }
 
     if (SUCCEEDED(hr))
@@ -7752,14 +6683,10 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::WalkHeap(HeapWalkHandle handle,
 
 
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateHeapSegments(
-    FP_HEAPSEGMENT_CALLBACK fpCallback,
-    CALLBACK_DATA pUserData)
+HRESULT DacDbiInterfaceImpl::GetHeapSegments(OUT DacDbiArrayList<COR_SEGMENT> *pSegments)
 {
     DD_ENTER_MAY_THROW;
 
-    if (fpCallback == NULL)
-        return E_POINTER;
 
     size_t heapCount = 0;
     HeapData *heaps = 0;
@@ -7772,30 +6699,55 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateHeapSegments(
     HRESULT hr = DacHeapWalker::InitHeapDataWks(heaps, heapCount);
 #endif
 
-    NewArrayHolder<HeapData> _heapHolder(heaps);
+    NewArrayHolder<HeapData> _heapHolder = heaps;
 
-    if (FAILED(hr))
-        return hr;
-
-    // Now walk all segments and emit them through the callback.
+    // Count the number of segments to know how much to allocate.
+    int total = 0;
     for (size_t i = 0; i < heapCount; ++i)
     {
+        total += (int)heaps[i].SegmentCount;
+        if (!region)
+        {
+            // SegmentCount is +1 due to the ephemeral segment containing more than one
+            // generation (Gen1 + Gen0, and sometimes part of Gen2).
+            total++;
+
+            // It's possible that part of Gen2 lives on the ephemeral segment.  If so,
+            // we need to add one more to the output.
+            const size_t eph = heaps[i].EphemeralSegment;
+            _ASSERTE(eph < heaps[i].SegmentCount);
+            if (heaps[i].Segments[eph].Start != heaps[i].Gen1Start)
+                total++;
+        }
+    }
+
+    pSegments->Alloc(total);
+
+    // Now walk all segments and write them to the array.
+    int curr = 0;
+    for (size_t i = 0; i < heapCount; ++i)
+    {
+        _ASSERTE(curr < total);
         if (!region)
         {
             // Generation 0 is not in the segment list.
-            fpCallback(heaps[i].Gen0Start, heaps[i].Gen0End, (int)CorDebug_Gen0, (ULONG)i, pUserData);
+            COR_SEGMENT &seg = (*pSegments)[curr++];
+            seg.start = heaps[i].Gen0Start;
+            seg.end = heaps[i].Gen0End;
+            seg.type = CorDebug_Gen0;
+            seg.heap = (ULONG)i;
         }
 
         for (size_t j = 0; j < heaps[i].SegmentCount; ++j)
         {
             if (region)
             {
-                fpCallback(
-                    heaps[i].Segments[j].Start,
-                    heaps[i].Segments[j].End,
-                    (int)heaps[i].Segments[j].Generation,
-                    (ULONG)i,
-                    pUserData);
+                _ASSERTE(curr < total);
+                COR_SEGMENT &seg = (*pSegments)[curr++];
+                seg.start = heaps[i].Segments[j].Start;
+                seg.end = heaps[i].Segments[j].End;
+                seg.type = (CorDebugGenerationTypes)heaps[i].Segments[j].Generation;
+                seg.heap = (ULONG)i;
             }
             else if (heaps[i].Segments[j].Generation == 1)
             {
@@ -7804,74 +6756,102 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateHeapSegments(
                 _ASSERTE(heaps[i].Segments[j].Start <= heaps[i].Gen1Start);
                 _ASSERTE(heaps[i].Segments[j].End > heaps[i].Gen1Start);
 
-                fpCallback(heaps[i].Gen1Start, heaps[i].Gen0Start, (int)CorDebug_Gen1, (ULONG)i, pUserData);
+                {
+                    _ASSERTE(curr < total);
+                    COR_SEGMENT &seg = (*pSegments)[curr++];
+                    seg.start = heaps[i].Gen1Start;
+                    seg.end = heaps[i].Gen0Start;
+                    seg.type = CorDebug_Gen1;
+                    seg.heap = (ULONG)i;
+                }
 
                 // It's possible for Gen2 to take up a portion of the ephemeral segment.
                 // We test for that here.
                 if (heaps[i].Segments[j].Start != heaps[i].Gen1Start)
                 {
-                    fpCallback(heaps[i].Segments[j].Start, heaps[i].Gen1Start, (int)CorDebug_Gen2, (ULONG)i, pUserData);
+                    _ASSERTE(curr < total);
+                    COR_SEGMENT &seg = (*pSegments)[curr++];
+                    seg.start = heaps[i].Segments[j].Start;
+                    seg.end = heaps[i].Gen1Start;
+                    seg.type = CorDebug_Gen2;
+                    seg.heap = (ULONG)i;
                 }
             }
             else
             {
                 // Otherwise, we have a gen2, POH, LOH or NonGC
+                _ASSERTE(curr < total);
+                COR_SEGMENT &seg = (*pSegments)[curr++];
+                seg.start = heaps[i].Segments[j].Start;
+                seg.end = heaps[i].Segments[j].End;
+
                 _ASSERTE(heaps[i].Segments[j].Generation <= CorDebug_NonGC);
-                fpCallback(
-                    heaps[i].Segments[j].Start,
-                    heaps[i].Segments[j].End,
-                    (int)heaps[i].Segments[j].Generation,
-                    (ULONG)i,
-                    pUserData);
+                seg.type = (CorDebugGenerationTypes)heaps[i].Segments[j].Generation;
+                seg.heap = (ULONG)i;
             }
         }
     }
 
+    _ASSERTE(total == curr);
     return hr;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::IsValidObject(CORDB_ADDRESS obj, OUT BOOL * pResult)
+bool DacDbiInterfaceImpl::IsValidObject(CORDB_ADDRESS addr)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    bool isValid = false;
+
+    if (addr != 0 && addr != (CORDB_ADDRESS)-1)
     {
-
-        BOOL isValid = FALSE;
-
-        if (obj != 0 && obj != (CORDB_ADDRESS)-1)
+        EX_TRY
         {
-            EX_TRY
-            {
-                PTR_Object pObj(TO_TADDR(obj));
+            PTR_Object obj(TO_TADDR(addr));
 
-                PTR_MethodTable mt = pObj->GetMethodTable();
-                PTR_EEClass cls = mt->GetClass();
+            PTR_MethodTable mt = obj->GetMethodTable();
+            PTR_EEClass cls = mt->GetClass();
 
-                if (mt == cls->GetMethodTable())
-                    isValid = TRUE;
-                else if (!mt->IsCanonicalMethodTable() || mt->IsContinuationWithoutMetadata())
-                    isValid = cls->GetMethodTable()->GetClass() == cls;
-            }
-            EX_CATCH
-            {
-                isValid = FALSE;
-            }
-            EX_END_CATCH
+            if (mt == cls->GetMethodTable())
+                isValid = true;
+            else if (!mt->IsCanonicalMethodTable())
+                isValid = cls->GetMethodTable()->GetClass() == cls;
         }
-
-        *pResult = isValid;
+        EX_CATCH
+        {
+            isValid = false;
+        }
+        EX_END_CATCH
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+
+    return isValid;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::CreateRefWalk(OUT RefWalkHandle * pHandle, BOOL walkStacks, UINT32 handleWalkMask)
+bool DacDbiInterfaceImpl::GetAppDomainForObject(CORDB_ADDRESS addr, OUT VMPTR_AppDomain * pAppDomain,
+                                                OUT VMPTR_Module *pModule, OUT VMPTR_DomainAssembly *pDomainAssembly)
 {
     DD_ENTER_MAY_THROW;
 
-    DacRefWalker *walker = new (nothrow) DacRefWalker(this, walkStacks, handleWalkMask, TRUE);
+    if (addr == 0 || addr == (CORDB_ADDRESS)-1)
+    {
+        return false;
+    }
+
+    PTR_Object obj(TO_TADDR(addr));
+    MethodTable *mt = obj->GetMethodTable();
+    PTR_Module module = mt->GetModule();
+
+    pAppDomain->SetDacTargetPtr(PTR_HOST_TO_TADDR(AppDomain::GetCurrentDomain()));
+    pModule->SetDacTargetPtr(PTR_HOST_TO_TADDR(module));
+    pDomainAssembly->SetDacTargetPtr(PTR_HOST_TO_TADDR(module->GetDomainAssembly()));
+
+    return true;
+}
+
+HRESULT DacDbiInterfaceImpl::CreateRefWalk(OUT RefWalkHandle * pHandle, BOOL walkStacks, BOOL walkFQ, UINT32 handleWalkMask)
+{
+    DD_ENTER_MAY_THROW;
+
+    DacRefWalker *walker = new (nothrow) DacRefWalker(this, walkStacks, walkFQ, handleWalkMask, TRUE);
 
     if (walker == NULL)
         return E_OUTOFMEMORY;
@@ -7890,25 +6870,18 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::CreateRefWalk(OUT RefWalkHandle *
 }
 
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::DeleteRefWalk(RefWalkHandle handle)
+void DacDbiInterfaceImpl::DeleteRefWalk(IN RefWalkHandle handle)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
+    DacRefWalker *walker = reinterpret_cast<DacRefWalker*>(handle);
 
-        DacRefWalker *walker = reinterpret_cast<DacRefWalker*>(handle);
-
-        if (walker)
-            delete walker;
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    if (walker)
+        delete walker;
 }
 
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::WalkRefs(RefWalkHandle handle, ULONG count, OUT DacGcReference * objects, OUT ULONG *pFetched)
+HRESULT DacDbiInterfaceImpl::WalkRefs(RefWalkHandle handle, ULONG count, OUT DacGcReference * objects, OUT ULONG *pFetched)
 {
     if (objects == NULL || pFetched == NULL)
         return E_POINTER;
@@ -7922,7 +6895,7 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::WalkRefs(RefWalkHandle handle, UL
    return walker->Next(count, objects, pFetched);
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTypeID(CORDB_ADDRESS dbgObj, COR_TYPEID *pID)
+HRESULT DacDbiInterfaceImpl::GetTypeID(CORDB_ADDRESS dbgObj, COR_TYPEID *pID)
 {
     DD_ENTER_MAY_THROW;
 
@@ -7938,7 +6911,7 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTypeID(CORDB_ADDRESS dbgObj, C
     return hr;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTypeIDForType(VMPTR_TypeHandle vmTypeHandle, COR_TYPEID *pID)
+HRESULT DacDbiInterfaceImpl::GetTypeIDForType(VMPTR_TypeHandle vmTypeHandle, COR_TYPEID *pID)
 {
     DD_ENTER_MAY_THROW;
 
@@ -7953,24 +6926,22 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTypeIDForType(VMPTR_TypeHandle
     return S_OK;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetObjectFields(UINT64 id, ULONG32 celt, COR_FIELD *layout, ULONG32 *pceltFetched)
+HRESULT DacDbiInterfaceImpl::GetObjectFields(COR_TYPEID id, ULONG32 celt, COR_FIELD *layout, ULONG32 *pceltFetched)
 {
     if (pceltFetched == NULL)
         return E_POINTER;
 
-    if (id == 0)
+    if (id.token1 == 0)
         return CORDBG_E_CLASS_NOT_LOADED;
 
     DD_ENTER_MAY_THROW;
 
     HRESULT hr = S_OK;
 
-    TypeHandle typeHandle = TypeHandle::FromPtr(TO_TADDR(id));
+    TypeHandle typeHandle = TypeHandle::FromPtr(TO_TADDR(id.token1));
 
     if (typeHandle.IsTypeDesc())
         return E_INVALIDARG;
-
-    typeHandle = typeHandle.UpCastTypeIfNeeded();
 
     ApproxFieldDescIterator fieldDescIterator(typeHandle.AsMethodTable(), ApproxFieldDescIterator::INSTANCE_FIELDS);
 
@@ -8021,7 +6992,7 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetObjectFields(UINT64 id, ULONG3
         else
         {
             // Note that pointer types are handled in this path.
-            // UIntPtr's MethodTable is set for all pointer types and is expected.
+            // IntPtr's MethodTable is set for all pointer types and is expected.
             PTR_MethodTable mt = fieldHandle.GetMethodTable();
             corField->fieldType = mt->GetInternalCorElementType();
             corField->id.token1 = (ULONG64)mt.GetAddr();
@@ -8033,17 +7004,17 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetObjectFields(UINT64 id, ULONG3
 }
 
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTypeLayout(CORDB_ADDRESS id, COR_TYPE_LAYOUT *pLayout)
+HRESULT DacDbiInterfaceImpl::GetTypeLayout(COR_TYPEID id, COR_TYPE_LAYOUT *pLayout)
 {
     if (pLayout == NULL)
         return E_POINTER;
 
-    if (id == 0)
+    if (id.token1 == 0)
         return CORDBG_E_CLASS_NOT_LOADED;
 
     DD_ENTER_MAY_THROW;
 
-    PTR_MethodTable mt = PTR_MethodTable(TO_TADDR(id));
+    PTR_MethodTable mt = PTR_MethodTable(TO_TADDR(id.token1));
     PTR_MethodTable parentMT = mt->GetParentMethodTable();
 
     COR_TYPEID parent = {parentMT.GetAddr(), 0};
@@ -8063,17 +7034,17 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTypeLayout(CORDB_ADDRESS id, C
     return S_OK;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetArrayLayout(CORDB_ADDRESS id, COR_ARRAY_LAYOUT *pLayout)
+HRESULT DacDbiInterfaceImpl::GetArrayLayout(COR_TYPEID id, COR_ARRAY_LAYOUT *pLayout)
 {
     if (pLayout == NULL)
         return E_POINTER;
 
-    if (id == 0)
+    if (id.token1 == 0)
         return CORDBG_E_CLASS_NOT_LOADED;
 
     DD_ENTER_MAY_THROW;
 
-    PTR_MethodTable mt = PTR_MethodTable(TO_TADDR(id));
+    PTR_MethodTable mt = PTR_MethodTable(TO_TADDR(id.token1));
 
     if (!mt->IsStringOrArray())
         return E_INVALIDARG;
@@ -8131,50 +7102,49 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetArrayLayout(CORDB_ADDRESS id, 
 }
 
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetGCHeapInformation(OUT COR_HEAPINFO * pHeapInfo)
+void DacDbiInterfaceImpl::GetGCHeapInformation(COR_HEAPINFO * pHeapInfo)
 {
     DD_ENTER_MAY_THROW;
 
-    HRESULT hr = S_OK;
-    EX_TRY
+    size_t heapCount = 0;
+    pHeapInfo->areGCStructuresValid = *g_gcDacGlobals->gc_structures_invalid_cnt == 0;
+
+#ifdef FEATURE_SVR_GC
+    if (GCHeapUtilities::IsServerHeap())
     {
-
-        size_t heapCount = 0;
-        pHeapInfo->areGCStructuresValid = *g_gcDacGlobals->gc_structures_invalid_cnt == 0;
-
-    #ifdef FEATURE_SVR_GC
-        if (GCHeapUtilities::IsServerHeap())
-        {
-            pHeapInfo->gcType = CorDebugServerGC;
-            pHeapInfo->numHeaps = DacGetNumHeaps();
-        }
-        else
-    #endif
-        {
-            pHeapInfo->gcType = CorDebugWorkstationGC;
-            pHeapInfo->numHeaps = 1;
-        }
-
-        pHeapInfo->pointerSize = sizeof(TADDR);
-        pHeapInfo->concurrent = g_pConfig->GetGCconcurrent() ? TRUE : FALSE;
+        pHeapInfo->gcType = CorDebugServerGC;
+        pHeapInfo->numHeaps = DacGetNumHeaps();
     }
-    EX_CATCH_HRESULT(hr);
-    return hr;
+    else
+#endif
+    {
+        pHeapInfo->gcType = CorDebugWorkstationGC;
+        pHeapInfo->numHeaps = 1;
+    }
+
+    pHeapInfo->pointerSize = sizeof(TADDR);
+    pHeapInfo->concurrent = g_pConfig->GetGCconcurrent() ? TRUE : FALSE;
 }
 
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::HasReadWriteMetadata(VMPTR_PEAssembly vmPEAssembly, OUT BOOL* pHasReadWriteMetadata)
+HRESULT DacDbiInterfaceImpl::GetPEFileMDInternalRW(VMPTR_PEAssembly vmPEAssembly, OUT TADDR* pAddrMDInternalRW)
 {
     DD_ENTER_MAY_THROW;
-    if (pHasReadWriteMetadata == NULL)
+    if (pAddrMDInternalRW == NULL)
         return E_INVALIDARG;
     PEAssembly * pPEAssembly = vmPEAssembly.GetDacPtr();
-    *pHasReadWriteMetadata = pPEAssembly->HasReadWriteMetadata();
+    *pAddrMDInternalRW = pPEAssembly->GetMDInternalRWAddress();
     return S_OK;
 }
 
-#ifdef FEATURE_CODE_VERSIONING
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetActiveRejitILCodeVersionNode(VMPTR_Module vmModule, mdMethodDef methodTk, OUT VMPTR_ILCodeVersionNode* pVmILCodeVersionNode)
+HRESULT DacDbiInterfaceImpl::GetReJitInfo(VMPTR_Module vmModule, mdMethodDef methodTk, OUT VMPTR_ReJitInfo* pvmReJitInfo)
+{
+    DD_ENTER_MAY_THROW;
+    _ASSERTE(!"You shouldn't be calling this - use GetActiveRejitILCodeVersionNode instead");
+    return S_OK;
+}
+
+HRESULT DacDbiInterfaceImpl::GetActiveRejitILCodeVersionNode(VMPTR_Module vmModule, mdMethodDef methodTk, OUT VMPTR_ILCodeVersionNode* pVmILCodeVersionNode)
 {
     DD_ENTER_MAY_THROW;
     if (pVmILCodeVersionNode == NULL)
@@ -8189,7 +7159,7 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetActiveRejitILCodeVersionNode(V
     // manager's active IL version hasn't yet asked the profiler for the IL body to use, in which case we want to filter it
     //  out from the return in this method.
     ILCodeVersion activeILVersion = pCodeVersionManager->GetActiveILCodeVersion(pModule, methodTk);
-    if (activeILVersion.IsNull() || activeILVersion.IsDefaultVersion() || activeILVersion.GetRejitState() != RejitFlags::kStateActive || activeILVersion.GetSource() != CodeVersionSource::kReJIT)
+    if (activeILVersion.IsNull() || activeILVersion.IsDefaultVersion() || activeILVersion.GetRejitState() != RejitFlags::kStateActive)
     {
         pVmILCodeVersionNode->SetDacTargetPtr(0);
     }
@@ -8204,7 +7174,35 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetActiveRejitILCodeVersionNode(V
     return S_OK;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetNativeCodeVersionNode(VMPTR_MethodDesc vmMethod, CORDB_ADDRESS codeStartAddress, OUT VMPTR_NativeCodeVersionNode* pVmNativeCodeVersionNode)
+HRESULT DacDbiInterfaceImpl::GetReJitInfo(VMPTR_MethodDesc vmMethod, CORDB_ADDRESS codeStartAddress, OUT VMPTR_ReJitInfo* pvmReJitInfo)
+{
+    DD_ENTER_MAY_THROW;
+    _ASSERTE(!"You shouldn't be calling this - use GetNativeCodeVersionNode instead");
+    return S_OK;
+}
+
+HRESULT DacDbiInterfaceImpl::AreOptimizationsDisabled(VMPTR_Module vmModule, mdMethodDef methodTk, OUT BOOL* pOptimizationsDisabled)
+{
+    DD_ENTER_MAY_THROW;
+#ifdef FEATURE_REJIT
+    PTR_Module pModule = vmModule.GetDacPtr();
+    if (pModule == NULL || pOptimizationsDisabled == NULL || TypeFromToken(methodTk) != mdtMethodDef)
+    {
+        return E_INVALIDARG;
+    }
+    {
+        CodeVersionManager * pCodeVersionManager = pModule->GetCodeVersionManager();
+        ILCodeVersion activeILVersion = pCodeVersionManager->GetActiveILCodeVersion(pModule, methodTk);
+        *pOptimizationsDisabled = activeILVersion.IsDeoptimized();
+    }
+#else
+    pOptimizationsDisabled->SetDacTargetPtr(0);
+#endif
+
+    return S_OK;
+}
+
+HRESULT DacDbiInterfaceImpl::GetNativeCodeVersionNode(VMPTR_MethodDesc vmMethod, CORDB_ADDRESS codeStartAddress, OUT VMPTR_NativeCodeVersionNode* pVmNativeCodeVersionNode)
 {
     DD_ENTER_MAY_THROW;
     if (pVmNativeCodeVersionNode == NULL)
@@ -8220,7 +7218,14 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetNativeCodeVersionNode(VMPTR_Me
     return S_OK;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetILCodeVersionNode(VMPTR_NativeCodeVersionNode vmNativeCodeVersionNode, VMPTR_ILCodeVersionNode* pVmILCodeVersionNode)
+HRESULT DacDbiInterfaceImpl::GetSharedReJitInfo(VMPTR_ReJitInfo vmReJitInfo, OUT VMPTR_SharedReJitInfo* pvmSharedReJitInfo)
+{
+    DD_ENTER_MAY_THROW;
+    _ASSERTE(!"You shouldn't be calling this - use GetLCodeVersionNode instead");
+    return S_OK;
+}
+
+HRESULT DacDbiInterfaceImpl::GetILCodeVersionNode(VMPTR_NativeCodeVersionNode vmNativeCodeVersionNode, VMPTR_ILCodeVersionNode* pVmILCodeVersionNode)
 {
     DD_ENTER_MAY_THROW;
     if (pVmILCodeVersionNode == NULL)
@@ -8228,7 +7233,7 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetILCodeVersionNode(VMPTR_Native
 #ifdef FEATURE_REJIT
     NativeCodeVersionNode* pNativeCodeVersionNode = vmNativeCodeVersionNode.GetDacPtr();
     ILCodeVersion ilCodeVersion = pNativeCodeVersionNode->GetILCodeVersion();
-    if (ilCodeVersion.IsDefaultVersion() || ilCodeVersion.GetSource() != CodeVersionSource::kReJIT)
+    if (ilCodeVersion.IsDefaultVersion())
     {
         pVmILCodeVersionNode->SetDacTargetPtr(0);
     }
@@ -8244,65 +7249,21 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetILCodeVersionNode(VMPTR_Native
     return S_OK;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetEnCILCodeAndSig(VMPTR_Module vmModule, mdMethodDef methodTk, SIZE_T enCVersion, TargetBuffer * pCodeInfo, mdSignature * pLocalSigToken)
+HRESULT DacDbiInterfaceImpl::GetSharedReJitInfoData(VMPTR_SharedReJitInfo vmSharedReJitInfo, DacSharedReJitInfo* pData)
 {
     DD_ENTER_MAY_THROW;
-    if (pCodeInfo == NULL || pLocalSigToken == NULL)
-        return E_INVALIDARG;
-
-    pCodeInfo->Clear();
-    *pLocalSigToken = mdSignatureNil;
-
-    PTR_Module pModule = vmModule.GetDacPtr();
-    CodeVersionManager * pCodeVersionManager = pModule->GetCodeVersionManager();
-
-    TADDR pTargetIL = 0; // target address of start of IL blob for the requested EnC version
-    {
-        CodeVersionManager::LockHolder codeVersioningLockHolder;
-
-        // Find the explicit EnC IL code version stamped with the requested EnC version. The default
-        // version has no explicit node (it represents the original, unedited IL), so it is skipped.
-        ILCodeVersionCollection ilCodeVersions = pCodeVersionManager->GetILCodeVersions(pModule, methodTk);
-        for (ILCodeVersionIterator cur = ilCodeVersions.Begin(), end = ilCodeVersions.End(); cur != end; cur++)
-        {
-            ILCodeVersion ilCodeVersion = *cur;
-            if (!ilCodeVersion.IsDefaultVersion() &&
-                ilCodeVersion.GetSource() == CodeVersionSource::kEnC &&
-                ilCodeVersion.GetEnCVersion() == enCVersion)
-            {
-                pTargetIL = dac_cast<TADDR>(ilCodeVersion.GetIL());
-                break;
-            }
-        }
-    }
-
-    if (pTargetIL != 0)
-    {
-        // Bring the IL blob over to the host and extract the code buffer and local var sig token.
-        // We need the target address of the IL itself (beyond the header), so we add the offset from
-        // the beginning of the host IL blob (the header) to the beginning of the IL to the target
-        // address of the blob.
-        COR_ILMETHOD * pHostIL = DacGetIlMethod(pTargetIL);
-        COR_ILMETHOD_DECODER header(pHostIL);
-
-        pCodeInfo->pAddress = pTargetIL + ((SIZE_T)(header.Code) - (SIZE_T)pHostIL);
-        pCodeInfo->cbSize = header.GetCodeSize();
-
-        if (header.LocalVarSigTok != mdTokenNil)
-        {
-            *pLocalSigToken = header.GetLocalVarSigTok();
-        }
-    }
-
+    _ASSERTE(!"You shouldn't be calling this - use GetILCodeVersionNodeData instead");
     return S_OK;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetILCodeVersionNodeData(VMPTR_ILCodeVersionNode vmILCodeVersionNode, DacSharedReJitInfo* pData)
+HRESULT DacDbiInterfaceImpl::GetILCodeVersionNodeData(VMPTR_ILCodeVersionNode vmILCodeVersionNode, DacSharedReJitInfo* pData)
 {
     DD_ENTER_MAY_THROW;
 #ifdef FEATURE_REJIT
     ILCodeVersion ilCode(vmILCodeVersionNode.GetDacPtr());
+    pData->m_state = static_cast<DWORD>(ilCode.GetRejitState());
     pData->m_pbIL = PTR_TO_CORDB_ADDRESS(dac_cast<TADDR>(ilCode.GetIL()));
+    pData->m_dwCodegenFlags = ilCode.GetJitFlags();
     const InstrumentedILOffsetMapping* pMapping = ilCode.GetInstrumentedILMap();
     if (pMapping)
     {
@@ -8319,30 +7280,34 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetILCodeVersionNodeData(VMPTR_IL
 #endif
     return S_OK;
 }
-#endif // FEATURE_CODE_VERSIONING
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::AreOptimizationsDisabled(VMPTR_Module vmModule, mdMethodDef methodTk, OUT BOOL* pOptimizationsDisabled)
+HRESULT DacDbiInterfaceImpl::GetDefinesBitField(ULONG32 *pDefines)
 {
     DD_ENTER_MAY_THROW;
-    PTR_Module pModule = vmModule.GetDacPtr();
-    if (pModule == NULL || pOptimizationsDisabled == NULL || TypeFromToken(methodTk) != mdtMethodDef)
-    {
+    if (pDefines == NULL)
         return E_INVALIDARG;
-    }
-#ifdef FEATURE_REJIT
-    {
-        CodeVersionManager * pCodeVersionManager = pModule->GetCodeVersionManager();
-        ILCodeVersion activeILVersion = pCodeVersionManager->GetActiveILCodeVersion(pModule, methodTk);
-        *pOptimizationsDisabled = activeILVersion.IsDeoptimized();
-    }
-#else
-    *pOptimizationsDisabled = FALSE;
-#endif
 
+    if (g_pDebugger == NULL)
+        return CORDBG_E_NOTREADY;
+
+    *pDefines = g_pDebugger->m_defines;
     return S_OK;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnableGCNotificationEvents(BOOL fEnable)
+HRESULT DacDbiInterfaceImpl::GetMDStructuresVersion(ULONG32* pMDStructuresVersion)
+{
+    DD_ENTER_MAY_THROW;
+    if (pMDStructuresVersion == NULL)
+        return E_INVALIDARG;
+
+    if (g_pDebugger == NULL)
+        return CORDBG_E_NOTREADY;
+
+    *pMDStructuresVersion = g_pDebugger->m_mdDataStructureVersion;
+    return S_OK;
+}
+
+HRESULT DacDbiInterfaceImpl::EnableGCNotificationEvents(BOOL fEnable)
 {
     DD_ENTER_MAY_THROW
 
@@ -8359,256 +7324,26 @@ HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnableGCNotificationEvents(BOOL f
     return hr;
 }
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetAssemblyFromModule(VMPTR_Module vmModule, OUT VMPTR_Assembly *pvmAssembly)
+HRESULT DacDbiInterfaceImpl::GetDomainAssemblyFromModule(VMPTR_Module vmModule, OUT VMPTR_DomainAssembly *pVmDomainAssembly)
 {
     DD_ENTER_MAY_THROW;
 
-    if (vmModule.IsNull() || pvmAssembly == NULL)
+    if (vmModule.IsNull() || pVmDomainAssembly == NULL)
         return E_INVALIDARG;
 
     Module *pModule = vmModule.GetDacPtr();
     if (pModule == NULL)
         return E_INVALIDARG;
 
-    *pvmAssembly = VMPTR_Assembly::NullPtr();
-    pvmAssembly->SetHostPtr(pModule->GetAssembly());
+    *pVmDomainAssembly = VMPTR_DomainAssembly::NullPtr();
+    pVmDomainAssembly->SetHostPtr(pModule->GetDomainAssembly());
 
     return S_OK;
-}
+}   
 
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::ParseContinuation(
-    CORDB_ADDRESS continuationAddress,
-    OUT CORDB_ADDRESS* pDiagnosticIP,
-    OUT CORDB_ADDRESS* pNextContinuation,
-    OUT UINT32* pState)
-{
-    DD_ENTER_MAY_THROW
-
-    PTR_Object continuationObjectPtr = PTR_Object(CORDB_ADDRESS_TO_TADDR(continuationAddress));
-    OBJECTREF continuation = ObjectToOBJECTREF(continuationObjectPtr);
-
-    PTR_MethodTable pDerivedMT = continuationObjectPtr->GetMethodTable();
-    PTR_MethodTable pContinuationMT = pDerivedMT->GetParentMethodTable();
-
-    struct ResumeInfo
-    {
-        PCODE pResume;
-        PCODE pDiagnosticIP;
-    };
-    typedef DPTR(ResumeInfo) PTR_ResumeInfo;
-
-
-    OBJECTREF pNext = nullptr;
-    PTR_ResumeInfo pResumeInfo = nullptr;
-    UINT32 state = 0;
-    int numFound = 0;
-
-    *pDiagnosticIP = 0;
-    *pNextContinuation = 0;
-    *pState = 0;
-
-    ApproxFieldDescIterator continuationFieldIter(pContinuationMT, ApproxFieldDescIterator::INSTANCE_FIELDS);
-    for (FieldDesc *continuationField = continuationFieldIter.Next(); continuationField != NULL && numFound < 3; continuationField = continuationFieldIter.Next())
-    {
-        LPCUTF8 fieldName = continuationField->GetName();
-        if (!strcmp(fieldName, "Next"))
-        {
-            pNext = (OBJECTREF)dac_cast<PTR_Object>((TADDR)continuation->GetPtrOffset(continuationField->GetOffset()));
-            numFound++;
-        }
-        else if (!strcmp(fieldName, "ResumeInfo"))
-        {
-            pResumeInfo = dac_cast<PTR_ResumeInfo>((TADDR)continuation->GetPtrOffset(continuationField->GetOffset()));
-            numFound++;
-        }
-        else if (!strcmp(fieldName, "State"))
-        {
-            state = continuation->GetOffset32(continuationField->GetOffset());
-            numFound++;
-        }
-    }
-
-    if (numFound < 3)
-    {
-        return E_FAIL;
-    }
-
-    *pDiagnosticIP = static_cast<CORDB_ADDRESS>(pResumeInfo->pDiagnosticIP);
-    *pNextContinuation = static_cast<CORDB_ADDRESS>(dac_cast<TADDR>(OBJECTREFToObject(pNext)));
-    *pState = state;
-
-    return S_OK;
-}
-
-// Allocator to pass to the debug-info-stores...
-static BYTE* DebugInfoStoreNew(void * pData, size_t cBytes)
-{
-    return new (nothrow) BYTE[cBytes];
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::EnumerateAsyncLocals(VMPTR_MethodDesc vmMethod, CORDB_ADDRESS codeAddr, UINT32 state, FP_ASYNC_LOCAL_CALLBACK fpCallback, CALLBACK_DATA pUserData)
-{
-    DD_ENTER_MAY_THROW;
-
-    _ASSERTE(fpCallback != NULL);
-
-    HRESULT hr = S_OK;
-    EX_TRY
-    {
-
-        MethodDesc* pMethodDesc = vmMethod.GetDacPtr();
-        if (pMethodDesc->IsAsyncThunkMethod())
-        {
-            return hr;
-        }
-        TADDR nativeCodeStartAddr;
-        if (codeAddr != (TADDR)NULL)
-        {
-            NativeCodeVersion requestedNativeCodeVersion = ExecutionManager::GetNativeCodeVersion(static_cast<PCODE>(codeAddr));
-            if (requestedNativeCodeVersion.IsNull() || requestedNativeCodeVersion.GetNativeCode() == (PCODE)NULL)
-            {
-                return hr;
-            }
-            nativeCodeStartAddr = PCODEToPINSTR(GetInterpreterCodeFromEntryPointIfPresent(requestedNativeCodeVersion.GetNativeCode()));
-        }
-        else
-        {
-            nativeCodeStartAddr = PCODEToPINSTR(GetInterpreterCodeFromEntryPointIfPresent(pMethodDesc->GetNativeCode()));
-        }
-
-        DebugInfoRequest request;
-        request.InitFromStartingAddr(pMethodDesc, nativeCodeStartAddr);
-
-        ICorDebugInfo::AsyncInfo asyncInfo = {};
-        NewArrayHolder<ICorDebugInfo::AsyncSuspensionPoint> asyncSuspensionPoints;
-        NewArrayHolder<ICorDebugInfo::AsyncContinuationVarInfo> asyncVars;
-        ULONG32 cAsyncVars = 0;
-
-        BOOL success = DebugInfoManager::GetAsyncDebugInfo(
-            request,
-            DebugInfoStoreNew,
-            nullptr,
-            &asyncInfo,
-            &asyncSuspensionPoints,
-            &asyncVars,
-            &cAsyncVars);
-
-        if (!success) return hr;
-        if (state >= asyncInfo.NumSuspensionPoints) return hr;
-
-        UINT32 varBeginIndex = 0;
-        for (UINT32 i = 0; i < state; i++)
-        {
-            varBeginIndex += asyncSuspensionPoints[i].NumContinuationVars;
-        }
-
-        UINT32 varCount = asyncSuspensionPoints[state].NumContinuationVars;
-
-        _ASSERTE(varBeginIndex + varCount <= cAsyncVars);
-        for (UINT32 i = 0; i < varCount; i++)
-        {
-            AsyncLocalData local;
-            local.offset   = asyncVars[varBeginIndex + i].Offset;
-            local.ilVarNum = asyncVars[varBeginIndex + i].VarNumber;
-            fpCallback(&local, pUserData);
-        }
-    }
-    EX_CATCH_HRESULT(hr);
-    return hr;
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetGenericArgTokenIndex(VMPTR_MethodDesc vmMethod, OUT UINT32* pIndex)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (vmMethod.IsNull() || pIndex == NULL)
-        return E_INVALIDARG;
-
-    PTR_MethodDesc pMethod = vmMethod.GetDacPtr();
-
-    if (!pMethod->IsSharedByGenericInstantiations())
-    {
-        // Not a shared generic method, so there is no generic token
-        return S_FALSE;
-    }
-
-    if (pMethod->AcquiresInstMethodTableFromThis())
-    {
-        *pIndex = 0;
-    }
-    else
-    {
-        *pIndex = ICorDebugInfo::TYPECTXT_ILNUM;
-    }
-
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetRuntimeVersion(OUT COR_VERSION * pVersion)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (pVersion == nullptr)
-        return E_INVALIDARG;
-
-    pVersion->dwMajor = RuntimeProductMajorVersion;
-    pVersion->dwMinor = RuntimeProductMinorVersion;
-    pVersion->dwBuild = RuntimeProductPatchVersion;
-    pVersion->dwSubBuild = 0;
-
-    return S_OK;
-}
-
-HRESULT STDMETHODCALLTYPE DacDbiInterfaceImpl::GetTargetInfo(OUT TargetInfo * pTargetInfo)
-{
-    DD_ENTER_MAY_THROW;
-
-    if (pTargetInfo == NULL)
-        return E_INVALIDARG;
-
-#if defined(TARGET_X86)
-    pTargetInfo->arch = kArchX86;
-#elif defined(TARGET_AMD64)
-    pTargetInfo->arch = kArchAMD64;
-#elif defined(TARGET_ARM)
-    pTargetInfo->arch = kArchArm;
-#elif defined(TARGET_ARM64)
-    pTargetInfo->arch = kArchArm64;
-#elif defined(TARGET_LOONGARCH64)
-    pTargetInfo->arch = kArchLoongArch64;
-#elif defined(TARGET_RISCV64)
-    pTargetInfo->arch = kArchRiscV64;
-#elif defined(TARGET_WASM)
-    pTargetInfo->arch = kArchWasm;
-#else
-    pTargetInfo->arch = kArchUnknown;
-#endif
-
-#if defined(TARGET_BROWSER)
-    pTargetInfo->os = kOSBrowser;
-#elif defined(TARGET_APPLE)
-    pTargetInfo->os = kOSApple;
-#elif defined(TARGET_UNIX)
-    pTargetInfo->os = kOSUnix;
-#elif defined(TARGET_WINDOWS)
-    pTargetInfo->os = kOSWindows;
-#else
-    pTargetInfo->os = kOSUnknown;
-#endif
-
-#if defined(TARGET_64BIT)
-    pTargetInfo->pointerSize = 8;
-#else
-    pTargetInfo->pointerSize = 4;
-#endif
-
-    return S_OK;
-}
-
-DacRefWalker::DacRefWalker(ClrDataAccess *dac, BOOL walkStacks, UINT32 handleMask, BOOL resolvePointers)
-    : mDac(dac), mWalkStacks(walkStacks), mHandleMask(handleMask), mStackWalker(NULL),
-      mResolvePointers(resolvePointers), mHandleWalker(NULL), mExternalMemoryHandleIndex(0),
-      mExternalMemoryHeapInitialized(false)
+DacRefWalker::DacRefWalker(ClrDataAccess *dac, BOOL walkStacks, BOOL walkFQ, UINT32 handleMask, BOOL resolvePointers)
+    : mDac(dac), mWalkStacks(walkStacks), mWalkFQ(walkFQ), mHandleMask(handleMask), mStackWalker(NULL),
+      mResolvePointers(resolvePointers), mHandleWalker(NULL), mFQStart(PTR_NULL), mFQEnd(PTR_NULL), mFQCurr(PTR_NULL)
 {
 }
 
@@ -8631,11 +7366,6 @@ HRESULT DacRefWalker::Init()
     if (mWalkStacks && SUCCEEDED(hr))
     {
         hr = NextThread();
-    }
-
-    if ((mHandleMask & CorHandleStrong) && SUCCEEDED(hr))
-    {
-        hr = WalkExternalMemoryHandles();
     }
 
     return hr;
@@ -8684,74 +7414,6 @@ UINT32 DacRefWalker::GetHandleWalkerMask()
     return result;
 }
 
-HRESULT DacRefWalker::WalkExternalMemoryHandles()
-{
-    ExternalMemoryScanContext context(this);
-    ExternalMemoryHandle::GCScanRoots(ExternalMemoryHandleCallback, &context);
-    return context.Result;
-}
-
-void DacRefWalker::ExternalMemoryHandleCallback(PTR_PTR_Object ppObj, ScanContext *sc, uint32_t flags)
-{
-    ExternalMemoryScanContext* context = static_cast<ExternalMemoryScanContext*>(sc);
-    DacRefWalker* walker = context->Walker;
-
-    DacGcReference data = {};
-    data.vmDomain.SetDacTargetPtr(AppDomain::GetCurrentDomain().GetAddr());
-    data.dwType = CorHandleStrong;
-    data.i64ExtraData = 0;
-
-    if (flags & GC_CALL_INTERIOR)
-    {
-        CLRDATA_ADDRESS object = walker->ReadPointer(ppObj.GetAddr());
-        if (object == 0 || object == (CLRDATA_ADDRESS)~0)
-            return;
-
-        if (walker->mResolvePointers)
-        {
-            if (!walker->mExternalMemoryHeapInitialized)
-            {
-                HRESULT hr = walker->mExternalMemoryHeap.Init();
-                if (FAILED(hr))
-                {
-                    context->Result = hr;
-                    return;
-                }
-
-                walker->mExternalMemoryHeapInitialized = true;
-            }
-
-            CORDB_ADDRESS resolvedObject = 0;
-            HRESULT hr = walker->mExternalMemoryHeap.ListNearObjects((CORDB_ADDRESS)object, NULL, &resolvedObject, NULL);
-            if (FAILED(hr))
-                return;
-
-            object = TO_CDADDR(resolvedObject);
-        }
-
-        data.pObject = CLRDATA_ADDRESS_TO_TADDR(object) | 1;
-    }
-    else
-    {
-        data.objHnd.SetDacTargetPtr(ppObj.GetAddr());
-    }
-
-    if (!walker->mExternalMemoryHandles.Add(data))
-        context->Result = E_OUTOFMEMORY;
-}
-
-CLRDATA_ADDRESS DacRefWalker::ReadPointer(TADDR address)
-{
-    ULONG32 bytesRead = 0;
-    TADDR result = 0;
-    HRESULT hr = mDac->m_pTarget->ReadVirtual(address, (BYTE*)&result, sizeof(TADDR), &bytesRead);
-
-    if (FAILED(hr) || bytesRead != sizeof(TADDR))
-        return (CLRDATA_ADDRESS)~0;
-
-    return TO_CDADDR(result);
-}
-
 
 
 HRESULT DacRefWalker::Next(ULONG celt, DacGcReference roots[], ULONG *pceltFetched)
@@ -8776,9 +7438,19 @@ HRESULT DacRefWalker::Next(ULONG celt, DacGcReference roots[], ULONG *pceltFetch
         }
     }
 
-    while (total < celt && mExternalMemoryHandleIndex < mExternalMemoryHandles.GetCount())
+    if (total < celt)
     {
-        roots[total++] = mExternalMemoryHandles.Get(mExternalMemoryHandleIndex++);
+        while (total < celt && mFQCurr < mFQEnd)
+        {
+            DacGcReference &ref = roots[total++];
+
+            ref.vmDomain = VMPTR_AppDomain::NullPtr();
+            ref.objHnd.SetDacTargetPtr(mFQCurr.GetAddr());
+            ref.dwType = (DWORD)CorReferenceFinalizer;
+            ref.i64ExtraData = 0;
+
+            mFQCurr++;
+        }
     }
 
     while (total < celt && mStackWalker)

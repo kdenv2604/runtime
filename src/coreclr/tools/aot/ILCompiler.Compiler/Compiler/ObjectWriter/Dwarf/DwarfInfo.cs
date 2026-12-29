@@ -7,7 +7,6 @@ using System.Diagnostics;
 using System.Linq;
 using ILCompiler.DependencyAnalysis;
 using Internal.JitInterface;
-using Internal.Text;
 using Internal.TypeSystem;
 using Internal.TypeSystem.TypesDebugInfo;
 using static ILCompiler.ObjectWriter.DwarfNative;
@@ -195,16 +194,15 @@ namespace ILCompiler.ObjectWriter
 
     internal sealed class DwarfMemberFunction
     {
-        public Utf8String Name { get; private set; }
-        public Utf8String LinkageName { get; set; }
+        public string Name { get; private set; }
+        public string LinkageName { get; set; }
         public MemberFunctionTypeDescriptor Descriptor { get; private set; }
         public uint[] ArgumentTypes { get; private set; }
         public bool IsStatic { get; private set; }
         public long InfoOffset { get; set; }
-        public long[] FuncletInfoOffsets { get; set; } = [];
 
         public DwarfMemberFunction(
-            Utf8String name,
+            string name,
             MemberFunctionTypeDescriptor descriptor,
             uint[] argumentTypes,
             bool isStatic)
@@ -320,55 +318,40 @@ namespace ILCompiler.ObjectWriter
                     foreach (DwarfMemberFunction method in _methods)
                     {
                         method.InfoOffset = writer.Position;
-                        DumpMethodDeclaration(writer, method, method.Name, method.LinkageName);
+                        writer.WriteStartDIE(
+                            !method.IsStatic ? DwarfAbbrev.SubprogramSpec :
+                            method.ArgumentTypes.Length > 0 ? DwarfAbbrev.SubprogramStaticSpec : DwarfAbbrev.SubprogramStaticNoChildrenSpec);
+                        // DW_AT_name
+                        writer.WriteStringReference(method.Name);
+                        // DW_AT_linkage_name
+                        writer.WriteStringReference(method.LinkageName);
+                        // DW_AT_decl_file, DW_AT_decl_line
+                        writer.Write([1, 1]);
+                        // DW_AT_type
+                        writer.WriteInfoReference(method.Descriptor.ReturnType);
 
-                        // Funclets are described by their own subprograms. Declaring them as members of the class
-                        // keeps `this` and implicit member access working in debuggers while stopped in a funclet.
-                        for (int i = 0; i < method.FuncletInfoOffsets.Length; i++)
+                        if (!method.IsStatic)
                         {
-                            method.FuncletInfoOffsets[i] = writer.Position;
-                            DumpMethodDeclaration(writer, method,
-                                new Utf8String($"{method.Name}$funclet{i + 1}"),
-                                new Utf8String($"{method.LinkageName}$funclet{i + 1}"));
+                            // DW_AT_object_pointer
+                            writer.WriteInfoAbsReference(writer.Position + sizeof(uint));
+
+                            writer.WriteStartDIE(DwarfAbbrev.FormalParameterThisSpec);
+                            // DW_AT_type
+                            writer.WriteInfoReference(method.Descriptor.TypeIndexOfThisPointer);
+                            writer.WriteEndDIE();
                         }
+
+                        foreach (uint argumentType in method.ArgumentTypes)
+                        {
+                            writer.WriteStartDIE(DwarfAbbrev.FormalParameterSpec);
+                            // DW_AT_type
+                            writer.WriteInfoReference(argumentType);
+                            writer.WriteEndDIE();
+                        }
+
+                        writer.WriteEndDIE();
                     }
                 }
-            }
-
-            writer.WriteEndDIE();
-        }
-
-        private static void DumpMethodDeclaration(DwarfInfoWriter writer, DwarfMemberFunction method, Utf8String name, Utf8String linkageName)
-        {
-            writer.WriteStartDIE(
-                !method.IsStatic ? DwarfAbbrev.SubprogramSpec :
-                method.ArgumentTypes.Length > 0 ? DwarfAbbrev.SubprogramStaticSpec : DwarfAbbrev.SubprogramStaticNoChildrenSpec);
-            // DW_AT_name
-            writer.WriteStringReference(name);
-            // DW_AT_linkage_name
-            writer.WriteStringReference(linkageName);
-            // DW_AT_decl_file, DW_AT_decl_line
-            writer.Write([1, 1]);
-            // DW_AT_type
-            writer.WriteInfoReference(method.Descriptor.ReturnType);
-
-            if (!method.IsStatic)
-            {
-                // DW_AT_object_pointer
-                writer.WriteInfoAbsReference(writer.Position + sizeof(uint));
-
-                writer.WriteStartDIE(DwarfAbbrev.FormalParameterThisSpec);
-                // DW_AT_type
-                writer.WriteInfoReference(method.Descriptor.TypeIndexOfThisPointer);
-                writer.WriteEndDIE();
-            }
-
-            foreach (uint argumentType in method.ArgumentTypes)
-            {
-                writer.WriteStartDIE(DwarfAbbrev.FormalParameterSpec);
-                // DW_AT_type
-                writer.WriteInfoReference(argumentType);
-                writer.WriteEndDIE();
             }
 
             writer.WriteEndDIE();
@@ -377,100 +360,53 @@ namespace ILCompiler.ObjectWriter
 
     internal sealed class DwarfSubprogramInfo : DwarfInfo
     {
-        private readonly Utf8String _sectionSymbolName;
+        private readonly string _sectionSymbolName;
         private readonly long _methodAddress;
         private readonly int _methodSize;
         private readonly DwarfMemberFunction _memberFunction;
-        private readonly (DebugVarInfoMetadata, uint)[] _debugVars;
-        private readonly DebugEHClauseInfo[] _debugEHClauseInfos;
-        private readonly FrameInfo[] _frameInfos;
+        private readonly IEnumerable<(DebugVarInfoMetadata, uint)> _debugVars;
+        private readonly IEnumerable<DebugEHClauseInfo> _debugEHClauseInfos;
         private readonly bool _isStatic;
-        private readonly int _thisVariableIndex;
+        private readonly bool _hasChildren;
 
         public DwarfSubprogramInfo(
-            Utf8String sectionSymbolName,
+            string sectionSymbolName,
             long methodAddress,
             int methodSize,
             DwarfMemberFunction memberFunction,
-            (DebugVarInfoMetadata, uint)[] debugVars,
-            DebugEHClauseInfo[] debugEHClauseInfos,
-            FrameInfo[] frameInfos)
+            IEnumerable<(DebugVarInfoMetadata, uint)> debugVars,
+            IEnumerable<DebugEHClauseInfo> debugEHClauseInfos)
         {
             _sectionSymbolName = sectionSymbolName;
             _methodAddress = methodAddress;
             _methodSize = methodSize;
             _memberFunction = memberFunction;
             _isStatic = memberFunction.IsStatic;
+            _hasChildren = !_isStatic || debugVars.Any() || debugEHClauseInfos.Any();
             _debugVars = debugVars;
             _debugEHClauseInfos = debugEHClauseInfos;
-            _frameInfos = frameInfos;
-            _thisVariableIndex = -1;
-
-            if (!_isStatic)
-            {
-                for (int i = 0; i < _debugVars.Length; i++)
-                {
-                    DebugVarInfoMetadata debugVar = _debugVars[i].Item1;
-                    if (debugVar.IsParameter && debugVar.DebugVarInfo.VarNumber == 0)
-                    {
-                        _thisVariableIndex = i;
-                        break;
-                    }
-                }
-            }
         }
 
         public override void Dump(DwarfInfoWriter writer)
         {
-            List<EHRegion> regions = GetEHRegions();
-
-            if (_frameInfos.Length <= 1)
-            {
-                DumpSubprogram(writer, 0, (uint)_methodSize, regions, funcletIndex: 0);
-                return;
-            }
-
-            // Funclets have their own unwind info. Debuggers such as lldb pick the unwind info by the start
-            // of the enclosing function, and merge adjacent DW_AT_ranges entries, so each funclet is described
-            // by its own subprogram.
-            for (int i = 0; i < _frameInfos.Length; i++)
-            {
-                DumpSubprogram(writer, (uint)_frameInfos[i].StartOffset, (uint)_frameInfos[i].EndOffset, regions, funcletIndex: i);
-            }
-        }
-
-        private void DumpSubprogram(DwarfInfoWriter writer, uint start, uint end, List<EHRegion> allRegions, int funcletIndex)
-        {
-            List<EHRegion> regions = allRegions.FindAll(r => r.Start >= start && r.End <= end);
-            bool hasChildren = _debugVars.Length > 0 || regions.Count > 0;
-
             writer.WriteStartDIE(
-                _thisVariableIndex >= 0 ? DwarfAbbrev.Subprogram :
-                hasChildren ? DwarfAbbrev.SubprogramStatic : DwarfAbbrev.SubprogramStaticNoChildren);
+                !_isStatic ? DwarfAbbrev.Subprogram :
+                _hasChildren ? DwarfAbbrev.SubprogramStatic : DwarfAbbrev.SubprogramStaticNoChildren);
 
             // DW_AT_specification
-            // Funclets get their own name, like outlined cold code in native compilers, so that
-            // breakpoints on the method name don't resolve to every funclet.
-            writer.WriteInfoAbsReference(funcletIndex == 0 ? _memberFunction.InfoOffset : _memberFunction.FuncletInfoOffsets[funcletIndex - 1]);
+            writer.WriteInfoAbsReference(_memberFunction.InfoOffset);
 
             // DW_AT_low_pc
-            writer.WriteCodeReference(_sectionSymbolName, _methodAddress + start);
+            writer.WriteCodeReference(_sectionSymbolName, _methodAddress);
 
             // DW_AT_high_pc
-            writer.WriteAddressSize(end - start);
+            writer.WriteAddressSize((ulong)_methodSize);
 
             // DW_AT_frame_base
-            if (writer.TargetArchitecture == TargetArchitecture.Wasm32)
-            {
-                writer.WriteULEB128(0);
-            }
-            else
-            {
-                writer.WriteULEB128(1);
-                writer.Write([(byte)(DW_OP_reg0 + writer.FrameRegister)]);
-            }
+            writer.WriteULEB128(1);
+            writer.Write([(byte)(DW_OP_reg0 + writer.FrameRegister)]);
 
-            if (_thisVariableIndex >= 0)
+            if (!_isStatic)
             {
                 // DW_AT_object_pointer
                 writer.WriteInfoAbsReference(writer.Position + sizeof(uint));
@@ -479,102 +415,31 @@ namespace ILCompiler.ObjectWriter
             /// At the moment, the lexical scope reflects IL, not C#, meaning that
             /// there is only one scope for the whole method. We could be more precise
             /// in the future by pulling the scope information from the PDB.
-            if (_thisVariableIndex >= 0)
+            foreach ((DebugVarInfoMetadata debugVar, uint typeIndex) in _debugVars)
             {
-                (DebugVarInfoMetadata debugVar, uint typeIndex) = _debugVars[_thisVariableIndex];
-                DumpVar(writer, debugVar, typeIndex, isThis: true);
+                bool isThis = debugVar.IsParameter && debugVar.DebugVarInfo.VarNumber == 0 && !_isStatic;
+                DumpVar(writer, debugVar, typeIndex, isThis);
             }
 
-            for (int i = 0; i < _debugVars.Length; i++)
-            {
-                if (i != _thisVariableIndex)
-                {
-                    (DebugVarInfoMetadata debugVar, uint typeIndex) = _debugVars[i];
-                    DumpVar(writer, debugVar, typeIndex, isThis: false);
-                }
-            }
-
-            DumpEHRegions(writer, regions);
-
-            writer.WriteEndDIE();
-        }
-
-        private List<EHRegion> GetEHRegions()
-        {
-            // Only try regions: handlers are funclets with their own subprograms, so a DW_TAG_catch_block
-            // could not be the sibling following its try block as DWARF requires.
-            var regions = new List<EHRegion>(_debugEHClauseInfos.Length);
+            // EH clauses
             foreach (DebugEHClauseInfo clause in _debugEHClauseInfos)
             {
-                AddRegion(regions, new EHRegion(clause.TryOffset, clause.TryOffset + clause.TryLength));
-            }
-
-            // Outer regions come first when several regions start at the same offset
-            regions.Sort((x, y) => x.Start != y.Start ? x.Start.CompareTo(y.Start) : y.End.CompareTo(x.End));
-            return regions;
-
-            static void AddRegion(List<EHRegion> regions, EHRegion region)
-            {
-                if (region.End > region.Start && !regions.Contains(region))
-                    regions.Add(region);
-            }
-        }
-
-        private void DumpEHRegions(DwarfInfoWriter writer, List<EHRegion> regions)
-        {
-            // Sibling DIEs must not have overlapping address ranges, so try regions nested inside
-            // another one are emitted as children of the innermost one.
-            var openRegions = new Stack<EHRegion>();
-            for (int i = 0; i < regions.Count; i++)
-            {
-                EHRegion region = regions[i];
-
-                while (openRegions.Count > 0 && openRegions.Peek().End <= region.Start)
-                {
-                    openRegions.Pop();
-                    writer.WriteEndDIE();
-                }
-
-                if (openRegions.Count > 0 && region.End > openRegions.Peek().End)
-                {
-                    // Partially overlapping regions cannot be represented
-                    continue;
-                }
-
-                bool hasChildren = i + 1 < regions.Count && regions[i + 1].End <= region.End;
-                writer.WriteStartDIE(hasChildren ? DwarfAbbrev.TryBlockWithChildren : DwarfAbbrev.TryBlock);
+                writer.WriteStartDIE(DwarfAbbrev.TryBlock);
                 // DW_AT_low_pc
-                writer.WriteCodeReference(_sectionSymbolName, _methodAddress + region.Start);
+                writer.WriteCodeReference(_sectionSymbolName, _methodAddress + clause.TryOffset);
                 // DW_AT_high_pc
-                writer.WriteAddressSize(region.End - region.Start);
+                writer.WriteAddressSize(clause.TryLength);
+                writer.WriteEndDIE();
 
-                if (hasChildren)
-                    openRegions.Push(region);
-                else
-                    writer.WriteEndDIE();
-            }
-
-            while (openRegions.Count > 0)
-            {
-                openRegions.Pop();
+                writer.WriteStartDIE(DwarfAbbrev.CatchBlock);
+                // DW_AT_low_pc
+                writer.WriteCodeReference(_sectionSymbolName, _methodAddress + clause.HandlerOffset);
+                // DW_AT_high_pc
+                writer.WriteAddressSize(clause.HandlerLength);
                 writer.WriteEndDIE();
             }
-        }
 
-        private readonly struct EHRegion : IEquatable<EHRegion>
-        {
-            public readonly uint Start;
-            public readonly uint End;
-
-            public EHRegion(uint start, uint end)
-            {
-                Start = start;
-                End = end;
-            }
-
-            public bool Equals(EHRegion other) => Start == other.Start && End == other.End;
-            public override bool Equals(object obj) => obj is EHRegion other && Equals(other);
-            public override int GetHashCode() => HashCode.Combine(Start, End);
+            writer.WriteEndDIE();
         }
 
         private void DumpVar(DwarfInfoWriter writer, DebugVarInfoMetadata metadataInfo, uint typeIndex, bool isThis)
@@ -646,26 +511,26 @@ namespace ILCompiler.ObjectWriter
                 case VarLocType.VLT_STK:
                 case VarLocType.VLT_STK2:
                 case VarLocType.VLT_STK_BYREF:
-                    e.OpStackLocation(loc.B, loc.C);
+                    e.OpBReg(loc.B, loc.C);
                     if (loc.LocationType == VarLocType.VLT_STK_BYREF)
                     {
                         e.OpDeref();
                     }
                     break;
                 case VarLocType.VLT_REG_REG:
-                    e.OpReg(loc.B);
-                    e.OpPiece();
                     e.OpReg(loc.C);
+                    e.OpPiece();
+                    e.OpReg(loc.B);
                     e.OpPiece();
                     break;
                 case VarLocType.VLT_REG_STK:
                     e.OpReg(loc.B);
                     e.OpPiece();
-                    e.OpStackLocation(loc.C, loc.D);
+                    e.OpBReg(loc.C, loc.D);
                     e.OpPiece();
                     break;
                 case VarLocType.VLT_STK_REG:
-                    e.OpStackLocation(loc.B, loc.C);
+                    e.OpBReg(loc.B, loc.C);
                     e.OpPiece();
                     e.OpReg(loc.D);
                     e.OpPiece();
@@ -688,14 +553,14 @@ namespace ILCompiler.ObjectWriter
         private readonly StaticDataFieldDescriptor _descriptor;
 
         public long InfoOffset { get; set; }
-        public Utf8String Name => _descriptor.StaticDataName;
+        public string Name => _descriptor.StaticDataName;
 
         public DwarfStaticVariableInfo(StaticDataFieldDescriptor descriptor)
         {
             _descriptor = descriptor;
         }
 
-        public void Dump(DwarfInfoWriter writer, Utf8String sectionSymbolName, long address)
+        public void Dump(DwarfInfoWriter writer, string sectionSymbolName, long address)
         {
             writer.WriteStartDIE(DwarfAbbrev.VariableStatic);
 

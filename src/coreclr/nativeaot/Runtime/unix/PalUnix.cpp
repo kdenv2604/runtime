@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include <errno.h>
 #include <cwchar>
-#include <algorithm>
 #include <sal.h>
 #include "config.h"
 #include <pthread.h>
@@ -20,6 +19,7 @@
 #include "NativeContext.h"
 #include "HardwareExceptions.h"
 #include "PalCreateDump.h"
+#include "cgroupcpu.h"
 #include "threadstore.h"
 #include "thread.h"
 #include "threadstore.inl"
@@ -28,9 +28,7 @@
 #include "RhConfig.h"
 
 #include <unistd.h>
-#include <minipal/cgroup.h>
 #include <minipal/cpucount.h>
-#include "ProcessEnvironment.h"
 #include <sched.h>
 #include <sys/mman.h>
 #include <sys/types.h>
@@ -43,14 +41,7 @@
 #include <sys/time.h>
 #include <cstdarg>
 #include <signal.h>
-#include <minipal/memorybarrierprocesswide.h>
-#include <minipal/ospagesize.h>
 #include <minipal/thread.h>
-
-#ifdef TARGET_WASI
-extern "C" char __stack_low;
-extern "C" char __stack_high;
-#endif
 
 #ifdef TARGET_LINUX
 #include <sys/syscall.h>
@@ -59,10 +50,6 @@ extern "C" char __stack_high;
 #endif
 
 #if HAVE_PTHREAD_GETTHREADID_NP
-#include <pthread_np.h>
-#endif
-
-#if defined(__OpenBSD__)
 #include <pthread_np.h>
 #endif
 
@@ -90,6 +77,17 @@ using std::nullptr_t;
 #define PAGE_READWRITE          0x04
 #define PAGE_EXECUTE_READ       0x20
 #define PAGE_EXECUTE_READWRITE  0x40
+
+#define WAIT_OBJECT_0           0
+#define WAIT_TIMEOUT            258
+#define WAIT_FAILED             0xFFFFFFFF
+
+static const int tccSecondsToMilliSeconds = 1000;
+static const int tccSecondsToMicroSeconds = 1000000;
+static const int tccSecondsToNanoSeconds = 1000000000;
+static const int tccMilliSecondsToMicroSeconds = 1000;
+static const int tccMilliSecondsToNanoSeconds = 1000000;
+static const int tccMicroSecondsToNanoSeconds = 1000;
 
 void RhFailFast()
 {
@@ -192,7 +190,6 @@ void PalGetPDBInfo(HANDLE hOsHandle, GUID * pGuidSignature, _Out_ uint32_t * pdw
 #endif
 }
 
-#ifdef FEATURE_HIJACK
 static void UnmaskActivationSignal()
 {
     sigset_t signal_set;
@@ -202,7 +199,230 @@ static void UnmaskActivationSignal()
     int sigmaskRet = pthread_sigmask(SIG_UNBLOCK, &signal_set, NULL);
     _ASSERTE(sigmaskRet == 0);
 }
-#endif // FEATURE_HIJACK
+
+static void TimeSpecAdd(timespec* time, uint32_t milliseconds)
+{
+    uint64_t nsec = time->tv_nsec + (uint64_t)milliseconds * tccMilliSecondsToNanoSeconds;
+    if (nsec >= tccSecondsToNanoSeconds)
+    {
+        time->tv_sec += nsec / tccSecondsToNanoSeconds;
+        nsec %= tccSecondsToNanoSeconds;
+    }
+
+    time->tv_nsec = nsec;
+}
+
+// Convert nanoseconds to the timespec structure
+// Parameters:
+//  nanoseconds - time in nanoseconds to convert
+//  t           - the target timespec structure
+static void NanosecondsToTimeSpec(uint64_t nanoseconds, timespec* t)
+{
+    t->tv_sec = nanoseconds / tccSecondsToNanoSeconds;
+    t->tv_nsec = nanoseconds % tccSecondsToNanoSeconds;
+}
+
+void ReleaseCondAttr(pthread_condattr_t* condAttr)
+{
+    int st = pthread_condattr_destroy(condAttr);
+    ASSERT_MSG(st == 0, "Failed to destroy pthread_condattr_t object");
+}
+
+class PthreadCondAttrHolder : public Wrapper<pthread_condattr_t*, DoNothing, ReleaseCondAttr, nullptr>
+{
+public:
+    PthreadCondAttrHolder(pthread_condattr_t* attrs)
+    : Wrapper<pthread_condattr_t*, DoNothing, ReleaseCondAttr, nullptr>(attrs)
+    {
+    }
+};
+
+class UnixEvent
+{
+    pthread_cond_t m_condition;
+    pthread_mutex_t m_mutex;
+    bool m_manualReset;
+    bool m_state;
+    bool m_isValid;
+
+public:
+
+    UnixEvent(bool manualReset, bool initialState)
+    : m_manualReset(manualReset),
+      m_state(initialState),
+      m_isValid(false)
+    {
+    }
+
+    bool Initialize()
+    {
+        pthread_condattr_t attrs;
+        int st = pthread_condattr_init(&attrs);
+        if (st != 0)
+        {
+            ASSERT_UNCONDITIONALLY("Failed to initialize UnixEvent condition attribute");
+            return false;
+        }
+
+        PthreadCondAttrHolder attrsHolder(&attrs);
+
+#if HAVE_PTHREAD_CONDATTR_SETCLOCK && !HAVE_CLOCK_GETTIME_NSEC_NP
+        // Ensure that the pthread_cond_timedwait will use CLOCK_MONOTONIC
+        st = pthread_condattr_setclock(&attrs, CLOCK_MONOTONIC);
+        if (st != 0)
+        {
+            ASSERT_UNCONDITIONALLY("Failed to set UnixEvent condition variable wait clock");
+            return false;
+        }
+#endif // HAVE_PTHREAD_CONDATTR_SETCLOCK && !HAVE_CLOCK_GETTIME_NSEC_NP
+
+        st = pthread_mutex_init(&m_mutex, NULL);
+        if (st != 0)
+        {
+            ASSERT_UNCONDITIONALLY("Failed to initialize UnixEvent mutex");
+            return false;
+        }
+
+        st = pthread_cond_init(&m_condition, &attrs);
+        if (st != 0)
+        {
+            ASSERT_UNCONDITIONALLY("Failed to initialize UnixEvent condition variable");
+
+            st = pthread_mutex_destroy(&m_mutex);
+            ASSERT_MSG(st == 0, "Failed to destroy UnixEvent mutex");
+            return false;
+        }
+
+        m_isValid = true;
+
+        return true;
+    }
+
+    bool Destroy()
+    {
+        bool success = true;
+
+        if (m_isValid)
+        {
+            int st = pthread_mutex_destroy(&m_mutex);
+            ASSERT_MSG(st == 0, "Failed to destroy UnixEvent mutex");
+            success = success && (st == 0);
+
+            st = pthread_cond_destroy(&m_condition);
+            ASSERT_MSG(st == 0, "Failed to destroy UnixEvent condition variable");
+            success = success && (st == 0);
+        }
+
+        return success;
+    }
+
+    uint32_t Wait(uint32_t milliseconds)
+    {
+        timespec endTime;
+#if HAVE_CLOCK_GETTIME_NSEC_NP
+        uint64_t endNanoseconds;
+        if (milliseconds != INFINITE)
+        {
+            uint64_t nanoseconds = (uint64_t)milliseconds * tccMilliSecondsToNanoSeconds;
+            NanosecondsToTimeSpec(nanoseconds, &endTime);
+            endNanoseconds = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + nanoseconds;
+        }
+#elif HAVE_PTHREAD_CONDATTR_SETCLOCK
+        if (milliseconds != INFINITE)
+        {
+            clock_gettime(CLOCK_MONOTONIC, &endTime);
+            TimeSpecAdd(&endTime, milliseconds);
+        }
+#else
+#error "Don't know how to perform timed wait on this platform"
+#endif
+
+        int st = 0;
+
+        pthread_mutex_lock(&m_mutex);
+        while (!m_state)
+        {
+            if (milliseconds == INFINITE)
+            {
+                st = pthread_cond_wait(&m_condition, &m_mutex);
+            }
+            else
+            {
+#if HAVE_CLOCK_GETTIME_NSEC_NP
+                // Since OSX doesn't support CLOCK_MONOTONIC, we use relative variant of the
+                // timed wait and we need to handle spurious wakeups properly.
+                st = pthread_cond_timedwait_relative_np(&m_condition, &m_mutex, &endTime);
+                if ((st == 0) && !m_state)
+                {
+                    uint64_t currentNanoseconds = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                    if (currentNanoseconds < endNanoseconds)
+                    {
+                        // The wake up was spurious, recalculate the relative endTime
+                        uint64_t remainingNanoseconds = (endNanoseconds - currentNanoseconds);
+                        NanosecondsToTimeSpec(remainingNanoseconds, &endTime);
+                    }
+                    else
+                    {
+                        // Although the timed wait didn't report a timeout, time calculated from the
+                        // mach time shows we have already reached the end time. It can happen if
+                        // the wait was spuriously woken up right before the timeout.
+                        st = ETIMEDOUT;
+                    }
+                }
+#else // HAVE_CLOCK_GETTIME_NSEC_NP
+                st = pthread_cond_timedwait(&m_condition, &m_mutex, &endTime);
+#endif // HAVE_CLOCK_GETTIME_NSEC_NP
+            }
+
+            if (st != 0)
+            {
+                // wait failed or timed out
+                break;
+            }
+        }
+
+        if ((st == 0) && !m_manualReset)
+        {
+            // Clear the state for auto-reset events so that only one waiter gets released
+            m_state = false;
+        }
+
+        pthread_mutex_unlock(&m_mutex);
+
+        uint32_t waitStatus;
+
+        if (st == 0)
+        {
+            waitStatus = WAIT_OBJECT_0;
+        }
+        else if (st == ETIMEDOUT)
+        {
+            waitStatus = WAIT_TIMEOUT;
+        }
+        else
+        {
+            waitStatus = WAIT_FAILED;
+        }
+
+        return waitStatus;
+    }
+
+    void Set()
+    {
+        pthread_mutex_lock(&m_mutex);
+        m_state = true;
+        // Unblock all threads waiting for the condition variable
+        pthread_cond_broadcast(&m_condition);
+        pthread_mutex_unlock(&m_mutex);
+    }
+
+    void Reset()
+    {
+        pthread_mutex_lock(&m_mutex);
+        m_state = false;
+        pthread_mutex_unlock(&m_mutex);
+    }
+};
 
 // This functions configures behavior of the signals that are not
 // related to hardware exception handling.
@@ -234,10 +454,49 @@ void InitializeCurrentProcessCpuCount()
     }
     else
     {
-        count = minipal_get_cpu_affinity_count();
+#if HAVE_SCHED_GETAFFINITY
+
+        int configuredCpuCount = minipal_get_cpu_max_possible_count();
+        if (configuredCpuCount == -1)
+        {
+            // In the unlikely event that minipal_get_cpu_max_possible_count() fails, just assume a reasonable default maximum number of CPUs to avoid failing.
+            configuredCpuCount = CPU_SETSIZE;
+        }
+
+        cpu_set_t* pCpuSet = CPU_ALLOC(configuredCpuCount);
+        if (pCpuSet != nullptr)
+        {
+            size_t cpuSetSize = CPU_ALLOC_SIZE(configuredCpuCount);
+            CPU_ZERO_S(cpuSetSize, pCpuSet);
+
+            int st = sched_getaffinity(getpid(), cpuSetSize, pCpuSet);
+            if (st == 0)
+            {
+                count = (uint32_t)CPU_COUNT_S(CPU_ALLOC_SIZE(configuredCpuCount), pCpuSet);
+            }
+            else
+            {
+                _ASSERTE(!"sched_getaffinity failed");
+            }
+
+            CPU_FREE(pCpuSet);
+        }
+        else
+        {
+            ASSERT("CPU_ALLOC failed!\n");
+        }
+
+        if (count == 0)
+        {
+            // If we failed to get the number of CPUs from sched_getaffinity, fall back to getting the total number of CPUs in the system.
+            count = GCToOSInterface::GetTotalProcessorCount();
+        }
+#else // HAVE_SCHED_GETAFFINITY
+        count = GCToOSInterface::GetTotalProcessorCount();
+#endif // HAVE_SCHED_GETAFFINITY
 
         uint32_t cpuLimit;
-        if (minipal_cgroup_get_cpu_limit(&cpuLimit) && cpuLimit < count)
+        if (GetCpuLimit(&cpuLimit) && cpuLimit < count)
             count = cpuLimit;
     }
 
@@ -245,9 +504,27 @@ void InitializeCurrentProcessCpuCount()
     g_RhNumberOfProcessors = count;
 }
 
-#if defined(FEATURE_MULTITHREADING) && defined(TARGET_LINUX)
+static uint32_t g_RhPageSize;
+
+void InitializeOsPageSize()
+{
+    g_RhPageSize = (uint32_t)sysconf(_SC_PAGE_SIZE);
+
+#if defined(HOST_AMD64)
+    ASSERT(g_RhPageSize == 0x1000);
+#elif defined(HOST_APPLE)
+    ASSERT(g_RhPageSize == 0x4000);
+#endif
+}
+
+uint32_t PalGetOsPageSize()
+{
+    return g_RhPageSize;
+}
+
+#if defined(TARGET_LINUX) || defined(TARGET_ANDROID)
 static pthread_key_t key;
-#endif // FEATURE_MULTITHREADING && TARGET_LINUX
+#endif
 
 #ifdef FEATURE_HIJACK
 bool InitializeSignalHandling();
@@ -257,12 +534,12 @@ bool InitializeSignalHandling();
 // initialization and false on failure.
 bool PalInit()
 {
-#ifndef FEATURE_PORTABLE_HELPERS
+#ifndef USE_PORTABLE_HELPERS
     if (!InitializeHardwareExceptionHandling())
     {
         return false;
     }
-#endif // !FEATURE_PORTABLE_HELPERS
+#endif // !USE_PORTABLE_HELPERS
 
     ConfigureSignals();
 
@@ -278,7 +555,11 @@ bool PalInit()
         return false;
     }
 
+    InitializeCpuCGroup();
+
     InitializeCurrentProcessCpuCount();
+
+    InitializeOsPageSize();
 
 #ifdef FEATURE_HIJACK
     if (!InitializeSignalHandling())
@@ -287,17 +568,17 @@ bool PalInit()
     }
 #endif
 
-#if defined(FEATURE_MULTITHREADING) && defined(TARGET_LINUX)
+#if defined(TARGET_LINUX) || defined(TARGET_ANDROID)
     if (pthread_key_create(&key, RuntimeThreadShutdown) != 0)
     {
         return false;
     }
-#endif // FEATURE_MULTITHREADING && TARGET_LINUX
+#endif
 
     return true;
 }
 
-#if defined(FEATURE_MULTITHREADING) && !defined(TARGET_LINUX)
+#if !defined(TARGET_LINUX) && !defined(TARGET_ANDROID)
 struct TlsDestructionMonitor
 {
     void* m_thread = nullptr;
@@ -319,7 +600,23 @@ struct TlsDestructionMonitor
 // This thread local object is used to detect thread shutdown. Its destructor
 // is called when a thread is being shut down.
 thread_local TlsDestructionMonitor tls_destructionMonitor;
-#endif // FEATURE_MULTITHREADING && !TARGET_LINUX
+#endif
+
+// This thread local variable is used for delegate marshalling
+PLATFORM_THREAD_LOCAL intptr_t tls_thunkData;
+
+#ifdef FEATURE_EMULATED_TLS
+EXTERN_C intptr_t* RhpGetThunkData()
+{
+    return &tls_thunkData;
+}
+#endif //FEATURE_EMULATED_TLS
+
+FCIMPL0(intptr_t, RhGetCurrentThunkContext)
+{
+    return tls_thunkData;
+}
+FCIMPLEND
 
 // Register the thread with OS to be notified when thread is about to be destroyed
 // It fails fast if a different thread was already registered.
@@ -327,8 +624,7 @@ thread_local TlsDestructionMonitor tls_destructionMonitor;
 //  thread        - thread to attach
 void PalAttachThread(void* thread)
 {
-#ifdef FEATURE_MULTITHREADING
-#if defined(TARGET_LINUX)
+#if defined(TARGET_LINUX) || defined(TARGET_ANDROID)
     if (pthread_setspecific(key, thread) != 0)
     {
         _ASSERTE(!"pthread_setspecific failed");
@@ -337,14 +633,11 @@ void PalAttachThread(void* thread)
 #else
     tls_destructionMonitor.SetThread(thread);
 #endif
-#endif // FEATURE_MULTITHREADING
 
-#ifdef FEATURE_HIJACK
     UnmaskActivationSignal();
-#endif // FEATURE_HIJACK
 }
 
-#if !defined(FEATURE_PORTABLE_HELPERS) && !defined(FEATURE_RX_THUNKS)
+#if !defined(USE_PORTABLE_HELPERS) && !defined(FEATURE_RX_THUNKS)
 
 UInt32_BOOL PalAllocateThunksFromTemplate(HANDLE hTemplateModule, uint32_t templateRva, size_t templateSize, void** newThunksOut)
 {
@@ -405,7 +698,7 @@ UInt32_BOOL PalFreeThunksFromTemplate(void *pBaseAddress, size_t templateSize)
     PORTABILITY_ASSERT("UNIXTODO: Implement this function");
 #endif
 }
-#endif // !FEATURE_PORTABLE_HELPERS && !FEATURE_RX_THUNKS
+#endif // !USE_PORTABLE_HELPERS && !FEATURE_RX_THUNKS
 
 UInt32_BOOL PalMarkThunksAsValidCallTargets(
     void *virtualAddress,
@@ -419,6 +712,28 @@ UInt32_BOOL PalMarkThunksAsValidCallTargets(
         thunkBlocksPerMapping * OS_PAGE_SIZE,
         PROT_READ | PROT_WRITE);
     return ret == 0 ? UInt32_TRUE : UInt32_FALSE;
+}
+
+void PalSleep(uint32_t milliseconds)
+{
+#if HAVE_CLOCK_NANOSLEEP
+    timespec endTime;
+    clock_gettime(CLOCK_MONOTONIC, &endTime);
+    TimeSpecAdd(&endTime, milliseconds);
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &endTime, NULL) == EINTR)
+    {
+    }
+#else // HAVE_CLOCK_NANOSLEEP
+    timespec requested;
+    requested.tv_sec = milliseconds / tccSecondsToMilliSeconds;
+    requested.tv_nsec = (milliseconds - requested.tv_sec * tccSecondsToMilliSeconds) * tccMilliSecondsToNanoSeconds;
+
+    timespec remaining;
+    while (nanosleep(&requested, &remaining) == EINTR)
+    {
+        requested = remaining;
+    }
+#endif // HAVE_CLOCK_NANOSLEEP
 }
 
 UInt32_BOOL __stdcall PalSwitchToThread()
@@ -437,6 +752,35 @@ UInt32_BOOL PalAreShadowStacksEnabled()
     return false;
 }
 
+UInt32_BOOL PalCloseHandle(HANDLE handle)
+{
+    if ((handle == NULL) || (handle == INVALID_HANDLE_VALUE))
+    {
+        return UInt32_FALSE;
+    }
+
+    UnixEvent* event = (UnixEvent*)handle;
+    bool success = event->Destroy();
+    delete event;
+
+    return success ? UInt32_TRUE : UInt32_FALSE;
+}
+
+HANDLE PalCreateEventW(_In_opt_ LPSECURITY_ATTRIBUTES pEventAttributes, UInt32_BOOL manualReset, UInt32_BOOL initialState, _In_opt_z_ const WCHAR* pName)
+{
+    UnixEvent* event = new (nothrow) UnixEvent(manualReset, initialState);
+    if (event == NULL)
+    {
+        return INVALID_HANDLE_VALUE;
+    }
+    if (!event->Initialize())
+    {
+        delete event;
+        return INVALID_HANDLE_VALUE;
+    }
+    return (HANDLE)event;
+}
+
 typedef uint32_t(__stdcall *BackgroundCallback)(_In_opt_ void* pCallbackContext);
 
 bool PalStartBackgroundWork(_In_ BackgroundCallback callback, _In_opt_ void* pCallbackContext, UInt32_BOOL highPriority)
@@ -449,7 +793,7 @@ bool PalStartBackgroundWork(_In_ BackgroundCallback callback, _In_opt_ void* pCa
 
     int st = pthread_attr_init(&attrs);
     ASSERT(st == 0);
-
+    
     size_t stacksize = GetDefaultStackSizeSetting();
     if (stacksize != 0)
     {
@@ -513,7 +857,7 @@ bool PalStartEventPipeHelperThread(_In_ BackgroundCallback callback, _In_opt_ vo
     return PalStartBackgroundWork(callback, pCallbackContext, UInt32_FALSE);
 }
 
-HANDLE PalGetModuleHandleFromPointer(_In_ void* pointer, bool pinModule)
+HANDLE PalGetModuleHandleFromPointer(_In_ void* pointer)
 {
     HANDLE moduleHandle = NULL;
 
@@ -524,16 +868,6 @@ HANDLE PalGetModuleHandleFromPointer(_In_ void* pointer, bool pinModule)
     int st = dladdr(pointer, &info);
     if (st != 0)
     {
-#if defined(HOST_OSX)
-        if (pinModule && info.dli_fname != nullptr)
-        {
-            // NativeAOT runtime state cannot be safely unloaded.
-            // Keep the extra reference for the lifetime of the process.
-            // Unloading is disabled via `-z,nodelete` linker option on ELF platforms.
-            dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
-        }
-#endif
-
         moduleHandle = info.dli_fbase;
     }
 #endif //!defined(HOST_WASM)
@@ -628,9 +962,8 @@ UInt32_BOOL PalVirtualProtect(_In_ void* pAddress, size_t size, uint32_t protect
     int unixProtect = W32toUnixAccessControl(protect);
 
     // mprotect expects the address to be page-aligned
-    size_t pageSize = minipal_getpagesize();
-    uint8_t* pPageStart = ALIGN_DOWN((uint8_t*)pAddress, pageSize);
-    size_t memSize = ALIGN_UP((uint8_t*)pAddress + size, pageSize) - pPageStart;
+    uint8_t* pPageStart = ALIGN_DOWN((uint8_t*)pAddress, OS_PAGE_SIZE);
+    size_t memSize = ALIGN_UP((uint8_t*)pAddress + size, OS_PAGE_SIZE) - pPageStart;
 
     return mprotect(pPageStart, memSize, unixProtect) == 0;
 }
@@ -662,7 +995,7 @@ void PalFlushInstructionCache(_In_ void* pAddress, size_t size)
     }
 #elif (defined(HOST_MACCATALYST) || defined(HOST_IOS) || defined(HOST_TVOS)) && defined(HOST_ARM64)
     sys_icache_invalidate (pAddress, size);
-#elif !defined(HOST_WASM)
+#else
     __builtin___clear_cache((char *)pAddress, (char *)pAddress + size);
 #endif
 }
@@ -672,9 +1005,37 @@ uint32_t PalGetCurrentProcessId()
     return getpid();
 }
 
+UInt32_BOOL PalSetEvent(HANDLE event)
+{
+    UnixEvent* unixEvent = (UnixEvent*)event;
+    unixEvent->Set();
+    return UInt32_TRUE;
+}
+
+UInt32_BOOL PalResetEvent(HANDLE event)
+{
+    UnixEvent* unixEvent = (UnixEvent*)event;
+    unixEvent->Reset();
+    return UInt32_TRUE;
+}
+
 uint32_t PalGetEnvironmentVariable(const char * name, char * buffer, uint32_t size)
 {
-    return ProcessEnvironment_GetVariableUtf8(name, buffer, size);
+    const char* value = getenv(name);
+    if (value == NULL)
+    {
+        return 0;
+    }
+
+    size_t valueLen = strlen(value);
+    if (valueLen < size)
+    {
+        strcpy(buffer, value);
+        return valueLen;
+    }
+
+    // return required size including the null character or 0 if the size doesn't fit into uint32_t
+    return (valueLen < UINT32_MAX) ? (valueLen + 1) : 0;
 }
 
 uint16_t PalCaptureStackBackTrace(uint32_t arg1, uint32_t arg2, void* arg3, uint32_t* arg4)
@@ -778,11 +1139,6 @@ HijackFunc* PalGetHijackTarget(HijackFunc* defaultHijackTarget)
 
 void PalHijack(Thread* pThreadToHijack)
 {
-    if (pThreadToHijack->IsActivationPending())
-    {
-        return;
-    }
-
     pThreadToHijack->SetActivationPending(true);
 
     int status = pthread_kill(pThreadToHijack->GetOSThreadHandle(), INJECT_ACTIVATION_SIGNAL);
@@ -805,21 +1161,30 @@ void PalHijack(Thread* pThreadToHijack)
 
     if (status != 0)
     {
-        // Failure to send the signal is fatal. Sending the signal can fail if the signal ID
-        // is invalid, if the thread doesn't exist anymore, or if the environment denies
-        // sending signals to threads of this process (e.g. a restrictive AppArmor/seccomp
-        // policy returning EACCES or EPERM). Report the reason, since the resulting abort
-        // is otherwise very hard to diagnose.
-        fprintf(stderr, "Failed to inject activation signal %d into thread: %s (%d)\n",
-            INJECT_ACTIVATION_SIGNAL, strerror(status), status);
-
         // Causes creation of a crash dump if enabled
         PalCreateCrashDumpIfEnabled();
 
+        // Failure to send the signal is fatal. There are only two cases when sending
+        // the signal can fail. First, if the signal ID is invalid and second,
+        // if the thread doesn't exist anymore.
         abort();
     }
 }
 #endif // FEATURE_HIJACK
+
+uint32_t PalWaitForSingleObjectEx(HANDLE handle, uint32_t milliseconds, UInt32_BOOL alertable)
+{
+    UnixEvent* unixEvent = (UnixEvent*)handle;
+    return unixEvent->Wait(milliseconds);
+}
+
+uint32_t PalCompatibleWaitAny(UInt32_BOOL alertable, uint32_t timeout, uint32_t handleCount, HANDLE* pHandles, UInt32_BOOL allowReentrantWait)
+{
+    // Only a single handle wait for event is supported
+    ASSERT(handleCount == 1);
+
+    return PalWaitForSingleObjectEx(pHandles[0], timeout, alertable);
+}
 
 HANDLE PalCreateLowMemoryResourceNotification()
 {
@@ -830,7 +1195,7 @@ HANDLE PalCreateLowMemoryResourceNotification()
 extern "C" void _mm_pause()
 // Defined for implementing PalYieldProcessor in Pal.h
 {
-#if defined(HOST_AMD64)
+#if defined(HOST_AMD64) || defined(HOST_X86)
   __asm__ volatile ("pause");
 #endif
 }
@@ -857,22 +1222,10 @@ bool PalGetMaximumStackBounds(_Out_ void** ppStackLowOut, _Out_ void** ppStackHi
     void* pStackHighOut = NULL;
     void* pStackLowOut = NULL;
 
-#ifdef TARGET_WASI
-    pStackLowOut = &__stack_low;
-    pStackHighOut = &__stack_high;
-#elif defined(__APPLE__)
+#ifdef __APPLE__
     // This is a Mac specific method
     pStackHighOut = pthread_get_stackaddr_np(pthread_self());
     pStackLowOut = ((uint8_t *)pStackHighOut - pthread_get_stacksize_np(pthread_self()));
-#elif defined(__OpenBSD__)
-    // OpenBSD provides the stack segment of the current thread via pthread_stackseg_np.
-    // ss_sp points to the top (highest address) of the stack.
-    stack_t stack;
-    int status = pthread_stackseg_np(pthread_self(), &stack);
-    ASSERT_MSG(status == 0, "pthread_stackseg_np call failed");
-
-    pStackHighOut = stack.ss_sp;
-    pStackLowOut = (uint8_t*)stack.ss_sp - stack.ss_size;
 #else // __APPLE__
     pthread_attr_t attr;
     size_t stackSize;
@@ -930,6 +1283,26 @@ int32_t PalGetModuleFileName(_Out_ const TCHAR** pModuleNameOut, HANDLE moduleBa
     *pModuleNameOut = dl.dli_fname;
     return strlen(dl.dli_fname);
 #endif // defined(HOST_WASM)
+}
+
+void PalFlushProcessWriteBuffers()
+{
+    GCToOSInterface::FlushProcessWriteBuffers();
+}
+
+static const int64_t SECS_BETWEEN_1601_AND_1970_EPOCHS = 11644473600LL;
+static const int64_t SECS_TO_100NS = 10000000; /* 10^7 */
+
+void PalGetSystemTimeAsFileTime(FILETIME *lpSystemTimeAsFileTime)
+{
+    struct timeval time = { 0 };
+    gettimeofday(&time, NULL);
+
+    int64_t result = ((int64_t)time.tv_sec + SECS_BETWEEN_1601_AND_1970_EPOCHS) * SECS_TO_100NS +
+        (time.tv_usec * 10);
+
+    lpSystemTimeAsFileTime->dwLowDateTime = (uint32_t)result;
+    lpSystemTimeAsFileTime->dwHighDateTime = (uint32_t)(result >> 32);
 }
 
 uint64_t PalGetCurrentOSThreadId()

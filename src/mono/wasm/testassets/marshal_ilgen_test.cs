@@ -13,3 +13,4 @@ public partial class MyClass
     [DllImport("incompatible_type")]
     public static extern void call_needing_marhsal_ilgen(int[] numbers);
 }
+

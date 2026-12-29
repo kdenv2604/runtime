@@ -5,10 +5,12 @@
 .assembly extern System.Runtime.Extensions { auto }
 .assembly extern xunit.core {}
 .assembly extern mscorlib { auto }
-.assembly extern TestLibrary { .ver 0:0:0:0 }
-.assembly extern Microsoft.DotNet.XUnitExtensions { .publickeytoken = (31 BF 38 56 AD 36 4E 35 ) }
+.assembly extern TestLibrary {}
 
-.namespace mcc_i16
+.assembly 'mcc_i16' {}
+
+
+.namespace MCCTest
 {
   .class public MyClass
   {
@@ -32,7 +34,7 @@
       ldc.r4     11
       ldc.r4     12
       tail.
-      call       valuetype MCCTest.VType1 mcc_i16.MyClass::Sum(float32,
+      call       valuetype MCCTest.VType1 MCCTest.MyClass::Sum(float32,
                                                                 float32,
                                                                 float32,
                                                                 float32,
@@ -57,16 +59,18 @@
 
     .method public static int32 Main()
     {
-        .custom instance void [xunit.core]Xunit.FactAttribute::.ctor() = (
+      .custom instance void [xunit.core]Xunit.FactAttribute::.ctor() = (
           01 00 00 00
       )
-      .custom instance void [Microsoft.DotNet.XUnitExtensions]Xunit.PlatformSpecificAttribute::.ctor(valuetype [Microsoft.DotNet.XUnitExtensions]Xunit.TestPlatforms) = {
-            int32 (1) // TestPlatforms.Windows
-        }
+      .entrypoint
       .maxstack  1
+      call       bool [TestLibrary]TestLibrary.PlatformDetection::get_IsWindows()
+      brtrue.s   DoTest
+      ldc.i4     100
+      ret
 
     DoTest:
-      call       int32 mcc_i16.MyClass::Test()
+      call       int32 MCCTest.MyClass::Test()
       ret
     }
 
@@ -74,16 +78,16 @@
     {
       .maxstack  64
       .locals init	(
-        [0] class mcc_i16.MyClass me,
+        [0] class MCCTest.MyClass me,
         [1] valuetype MCCTest.VType1 res,
         [2] int32 rc
       )
 
-      newobj     instance void mcc_i16.MyClass::.ctor()
+      newobj     instance void MCCTest.MyClass::.ctor()
       stloc.s    me
 
       ldloc.s    me
-      call   instance valuetype MCCTest.VType1 mcc_i16.MyClass::GetSum()
+      call   instance valuetype MCCTest.VType1 MCCTest.MyClass::GetSum()
       stloc.s    res
 
       // Check Result
@@ -98,7 +102,4 @@
 
   } // end of class MyClass
 
-} // end of namespace mcc_i16
-
-
-
+} // end of namespace MCCTest

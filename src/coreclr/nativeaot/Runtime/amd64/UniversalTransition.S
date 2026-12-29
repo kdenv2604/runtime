@@ -4,6 +4,8 @@
 .intel_syntax noprefix
 #include <unixasmmacros.inc>
 
+#ifdef FEATURE_DYNAMIC_CODE
+
 #ifdef _DEBUG
 #define TRASH_SAVED_ARGUMENT_REGISTERS 1
 #endif
@@ -14,8 +16,6 @@
                                             // use to manage the return value that the call eventually generates
 
 #define SIZEOF_ARGUMENT_REGISTERS   0x30    // Callee register spill
-
-#define SIZEOF_FP_REGS              0x80    // xmm0-7
 
 //
 // From CallerSP to ChildSP, the stack frame is composed of the following adjacent regions:
@@ -153,4 +153,10 @@ NESTED_END Rhp\FunctionName, _TEXT
 
 .endm // UNIVERSAL_TRANSITION
 
-        UNIVERSAL_TRANSITION UniversalTransitionTailCall
+        // To enable proper step-in behavior in the debugger, we need to have two instances
+        // of the thunk. For the first one, the debugger steps into the call in the function,
+        // for the other, it steps over it.
+        UNIVERSAL_TRANSITION UniversalTransition
+        UNIVERSAL_TRANSITION UniversalTransition_DebugStepTailCall
+
+#endif // FEATURE_DYNAMIC_CODE

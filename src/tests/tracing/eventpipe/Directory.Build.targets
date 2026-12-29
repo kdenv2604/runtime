@@ -7,7 +7,7 @@
   -->
   <!-- Get all the *.dll files that has IsNative != "true"-->
   <Target Name="GetRequiredNativeAOTAssemblies" 
-      DependsOnTargets="ResolveLibrariesManagedRuntimeFilesFromLocalBuild"
+      DependsOnTargets="ResolveLibrariesRuntimeFilesFromLocalBuild"
       BeforeTargets="ComputeIlcCompileInputs"
       Condition="'$(TestBuildMode)' == 'nativeaot'">
     <ItemGroup>

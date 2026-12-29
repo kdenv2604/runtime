@@ -12,7 +12,6 @@ variables:
   - template: /eng/pipelines/common/variables.yml
   - name: enableHelixJobMonitor
     value: true
-  - template: /eng/pipelines/helix-platforms.yml
 
 extends:
   template:  /eng/pipelines/common/templates/pipeline-with-resources.yml
@@ -30,6 +29,7 @@ extends:
       #
       # Checked builds
       #
+
       - template: /eng/pipelines/common/platform-matrix.yml
         parameters:
           jobTemplate: /eng/pipelines/common/global-build-job.yml
@@ -43,7 +43,6 @@ extends:
           - osx_arm64
           jobParameters:
             buildArgs: -s clr+libs -c $(_BuildConfig) -lc Release
-            timeoutInMinutes: 120
             postBuildSteps:
               - template: /eng/pipelines/coreclr/templates/build-native-test-assets-step.yml
               - template: /eng/pipelines/common/upload-artifact-step.yml
@@ -72,7 +71,7 @@ extends:
           testGroup: outerloop
 
       #
-      # Checked Interpreter test runs
+      # Checked JIT test runs
       #
       - template: /eng/pipelines/common/platform-matrix.yml
         parameters:
@@ -87,11 +86,6 @@ extends:
           - osx_arm64
           helixQueueGroup: ci
           helixQueuesTemplate: /eng/pipelines/coreclr/templates/helix-queues-setup.yml
-          variables:
-            - name: timeoutPerTestInMinutes
-              value: 20
-            - name: timeoutPerTestCollectionInMinutes
-              value: 180
           jobParameters:
             useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
             testGroup: outerloop

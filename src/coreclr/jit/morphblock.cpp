@@ -33,7 +33,7 @@ private:
     GenTree* EliminateCommas(GenTree** commaPool);
 
 protected:
-    Compiler* m_compiler;
+    Compiler* m_comp;
     bool      m_initBlock;
 
     GenTree* m_store = nullptr;
@@ -92,7 +92,7 @@ GenTree* MorphInitBlockHelper::MorphInitBlock(Compiler* comp, GenTree* tree)
 //    Most class members are initialized via in-class member initializers.
 //
 MorphInitBlockHelper::MorphInitBlockHelper(Compiler* comp, GenTree* store, bool initBlock = true)
-    : m_compiler(comp)
+    : m_comp(comp)
     , m_initBlock(initBlock)
 {
     assert(store->OperIsStore());
@@ -132,6 +132,8 @@ GenTree* MorphInitBlockHelper::Morph()
     assert(m_transformationDecision != BlockTransformation::Undefined);
     assert(m_result != nullptr);
 
+    m_result->SetMorphed(m_comp);
+
     while (sideEffects != nullptr)
     {
         if (commaPool != nullptr)
@@ -149,8 +151,9 @@ GenTree* MorphInitBlockHelper::Morph()
         }
         else
         {
-            m_result = m_compiler->gtNewOperNode(GT_COMMA, TYP_VOID, sideEffects, m_result);
+            m_result = m_comp->gtNewOperNode(GT_COMMA, TYP_VOID, sideEffects, m_result);
         }
+        m_result->SetMorphed(m_comp);
         sideEffects = sideEffects->gtNext;
     }
 
@@ -171,12 +174,12 @@ void MorphInitBlockHelper::PrepareDst()
         m_dstLclNode   = m_store->AsLclVarCommon();
         m_dstLclOffset = m_dstLclNode->GetLclOffs();
         m_dstLclNum    = m_dstLclNode->GetLclNum();
-        m_dstVarDsc    = m_compiler->lvaGetDesc(m_dstLclNum);
+        m_dstVarDsc    = m_comp->lvaGetDesc(m_dstLclNum);
 
         // Kill everything about m_dstLclNum (and its field locals)
-        if (m_compiler->optLocalAssertionProp && (m_compiler->optAssertionCount > 0))
+        if (m_comp->optLocalAssertionProp && (m_comp->optAssertionCount > 0))
         {
-            m_compiler->fgKillDependentAssertions(m_dstLclNum DEBUGARG(m_store));
+            m_comp->fgKillDependentAssertions(m_dstLclNum DEBUGARG(m_store));
         }
     }
     else
@@ -186,7 +189,7 @@ void MorphInitBlockHelper::PrepareDst()
 
     if (m_store->TypeIs(TYP_STRUCT))
     {
-        m_blockLayout = m_store->GetLayout(m_compiler);
+        m_blockLayout = m_store->GetLayout(m_comp);
         m_blockSize   = m_blockLayout->GetSize();
     }
     else
@@ -197,9 +200,9 @@ void MorphInitBlockHelper::PrepareDst()
     assert(m_blockSize != 0);
 
 #if defined(DEBUG)
-    if (m_compiler->verbose)
+    if (m_comp->verbose)
     {
-        printf("PrepareDst for [%06u] ", m_compiler->dspTreeID(m_store));
+        printf("PrepareDst for [%06u] ", m_comp->dspTreeID(m_store));
         if (m_dstLclNode != nullptr)
         {
             printf("have found a local var V%02u.\n", m_dstLclNum);
@@ -223,9 +226,9 @@ void MorphInitBlockHelper::PrepareDst()
 //
 void MorphInitBlockHelper::PropagateBlockAssertions()
 {
-    if (m_compiler->optLocalAssertionProp)
+    if (m_comp->optLocalAssertionProp)
     {
-        m_compiler->fgAssertionGen(m_store);
+        m_comp->fgAssertionGen(m_store);
     }
 }
 
@@ -239,9 +242,9 @@ void MorphInitBlockHelper::PropagateBlockAssertions()
 //
 void MorphInitBlockHelper::PropagateExpansionAssertions()
 {
-    if (m_compiler->optLocalAssertionProp && (m_transformationDecision == BlockTransformation::OneStoreBlock))
+    if (m_comp->optLocalAssertionProp && (m_transformationDecision == BlockTransformation::OneStoreBlock))
     {
-        m_compiler->fgAssertionGen(m_store);
+        m_comp->fgAssertionGen(m_store);
     }
 }
 
@@ -293,11 +296,11 @@ void MorphInitBlockHelper::MorphStructCases()
         {
             if (m_store->OperIs(GT_STORE_LCL_FLD))
             {
-                m_compiler->lvaSetVarDoNotEnregister(m_dstLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
+                m_comp->lvaSetVarDoNotEnregister(m_dstLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
             }
             else if (m_dstVarDsc->lvPromoted)
             {
-                m_compiler->lvaSetVarDoNotEnregister(m_dstLclNum DEBUGARG(DoNotEnregisterReason::BlockOp));
+                m_comp->lvaSetVarDoNotEnregister(m_dstLclNum DEBUGARG(DoNotEnregisterReason::BlockOp));
             }
         }
     }
@@ -372,7 +375,7 @@ void MorphInitBlockHelper::TryInitFieldByField()
     {
         for (unsigned i = 0; i < destLclVar->lvFieldCnt; ++i)
         {
-            LclVarDsc* fieldDesc = m_compiler->lvaGetDesc(destLclVar->lvFieldLclStart + i);
+            LclVarDsc* fieldDesc = m_comp->lvaGetDesc(destLclVar->lvFieldLclStart + i);
 
             if (varTypeIsGC(fieldDesc))
             {
@@ -392,27 +395,31 @@ void MorphInitBlockHelper::TryInitFieldByField()
     {
         unsigned fieldLclNum = destLclVar->lvFieldLclStart + i;
 
-        if (m_compiler->fgGlobalMorph && m_dstLclNode->IsLastUse(i))
+        if (m_comp->fgGlobalMorph && m_dstLclNode->IsLastUse(i))
         {
             JITDUMP("Field-by-field init skipping write to dead field V%02u\n", fieldLclNum);
-            m_compiler->fgKillDependentAssertionsSingle(m_dstLclNum DEBUGARG(m_store));
+            m_comp->fgKillDependentAssertionsSingle(m_dstLclNum DEBUGARG(m_store));
             continue;
         }
 
-        LclVarDsc* fieldDesc = m_compiler->lvaGetDesc(fieldLclNum);
+        LclVarDsc* fieldDesc = m_comp->lvaGetDesc(fieldLclNum);
         var_types  fieldType = fieldDesc->TypeGet();
 
-        GenTree* src   = m_compiler->gtNewConWithPattern(fieldType, initPattern);
-        GenTree* store = m_compiler->gtNewTempStore(fieldLclNum, src);
+        GenTree* src = m_comp->gtNewConWithPattern(fieldType, initPattern);
+        src->SetMorphed(m_comp);
+        GenTree* store = m_comp->gtNewTempStore(fieldLclNum, src);
 
-        if (m_compiler->optLocalAssertionProp)
+        if (m_comp->optLocalAssertionProp)
         {
-            m_compiler->fgAssertionGen(store);
+            m_comp->fgAssertionGen(store);
         }
+
+        store->SetMorphed(m_comp);
 
         if (tree != nullptr)
         {
-            tree = m_compiler->gtNewOperNode(GT_COMMA, TYP_VOID, tree, store);
+            tree = m_comp->gtNewOperNode(GT_COMMA, TYP_VOID, tree, store);
+            tree->SetMorphed(m_comp);
         }
         else
         {
@@ -422,7 +429,8 @@ void MorphInitBlockHelper::TryInitFieldByField()
 
     if (tree == nullptr)
     {
-        tree = m_compiler->gtNewNothingNode();
+        tree = m_comp->gtNewNothingNode();
+        tree->SetMorphed(m_comp);
     }
 
     m_result                 = tree;
@@ -444,7 +452,8 @@ void MorphInitBlockHelper::TryPrimitiveInit()
         var_types lclVarType = m_dstVarDsc->TypeGet();
         if (varTypeIsSIMD(lclVarType))
         {
-            m_src           = m_compiler->gtNewZeroConNode(lclVarType);
+            m_src = m_comp->gtNewZeroConNode(lclVarType);
+            m_src->SetMorphed(m_comp);
             m_store->Data() = m_src;
         }
         else
@@ -543,13 +552,15 @@ GenTree* MorphInitBlockHelper::EliminateCommas(GenTree** commaPool)
             GenTree* addr = m_store->AsIndir()->Addr();
             if (((addr->gtFlags & GTF_ALL_EFFECT) != 0) || (((src->gtFlags & GTF_ASG) != 0) && !addr->IsInvariant()))
             {
-                unsigned lhsAddrLclNum = m_compiler->lvaGrabTemp(true DEBUGARG("Block morph LHS addr"));
+                unsigned lhsAddrLclNum = m_comp->lvaGrabTemp(true DEBUGARG("Block morph LHS addr"));
 
-                GenTree* const tempStore = m_compiler->gtNewTempStore(lhsAddrLclNum, addr);
+                GenTree* const tempStore = m_comp->gtNewTempStore(lhsAddrLclNum, addr);
+                tempStore->SetMorphed(m_comp);
                 addSideEffect(tempStore);
-                GenTree* const tempRead  = m_compiler->gtNewLclvNode(lhsAddrLclNum, genActualType(addr));
+                GenTree* const tempRead = m_comp->gtNewLclvNode(lhsAddrLclNum, genActualType(addr));
+                tempRead->SetMorphed(m_comp);
                 m_store->AsUnOp()->gtOp1 = tempRead;
-                m_compiler->gtUpdateNodeSideEffects(m_store);
+                m_comp->gtUpdateNodeSideEffects(m_store);
             }
         }
 
@@ -563,7 +574,7 @@ GenTree* MorphInitBlockHelper::EliminateCommas(GenTree** commaPool)
     if (sideEffects != nullptr)
     {
         m_store->Data() = src;
-        m_compiler->gtUpdateNodeSideEffects(m_store);
+        m_comp->gtUpdateNodeSideEffects(m_store);
     }
 
     return sideEffects;
@@ -649,14 +660,14 @@ void MorphCopyBlockHelper::PrepareSrc()
         m_srcLclNode   = m_src->AsLclVarCommon();
         m_srcLclOffset = m_srcLclNode->GetLclOffs();
         m_srcLclNum    = m_srcLclNode->GetLclNum();
-        m_srcVarDsc    = m_compiler->lvaGetDesc(m_srcLclNum);
+        m_srcVarDsc    = m_comp->lvaGetDesc(m_srcLclNum);
     }
 
     // Verify that the types of the store and data match.
     assert(m_store->TypeGet() == m_src->TypeGet());
     if (m_store->TypeIs(TYP_STRUCT))
     {
-        assert(m_blockLayout->CanAssignFrom(m_src->GetLayout(m_compiler)));
+        assert(m_blockLayout->CanAssignFrom(m_src->GetLayout(m_comp)));
     }
 }
 
@@ -675,7 +686,7 @@ void MorphCopyBlockHelper::TrySpecialCases()
         m_transformationDecision = BlockTransformation::SkipMultiRegSrc;
         m_result                 = m_store;
     }
-    else if (m_src->IsCall() && m_store->OperIs(GT_STORE_LCL_VAR) && m_dstVarDsc->CanBeReplacedWithItsField(m_compiler))
+    else if (m_src->IsCall() && m_store->OperIs(GT_STORE_LCL_VAR) && m_dstVarDsc->CanBeReplacedWithItsField(m_comp))
     {
         JITDUMP("Not morphing a single reg call return\n");
         m_transformationDecision = BlockTransformation::SkipSingleRegCallSrc;
@@ -700,7 +711,7 @@ void MorphCopyBlockHelper::MorphStructCases()
         if (m_dstVarDsc->lvPromoted)
         {
             noway_assert(varTypeIsStruct(m_dstVarDsc));
-            noway_assert(!m_compiler->opts.MinOpts());
+            noway_assert(!m_comp->opts.MinOpts());
 
             if (m_blockSize == m_dstVarDsc->lvExactSize())
             {
@@ -720,7 +731,7 @@ void MorphCopyBlockHelper::MorphStructCases()
         if (m_srcVarDsc->lvPromoted)
         {
             noway_assert(varTypeIsStruct(m_srcVarDsc));
-            noway_assert(!m_compiler->opts.MinOpts());
+            noway_assert(!m_comp->opts.MinOpts());
 
             if (m_blockSize == m_srcVarDsc->lvExactSize())
             {
@@ -742,7 +753,7 @@ void MorphCopyBlockHelper::MorphStructCases()
     {
         JITDUMP("Self-copy; replaced with a NOP.\n");
         m_transformationDecision = BlockTransformation::Nop;
-        GenTree* nop             = m_compiler->gtNewNothingNode();
+        GenTree* nop             = m_comp->gtNewNothingNode();
         m_result                 = nop;
         return;
     }
@@ -816,8 +827,8 @@ void MorphCopyBlockHelper::MorphStructCases()
                 {
                     for (int i = 0; i < m_dstVarDsc->lvFieldCnt; i++)
                     {
-                        LclVarDsc* destFieldVarDsc = m_compiler->lvaGetDesc(m_dstVarDsc->lvFieldLclStart + i);
-                        LclVarDsc* srcFieldVarDsc  = m_compiler->lvaGetDesc(m_srcVarDsc->lvFieldLclStart + i);
+                        LclVarDsc* destFieldVarDsc = m_comp->lvaGetDesc(m_dstVarDsc->lvFieldLclStart + i);
+                        LclVarDsc* srcFieldVarDsc  = m_comp->lvaGetDesc(m_srcVarDsc->lvFieldLclStart + i);
                         if ((destFieldVarDsc->lvType != srcFieldVarDsc->lvType) ||
                             (destFieldVarDsc->lvFldOffset != srcFieldVarDsc->lvFldOffset))
                         {
@@ -869,8 +880,8 @@ void MorphCopyBlockHelper::MorphStructCases()
                 // As this would framsform into
                 //   float V13 = int V05
                 //
-                unsigned  fieldLclNum = m_compiler->lvaGetDesc(m_dstLclNum)->lvFieldLclStart;
-                var_types destType    = m_compiler->lvaGetDesc(fieldLclNum)->TypeGet();
+                unsigned  fieldLclNum = m_comp->lvaGetDesc(m_dstLclNum)->lvFieldLclStart;
+                var_types destType    = m_comp->lvaGetDesc(fieldLclNum)->TypeGet();
                 if (m_srcVarDsc->TypeGet() == destType)
                 {
                     m_srcSingleStoreLclVar = true;
@@ -893,8 +904,8 @@ void MorphCopyBlockHelper::MorphStructCases()
                 (m_blockSize == genTypeSize(m_dstVarDsc->TypeGet())))
             {
                 // Check for type agreement
-                unsigned  fieldLclNum = m_compiler->lvaGetDesc(m_srcLclNum)->lvFieldLclStart;
-                var_types srcType     = m_compiler->lvaGetDesc(fieldLclNum)->TypeGet();
+                unsigned  fieldLclNum = m_comp->lvaGetDesc(m_srcLclNum)->lvFieldLclStart;
+                var_types srcType     = m_comp->lvaGetDesc(fieldLclNum)->TypeGet();
                 if (m_dstVarDsc->TypeGet() == srcType)
                 {
                     m_dstSingleStoreLclVar = true;
@@ -942,12 +953,12 @@ void MorphCopyBlockHelper::MorphStructCases()
     {
         if (m_store->OperIs(GT_STORE_LCL_FLD))
         {
-            m_compiler->lvaSetVarDoNotEnregister(m_dstLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
+            m_comp->lvaSetVarDoNotEnregister(m_dstLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
         }
         else if (m_dstVarDsc->lvPromoted)
         {
             // Mark it as DoNotEnregister.
-            m_compiler->lvaSetVarDoNotEnregister(m_dstLclNum DEBUGARG(DoNotEnregisterReason::BlockOp));
+            m_comp->lvaSetVarDoNotEnregister(m_dstLclNum DEBUGARG(DoNotEnregisterReason::BlockOp));
         }
     }
 
@@ -955,11 +966,11 @@ void MorphCopyBlockHelper::MorphStructCases()
     {
         if (m_src->OperIs(GT_LCL_FLD))
         {
-            m_compiler->lvaSetVarDoNotEnregister(m_srcLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
+            m_comp->lvaSetVarDoNotEnregister(m_srcLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
         }
         else if (m_srcVarDsc->lvPromoted)
         {
-            m_compiler->lvaSetVarDoNotEnregister(m_srcLclNum DEBUGARG(DoNotEnregisterReason::BlockOp));
+            m_comp->lvaSetVarDoNotEnregister(m_srcLclNum DEBUGARG(DoNotEnregisterReason::BlockOp));
         }
     }
 }
@@ -976,7 +987,7 @@ void MorphCopyBlockHelper::TryPrimitiveCopy()
         return;
     }
 
-    if (m_compiler->opts.OptimizationDisabled() && (m_blockSize >= genTypeSize(TYP_INT)))
+    if (m_comp->opts.OptimizationDisabled() && (m_blockSize >= genTypeSize(TYP_INT)))
     {
         return;
     }
@@ -1067,7 +1078,7 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
     {
         fieldCnt = m_dstVarDsc->lvFieldCnt;
 
-        if (m_compiler->fgGlobalMorph)
+        if (m_comp->fgGlobalMorph)
         {
             dyingFieldCnt =
                 genCountBits(static_cast<unsigned>(m_dstLclNode->gtFlags & m_dstVarDsc->AllFieldDeathFlags()));
@@ -1089,7 +1100,7 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
         {
             addr = m_src->AsIndir()->Addr();
 
-            m_compiler->gtPeelOffsets(&addr, &addrBaseOffs, &addrBaseOffsFldSeq);
+            m_comp->gtPeelOffsets(&addr, &addrBaseOffs, &addrBaseOffsFldSeq);
 
             // "addr" might be a complex expression that we need to clone
             // and spill, unless we only end up using the address once.
@@ -1122,7 +1133,7 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
         {
             addr = m_store->AsIndir()->Addr();
 
-            m_compiler->gtPeelOffsets(&addr, &addrBaseOffs, &addrBaseOffsFldSeq);
+            m_comp->gtPeelOffsets(&addr, &addrBaseOffs, &addrBaseOffsFldSeq);
 
             // "addr" might be a complex expression that we need to clone
             // and spill, unless we only end up using the address once.
@@ -1147,15 +1158,16 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
 
         // Spill the (complex) address to a temp.
         // Note, at most one address may need to be spilled.
-        addrSpillTemp = m_compiler->lvaGrabTemp(true DEBUGARG("BlockOp address local"));
+        addrSpillTemp = m_comp->lvaGrabTemp(true DEBUGARG("BlockOp address local"));
 
-        LclVarDsc* addrSpillDsc = m_compiler->lvaGetDesc(addrSpillTemp);
-        addrSpillStore          = m_compiler->gtNewTempStore(addrSpillTemp, addrSpill);
+        LclVarDsc* addrSpillDsc = m_comp->lvaGetDesc(addrSpillTemp);
+        addrSpillStore          = m_comp->gtNewTempStore(addrSpillTemp, addrSpill);
         // TODO: assertion prop?
+        addrSpillStore->SetMorphed(m_comp);
     }
 
     auto postOrderAssertionProp = [=](GenTree* tree) {
-        if (m_compiler->fgGlobalMorph && m_compiler->optLocalAssertionProp && (m_compiler->optAssertionCount > 0))
+        if (m_comp->fgGlobalMorph && m_comp->optLocalAssertionProp && (m_comp->optAssertionCount > 0))
         {
             GenTree* optimizedTree = tree;
             bool     again         = JitConfig.JitEnablePostorderLocalAssertionProp() > 0;
@@ -1164,7 +1176,7 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
             while (again)
             {
                 tree          = optimizedTree;
-                optimizedTree = m_compiler->optAssertionProp(m_compiler->apLocalPostorder, tree, nullptr, nullptr);
+                optimizedTree = m_comp->optAssertionProp(m_comp->apLocalPostorder, tree, nullptr, nullptr);
                 again         = (optimizedTree != nullptr);
                 didOptimize |= again;
             }
@@ -1173,27 +1185,11 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
 
             if (didOptimize)
             {
-                m_compiler->gtUpdateNodeSideEffects(tree);
+                m_comp->gtUpdateNodeSideEffects(tree);
             }
         }
 
         return tree;
-    };
-
-    auto getCopyIndirFlags = [](var_types type, GenTreeFlags indirFlags) {
-        // These accesses are pieces of a whole struct copy, so non-GC accesses do not need to be atomic.
-        return (indirFlags & GTF_IND_COPYABLE_FLAGS) | (varTypeIsGC(type) ? GTF_EMPTY : GTF_IND_ALLOW_NON_ATOMIC);
-    };
-
-    // A nonfaulting indirection may depend on a guarding check (e.g. non-null assertion prop);
-    // keep the ordering constraint so the access isn't speculated or moved above the guard.
-    auto copyOrderingFlag = [](GenTree* indir, GenTreeFlags srcFlags) {
-        if (((srcFlags & GTF_IND_NONFAULTING) != 0) && ((srcFlags & GTF_ORDER_SIDEEFF) != 0))
-        {
-            indir->SetHasOrderingSideEffect();
-        }
-
-        return indir;
     };
 
     auto grabAddr = [=, &result](unsigned offs) {
@@ -1202,7 +1198,8 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
         if (addrSpill)
         {
             assert(addrSpillTemp != BAD_VAR_NUM);
-            addrClone = m_compiler->gtNewLclvNode(addrSpillTemp, addrSpill->TypeGet());
+            addrClone = m_comp->gtNewLclvNode(addrSpillTemp, addrSpill->TypeGet());
+            addrClone->SetMorphed(m_comp);
         }
         else
         {
@@ -1216,14 +1213,14 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
                 // We can't clone multiple copies of a tree with persistent side effects
                 noway_assert((addr->gtFlags & GTF_PERSISTENT_SIDE_EFFECTS) == 0);
 
-                addrClone = m_compiler->gtCloneExpr(addr);
+                addrClone = m_comp->gtCloneExpr(addr);
                 noway_assert(addrClone != nullptr);
 
                 JITDUMP("Multiple Fields Clone created:\n");
                 DISPTREE(addrClone);
 
                 // Morph the newly created tree
-                addrClone = m_compiler->fgMorphTree(addrClone);
+                addrClone = m_comp->fgMorphTree(addrClone);
             }
         }
 
@@ -1234,14 +1231,16 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
             // Avoid using unsigned overload of gtNewIconNode
             // that takes field seq to get correct overflow
             // handling.
-            GenTreeIntCon* fldOffsetNode = m_compiler->gtNewIconNode(fullOffs, TYP_I_IMPL);
-            fldOffsetNode->SetFieldSeq(addrBaseOffsFldSeq);
-            addrClone = m_compiler->gtNewOperNode(GT_ADD, varTypeIsGC(addrClone) ? TYP_BYREF : TYP_I_IMPL, addrClone,
-                                                  fldOffsetNode);
+            GenTreeIntCon* fldOffsetNode = m_comp->gtNewIconNode(fullOffs, TYP_I_IMPL);
+            fldOffsetNode->SetMorphed(m_comp);
+            fldOffsetNode->gtFieldSeq = addrBaseOffsFldSeq;
+            addrClone = m_comp->gtNewOperNode(GT_ADD, varTypeIsGC(addrClone) ? TYP_BYREF : TYP_I_IMPL, addrClone,
+                                              fldOffsetNode);
             // Avoid constant prop propagating each field access with a large
             // constant address. TODO-Cleanup: We should tune constant prop to
             // have better heuristics around this.
             addrClone->gtFlags |= GTF_DONT_CSE;
+            addrClone->SetMorphed(m_comp);
         }
 
         return addrClone;
@@ -1253,14 +1252,12 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
 
         if (m_srcLclNum != BAD_VAR_NUM)
         {
-            return m_compiler->gtNewNothingNode();
+            return m_comp->gtNewNothingNode();
         }
         else
         {
             JITDUMP("  ...but keeping a nullcheck\n");
-            GenTree* nullCheck =
-                m_compiler->gtNewIndir(TYP_BYTE, grabAddr(0), getCopyIndirFlags(TYP_BYTE, m_src->gtFlags));
-            return copyOrderingFlag(nullCheck, m_src->gtFlags);
+            return m_comp->gtNewIndir(TYP_BYTE, grabAddr(0));
         }
     }
 
@@ -1268,11 +1265,11 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
     // So, beyond this point we cannot rely on the old values of 'm_srcVarDsc' and 'm_dstVarDsc'.
     for (unsigned i = 0; i < fieldCnt; ++i)
     {
-        if (m_dstDoFldStore && m_compiler->fgGlobalMorph && m_dstLclNode->IsLastUse(i))
+        if (m_dstDoFldStore && m_comp->fgGlobalMorph && m_dstLclNode->IsLastUse(i))
         {
-            INDEBUG(unsigned dstFieldLclNum = m_compiler->lvaGetDesc(m_dstLclNum)->lvFieldLclStart + i);
+            INDEBUG(unsigned dstFieldLclNum = m_comp->lvaGetDesc(m_dstLclNum)->lvFieldLclStart + i);
             JITDUMP("Field-by-field copy skipping write to dead field V%02u\n", dstFieldLclNum);
-            m_compiler->fgKillDependentAssertionsSingle(m_dstLclNum DEBUGARG(m_store));
+            m_comp->fgKillDependentAssertionsSingle(m_dstLclNum DEBUGARG(m_store));
             continue;
         }
 
@@ -1280,15 +1277,15 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
         if (m_srcDoFldStore)
         {
             noway_assert((m_srcLclNum != BAD_VAR_NUM) && (m_srcLclNode != nullptr));
-            unsigned srcFieldLclNum = m_compiler->lvaGetDesc(m_srcLclNum)->lvFieldLclStart + i;
+            unsigned srcFieldLclNum = m_comp->lvaGetDesc(m_srcLclNum)->lvFieldLclStart + i;
 
-            srcFld = m_compiler->gtNewLclVarNode(srcFieldLclNum, m_compiler->lvaGetDesc(srcFieldLclNum)->TypeGet());
+            srcFld = m_comp->gtNewLclvNode(srcFieldLclNum, m_comp->lvaGetDesc(srcFieldLclNum)->TypeGet());
         }
         else
         {
             noway_assert(m_dstDoFldStore);
             noway_assert(m_dstLclNum != BAD_VAR_NUM);
-            unsigned dstFieldLclNum = m_compiler->lvaGetDesc(m_dstLclNum)->lvFieldLclStart + i;
+            unsigned dstFieldLclNum = m_comp->lvaGetDesc(m_dstLclNum)->lvFieldLclStart + i;
 
             if (m_srcSingleStoreLclVar)
             {
@@ -1296,12 +1293,12 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
                 noway_assert(m_srcLclNum != BAD_VAR_NUM);
                 noway_assert(addrSpill == nullptr);
 
-                srcFld = m_compiler->gtNewLclVarNode(m_srcLclNum, m_compiler->lvaGetDesc(m_srcLclNum)->TypeGet());
+                srcFld = m_comp->gtNewLclvNode(m_srcLclNum, m_comp->lvaGetDesc(m_srcLclNum)->TypeGet());
             }
             else
             {
-                unsigned  fldOffset = m_compiler->lvaGetDesc(dstFieldLclNum)->lvFldOffset;
-                var_types destType  = m_compiler->lvaGetDesc(dstFieldLclNum)->lvType;
+                unsigned  fldOffset = m_comp->lvaGetDesc(dstFieldLclNum)->lvFldOffset;
+                var_types destType  = m_comp->lvaGetDesc(dstFieldLclNum)->lvType;
 
                 bool done = false;
                 if (fldOffset == 0)
@@ -1314,14 +1311,13 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
                         noway_assert(m_srcLclNode != nullptr);
                         assert(destType != TYP_STRUCT);
                         unsigned destSize = genTypeSize(destType);
-                        m_srcVarDsc       = m_compiler->lvaGetDesc(m_srcLclNum);
+                        m_srcVarDsc       = m_comp->lvaGetDesc(m_srcLclNum);
                         unsigned srcSize  = m_srcVarDsc->lvExactSize();
                         if (destSize == srcSize)
                         {
                             m_srcLclNode->ChangeOper(GT_LCL_FLD);
                             m_srcLclNode->gtType = destType;
-                            m_compiler->lvaSetVarDoNotEnregister(
-                                m_srcLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
+                            m_comp->lvaSetVarDoNotEnregister(m_srcLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
                             srcFld = m_srcLclNode;
                             done   = true;
                         }
@@ -1334,17 +1330,15 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
                         // If the src was a struct type field "B" in a struct "A" then we add
                         // add offset of ("B" in "A") + current offset in "B".
                         unsigned totalOffset = m_srcLclOffset + fldOffset;
-                        srcFld               = m_compiler->gtNewLclFldNode(m_srcLclNum, destType, totalOffset);
+                        srcFld               = m_comp->gtNewLclFldNode(m_srcLclNum, destType, totalOffset);
 
                         // TODO-1stClassStructs: remove this and implement reading a field from a struct in a reg.
-                        m_compiler->lvaSetVarDoNotEnregister(m_srcLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
+                        m_comp->lvaSetVarDoNotEnregister(m_srcLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
                     }
                     else
                     {
                         GenTree* fldAddr = grabAddr(fldOffset);
-                        GenTree* fldLoad =
-                            m_compiler->gtNewIndir(destType, fldAddr, getCopyIndirFlags(destType, m_src->gtFlags));
-                        srcFld = copyOrderingFlag(fldLoad, m_src->gtFlags);
+                        srcFld           = m_comp->gtNewIndir(destType, fldAddr);
                     }
                 }
             }
@@ -1352,14 +1346,15 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
         assert(srcFld != nullptr);
 
         srcFld = postOrderAssertionProp(srcFld);
+        srcFld->SetMorphed(m_comp);
 
         GenTree* dstFldStore;
         if (m_dstDoFldStore)
         {
             noway_assert(m_dstLclNum != BAD_VAR_NUM);
 
-            unsigned dstFieldLclNum = m_compiler->lvaGetDesc(m_dstLclNum)->lvFieldLclStart + i;
-            dstFldStore             = m_compiler->gtNewStoreLclVarNode(dstFieldLclNum, srcFld);
+            unsigned dstFieldLclNum = m_comp->lvaGetDesc(m_dstLclNum)->lvFieldLclStart + i;
+            dstFldStore             = m_comp->gtNewStoreLclVarNode(dstFieldLclNum, srcFld);
         }
         else
         {
@@ -1371,13 +1366,13 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
                 noway_assert(m_dstVarDsc != nullptr);
                 noway_assert(addrSpill == nullptr);
 
-                dstFldStore = m_compiler->gtNewStoreLclVarNode(m_dstLclNum, srcFld);
+                dstFldStore = m_comp->gtNewStoreLclVarNode(m_dstLclNum, srcFld);
             }
             else
             {
-                LclVarDsc* srcVarDsc      = m_compiler->lvaGetDesc(m_srcLclNum);
+                LclVarDsc* srcVarDsc      = m_comp->lvaGetDesc(m_srcLclNum);
                 unsigned   srcFieldLclNum = srcVarDsc->lvFieldLclStart + i;
-                LclVarDsc* srcFieldVarDsc = m_compiler->lvaGetDesc(srcFieldLclNum);
+                LclVarDsc* srcFieldVarDsc = m_comp->lvaGetDesc(srcFieldLclNum);
                 unsigned   srcFieldOffset = srcFieldVarDsc->lvFldOffset;
                 var_types  srcType        = srcFieldVarDsc->TypeGet();
 
@@ -1386,25 +1381,24 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
                     // If the dst was a struct type field "B" in a struct "A" then we add
                     // add offset of ("B" in "A") + current offset in "B".
                     unsigned totalOffset = m_dstLclOffset + srcFieldOffset;
-                    dstFldStore          = m_compiler->gtNewStoreLclFldNode(m_dstLclNum, srcType, totalOffset, srcFld);
+                    dstFldStore          = m_comp->gtNewStoreLclFldNode(m_dstLclNum, srcType, totalOffset, srcFld);
 
                     // TODO-1stClassStructs: remove this and implement storing to a field in a struct in a reg.
-                    m_compiler->lvaSetVarDoNotEnregister(m_dstLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
+                    m_comp->lvaSetVarDoNotEnregister(m_dstLclNum DEBUGARG(DoNotEnregisterReason::LocalField));
                 }
                 else
                 {
                     GenTree*     fldAddr    = grabAddr(srcFieldOffset);
-                    GenTreeFlags indirFlags = getCopyIndirFlags(srcType, m_store->gtFlags);
+                    GenTreeFlags indirFlags = GTF_EMPTY;
                     if (m_store->OperIs(GT_STORE_BLK, GT_STOREIND))
                     {
-                        indirFlags |= m_store->gtFlags & (GTF_IND_TGT_NOT_HEAP | GTF_IND_TGT_HEAP);
-                        if (m_store->OperIs(GT_STORE_BLK) && m_store->AsBlk()->GetLayout()->IsStackOnly(m_compiler))
+                        indirFlags = m_store->gtFlags & (GTF_IND_TGT_NOT_HEAP | GTF_IND_TGT_HEAP);
+                        if (m_store->OperIs(GT_STORE_BLK) && m_store->AsBlk()->GetLayout()->IsStackOnly(m_comp))
                         {
                             indirFlags |= GTF_IND_TGT_NOT_HEAP;
                         }
                     }
-                    dstFldStore = copyOrderingFlag(m_compiler->gtNewStoreIndNode(srcType, fldAddr, srcFld, indirFlags),
-                                                   m_store->gtFlags);
+                    dstFldStore = m_comp->gtNewStoreIndNode(srcType, fldAddr, srcFld, indirFlags);
                 }
             }
         }
@@ -1418,20 +1412,23 @@ GenTree* MorphCopyBlockHelper::CopyFieldByField()
         }
 
         dstFldStore = postOrderAssertionProp(dstFldStore);
+        dstFldStore->SetMorphed(m_comp);
 
-        if (m_compiler->optLocalAssertionProp)
+        if (m_comp->optLocalAssertionProp)
         {
-            m_compiler->fgAssertionGen(dstFldStore);
+            m_comp->fgAssertionGen(dstFldStore);
         }
 
         if (addrSpillStore != nullptr)
         {
-            result         = m_compiler->gtNewOperNode(GT_COMMA, TYP_VOID, addrSpillStore, dstFldStore);
+            result         = m_comp->gtNewOperNode(GT_COMMA, TYP_VOID, addrSpillStore, dstFldStore);
             addrSpillStore = nullptr;
+            result->SetMorphed(m_comp);
         }
         else if (result != nullptr)
         {
-            result = m_compiler->gtNewOperNode(GT_COMMA, TYP_VOID, result, dstFldStore);
+            result = m_comp->gtNewOperNode(GT_COMMA, TYP_VOID, result, dstFldStore);
+            result->SetMorphed(m_comp);
         }
         else
         {
@@ -1458,7 +1455,7 @@ bool MorphCopyBlockHelper::CanReuseAddressForDecomposedStore(GenTree* addrNode)
     {
         GenTreeLclVarCommon* lcl    = addrNode->AsLclVarCommon();
         unsigned             lclNum = lcl->GetLclNum();
-        LclVarDsc*           lclDsc = m_compiler->lvaGetDesc(lclNum);
+        LclVarDsc*           lclDsc = m_comp->lvaGetDesc(lclNum);
         if (lclDsc->IsAddressExposed())
         {
             // Address could be pointing to itself

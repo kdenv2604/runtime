@@ -52,7 +52,7 @@ namespace System
 
         public override object[] GetCustomAttributes(bool inherit)
         {
-            return RuntimeCustomAttribute.GetCustomAttributes(this, (RuntimeType)typeof(object), inherit);
+            return CustomAttribute.GetCustomAttributes(this, ObjectType, inherit);
         }
 
         public override object[] GetCustomAttributes(Type attributeType, bool inherit)
@@ -62,7 +62,7 @@ namespace System
             if (attributeType.UnderlyingSystemType is not RuntimeType attributeRuntimeType)
                 throw new ArgumentException(SR.Arg_MustBeType, nameof(attributeType));
 
-            return RuntimeCustomAttribute.GetCustomAttributes(this, attributeRuntimeType, inherit);
+            return CustomAttribute.GetCustomAttributes(this, attributeRuntimeType, inherit);
         }
 
         public override IList<CustomAttributeData> GetCustomAttributesData()
@@ -90,7 +90,7 @@ namespace System
                 members = GetMember(defaultMemberName);
             }
 
-            return members ?? [];
+            return members ?? Array.Empty<MemberInfo>();
         }
 
         private static bool IsFullNameRoundtripCompatible(RuntimeType runtimeType)
@@ -184,6 +184,8 @@ namespace System
             return Enum.InternalGetUnderlyingType(this);
         }
 
+        public override int GetHashCode() => RuntimeHelpers.GetHashCode(this);
+
         internal RuntimeModule GetRuntimeModule() => RuntimeTypeHandle.GetModule(this);
 
         protected override TypeCode GetTypeCodeImpl()
@@ -212,7 +214,7 @@ namespace System
             if (attributeType.UnderlyingSystemType is not RuntimeType attributeRuntimeType)
                 throw new ArgumentException(SR.Arg_MustBeType, nameof(attributeType));
 
-            return RuntimeCustomAttribute.IsDefined(this, attributeRuntimeType, inherit);
+            return CustomAttribute.IsDefined(this, attributeRuntimeType, inherit);
         }
 
         public override bool IsEnumDefined(object value)
@@ -234,7 +236,7 @@ namespace System
             }
 
             // If a string is passed in, search the enum names with it.
-            if (valueType == typeof(string))
+            if (valueType == StringType)
                 return Array.IndexOf(Enum.GetNamesNoCopy(this), (string)value) >= 0;
 
             // If an enum or integer value is passed in
@@ -680,11 +682,11 @@ namespace System
                 }
 
                 finalists ??= [finalist];
-                providedArgs ??= [];
+                providedArgs ??= Array.Empty<object>();
                 object? state = null;
                 MethodBase? invokeMethod = null;
 
-                try { invokeMethod = binder.BindToMethod(bindingFlags, finalists, ref providedArgs, modifiers, culture, namedParams, out state); }
+                try { invokeMethod = binder.BindToMethod(bindingFlags, finalists, ref providedArgs!, modifiers, culture, namedParams, out state); }
                 catch (MissingMethodException) { }
 
                 if (invokeMethod == null)
@@ -716,7 +718,7 @@ namespace System
             {
                 Type[] constraints = GetGenericParameterConstraints();
 
-                RuntimeType baseType = (RuntimeType)typeof(object);
+                RuntimeType baseType = ObjectType;
 
                 for (int i = 0; i < constraints.Length; i++)
                 {
@@ -737,11 +739,11 @@ namespace System
                     baseType = constraint;
                 }
 
-                if (baseType == typeof(object))
+                if (baseType == ObjectType)
                 {
                     GenericParameterAttributes special = GenericParameterAttributes;
                     if ((special & GenericParameterAttributes.NotNullableValueTypeConstraint) != 0)
-                        baseType = (RuntimeType)typeof(ValueType);
+                        baseType = ValueType;
                 }
 
                 return baseType;

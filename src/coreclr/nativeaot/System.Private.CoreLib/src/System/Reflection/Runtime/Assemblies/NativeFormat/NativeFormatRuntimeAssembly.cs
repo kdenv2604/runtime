@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Reflection;
+using System.Reflection.Runtime.CustomAttributes;
 using System.Reflection.Runtime.General;
 using System.Reflection.Runtime.MethodInfos;
 using System.Reflection.Runtime.MethodInfos.NativeFormat;
@@ -24,9 +25,14 @@ namespace System.Reflection.Runtime.Assemblies.NativeFormat
             Scope = new QScopeDefinition(reader, scope);
         }
 
-        internal sealed override MetadataReader GetMetadataReader() => Scope.Reader;
-
-        internal sealed override CustomAttributeHandleCollection GetCustomAttributeHandles() => Scope.ScopeDefinition.CustomAttributes;
+        public sealed override IEnumerable<CustomAttributeData> CustomAttributes
+        {
+            get
+            {
+                foreach (CustomAttributeData cad in RuntimeCustomAttributeData.GetCustomAttributes(Scope.Reader, Scope.ScopeDefinition.CustomAttributes))
+                    yield return cad;
+            }
+        }
 
         public sealed override IEnumerable<TypeInfo> DefinedTypes
         {
@@ -34,7 +40,10 @@ namespace System.Reflection.Runtime.Assemblies.NativeFormat
             get
             {
                 MetadataReader reader = Scope.Reader;
-                IEnumerable<TypeDefinitionHandle> allTopLevelTypes = Scope.ScopeDefinition.TypeDefinitions.AsEnumerable();
+                ScopeDefinition scopeDefinition = Scope.ScopeDefinition;
+                IEnumerable<NamespaceDefinitionHandle> topLevelNamespaceHandles = new NamespaceDefinitionHandle[] { scopeDefinition.RootNamespaceDefinition };
+                IEnumerable<NamespaceDefinitionHandle> allNamespaceHandles = reader.GetTransitiveNamespaces(topLevelNamespaceHandles);
+                IEnumerable<TypeDefinitionHandle> allTopLevelTypes = reader.GetTopLevelTypes(allNamespaceHandles);
                 IEnumerable<TypeDefinitionHandle> allTypes = reader.GetTransitiveTypes(allTopLevelTypes, publicOnly: false);
                 foreach (TypeDefinitionHandle typeDefinitionHandle in allTypes)
                     yield return (TypeInfo)typeDefinitionHandle.GetNamedType(reader).ToType();
@@ -47,7 +56,10 @@ namespace System.Reflection.Runtime.Assemblies.NativeFormat
             get
             {
                 MetadataReader reader = Scope.Reader;
-                IEnumerable<TypeDefinitionHandle> allTopLevelTypes = Scope.ScopeDefinition.TypeDefinitions.AsEnumerable();
+                ScopeDefinition scopeDefinition = Scope.ScopeDefinition;
+                IEnumerable<NamespaceDefinitionHandle> topLevelNamespaceHandles = new NamespaceDefinitionHandle[] { scopeDefinition.RootNamespaceDefinition };
+                IEnumerable<NamespaceDefinitionHandle> allNamespaceHandles = reader.GetTransitiveNamespaces(topLevelNamespaceHandles);
+                IEnumerable<TypeDefinitionHandle> allTopLevelTypes = reader.GetTopLevelTypes(allNamespaceHandles);
                 IEnumerable<TypeDefinitionHandle> allTypes = reader.GetTransitiveTypes(allTopLevelTypes, publicOnly: true);
                 foreach (TypeDefinitionHandle typeDefinitionHandle in allTypes)
                     yield return typeDefinitionHandle.ResolveTypeDefinition(reader).ToType();
@@ -79,15 +91,22 @@ namespace System.Reflection.Runtime.Assemblies.NativeFormat
             get
             {
                 MetadataReader reader = Scope.Reader;
-                foreach (TypeForwarderHandle typeForwarderHandle in Scope.ScopeDefinition.TypeForwarders)
+                ScopeDefinition scopeDefinition = Scope.ScopeDefinition;
+                IEnumerable<NamespaceDefinitionHandle> topLevelNamespaceHandles = new NamespaceDefinitionHandle[] { scopeDefinition.RootNamespaceDefinition };
+                IEnumerable<NamespaceDefinitionHandle> allNamespaceHandles = reader.GetTransitiveNamespaces(topLevelNamespaceHandles);
+                foreach (NamespaceDefinitionHandle namespaceHandle in allNamespaceHandles)
                 {
-                    TypeForwarder typeForwarder = typeForwarderHandle.GetTypeForwarder(reader);
-                    NamespaceReference namespaceReference = typeForwarder.Namespace.GetNamespaceReference(reader);
-                    string namespaceName = namespaceReference.Name.GetStringOrNull(reader) ?? string.Empty;
-                    string typeName = typeForwarder.Name.GetString(reader);
-                    RuntimeAssemblyName redirectedAssemblyName = namespaceReference.Scope.ToRuntimeAssemblyName(reader);
+                    string? namespaceName = null;
+                    foreach (TypeForwarderHandle typeForwarderHandle in namespaceHandle.GetNamespaceDefinition(reader).TypeForwarders)
+                    {
+                        namespaceName ??= namespaceHandle.ToNamespaceName(reader);
 
-                    yield return new TypeForwardInfo(redirectedAssemblyName, namespaceName, typeName);
+                        TypeForwarder typeForwarder = typeForwarderHandle.GetTypeForwarder(reader);
+                        string typeName = typeForwarder.Name.GetString(reader);
+                        RuntimeAssemblyName redirectedAssemblyName = typeForwarder.Scope.ToRuntimeAssemblyName(reader);
+
+                        yield return new TypeForwardInfo(redirectedAssemblyName, namespaceName, typeName);
+                    }
                 }
             }
         }

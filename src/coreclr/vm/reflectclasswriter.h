@@ -7,13 +7,18 @@
 #ifndef _REFCLASSWRITER_H_
 #define _REFCLASSWRITER_H_
 
+#include "iceefilegen.h"
+
 // RefClassWriter
 // This will create a Class
 class RefClassWriter {
 protected:
     friend class COMDynamicWrite;
-	IMDInternalEmit*		m_emitter;			// Emit interface.
+	IMetaDataEmit2*			m_emitter;			// Emit interface.
+	IMetaDataImport*		m_importer;			// Import interface.
 	IMDInternalImport*		m_internalimport;	// Scopeless internal import interface
+    ICeeGenInternal*	    m_pCeeGen;
+	IMetaDataEmitHelper*	m_pEmitHelper;
 	ULONG					m_ulResourceSize;
 
 public:
@@ -21,19 +26,31 @@ public:
         LIMITED_METHOD_CONTRACT;
     }
 
-	HRESULT		Init(
-        IMDInternalEmit *pEmitter,
-        IMDInternalImport *pInternalImport,
-        LPCWSTR szName);
+	HRESULT		Init(ICeeGenInternal *pCeeGen, IUnknown *pUnk, LPCWSTR szName);
 
-	IMDInternalEmit* GetEmitter() {
+	IMetaDataEmit2* GetEmitter() {
         LIMITED_METHOD_CONTRACT;
 		return m_emitter;
+	}
+
+	IMetaDataEmitHelper* GetEmitHelper() {
+        LIMITED_METHOD_CONTRACT;
+		return m_pEmitHelper;
+	}
+
+	IMetaDataImport* GetRWImporter() {
+        LIMITED_METHOD_CONTRACT;
+		return m_importer;
 	}
 
 	IMDInternalImport* GetMDImport() {
         LIMITED_METHOD_CONTRACT;
 		return m_internalimport;
+	}
+
+    ICeeGenInternal* GetCeeGen() {
+        LIMITED_METHOD_CONTRACT;
+		return m_pCeeGen;
 	}
 
 	~RefClassWriter();

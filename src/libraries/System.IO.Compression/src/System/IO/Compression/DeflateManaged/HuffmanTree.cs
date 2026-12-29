@@ -89,7 +89,8 @@ namespace System.IO.Compression
 
         private static byte[] GetStaticDistanceTreeLength()
         {
-            byte[] staticDistanceTreeLength = Array.CreateFilled<byte>(MaxDistTreeElements, 5);
+            byte[] staticDistanceTreeLength = new byte[MaxDistTreeElements];
+            Array.Fill(staticDistanceTreeLength, (byte)5);
             return staticDistanceTreeLength;
         }
 
@@ -111,7 +112,7 @@ namespace System.IO.Compression
 
         // Calculate the huffman code for each character based on the code length for each character.
         // This algorithm is described in standard RFC 1951
-        private unsafe uint[] CalculateHuffmanCode()
+        private uint[] CalculateHuffmanCode()
         {
             Span<uint> bitLengthCount = stackalloc uint[17];
             bitLengthCount.Clear();

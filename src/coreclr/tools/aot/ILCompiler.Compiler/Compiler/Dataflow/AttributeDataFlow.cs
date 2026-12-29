@@ -60,7 +60,7 @@ namespace ILCompiler.Dataflow
                     builder.Add(argument.Value);
                 }
 
-                ProcessAttributeDataflow(method, builder.MoveToImmutable(), ref result);
+                ProcessAttributeDataflow(method, builder.ToImmutableArray(), ref result);
             }
 
             // Named arguments next
@@ -69,7 +69,7 @@ namespace ILCompiler.Dataflow
             {
                 if (namedArgument.Kind == CustomAttributeNamedArgumentKind.Field)
                 {
-                    FieldDesc field = attributeType.GetField(System.Text.Encoding.UTF8.GetBytes(namedArgument.Name!));
+                    FieldDesc field = attributeType.GetField(namedArgument.Name);
                     if (field != null)
                     {
                         ReflectionMethodBodyScanner.CheckAndReportAllRequires(_diagnosticContext, field);
@@ -102,7 +102,7 @@ namespace ILCompiler.Dataflow
                 if (parameterValue.DynamicallyAccessedMemberTypes != DynamicallyAccessedMemberTypes.None)
                 {
                     MultiValue value = GetValueForCustomAttributeArgument(arguments[parameter.MetadataIndex]);
-                    RequireDynamicallyAccessedMembers(_diagnosticContext, value, parameterValue, method, ref result);
+                    RequireDynamicallyAccessedMembers(_diagnosticContext, value, parameterValue, method.GetDisplayName(), ref result);
                 }
             }
         }
@@ -114,7 +114,7 @@ namespace ILCompiler.Dataflow
                 && fieldValue.DynamicallyAccessedMemberTypes != DynamicallyAccessedMemberTypes.None)
             {
                 MultiValue valueNode = GetValueForCustomAttributeArgument(value);
-                RequireDynamicallyAccessedMembers(_diagnosticContext, valueNode, fieldValue, field, ref result);
+                RequireDynamicallyAccessedMembers(_diagnosticContext, valueNode, fieldValue, field.GetDisplayName(), ref result);
             }
         }
 
@@ -132,7 +132,7 @@ namespace ILCompiler.Dataflow
             in DiagnosticContext diagnosticContext,
             in MultiValue value,
             ValueWithDynamicallyAccessedMembers targetValue,
-            TypeSystemEntity reason,
+            string reason,
             ref DependencyList? result)
         {
             var reflectionMarker = new ReflectionMarker(_logger, _factory, _annotations, typeHierarchyDataFlowOrigin: null, enabled: true);

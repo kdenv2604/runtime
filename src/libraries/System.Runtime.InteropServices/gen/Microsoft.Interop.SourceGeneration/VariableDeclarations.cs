@@ -1,128 +1,180 @@
-// Licensed to the .NET Foundation under one or more agreements.
+﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
+using static Microsoft.Interop.SyntaxFactoryExtensions;
 
 namespace Microsoft.Interop
 {
-    public readonly record struct VariableDeclarations(string Initializations, string Variables)
+    public struct VariableDeclarations
     {
+        public ImmutableArray<StatementSyntax> Initializations { get; init; }
+        public ImmutableArray<LocalDeclarationStatementSyntax> Variables { get; init; }
         public static VariableDeclarations GenerateDeclarationsForManagedToUnmanaged(BoundGenerators marshallers, StubIdentifierContext context, bool initializeDeclarations)
         {
-            var initializations = new IndentedTextWriter();
-            var variables = new IndentedTextWriter();
+            ImmutableArray<StatementSyntax>.Builder initializations = ImmutableArray.CreateBuilder<StatementSyntax>();
+            ImmutableArray<LocalDeclarationStatementSyntax>.Builder variables = ImmutableArray.CreateBuilder<LocalDeclarationStatementSyntax>();
+
             foreach (IBoundMarshallingGenerator marshaller in marshallers.NativeParameterMarshallers)
             {
                 TypePositionInfo info = marshaller.TypeInfo;
                 if (info.IsManagedReturnPosition)
                     continue;
 
-                if (info.RefKind == RefKind.Out && !info.IsErrorHandlingPosition)
+                if (info.RefKind == RefKind.Out)
                 {
-                    initializations.WriteLine(MarshallerHelpers.DefaultInit(info, context));
+                    initializations.Add(MarshallerHelpers.DefaultInit(info, context));
                 }
 
-                AppendVariableDeclarations(marshaller);
+                // Declare variables for parameters
+                AppendVariableDeclarations(variables, marshaller, context, initializeToDefault: initializeDeclarations);
             }
 
+            // Stub return is not the same as invoke return
             if (!marshallers.IsManagedVoidReturn)
             {
-                AppendVariableDeclarations(marshallers.ManagedReturnMarshaller);
+                // Declare variables for stub return value
+                AppendVariableDeclarations(variables, marshallers.ManagedReturnMarshaller, context, initializeToDefault: initializeDeclarations);
             }
+
             if (!marshallers.IsUnmanagedVoidReturn && !marshallers.ManagedNativeSameReturn)
             {
-                AppendVariableDeclarations(marshallers.NativeReturnMarshaller);
+                // Declare variables for invoke return value
+                AppendVariableDeclarations(variables, marshallers.NativeReturnMarshaller, context, initializeToDefault: initializeDeclarations);
             }
 
-            foreach (IBoundMarshallingGenerator errorMarshaller in marshallers.SignatureMarshallers)
+            return new VariableDeclarations
             {
-                TypePositionInfo errorInfo = errorMarshaller.TypeInfo;
-                if (errorInfo is { IsErrorHandlingPosition: true, ManagedIndex: TypePositionInfo.ErrorIndex }
-                    && !ReferenceEquals(errorMarshaller, marshallers.NativeReturnMarshaller))
-                {
-                    Declare(variables, errorInfo.ManagedType.FullTypeName, context.GetIdentifiers(errorInfo).managed, initializeDeclarations);
-                }
-            }
-            return new VariableDeclarations(initializations.ToString(), variables.ToString());
+                Initializations = initializations.ToImmutable(),
+                Variables = variables.ToImmutable()
+            };
 
-            void AppendVariableDeclarations(IBoundMarshallingGenerator marshaller)
+            static void AppendVariableDeclarations(ImmutableArray<LocalDeclarationStatementSyntax>.Builder statementsToUpdate, IBoundMarshallingGenerator marshaller, StubIdentifierContext context, bool initializeToDefault)
             {
                 (string managed, string native) = context.GetIdentifiers(marshaller.TypeInfo);
+
+                // Declare variable for return value
                 if (marshaller.TypeInfo.IsManagedReturnPosition || marshaller.TypeInfo.IsNativeReturnPosition)
                 {
-                    Declare(variables, marshaller.TypeInfo.ManagedType.FullTypeName, managed, initializeDeclarations);
+                    statementsToUpdate.Add(Declare(
+                        marshaller.TypeInfo.ManagedType.Syntax,
+                        managed,
+                        initializeToDefault));
                 }
+
+                // Declare variable with native type for parameter or return value
                 if (marshaller.UsesNativeIdentifier)
                 {
-                    Declare(variables, marshaller.NativeType.FullTypeName, native, initializeDeclarations);
+                    statementsToUpdate.Add(Declare(
+                        marshaller.NativeType.Syntax,
+                        native,
+                        initializeToDefault));
                 }
             }
         }
 
         public static VariableDeclarations GenerateDeclarationsForUnmanagedToManaged(BoundGenerators marshallers, StubIdentifierContext context, bool initializeDeclarations)
         {
-            var variables = new IndentedTextWriter();
+            ImmutableArray<StatementSyntax>.Builder initializations = ImmutableArray.CreateBuilder<StatementSyntax>();
+            ImmutableArray<LocalDeclarationStatementSyntax>.Builder variables = ImmutableArray.CreateBuilder<LocalDeclarationStatementSyntax>();
+
             foreach (IBoundMarshallingGenerator marshaller in marshallers.NativeParameterMarshallers)
             {
                 TypePositionInfo info = marshaller.TypeInfo;
                 if (info.IsNativeReturnPosition || info.IsManagedReturnPosition)
                     continue;
 
-                AppendVariableDeclarations(marshaller);
+                // Declare variables for parameters
+                AppendVariableDeclarations(variables, marshaller, context, initializeToDefault: initializeDeclarations);
             }
 
             if (!marshallers.IsManagedVoidReturn)
             {
-                AppendVariableDeclarations(marshallers.ManagedReturnMarshaller);
+                // Declare variables for stub return value
+                AppendVariableDeclarations(variables, marshallers.ManagedReturnMarshaller, context, initializeToDefault: initializeDeclarations);
             }
+
             if (!marshallers.IsUnmanagedVoidReturn && !marshallers.ManagedNativeSameReturn)
             {
-                AppendVariableDeclarations(marshallers.NativeReturnMarshaller);
+                // Declare variables for invoke return value
+                AppendVariableDeclarations(variables, marshallers.NativeReturnMarshaller, context, initializeToDefault: initializeDeclarations);
             }
-            return new VariableDeclarations("", variables.ToString());
 
-            void AppendVariableDeclarations(IBoundMarshallingGenerator marshaller)
+            return new VariableDeclarations
+            {
+                Initializations = initializations.ToImmutable(),
+                Variables = variables.ToImmutable()
+            };
+
+            static void AppendVariableDeclarations(ImmutableArray<LocalDeclarationStatementSyntax>.Builder statementsToUpdate, IBoundMarshallingGenerator marshaller, StubIdentifierContext context, bool initializeToDefault)
             {
                 (string managed, string native) = context.GetIdentifiers(marshaller.TypeInfo);
+
+                // Declare variable for return value
                 if (marshaller.TypeInfo.IsNativeReturnPosition)
                 {
                     bool nativeReturnUsesNativeIdentifier = marshaller.UsesNativeIdentifier;
-                    Declare(variables, marshaller.TypeInfo.ManagedType.FullTypeName, managed, initializeDeclarations || !nativeReturnUsesNativeIdentifier);
+
+                    // Always initialize the return value.
+                    statementsToUpdate.Add(Declare(
+                        marshaller.TypeInfo.ManagedType.Syntax,
+                        managed,
+                        initializeToDefault || !nativeReturnUsesNativeIdentifier));
+
                     if (nativeReturnUsesNativeIdentifier)
                     {
-                        Declare(variables, marshaller.NativeType.FullTypeName, native, initializeToDefault: true);
+                        statementsToUpdate.Add(Declare(
+                            marshaller.NativeType.Syntax,
+                            native,
+                            initializeToDefault: true));
                     }
                 }
                 else
                 {
                     ValueBoundaryBehavior boundaryBehavior = marshaller.ValueBoundaryBehavior;
+
+                    // Declare variable with native type for parameter
+                    // if the marshaller uses the native identifier and the signature uses a different identifier
+                    // than the native identifier.
                     if (marshaller.UsesNativeIdentifier
-                        && boundaryBehavior is not (ValueBoundaryBehavior.NativeIdentifier or ValueBoundaryBehavior.CastNativeIdentifier))
+                        && boundaryBehavior is not
+                            (ValueBoundaryBehavior.NativeIdentifier or ValueBoundaryBehavior.CastNativeIdentifier))
                     {
-                        string localType = marshaller.NativeType.FullTypeName;
+                        TypeSyntax localType = marshaller.NativeType.Syntax;
                         if (boundaryBehavior != ValueBoundaryBehavior.AddressOfNativeIdentifier)
                         {
-                            Declare(variables, localType, native, initializeToDefault: false);
+                            statementsToUpdate.Add(Declare(
+                                localType,
+                                native,
+                                false));
                         }
                         else
                         {
-                            // Alias the native parameter so unmarshalling also updates the caller's value.
-                            variables.WriteLine($"ref {localType} {native} = {marshaller.GenerateNativeByRefInitialization(context)};");
+                            // To simplify propogating back the value to the "byref" parameter,
+                            // we'll just declare the native identifier as a ref to its type.
+                            // The rest of the code we generate will work as expected, and we don't need
+                            // to manually propogate back the updated values after the call.
+                            statementsToUpdate.Add(Declare(
+                                RefType(localType),
+                                native,
+                                marshaller.GenerateNativeByRefInitialization(context)));
                         }
                     }
 
-                    // The exception's managed identifier is declared by the catch clause.
-                    if (boundaryBehavior != ValueBoundaryBehavior.ManagedIdentifier && !marshaller.TypeInfo.IsErrorHandlingPosition)
+                    // Declare a separate managed identifier when a separate managed and native identifier is needed
+                    // and the marshaller is not the "managed exception" marshaller (whose managed identifier is defined by the catch clause).
+                    if (boundaryBehavior != ValueBoundaryBehavior.ManagedIdentifier && !marshaller.TypeInfo.IsManagedExceptionPosition)
                     {
-                        Declare(variables, marshaller.TypeInfo.ManagedType.FullTypeName, managed, initializeDeclarations);
+                        statementsToUpdate.Add(Declare(
+                            marshaller.TypeInfo.ManagedType.Syntax,
+                            managed,
+                            initializeToDefault));
                     }
                 }
             }
-        }
-
-        private static void Declare(IndentedTextWriter writer, string type, string identifier, bool initializeToDefault)
-        {
-            writer.WriteLine($"{type} {identifier}{(initializeToDefault ? " = default" : "")};");
         }
     }
 }

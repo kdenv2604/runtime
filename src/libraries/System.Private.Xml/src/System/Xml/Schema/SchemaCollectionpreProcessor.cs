@@ -71,7 +71,10 @@ namespace System.Xml.Schema
                 for (int i = 0; i < schema.Includes.Count; ++i)
                 {
                     XmlSchemaExternal include = (XmlSchemaExternal)schema.Includes[i];
-                    include.Schema?.IsPreprocessed = true;
+                    if (include.Schema != null)
+                    {
+                        include.Schema.IsPreprocessed = true;
+                    }
                 }
             }
             return !HasErrors;

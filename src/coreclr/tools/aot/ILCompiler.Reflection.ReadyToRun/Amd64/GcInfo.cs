@@ -87,10 +87,10 @@ namespace ILCompiler.Reflection.ReadyToRun.Amd64
         /// <summary>
         /// based on <a href="https://github.com/dotnet/runtime/blob/main/src/coreclr/vm/gcinfodecoder.cpp">GcInfoDecoder::GcInfoDecoder</a>
         /// </summary>
-        public GcInfo(NativeReader imageReader, int offset, Machine machine, int version)
+        public GcInfo(NativeReader imageReader, int offset, Machine machine, ushort majorVersion, ushort minorVersion)
         {
             Offset = offset;
-            Version = version;
+            Version = ReadyToRunVersionToGcInfoVersion(majorVersion, minorVersion);
             bool denormalizeCodeOffsets = Version > MIN_GCINFO_VERSION_WITH_NORMALIZED_CODE_OFFSETS;
             _gcInfoTypes = new GcInfoTypes(machine, denormalizeCodeOffsets);
             _machine = machine;
@@ -159,10 +159,6 @@ namespace ILCompiler.Reflection.ReadyToRun.Amd64
             if (_hasSizeOfEditAndContinuePreservedArea)
             {
                 SizeOfEditAndContinuePreservedArea = imageReader.DecodeVarLengthUnsigned(_gcInfoTypes.SIZE_OF_EDIT_AND_CONTINUE_PRESERVED_AREA_ENCBASE, ref bitOffset);
-                if (_machine == Machine.Arm64)
-                {
-                    imageReader.DecodeVarLengthUnsigned(_gcInfoTypes.SIZE_OF_EDIT_AND_CONTINUE_FIXED_STACK_FRAME_ENCBASE, ref bitOffset);
-                }
             }
 
             if (_hasReversePInvokeFrame)
@@ -170,7 +166,8 @@ namespace ILCompiler.Reflection.ReadyToRun.Amd64
                 ReversePInvokeFrameStackSlot = imageReader.DecodeVarLengthSigned(_gcInfoTypes.REVERSE_PINVOKE_FRAME_ENCBASE, ref bitOffset);
             }
 
-            if (_gcInfoTypes.HAS_FIXED_STACK_PARAMETER_SCRATCH_AREA && !_slimHeader)
+            // FIXED_STACK_PARAMETER_SCRATCH_AREA (this macro is always defined in _gcInfoTypes.h)
+            if (!_slimHeader)
             {
                 SizeOfStackOutgoingAndScratchArea = _gcInfoTypes.DenormalizeSizeOfStackArea(imageReader.DecodeVarLengthUnsigned(_gcInfoTypes.SIZE_OF_STACK_AREA_ENCBASE, ref bitOffset));
             }
@@ -178,7 +175,7 @@ namespace ILCompiler.Reflection.ReadyToRun.Amd64
             // PARTIALLY_INTERRUPTIBLE_GC_SUPPORTED (this macro is always defined in _gcInfoTypes.h)
             NumSafePoints = imageReader.DecodeVarLengthUnsigned(_gcInfoTypes.NUM_SAFE_POINTS_ENCBASE, ref bitOffset);
 
-            if (!_slimHeader && _gcInfoTypes.HAS_INTERRUPTIBLE_RANGES)
+            if (!_slimHeader)
             {
                 NumInterruptibleRanges = imageReader.DecodeVarLengthUnsigned(_gcInfoTypes.NUM_INTERRUPTIBLE_RANGES_ENCBASE, ref bitOffset);
             }
@@ -393,6 +390,27 @@ namespace ILCompiler.Reflection.ReadyToRun.Amd64
             return ranges;
         }
 
+        /// <summary>
+        /// GcInfo version is 1 up to ReadyTorun version 1.x.
+        /// GcInfo version is current from  ReadyToRun version 2.0
+        /// </summary>
+        private int ReadyToRunVersionToGcInfoVersion(int readyToRunMajorVersion, int readyToRunMinorVersion)
+        {
+            if (readyToRunMajorVersion == 1)
+                return 1;
+
+            // R2R 2.0+ uses GCInfo v2
+            // R2R 9.2+ uses GCInfo v3
+            if (readyToRunMajorVersion < 9 || (readyToRunMajorVersion == 9 && readyToRunMinorVersion < 2))
+                return 2;
+
+            // R2R 11.0+ uses GCInfo v4
+            if (readyToRunMajorVersion < 11)
+                return 3;
+
+            return 4;
+        }
+
         private List<List<BaseGcSlot>> GetLiveSlotsAtSafepoints(NativeReader imageReader, ref int bitOffset)
         {
             // For each safe point, enumerates a list of GC slots that are alive at that point
@@ -412,7 +430,6 @@ namespace ILCompiler.Reflection.ReadyToRun.Amd64
             }
 
             uint offsetTablePos = (uint)bitOffset;
-            int maxBitOffset = bitOffset;
 
             for (uint safePointIndex = 0; safePointIndex < NumSafePoints; safePointIndex++)
             {
@@ -463,7 +480,6 @@ namespace ILCompiler.Reflection.ReadyToRun.Amd64
                             report = !report;
                         }
                         Debug.Assert(readSlots == numSlots);
-                        maxBitOffset = Math.Max(maxBitOffset, bitOffset);
                         result.Add(liveSlots);
                         continue;
                     }
@@ -495,11 +511,9 @@ namespace ILCompiler.Reflection.ReadyToRun.Amd64
                     }
                 }
 
-                maxBitOffset = Math.Max(maxBitOffset, bitOffset);
                 result.Add(liveSlots);
             }
 
-            bitOffset = maxBitOffset;
             return result;
         }
 
@@ -674,33 +688,31 @@ namespace ILCompiler.Reflection.ReadyToRun.Amd64
         {
             Dictionary<int, List<BaseGcTransition>> updatedTransitions = new Dictionary<int, List<BaseGcTransition>>();
             int cumInterruptibleLength = 0; // the sum of the lengths of all preceding interruptible ranges
-            int rangeIndex = 0;
-            foreach (GcTransition transition in transitions)
+            using (IEnumerator<InterruptibleRange> interruptibleRangesIter = InterruptibleRanges.GetEnumerator())
             {
-                int codeOffset = (int)_gcInfoTypes.DenormalizeCodeOffset((uint)transition.CodeOffset);
-                if (InterruptibleRanges.Count != 0)
+                interruptibleRangesIter.MoveNext();
+                InterruptibleRange currentRange = interruptibleRangesIter.Current;
+                int currentRangeLength = (int)(currentRange.StopOffset - currentRange.StartOffset);
+                foreach (GcTransition transition in transitions)
                 {
-                    InterruptibleRange currentRange = InterruptibleRanges[rangeIndex];
-                    int currentRangeLength = (int)(currentRange.StopOffset - currentRange.StartOffset);
-                    while (codeOffset >= cumInterruptibleLength + currentRangeLength)
+                    int codeOffset = transition.CodeOffset + (int)currentRange.StartOffset - cumInterruptibleLength;
+                    if (codeOffset > currentRange.StopOffset)
                     {
                         cumInterruptibleLength += currentRangeLength;
-                        if (++rangeIndex >= InterruptibleRanges.Count)
-                            throw new BadImageFormatException("GC transition lies outside the interruptible ranges.");
-                        currentRange = InterruptibleRanges[rangeIndex];
+                        interruptibleRangesIter.MoveNext();
+                        currentRange = interruptibleRangesIter.Current;
                         currentRangeLength = (int)(currentRange.StopOffset - currentRange.StartOffset);
+                        codeOffset = transition.CodeOffset + (int)currentRange.StartOffset - cumInterruptibleLength;
                     }
-                    codeOffset += (int)currentRange.StartOffset - cumInterruptibleLength;
-                }
 
-                transition.CodeOffset = codeOffset;
-                if (!updatedTransitions.ContainsKey(codeOffset))
-                {
-                    updatedTransitions[codeOffset] = new List<BaseGcTransition>();
+                    transition.CodeOffset = codeOffset;
+                    if (!updatedTransitions.ContainsKey(codeOffset))
+                    {
+                        updatedTransitions[codeOffset] = new List<BaseGcTransition>();
+                    }
+                    updatedTransitions[codeOffset].Add(transition);
                 }
-                updatedTransitions[codeOffset].Add(transition);
             }
-
             return updatedTransitions;
         }
     }

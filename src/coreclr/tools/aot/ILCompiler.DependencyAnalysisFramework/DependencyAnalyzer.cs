@@ -38,7 +38,6 @@ namespace ILCompiler.DependencyAnalysisFramework
         private List<DependencyNodeCore<DependencyContextType>> _dynamicDependencyInterestingList = new List<DependencyNodeCore<DependencyContextType>>();
         private List<DynamicDependencyNode> _markedNodesWithDynamicDependencies = new List<DynamicDependencyNode>();
         private bool _newDynamicDependenciesMayHaveAppeared;
-        private readonly DependencyNodeCore<DependencyContextType>.DependencySink _dependencySink = new DependencyNodeCore<DependencyContextType>.DependencySink();
 
         private Dictionary<DependencyNodeCore<DependencyContextType>, HashSet<DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry>> _conditional_dependency_store = new Dictionary<DependencyNodeCore<DependencyContextType>, HashSet<DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry>>();
         private bool _markingCompleted;
@@ -89,9 +88,11 @@ namespace ILCompiler.DependencyAnalysisFramework
 
             public void MarkNewDynamicDependencies(DependencyAnalyzer<MarkStrategy, DependencyContextType> analyzer)
             {
-                DependencyNodeCore<DependencyContextType>.DependencySink sink = analyzer._dependencySink;
-                _node.SearchDynamicDependencies(analyzer._dynamicDependencyInterestingList, _next, sink, analyzer._dependencyContext);
-                analyzer.CommitDependencies(sink, _node);
+                foreach (DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry dependency in
+                    _node.SearchDynamicDependencies(analyzer._dynamicDependencyInterestingList, _next, analyzer._dependencyContext))
+                {
+                    analyzer.AddToMarkStack(dependency.Node, dependency.Reason, _node, dependency.OtherReasonNode);
+                }
                 _next = analyzer._dynamicDependencyInterestingList.Count;
             }
         }
@@ -143,14 +144,6 @@ namespace ILCompiler.DependencyAnalysisFramework
 
         public sealed override event Action<int> ComputingDependencyPhaseChange;
 
-        public sealed override event Action DependencyAnalysisQuiesced;
-
-        public sealed override void RevisitStaticDependencies(DependencyNodeCore<DependencyContextType> node)
-        {
-            Debug.Assert(!_markingCompleted && node.Marked && node.StaticDependenciesAreComputed);
-            AddStaticDependencies(node);
-        }
-
         private IEnumerable<DependencyNodeCore<DependencyContextType>> MarkedNodesEnumerable()
         {
             if (_markedNodesFinal != null)
@@ -184,43 +177,39 @@ namespace ILCompiler.DependencyAnalysisFramework
         }
 
         // Internal details
-        private void AddStaticDependencies(DependencyNodeCore<DependencyContextType> node)
+        private void GetStaticDependenciesImpl(DependencyNodeCore<DependencyContextType> node)
         {
-            DependencyNodeCore<DependencyContextType>.DependencySink sink = _dependencySink;
-            node.AddStaticDependencies(sink, _dependencyContext);
+            IEnumerable<DependencyNodeCore<DependencyContextType>.DependencyListEntry> staticDependencies = node.GetStaticDependencies(_dependencyContext);
+            if (staticDependencies != null)
+            {
+                foreach (DependencyNodeCore<DependencyContextType>.DependencyListEntry dependency in staticDependencies)
+                {
+                    AddToMarkStack(dependency.Node, dependency.Reason, node, null);
+                }
+            }
 
             if (node.HasConditionalStaticDependencies)
             {
-                node.AddConditionalDependencies(sink, _dependencyContext);
-            }
-
-            CommitDependencies(sink, node);
-        }
-
-        private void CommitDependencies(
-            DependencyNodeCore<DependencyContextType>.DependencySink sink,
-            DependencyNodeCore<DependencyContextType> source)
-        {
-            using DependencyNodeCore<DependencyContextType>.DependencySink.DrainEnumerator dependencies = sink.Drain();
-            while (dependencies.MoveNext())
-            {
-                var otherReasonNode = dependencies.OtherReasonNode;
-                if (otherReasonNode is null || otherReasonNode.Marked)
+                foreach (DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry dependency in node.GetConditionalStaticDependencies(_dependencyContext))
                 {
-                    AddToMarkStack(dependencies.Dependency, dependencies.Reason, source, otherReasonNode);
-                    continue;
+                    if (dependency.OtherReasonNode.Marked)
+                    {
+                        AddToMarkStack(dependency.Node, dependency.Reason, node, dependency.OtherReasonNode);
+                    }
+                    else
+                    {
+                        HashSet<DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry> storedDependencySet;
+                        if (!_conditional_dependency_store.TryGetValue(dependency.OtherReasonNode, out storedDependencySet))
+                        {
+                            storedDependencySet = new HashSet<DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry>();
+                            _conditional_dependency_store.Add(dependency.OtherReasonNode, storedDependencySet);
+                        }
+                        // Swap out other reason node as we're storing that as the dictionary key
+                        DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry conditionalDependencyStoreEntry =
+                            new DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry(dependency.Node, node, dependency.Reason);
+                        storedDependencySet.Add(conditionalDependencyStoreEntry);
+                    }
                 }
-
-                if (!_conditional_dependency_store.TryGetValue(otherReasonNode, out HashSet<DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry> storedDependencySet))
-                {
-                    storedDependencySet = new HashSet<DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry>();
-                    _conditional_dependency_store.Add(otherReasonNode, storedDependencySet);
-                }
-
-                // Swap out other reason node as we're storing that as the dictionary key
-                var conditionalDependencyStoreEntry =
-                    new DependencyNodeCore<DependencyContextType>.CombinedDependencyListEntry(dependencies.Dependency, source, dependencies.Reason);
-                storedDependencySet.Add(conditionalDependencyStoreEntry);
             }
         }
 
@@ -230,7 +219,7 @@ namespace ILCompiler.DependencyAnalysisFramework
         {
             if (node.StaticDependenciesAreComputed)
             {
-                AddStaticDependencies(node);
+                GetStaticDependenciesImpl(node);
             }
             else
             {
@@ -267,7 +256,12 @@ namespace ILCompiler.DependencyAnalysisFramework
                     // Add all static dependencies to the mark stack
                     GetStaticDependencies(currentNode);
 
-                    RegisterDynamicDependencies(currentNode);
+                    // If there are dynamic dependencies, note for later
+                    if (currentNode.HasDynamicDependencies)
+                    {
+                        _newDynamicDependenciesMayHaveAppeared = true;
+                        _markedNodesWithDynamicDependencies.Add(new DynamicDependencyNode(currentNode));
+                    }
 
                     // If this new node satisfies any stored conditional dependencies,
                     // add them to the mark stack
@@ -323,7 +317,7 @@ namespace ILCompiler.DependencyAnalysisFramework
                         foreach (DependencyNodeCore<DependencyContextType> node in deferredDependenciesInCurrentPhase)
                         {
                             Debug.Assert(node.StaticDependenciesAreComputed);
-                            AddStaticDependencies(node);
+                            GetStaticDependenciesImpl(node);
                         }
 
                         deferredDependenciesInCurrentPhase.Clear();
@@ -337,15 +331,6 @@ namespace ILCompiler.DependencyAnalysisFramework
                         if (deferredDependenciesInCurrentPhase != null)
                         {
                             _deferredStaticDependencies.Remove(_currentDependencyPhase);
-                        }
-
-                        if (_deferredStaticDependencies.Count == 0)
-                        {
-                            DependencyAnalysisQuiesced?.Invoke();
-                            if (_markStack.Count != 0)
-                            {
-                                continue;
-                            }
                         }
 
                         // 2. Increment current dependency phase
@@ -362,15 +347,6 @@ namespace ILCompiler.DependencyAnalysisFramework
                 _markedNodesFinal = _markedNodes.ToImmutableArray();
                 _markedNodes = null;
                 _markingCompleted = true;
-            }
-        }
-
-        private void RegisterDynamicDependencies(DependencyNodeCore<DependencyContextType> node)
-        {
-            if (node.HasDynamicDependencies)
-            {
-                _newDynamicDependenciesMayHaveAppeared = true;
-                _markedNodesWithDynamicDependencies.Add(new DynamicDependencyNode(node));
             }
         }
 

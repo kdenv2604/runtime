@@ -39,8 +39,8 @@ public class Async2ObjectsWithYields
     }
 
     [Fact]
-    public static async Task<int> Test()
+    public static int Test()
     {
-        return (int)(await AsyncEntry());
+        return (int)AsyncEntry().Result;
     }
 }

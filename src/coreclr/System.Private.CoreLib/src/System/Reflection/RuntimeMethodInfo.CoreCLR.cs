@@ -40,7 +40,7 @@ namespace System.Reflection
             }
         }
 
-        internal MethodBaseInvoker Invoker
+        private MethodBaseInvoker Invoker
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get
@@ -69,6 +69,8 @@ namespace System.Reflection
         #endregion
 
         #region Private Methods
+        RuntimeMethodHandleInternal IRuntimeMethodInfo.Value => new RuntimeMethodHandleInternal(m_handle);
+
         private RuntimeType ReflectedTypeInternal => m_reflectedTypeCache.GetRuntimeType();
 
         private ParameterInfo[] FetchNonReturnParameters() =>
@@ -76,9 +78,6 @@ namespace System.Reflection
 
         private ParameterInfo FetchReturnParameter() =>
             m_returnParameter ??= RuntimeParameterInfo.GetReturnParameter(this, this, Signature);
-
-        private bool IsDisallowedAsyncHelper =>
-            RuntimeMethodHandle.IsAsyncMethod(new RuntimeMethodHandleInternal(m_handle));
         #endregion
 
         #region Internal Members
@@ -160,10 +159,11 @@ namespace System.Reflection
         // retrieve items from and insert items into s_methodInstantiations.
 
         public override int GetHashCode() =>
-            HashCode.Combine(m_handle, m_reflectedTypeCache.GetRuntimeType().GetUnderlyingNativeHandle());
+            HashCode.Combine(m_handle.GetHashCode(), m_declaringType.GetUnderlyingNativeHandle().GetHashCode());
 
         public override bool Equals(object? obj) =>
             obj is RuntimeMethodInfo m && m_handle == m.m_handle &&
+            ReferenceEquals(m_declaringType, m.m_declaringType) &&
             ReferenceEquals(m_reflectedTypeCache.GetRuntimeType(), m.m_reflectedTypeCache.GetRuntimeType());
 
         #endregion
@@ -171,7 +171,7 @@ namespace System.Reflection
         #region ICustomAttributeProvider
         public override object[] GetCustomAttributes(bool inherit)
         {
-            return RuntimeCustomAttribute.GetCustomAttributes(this, (typeof(object) as RuntimeType)!, inherit);
+            return CustomAttribute.GetCustomAttributes(this, (typeof(object) as RuntimeType)!, inherit);
         }
 
         public override object[] GetCustomAttributes(Type attributeType, bool inherit)
@@ -181,7 +181,7 @@ namespace System.Reflection
             if (attributeType.UnderlyingSystemType is not RuntimeType attributeRuntimeType)
                 throw new ArgumentException(SR.Arg_MustBeType, nameof(attributeType));
 
-            return RuntimeCustomAttribute.GetCustomAttributes(this, attributeRuntimeType, inherit);
+            return CustomAttribute.GetCustomAttributes(this, attributeRuntimeType, inherit);
         }
 
         public override bool IsDefined(Type attributeType, bool inherit)
@@ -191,7 +191,7 @@ namespace System.Reflection
             if (attributeType.UnderlyingSystemType is not RuntimeType attributeRuntimeType)
                 throw new ArgumentException(SR.Arg_MustBeType, nameof(attributeType));
 
-            return RuntimeCustomAttribute.IsDefined(this, attributeRuntimeType, inherit);
+            return CustomAttribute.IsDefined(this, attributeRuntimeType, inherit);
         }
 
         public override IList<CustomAttributeData> GetCustomAttributesData()
@@ -274,7 +274,8 @@ namespace System.Reflection
         public override MethodBody? GetMethodBody()
         {
             RuntimeMethodBody? mb = RuntimeMethodHandle.GetMethodBody(this, ReflectedTypeInternal);
-            mb?._methodBase = this;
+            if (mb != null)
+                mb._methodBase = this;
             return mb;
         }
 
@@ -325,7 +326,7 @@ namespace System.Reflection
                 if (ReflectedTypeInternal.IsCollectible)
                     return true;
 
-                bool isCollectible = RuntimeMethodHandle.IsCollectible(new RuntimeMethodHandleInternal(m_handle));
+                bool isCollectible = RuntimeMethodHandle.GetIsCollectible(new RuntimeMethodHandleInternal(m_handle)) != Interop.BOOL.FALSE;
                 GC.KeepAlive(this); // We directly pass the native handle above - make sure this object stays alive for the call
                 return isCollectible;
             }
@@ -457,7 +458,7 @@ namespace System.Reflection
             RuntimeMethodHandle.GetMethodInstantiationInternal(this);
 
         public override Type[] GetGenericArguments() =>
-            RuntimeMethodHandle.GetMethodInstantiationPublic(this) ?? [];
+            RuntimeMethodHandle.GetMethodInstantiationPublic(this) ?? Type.EmptyTypes;
 
         public override MethodInfo GetGenericMethodDefinition()
         {

@@ -142,7 +142,7 @@ namespace Mono.Linker.Tests.Cases.DataFlow
         [Kept]
         class FromStringConstantWithGenericInnerInner
         {
-            [Kept]
+            [Kept(By = Tool.Trimmer)]
             public void Method()
             {
             }

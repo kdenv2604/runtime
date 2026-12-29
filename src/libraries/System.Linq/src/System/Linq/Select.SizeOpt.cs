@@ -73,17 +73,6 @@ namespace System.Linq
                 return false;
             }
 
-            public override void Dispose()
-            {
-                if (_enumerator is { } e)
-                {
-                    _enumerator = null;
-                    e.Dispose();
-                }
-
-                base.Dispose();
-            }
-
             public override TResult[] ToArray()
             {
                 TResult[] array = new TResult[_source.Count];
@@ -96,9 +85,8 @@ namespace System.Linq
 
             public override List<TResult> ToList()
             {
-                int count = _source.Count;
-                List<TResult> list = new List<TResult>(count);
-                for (int i = 0; i < count; i++)
+                List<TResult> list = new List<TResult>(_source.Count);
+                for (int i = 0; i < list.Count; i++)
                 {
                     list.Add(_selector(_source[i]));
                 }

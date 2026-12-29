@@ -29,14 +29,14 @@ namespace TypeSystemTests
         [Fact]
         public void TestNoPointers()
         {
-            MetadataType t = _testModule.GetType("StaticFieldLayout"u8, "NoPointers"u8);
+            MetadataType t = _testModule.GetType("StaticFieldLayout", "NoPointers");
 
             foreach (var field in t.GetFields())
             {
                 if (!field.IsStatic)
                     continue;
 
-                switch (field.GetName())
+                switch (field.Name)
                 {
                     case "int1":
                         Assert.Equal(0, field.Offset.AsInt);
@@ -48,7 +48,7 @@ namespace TypeSystemTests
                         Assert.Equal(6, field.Offset.AsInt);
                         break;
                     default:
-                        throw new Exception(field.GetName());
+                        throw new Exception(field.Name);
                 }
             }
         }
@@ -60,20 +60,20 @@ namespace TypeSystemTests
             // Test that static offsets ignore instance fields preceding them
             //
 
-            MetadataType t = _testModule.GetType("StaticFieldLayout"u8, "StillNoPointers"u8);
+            MetadataType t = _testModule.GetType("StaticFieldLayout", "StillNoPointers");
 
             foreach (var field in t.GetFields())
             {
                 if (!field.IsStatic)
                     continue;
 
-                switch (field.GetName())
+                switch (field.Name)
                 {
                     case "bool1":
                         Assert.Equal(0, field.Offset.AsInt);
                         break;
                     default:
-                        throw new Exception(field.GetName());
+                        throw new Exception(field.Name);
                 }
             }
         }
@@ -85,14 +85,14 @@ namespace TypeSystemTests
             // Ensure classes behave the same as structs when containing statics
             //
 
-            MetadataType t = _testModule.GetType("StaticFieldLayout"u8, "ClassNoPointers"u8);
+            MetadataType t = _testModule.GetType("StaticFieldLayout", "ClassNoPointers");
 
             foreach (var field in t.GetFields())
             {
                 if (!field.IsStatic)
                     continue;
 
-                switch (field.GetName())
+                switch (field.Name)
                 {
                     case "int1":
                         Assert.Equal(0, field.Offset.AsInt);
@@ -104,7 +104,7 @@ namespace TypeSystemTests
                         Assert.Equal(6, field.Offset.AsInt);
                         break;
                     default:
-                        throw new Exception(field.GetName());
+                        throw new Exception(field.Name);
                 }
             }
         }
@@ -116,14 +116,14 @@ namespace TypeSystemTests
             // Test a struct containing static types with pointers
             //
 
-            MetadataType t = _testModule.GetType("StaticFieldLayout"u8, "HasPointers"u8);
+            MetadataType t = _testModule.GetType("StaticFieldLayout", "HasPointers");
 
             foreach (var field in t.GetFields())
             {
                 if (!field.IsStatic)
                     continue;
 
-                switch (field.GetName())
+                switch (field.Name)
                 {
                     case "string1":
                         Assert.Equal(8, field.Offset.AsInt);
@@ -132,7 +132,7 @@ namespace TypeSystemTests
                         Assert.Equal(16, field.Offset.AsInt);
                         break;
                     default:
-                        throw new Exception(field.GetName());
+                        throw new Exception(field.Name);
                 }
             }
         }
@@ -144,14 +144,14 @@ namespace TypeSystemTests
             // Test that static fields with GC pointers get separate offsets from non-GC fields
             //
 
-            MetadataType t = _testModule.GetType("StaticFieldLayout"u8, "MixPointersAndNonPointers"u8);
+            MetadataType t = _testModule.GetType("StaticFieldLayout", "MixPointersAndNonPointers");
 
             foreach (var field in t.GetFields())
             {
                 if (!field.IsStatic)
                     continue;
 
-                switch (field.GetName())
+                switch (field.Name)
                 {
                     case "string1":
                         Assert.Equal(8, field.Offset.AsInt);
@@ -169,7 +169,7 @@ namespace TypeSystemTests
                         Assert.Equal(24, field.Offset.AsInt);
                         break;
                     default:
-                        throw new Exception(field.GetName());
+                        throw new Exception(field.Name);
                 }
             }
         }
@@ -182,14 +182,14 @@ namespace TypeSystemTests
             // are again offset from 0
             //
 
-            MetadataType t = _testModule.GetType("StaticFieldLayout"u8, "EnsureInheritanceResetsStaticOffsets"u8);
+            MetadataType t = _testModule.GetType("StaticFieldLayout", "EnsureInheritanceResetsStaticOffsets");
 
             foreach (var field in t.GetFields())
             {
                 if (!field.IsStatic)
                     continue;
 
-                switch (field.GetName())
+                switch (field.Name)
                 {
                     case "int3":
                         Assert.Equal(0, field.Offset.AsInt);
@@ -198,7 +198,7 @@ namespace TypeSystemTests
                         Assert.Equal(8, field.Offset.AsInt);
                         break;
                     default:
-                        throw new Exception(field.GetName());
+                        throw new Exception(field.Name);
                 }
             }
         }
@@ -210,7 +210,7 @@ namespace TypeSystemTests
             // Test that literal fields are not laid out.
             //
 
-            MetadataType t = _testModule.GetType("StaticFieldLayout"u8, "LiteralFieldsDontAffectLayout"u8);
+            MetadataType t = _testModule.GetType("StaticFieldLayout", "LiteralFieldsDontAffectLayout");
 
             Assert.Equal(4, t.GetFields().Count());
 
@@ -219,7 +219,7 @@ namespace TypeSystemTests
                 if (!field.IsStatic)
                     continue;
 
-                switch (field.GetName())
+                switch (field.Name)
                 {
                     case "IntConstant":
                     case "StringConstant":
@@ -233,7 +233,7 @@ namespace TypeSystemTests
                         Assert.Equal(8, field.Offset.AsInt);
                         break;
                     default:
-                        throw new Exception(field.GetName());
+                        throw new Exception(field.Name);
                 }
             }
         }
@@ -246,20 +246,20 @@ namespace TypeSystemTests
             // going into an infinite loop
             //
 
-            MetadataType t = _testModule.GetType("StaticFieldLayout"u8, "StaticSelfRef"u8);
+            MetadataType t = _testModule.GetType("StaticFieldLayout", "StaticSelfRef");
 
             foreach (var field in t.GetFields())
             {
                 if (!field.IsStatic)
                     continue;
 
-                switch (field.GetName())
+                switch (field.Name)
                 {
                     case "selfRef1":
                         Assert.Equal(0, field.Offset.AsInt);
                         break;
                     default:
-                        throw new Exception(field.GetName());
+                        throw new Exception(field.Name);
                 }
             }
         }
@@ -272,8 +272,8 @@ namespace TypeSystemTests
             //
 
             var ilModule = _context.GetModuleForSimpleName("ILTestAssembly");
-            var t = ilModule.GetType("StaticFieldLayout"u8, "RvaStatics"u8);
-            var field = t.GetField("StaticInitedInt"u8);
+            var t = ilModule.GetType("StaticFieldLayout", "RvaStatics");
+            var field = t.GetField("StaticInitedInt");
 
             Assert.True(field.HasRva);
 
@@ -294,8 +294,8 @@ namespace TypeSystemTests
             //
 
             var ilModule = _context.GetModuleForSimpleName("ILTestAssembly");
-            var t = ilModule.GetType("StaticFieldLayout"u8, "FunctionPointerType"u8);
-            var field = t.GetField("StaticMethodField"u8);
+            var t = ilModule.GetType("StaticFieldLayout", "FunctionPointerType");
+            var field = t.GetField("StaticMethodField");
 
             Assert.Equal(8, field.Offset.AsInt);
             Assert.False(field.HasGCStaticBase);

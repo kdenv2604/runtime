@@ -18,6 +18,7 @@
 #include "daccess.h"
 #include "stressLog.h"
 #include "holder.h"
+#include "Crst.h"
 #include "rhassert.h"
 #include "slist.h"
 #include "regdisplay.h"
@@ -95,10 +96,10 @@ void StressLog::Initialize(unsigned facilities,  unsigned level, unsigned maxByt
         return;
     }
 
-    bool success = minipal_mutex_init(&theLog.lock);
-    _ASSERTE(success);
-
     g_pStressLog = &theLog;
+
+    theLog.pLock = new (nothrow) CrstStatic();
+    theLog.pLock->Init(CrstStressLog);
     if (maxBytesPerThread < STRESSLOG_CHUNK_SIZE)
     {
         maxBytesPerThread = STRESSLOG_CHUNK_SIZE;
@@ -117,7 +118,7 @@ void StressLog::Initialize(unsigned facilities,  unsigned level, unsigned maxByt
 
     theLog.tickFrequency = getTickFrequency();
 
-    theLog.startTime = minipal_get_system_time();
+    PalGetSystemTimeAsFileTime (&theLog.startTime);
     theLog.startTimeStamp = getTimeStamp();
 
     theLog.moduleOffset = (size_t)hMod; // HMODULES are base addresses.
@@ -145,7 +146,8 @@ ThreadStressLog* StressLog::CreateThreadStressLog(Thread * pThread) {
         return NULL;
     }
 
-    minipal::MutexHolder holder(theLog.lock);
+    CrstHolder holder(theLog.pLock);
+
     msgs = CreateThreadStressLogHelper(pThread);
 
     return msgs;
@@ -576,3 +578,4 @@ void StressLog::EnumStressLogMemRanges(/*STRESSLOGMEMRANGECALLBACK*/void* slmrcb
 #endif // !DACCESS_COMPILE
 
 #endif // STRESS_LOG
+

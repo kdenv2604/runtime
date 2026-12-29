@@ -28,7 +28,7 @@
 
 #include "daccess.h"
 
-GPTR_IMPL(MethodTable, g_pFreeObjectMethodTable);
+GPTR_IMPL(MethodTable, g_pFreeObjectEEType);
 
 #ifndef DACCESS_COMPILE
 
@@ -52,7 +52,7 @@ void GCToEEInterface::SuspendEE(SUSPEND_REASON reason)
     FireEtwGCSuspendEEEnd_V1(GetClrInstanceId());
 }
 
-void GCToEEInterface::RestartEE(bool /* bUnused */)
+void GCToEEInterface::RestartEE(bool /*bFinishedGC*/)
 {
     FireEtwGCRestartEEBegin_V1(GetClrInstanceId());
 
@@ -63,7 +63,7 @@ void GCToEEInterface::RestartEE(bool /* bUnused */)
     // This is needed to synchronize threads that were running in preemptive mode while
     // the runtime was suspended and that will return to cooperative mode after the runtime
     // is restarted.
-    minipal_memory_barrier_process_wide();
+    PalFlushProcessWriteBuffers();
 #endif // !defined(TARGET_X86) && !defined(TARGET_AMD64)
 
     SyncClean::CleanUp();
@@ -71,6 +71,8 @@ void GCToEEInterface::RestartEE(bool /* bUnused */)
     GetThreadStore()->ResumeAllThreads(true);
     GCHeapUtilities::GetGCHeap()->SetGCInProgress(FALSE);
     GetThreadStore()->UnlockThreadStore();
+
+    FireEtwGCRestartEEEnd_V1(GetClrInstanceId());
 }
 
 void GCToEEInterface::GcStartWork(int condemned, int /*max_gen*/)
@@ -402,7 +404,7 @@ void GCToEEInterface::StompWriteBarrier(WriteBarrierParameters* args)
         {
             // If runtime is not suspended, force all threads to see the changed table before seeing updated heap boundaries.
             // See: http://vstfdevdiv:8080/DevDiv2/DevDiv/_workitems/edit/346765
-            minipal_memory_barrier_process_wide();
+            PalFlushProcessWriteBuffers();
         }
 #endif
 
@@ -413,7 +415,7 @@ void GCToEEInterface::StompWriteBarrier(WriteBarrierParameters* args)
         if (!is_runtime_suspended)
         {
             // If runtime is not suspended, force all threads to see the changed state before observing future allocations.
-            minipal_memory_barrier_process_wide();
+            PalFlushProcessWriteBuffers();
         }
 #endif
         return;
@@ -537,7 +539,6 @@ bool GCToEEInterface::WasCurrentThreadCreatedByGC()
     return ThreadStore::RawGetCurrentThread()->IsGCSpecial();
 }
 
-#ifdef FEATURE_MULTITHREADING
 struct ThreadStubArguments
 {
     void (*m_pRealStartRoutine)(void*);
@@ -567,9 +568,7 @@ static bool CreateNonSuspendableThread(void (*threadStart)(void*), void* arg, co
             delete threadStubArgs;
             return false;
         }
-
-        memcpy(name_copy, name, name_length);
-        name_copy[name_length] = '\0';
+        strcpy(name_copy, name);
         threadStubArgs->m_name = name_copy;
     }
 
@@ -583,8 +582,6 @@ static bool CreateNonSuspendableThread(void (*threadStart)(void*), void* arg, co
             PalSetCurrentThreadName(pStartContext->m_name);
             auto realStartRoutine = pStartContext->m_pRealStartRoutine;
             void* realContext = pStartContext->m_pRealContext;
-
-            delete[] pStartContext->m_name;
             delete pStartContext;
 
             STRESS_LOG_RESERVE_MEM(GC_STRESSLOG_MULTIPLY);
@@ -603,11 +600,9 @@ static bool CreateNonSuspendableThread(void (*threadStart)(void*), void* arg, co
 
     return true;
 }
-#endif // FEATURE_MULTITHREADING
 
 bool GCToEEInterface::CreateThread(void (*threadStart)(void*), void* arg, bool is_suspendable, const char* name)
 {
-#ifdef FEATURE_MULTITHREADING
     if (!is_suspendable)
         return CreateNonSuspendableThread(threadStart, arg, name);
 
@@ -655,14 +650,11 @@ bool GCToEEInterface::CreateThread(void (*threadStart)(void*), void* arg, bool i
         return false;
     }
 
-    uint32_t res = threadStubArgs.m_ThreadStartedEvent.Wait(INFINITE, FALSE, false);
+    uint32_t res = threadStubArgs.m_ThreadStartedEvent.Wait(INFINITE, FALSE);
     threadStubArgs.m_ThreadStartedEvent.CloseEvent();
     ASSERT(res == WAIT_OBJECT_0);
 
     return true;
-#else
-    return false;
-#endif // FEATURE_MULTITHREADING
 }
 
 // NativeAOT does not use async pinned handles
@@ -728,8 +720,8 @@ void GCToEEInterface::DiagAddNewRegion(int generation, uint8_t* rangeStart, uint
 
 MethodTable* GCToEEInterface::GetFreeObjectMethodTable()
 {
-    assert(g_pFreeObjectMethodTable != nullptr);
-    return (MethodTable*)g_pFreeObjectMethodTable;
+    assert(g_pFreeObjectEEType != nullptr);
+    return (MethodTable*)g_pFreeObjectEEType;
 }
 
 bool GCToEEInterface::GetBooleanConfigValue(const char* privateKey, const char* publicKey, bool* value)
@@ -800,7 +792,7 @@ void GCToEEInterface::LogErrorToHost(const char *message)
 
 uint64_t GCToEEInterface::GetThreadOSThreadId(Thread* thread)
 {
-    return (uint64_t)thread->GetOSThreadId();
+    return (uint64_t)thread->GetPalThreadIdForLogging();
 }
 
 bool GCToEEInterface::GetStringConfigValue(const char* privateKey, const char* publicKey, const char** value)
@@ -827,15 +819,6 @@ void GCToEEInterface::TriggerClientBridgeProcessing(MarkCrossReferencesArgs* arg
 {
 #ifdef FEATURE_JAVAMARSHAL
     JavaMarshalNative::TriggerClientBridgeProcessing(args);
-#endif
-}
-
-bool GCToEEInterface::IsClientBridgeProcessingActive()
-{
-#ifdef FEATURE_JAVAMARSHAL
-    return JavaMarshalNative::IsGCBridgeActive();
-#else
-    return false;
 #endif
 }
 

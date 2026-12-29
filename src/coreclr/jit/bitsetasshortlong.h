@@ -178,11 +178,7 @@ public:
     {
         if (IsShort(env))
         {
-#if HOST_64BIT
-            return BitOperations::PopCount(uint64_t(bs));
-#else
-            return BitOperations::PopCount(uint32_t(bs));
-#endif
+            return BitSetSupport::CountBitsInIntegral(size_t(bs));
         }
         else
         {
@@ -535,10 +531,10 @@ public:
                 DWORD nextBit;
                 bool  hasBit;
 #ifdef HOST_64BIT
-                static_assert(sizeof(size_t) == 8);
+                static_assert_no_msg(sizeof(size_t) == 8);
                 hasBit = BitScanForward64(&nextBit, m_bits);
 #else
-                static_assert(sizeof(size_t) == 4);
+                static_assert_no_msg(sizeof(size_t) == 4);
                 hasBit = BitScanForward(&nextBit, m_bits);
 #endif
 
@@ -761,11 +757,7 @@ unsigned BitSetOps</*BitSetType*/ BitSetShortLongRep,
     unsigned res = 0;
     for (unsigned i = 0; i < len; i++)
     {
-#if HOST_64BIT
-        res += BitOperations::PopCount(uint64_t(bs[i]));
-#else
-        res += BitOperations::PopCount(uint32_t(bs[i]));
-#endif
+        res += BitSetSupport::CountBitsInIntegral(bs[i]);
     }
     return res;
 }

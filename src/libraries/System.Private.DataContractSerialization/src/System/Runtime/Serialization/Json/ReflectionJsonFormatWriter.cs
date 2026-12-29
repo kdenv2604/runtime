@@ -87,7 +87,7 @@ namespace System.Runtime.Serialization.Json
                     ReflectionWriteArrayAttribute(jsonWriter);
 
                     PrimitiveDataContract? primitiveContractForType = PrimitiveDataContract.GetPrimitiveDataContract(collectionContract.UnderlyingType);
-                    if (primitiveContractForType != null && primitiveContractForType.UnderlyingType != typeof(object))
+                    if (primitiveContractForType != null && primitiveContractForType.UnderlyingType != Globals.TypeOfObject)
                     {
                         while (enumerator.MoveNext())
                         {

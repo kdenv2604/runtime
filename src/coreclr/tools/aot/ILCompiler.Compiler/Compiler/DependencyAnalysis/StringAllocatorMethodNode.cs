@@ -42,19 +42,24 @@ namespace ILCompiler.DependencyAnalysis
             signatureBuilder.Flags = MethodSignatureFlags.Static;
             signatureBuilder.ReturnType = constructorMethod.OwningType;
 
-            _allocationMethod = constructorMethod.OwningType.GetKnownMethod("Ctor"u8, signatureBuilder.ToSignature());
+            _allocationMethod = constructorMethod.OwningType.GetKnownMethod("Ctor", signatureBuilder.ToSignature());
             _constructorMethod = constructorMethod;
         }
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            sink.Add(
+            DependencyList result = new DependencyList();
+
+            result.Add(
                 factory.ConstructedTypeSymbol(factory.TypeSystemContext.GetWellKnownType(WellKnownType.String)),
                 "String constructor call");
-            sink.Add(
+            result.Add(
                 factory.MethodEntrypoint(_allocationMethod),
                 "String constructor call");
-            factory.MetadataManager.GetDependenciesDueToMethodCodePresence(sink, factory, _constructorMethod, methodIL: null);
+
+            factory.MetadataManager.GetDependenciesDueToMethodCodePresence(ref result, factory, _constructorMethod, methodIL: null);
+
+            return result;
         }
 
         public override bool HasConditionalStaticDependencies => false;
@@ -62,8 +67,8 @@ namespace ILCompiler.DependencyAnalysis
         public override bool InterestingForDynamicDependencyAnalysis => false;
         public override bool StaticDependenciesAreComputed => true;
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory) { }
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory context) { }
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory) => null;
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory context) => null;
 
         protected override string GetName(NodeFactory factory) => this.GetMangledName(factory.NameMangler);
 

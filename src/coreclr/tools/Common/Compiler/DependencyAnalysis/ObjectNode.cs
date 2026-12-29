@@ -53,31 +53,33 @@ namespace ILCompiler.DependencyAnalysis
         public override bool HasDynamicDependencies => false;
         public override bool InterestingForDynamicDependencyAnalysis => false;
 
-        public sealed override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public sealed override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            ComputeNonRelocationBasedDependencies(sink, factory);
+            DependencyList dependencies = ComputeNonRelocationBasedDependencies(factory);
             Relocation[] relocs = GetData(factory, true).Relocs;
 
             if (relocs != null)
             {
+                dependencies ??= new DependencyList();
+
                 foreach (Relocation reloc in relocs)
                 {
-                    sink.Add(reloc.Target, "reloc");
+                    dependencies.Add(reloc.Target, "reloc");
                 }
             }
 
-            if (factory.Target.IsWasm && this is INodeWithTypeSignature wasmCodeNode)
-            {
-                WasmTypeNode wasmTypeNode = factory.WasmTypeNode(wasmCodeNode);
-                sink.Add(wasmTypeNode, "Wasm Code Nodes Require Signature");
-            }
+            if (dependencies == null)
+                return Array.Empty<DependencyListEntry>();
+            else
+                return dependencies;
         }
 
-        protected virtual void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected virtual DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
+            return null;
         }
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory) { }
-        public override void SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, DependencySink sink, NodeFactory factory) { }
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory) => null;
+        public override IEnumerable<CombinedDependencyListEntry> SearchDynamicDependencies(List<DependencyNodeCore<NodeFactory>> markedNodes, int firstNode, NodeFactory factory) => null;
     }
 }

@@ -7,7 +7,6 @@ using Internal.JitInterface;
 using Internal.Text;
 using Internal.TypeSystem;
 using Internal.ReadyToRunConstants;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
 {
@@ -16,7 +15,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
     /// In addition to PrecodeHelperImport instances of this import type emit GC ref map
     /// entries into the R2R executable.
     /// </summary>
-    public class DelayLoadHelperMethodImport : DelayLoadHelperImport, IMethodCodeNodeWithTypeSignature
+    public class DelayLoadHelperMethodImport : DelayLoadHelperImport, IMethodNode
     {
         private readonly MethodWithToken _method;
 
@@ -37,9 +36,12 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             _useInstantiatingStub = useInstantiatingStub;
         }
 
-        public override void AddStaticDependencies(DependencySink sink, NodeFactory factory)
+        public override IEnumerable<DependencyListEntry> GetStaticDependencies(NodeFactory factory)
         {
-            base.AddStaticDependencies(sink, factory);
+            foreach (DependencyListEntry baseEntry in base.GetStaticDependencies(factory))
+            {
+                yield return baseEntry;
+            }
             if (_useInstantiatingStub)
             {
                 // Require compilation of the canonical version for instantiating stubs
@@ -58,7 +60,7 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
                     if (useDependency)
                     {
                         ISymbolNode canonMethodNode = factory.CompiledMethodNode(canonMethod);
-                        sink.Add(canonMethodNode, "Canonical method for instantiating stub");
+                        yield return new DependencyListEntry(canonMethodNode, "Canonical method for instantiating stub");
                     }
                 }
             }

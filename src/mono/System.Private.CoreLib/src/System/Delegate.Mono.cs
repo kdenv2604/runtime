@@ -105,17 +105,9 @@ namespace System
             };
         }
 
-        public partial bool HasSingleTarget => Unsafe.As<MulticastDelegate>(this).HasSingleTarget;
-
-        public object? Target => Unsafe.As<MulticastDelegate>(this).GetTarget();
+        public object? Target => GetTarget();
 
         internal virtual object? GetTarget() => _target;
-
-        protected Delegate CombineImpl(Delegate? d) => Unsafe.As<MulticastDelegate>(this).CombineImplImpl(d);
-
-        protected Delegate? RemoveImpl(Delegate? d) => Unsafe.As<MulticastDelegate>(this).RemoveImplImpl(d);
-
-        public Delegate[] GetInvocationList() => Unsafe.As<MulticastDelegate>(this).GetInvocationListImpl();
 
         public static Delegate CreateDelegate(Type type, object? firstArgument, MethodInfo method, bool throwOnBindFailure)
         {
@@ -212,7 +204,7 @@ namespace System
 
         private static MethodInfo? GetCandidateMethod(RuntimeType type, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.AllMethods)] Type target, string method, BindingFlags bflags, bool ignoreCase)
         {
-            MethodInfo? invoke = GetInvokeMethod(type);
+            MethodInfo? invoke = GetDelegateInvokeMethod(type);
             if (invoke is null)
                 return null;
 
@@ -249,7 +241,7 @@ namespace System
 
         private static bool IsMatchingCandidate(RuntimeType type, object? target, MethodInfo method, bool allowClosed, out DelegateData? delegateData)
         {
-            MethodInfo? invoke = GetInvokeMethod(type);
+            MethodInfo? invoke = GetDelegateInvokeMethod(type);
             if (invoke == null || !IsReturnTypeMatch(invoke.ReturnType!, method.ReturnType!))
             {
                 delegateData = null;
@@ -363,6 +355,15 @@ namespace System
             return argsMatch;
         }
 
+        [UnconditionalSuppressMessage("ReflectionAnalysis", "IL2070:UnrecognizedReflectionPattern",
+            Justification = "ILLinker will never remove the Invoke method from delegates.")]
+        private static MethodInfo? GetDelegateInvokeMethod(RuntimeType type)
+        {
+            Debug.Assert(type.IsDelegate());
+
+            return type.GetMethod("Invoke");
+        }
+
         private static bool IsReturnTypeMatch(Type delReturnType, Type returnType)
         {
             bool returnMatch = returnType == delReturnType;
@@ -431,7 +432,7 @@ namespace System
             data ??= CreateDelegateData();
 
             // replace all Type.Missing with default values defined on parameters of the delegate if any
-            MethodInfo? invoke = GetInvokeMethod(GetType());
+            MethodInfo? invoke = GetType().GetMethod("Invoke");
             if (invoke != null && args != null)
             {
                 ReadOnlySpan<ParameterInfo> delegateParameters = invoke.GetParametersAsSpan();
@@ -484,7 +485,7 @@ namespace System
 
         public override bool Equals([NotNullWhen(true)] object? obj)
         {
-            if (!(obj is Delegate d) || !RuntimeHelpers.AreTypesEquivalent(this, obj))
+            if (!(obj is Delegate d) || !InternalEqualTypes(this, obj))
                 return false;
 
             // Do not compare method_ptr, since it can point to a trampoline
@@ -544,13 +545,18 @@ namespace System
                 }
                 else
                 {
-                    MethodInfo? invoke = GetInvokeMethod(GetType());
+                    MethodInfo? invoke = GetType().GetMethod("Invoke");
                     if (invoke != null && invoke.GetParametersCount() + 1 == method_info.GetParametersCount())
                         delegate_data.curried_first_arg = true;
                 }
             }
 
             return delegate_data;
+        }
+
+        internal static bool InternalEqualTypes(object source, object value)
+        {
+            return source.GetType() == value.GetType();
         }
 
         [MethodImplAttribute(MethodImplOptions.InternalCall)]

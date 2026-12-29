@@ -30,7 +30,7 @@ namespace System.Text.Json.Serialization.Metadata
                 // Even though this is already handled by JsonMetadataServicesConverter,
                 // this avoids creating a WriteStack and calling into the converter infrastructure.
 
-                Debug.Assert(SerializeHandler is not null);
+                Debug.Assert(SerializeHandler != null);
                 Debug.Assert(Converter is JsonMetadataServicesConverter<T>);
 
                 SerializeHandler(writer, rootValue!);
@@ -82,13 +82,12 @@ namespace System.Text.Json.Serialization.Metadata
         }
 
         // Root serialization method for async streaming serialization.
-        internal async Task<FlushResult> SerializeAsync(
+        private async Task SerializeAsync(
             PipeWriter pipeWriter,
             T? rootValue,
             int flushThreshold,
             CancellationToken cancellationToken,
-            object? rootValueBoxed = null,
-            Utf8JsonWriter? jsonLineWriter = null)
+            object? rootValueBoxed = null)
         {
             Debug.Assert(IsConfigured);
             Debug.Assert(rootValueBoxed is null || rootValueBoxed is T);
@@ -97,11 +96,11 @@ namespace System.Text.Json.Serialization.Metadata
             {
                 // Short-circuit calls into SerializeHandler, if the `CanUseSerializeHandlerInStreaming` heuristic allows it.
 
-                Debug.Assert(SerializeHandler is not null);
+                Debug.Assert(SerializeHandler != null);
                 Debug.Assert(CanUseSerializeHandler);
                 Debug.Assert(Converter is JsonMetadataServicesConverter<T>);
 
-                Utf8JsonWriter writer = jsonLineWriter ?? Utf8JsonWriterCache.RentWriter(Options, pipeWriter);
+                Utf8JsonWriter writer = Utf8JsonWriterCache.RentWriter(Options, pipeWriter);
 
                 try
                 {
@@ -109,10 +108,6 @@ namespace System.Text.Json.Serialization.Metadata
                     {
                         SerializeHandler(writer, rootValue!);
                         writer.Flush();
-                        if (jsonLineWriter is not null)
-                        {
-                            WriteJsonLineTerminator(pipeWriter);
-                        }
                     }
                     finally
                     {
@@ -120,10 +115,7 @@ namespace System.Text.Json.Serialization.Metadata
                         // since we want to immediately opt out of the fast path if it exceeds the threshold.
                         OnRootLevelAsyncSerializationCompleted(writer.BytesCommitted + writer.BytesPending);
 
-                        if (jsonLineWriter is null)
-                        {
-                            Utf8JsonWriterCache.ReturnWriter(writer);
-                        }
+                        Utf8JsonWriterCache.ReturnWriter(writer);
                     }
 
                     FlushResult result = await pipeWriter.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -131,12 +123,10 @@ namespace System.Text.Json.Serialization.Metadata
                     {
                         ThrowHelper.ThrowOperationCanceledException_PipeWriteCanceled();
                     }
-
-                    return result;
                 }
                 finally
                 {
-                    if (jsonLineWriter is null && pipeWriter is PooledByteBufferWriter disposable)
+                    if (pipeWriter is PooledByteBufferWriter disposable)
                     {
                         disposable.Dispose();
                     }
@@ -151,12 +141,11 @@ namespace System.Text.Json.Serialization.Metadata
                 Options.TryGetPolymorphicTypeInfoForRootType(rootValue, out JsonTypeInfo? derivedTypeInfo))
             {
                 Debug.Assert(typeof(T) == typeof(object));
-                return await derivedTypeInfo.SerializeAsObjectAsync(pipeWriter, rootValue, flushThreshold, cancellationToken, jsonLineWriter).ConfigureAwait(false);
+                await derivedTypeInfo.SerializeAsObjectAsync(pipeWriter, rootValue, flushThreshold, cancellationToken).ConfigureAwait(false);
             }
             else
             {
                 bool isFinalBlock;
-                FlushResult result = default;
                 WriteStack state = default;
                 state.Initialize(this,
                     rootValueBoxed,
@@ -170,7 +159,7 @@ namespace System.Text.Json.Serialization.Metadata
                 state.PipeWriter = pipeWriter;
                 state.CancellationToken = cancellationToken;
 
-                Utf8JsonWriter writer = jsonLineWriter ?? new Utf8JsonWriter(pipeWriter, Options.GetWriterOptions());
+                var writer = new Utf8JsonWriter(pipeWriter, Options.GetWriterOptions());
 
                 try
                 {
@@ -191,12 +180,7 @@ namespace System.Text.Json.Serialization.Metadata
                             else
                             {
                                 writer.Flush();
-                                if (isFinalBlock && jsonLineWriter is not null)
-                                {
-                                    WriteJsonLineTerminator(pipeWriter);
-                                }
-
-                                result = await pipeWriter.FlushAsync(cancellationToken).ConfigureAwait(false);
+                                FlushResult result = await pipeWriter.FlushAsync(cancellationToken).ConfigureAwait(false);
                                 if (result.IsCanceled || result.IsCompleted)
                                 {
                                     if (result.IsCanceled)
@@ -205,13 +189,13 @@ namespace System.Text.Json.Serialization.Metadata
                                     }
 
                                     // Pipe is completed, no one is reading so no point in continuing serialization
-                                    return result;
+                                    return;
                                 }
                             }
                         }
                         finally
                         {
-                            // Await any pending resumable converter tasks (currently these can only be IAsyncEnumerator.MoveNextAsync() or DisposeAsync() tasks).
+                            // Await any pending resumable converter tasks (currently these can only be IAsyncEnumerator.MoveNextAsync() tasks).
                             // Note that pending tasks are always awaited, even if an exception has been thrown or the cancellation token has fired.
                             if (state.PendingTask is not null)
                             {
@@ -226,6 +210,12 @@ namespace System.Text.Json.Serialization.Metadata
                                 catch { }
 #endif
                             }
+
+                            // Dispose any pending async disposables (currently these can only be completed IAsyncEnumerators).
+                            if (state.CompletedAsyncDisposables?.Count > 0)
+                            {
+                                await state.DisposeCompletedAsyncDisposables().ConfigureAwait(false);
+                            }
                         }
 
                     } while (!isFinalBlock);
@@ -238,42 +228,24 @@ namespace System.Text.Json.Serialization.Metadata
                         Debug.Assert(writer.BytesPending == 0);
                         OnRootLevelAsyncSerializationCompleted(writer.BytesCommitted);
                     }
-
-                    return result;
                 }
                 catch
                 {
-                    if (jsonLineWriter is null)
-                    {
-                        // Reset the writer in exception cases as we don't want the writer.Dispose() call to flush any pending bytes.
-                        writer.Reset();
-                        writer.Dispose();
-                    }
-
+                    // Reset the writer in exception cases as we don't want the writer.Dispose() call to flush any pending bytes.
+                    writer.Reset();
+                    writer.Dispose();
                     // On exception, walk the WriteStack for any orphaned disposables and try to dispose them.
                     await state.DisposePendingDisposablesOnExceptionAsync().ConfigureAwait(false);
                     throw;
                 }
                 finally
                 {
-                    if (jsonLineWriter is null)
+                    writer.Dispose();
+                    if (pipeWriter is PooledByteBufferWriter disposable)
                     {
-                        writer.Dispose();
-                        if (pipeWriter is PooledByteBufferWriter disposable)
-                        {
-                            disposable.Dispose();
-                        }
+                        disposable.Dispose();
                     }
                 }
-            }
-
-            static void WriteJsonLineTerminator(PipeWriter pipeWriter)
-            {
-                // The JSON Lines spec mandates a single line-feed character as the line separator,
-                // independently of any platform-specific or user-configured newline preference.
-                Span<byte> destination = pipeWriter.GetSpan(1);
-                destination[0] = (byte)'\n';
-                pipeWriter.Advance(1);
             }
         }
 
@@ -290,7 +262,7 @@ namespace System.Text.Json.Serialization.Metadata
             {
                 // Short-circuit calls into SerializeHandler, if the `CanUseSerializeHandlerInStreaming` heuristic allows it.
 
-                Debug.Assert(SerializeHandler is not null);
+                Debug.Assert(SerializeHandler != null);
                 Debug.Assert(CanUseSerializeHandler);
                 Debug.Assert(Converter is JsonMetadataServicesConverter<T>);
 
@@ -346,7 +318,7 @@ namespace System.Text.Json.Serialization.Metadata
                         bufferWriter.WriteToStream(utf8Json);
                         bufferWriter.Clear();
 
-                        Debug.Assert(state.PendingTask is null);
+                        Debug.Assert(state.PendingTask == null);
                     } while (!isFinalBlock);
 
                     if (CanUseSerializeHandler)
@@ -368,8 +340,8 @@ namespace System.Text.Json.Serialization.Metadata
         internal sealed override void SerializeAsObject(Utf8JsonWriter writer, object? rootValue)
             => Serialize(writer, JsonSerializer.UnboxOnWrite<T>(rootValue), rootValue);
 
-        internal sealed override Task<FlushResult> SerializeAsObjectAsync(PipeWriter pipeWriter, object? rootValue, int flushThreshold, CancellationToken cancellationToken, Utf8JsonWriter? jsonLineWriter = null)
-            => SerializeAsync(pipeWriter, JsonSerializer.UnboxOnWrite<T>(rootValue), flushThreshold, cancellationToken, rootValue, jsonLineWriter);
+        internal sealed override Task SerializeAsObjectAsync(PipeWriter pipeWriter, object? rootValue, int flushThreshold, CancellationToken cancellationToken)
+            => SerializeAsync(pipeWriter, JsonSerializer.UnboxOnWrite<T>(rootValue), flushThreshold, cancellationToken, rootValue);
 
         internal sealed override Task SerializeAsObjectAsync(Stream utf8Json, object? rootValue, CancellationToken cancellationToken)
             => SerializeAsync(utf8Json, JsonSerializer.UnboxOnWrite<T>(rootValue), cancellationToken, rootValue);

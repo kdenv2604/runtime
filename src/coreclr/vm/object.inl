@@ -46,14 +46,14 @@ inline SIZE_T Object::GetSize()
     return s;
 }
 
-FORCEINLINE /*static*/ DWORD StringObject::GetBaseSize()
+__forceinline /*static*/ DWORD StringObject::GetBaseSize()
 {
     LIMITED_METHOD_DAC_CONTRACT;
 
     return OBJECT_BASESIZE + sizeof(DWORD) /* length */ + sizeof(WCHAR) /* null terminator */;
 }
 
-FORCEINLINE /*static*/ SIZE_T StringObject::GetSize(DWORD strLen)
+__forceinline /*static*/ SIZE_T StringObject::GetSize(DWORD strLen)
 {
     LIMITED_METHOD_DAC_CONTRACT;
 
@@ -127,9 +127,42 @@ inline void Object::EnumMemoryRegions(void)
     // As an Object is very low-level don't propagate
     // the enumeration to the MethodTable.
 }
+
+#else // !DACCESS_COMPILE
+
+FORCEINLINE bool Object::TryEnterObjMonitorSpinHelper()
+{
+    CONTRACTL{
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_COOPERATIVE;
+    } CONTRACTL_END;
+
+    Thread *pCurThread = GetThread();
+    if (pCurThread->CatchAtSafePoint())
+    {
+        return false;
+    }
+
+    AwareLock::EnterHelperResult result = EnterObjMonitorHelper(pCurThread);
+    if (result == AwareLock::EnterHelperResult::Entered)
+    {
+        return true;
+    }
+    if (result == AwareLock::EnterHelperResult::Contention)
+    {
+        result = EnterObjMonitorHelperSpin(pCurThread);
+        if (result == AwareLock::EnterHelperResult::Entered)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 #endif // DACCESS_COMPILE
 
-// Get the CorElementType for the elements in the array.  Avoids creating a TypeHandle
+        // Get the CorElementType for the elements in the array.  Avoids creating a TypeHandle
 inline CorElementType ArrayBase::GetArrayElementType() const
 {
     WRAPPER_NO_CONTRACT;
@@ -179,7 +212,7 @@ inline /* static */ unsigned ArrayBase::GetLowerBoundsOffset(MethodTable* pMT)
     // Lower bounds info is after total bounds info
     // and total bounds info has rank elements
     return GetBoundsOffset(pMT) +
-        pMT->GetRank() *
+        dac_cast<PTR_ArrayClass>(pMT->GetClass())->GetRank() *
         sizeof(INT32);
 }
 
@@ -189,6 +222,7 @@ inline TypeHandle ArrayBase::GetArrayElementTypeHandle() const
 {
     STATIC_CONTRACT_NOTHROW;
     STATIC_CONTRACT_GC_NOTRIGGER;
+    STATIC_CONTRACT_FORBID_FAULT;
     STATIC_CONTRACT_SUPPORTS_DAC;
 
     return GetGCSafeMethodTable()->GetArrayElementTypeHandle();
@@ -197,7 +231,7 @@ inline TypeHandle ArrayBase::GetArrayElementTypeHandle() const
 //===============================================================================
 // Returns true if this pMT is Nullable<T> for T is equivalent to paramMT
 
-FORCEINLINE BOOL Nullable::IsNullableForType(TypeHandle type, MethodTable* paramMT)
+__forceinline BOOL Nullable::IsNullableForType(TypeHandle type, MethodTable* paramMT)
 {
     if (type.IsTypeDesc())
         return FALSE;
@@ -226,6 +260,7 @@ inline TypeHandle Object::GetTypeHandle()
     {
         NOTHROW;
         GC_NOTRIGGER;
+        FORBID_FAULT;
         SUPPORTS_DAC;
     }
     CONTRACTL_END

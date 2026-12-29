@@ -15,7 +15,7 @@ namespace System.Text.Json.Serialization.Metadata
         private static JsonTypeInfo<T> CreateCore<T>(JsonConverter converter, JsonSerializerOptions options)
         {
             var typeInfo = new JsonTypeInfo<T>(converter, options);
-            PopulatePolymorphismMetadata(typeInfo, polymorphismOptions: null, typeClassifierFactory: null);
+            typeInfo.PopulatePolymorphismMetadata();
             typeInfo.MapInterfaceTypesToCallbacks();
 
             // Plug in any converter configuration -- should be run last.
@@ -31,7 +31,7 @@ namespace System.Text.Json.Serialization.Metadata
         {
             JsonConverter<T> converter = GetConverter(objectInfo);
             var typeInfo = new JsonTypeInfo<T>(converter, options);
-            if (objectInfo.ObjectWithParameterizedConstructorCreator is not null)
+            if (objectInfo.ObjectWithParameterizedConstructorCreator != null)
             {
                 // NB parameter metadata must be populated *before* property metadata
                 // so that properties can be linked to their associated parameters.
@@ -44,7 +44,7 @@ namespace System.Text.Json.Serialization.Metadata
                 typeInfo.CreateObjectForExtensionDataProperty = ((JsonTypeInfo)typeInfo).CreateObject;
             }
 
-            if (objectInfo.PropertyMetadataInitializer is not null)
+            if (objectInfo.PropertyMetadataInitializer != null)
             {
                 typeInfo.SourceGenDelayedPropertyInitializer = objectInfo.PropertyMetadataInitializer;
             }
@@ -56,9 +56,7 @@ namespace System.Text.Json.Serialization.Metadata
             typeInfo.ConstructorAttributeProviderFactory = objectInfo.ConstructorAttributeProviderFactory;
             typeInfo.SerializeHandler = objectInfo.SerializeHandler;
             typeInfo.NumberHandling = objectInfo.NumberHandling;
-
-            PopulatePolymorphismMetadata(typeInfo, objectInfo.PolymorphismOptions, objectInfo.TypeClassifierFactory);
-
+            typeInfo.PopulatePolymorphismMetadata();
             typeInfo.MapInterfaceTypesToCallbacks();
 
             // Plug in any converter configuration -- should be run last.
@@ -79,7 +77,7 @@ namespace System.Text.Json.Serialization.Metadata
         {
             ArgumentNullException.ThrowIfNull(collectionInfo);
 
-            converter = collectionInfo.SerializeHandler is not null
+            converter = collectionInfo.SerializeHandler != null
                 ? new JsonMetadataServicesConverter<T>(converter)
                 : converter;
 
@@ -93,8 +91,7 @@ namespace System.Text.Json.Serialization.Metadata
             typeInfo.CreateObjectWithArgs = createObjectWithArgs;
             typeInfo.AddMethodDelegate = addFunc;
             typeInfo.SetCreateObjectIfCompatible(collectionInfo.ObjectCreator);
-            PopulatePolymorphismMetadata(typeInfo, collectionInfo.PolymorphismOptions, collectionInfo.TypeClassifierFactory);
-
+            typeInfo.PopulatePolymorphismMetadata();
             typeInfo.MapInterfaceTypesToCallbacks();
 
             // Plug in any converter configuration -- should be run last.
@@ -106,44 +103,14 @@ namespace System.Text.Json.Serialization.Metadata
         private static JsonConverter<T> GetConverter<T>(JsonObjectInfoValues<T> objectInfo)
         {
 #pragma warning disable CS8714 // Nullability of type argument 'T' doesn't match 'notnull' constraint.
-            JsonConverter<T> converter = objectInfo.ObjectWithParameterizedConstructorCreator is not null
+            JsonConverter<T> converter = objectInfo.ObjectWithParameterizedConstructorCreator != null
                 ? new LargeObjectWithParameterizedConstructorConverter<T>()
                 : new ObjectDefaultConverter<T>();
 #pragma warning restore CS8714
 
-            return objectInfo.SerializeHandler is not null
+            return objectInfo.SerializeHandler != null
                 ? new JsonMetadataServicesConverter<T>(converter)
                 : converter;
-        }
-
-        private static void PopulatePolymorphismMetadata(
-            JsonTypeInfo typeInfo,
-            JsonPolymorphismOptions? polymorphismOptions,
-            JsonTypeClassifierFactory? typeClassifierFactory)
-        {
-            if (polymorphismOptions is null)
-            {
-                // Older versions of the source generator do not populate polymorphism options,
-                // so attempt to populate it from attributes at runtime.
-                polymorphismOptions = JsonPolymorphismOptions.CreateFromAttributeDeclarations(typeInfo.Type, out _);
-                typeClassifierFactory = null;
-            }
-            else if (polymorphismOptions.IsEmpty)
-            {
-                // An empty options instance indicates no polymorphism metadata was provided at compile time.
-                polymorphismOptions = null;
-                typeClassifierFactory = null;
-            }
-
-            if (polymorphismOptions is not null)
-            {
-                typeInfo.SetPolymorphismOptions(polymorphismOptions);
-                if (typeClassifierFactory is not null || typeInfo.Options.TypeClassifiers.Count > 0)
-                {
-                    typeInfo.TypeClassifierFactory = typeClassifierFactory;
-                    typeInfo.TypeClassifierResolutionPending = true;
-                }
-            }
         }
 
         private static void PopulateParameterInfoValues(JsonTypeInfo typeInfo, Func<JsonParameterInfoValues[]?>? paramFactory)
@@ -165,7 +132,7 @@ namespace System.Text.Json.Serialization.Metadata
         {
             Debug.Assert(typeInfo.Kind is JsonTypeInfoKind.Object);
             Debug.Assert(!typeInfo.IsConfigured);
-            Debug.Assert(typeInfo.Type != typeof(object));
+            Debug.Assert(typeInfo.Type != JsonTypeInfo.ObjectType);
             Debug.Assert(typeInfo.Converter.ElementType is null);
 
             JsonSerializerContext? context = typeInfo.Options.TypeInfoResolver as JsonSerializerContext;
@@ -181,21 +148,11 @@ namespace System.Text.Json.Serialization.Metadata
                 {
                     if (jsonPropertyInfo.SrcGen_HasJsonInclude)
                     {
-                        if (jsonPropertyInfo.Get is null && jsonPropertyInfo.Set is null)
-                        {
-                            // [JsonInclude] property is inaccessible and the source generator
-                            // did not provide getter/setter delegates (e.g. older generator).
-                            Debug.Assert(jsonPropertyInfo.MemberName is not null, "MemberName is not set by source gen");
-                            ThrowHelper.ThrowInvalidOperationException_JsonIncludeOnInaccessibleProperty(jsonPropertyInfo.MemberName, jsonPropertyInfo.DeclaringType);
-                        }
+                        Debug.Assert(jsonPropertyInfo.MemberName != null, "MemberName is not set by source gen");
+                        ThrowHelper.ThrowInvalidOperationException_JsonIncludeOnInaccessibleProperty(jsonPropertyInfo.MemberName, jsonPropertyInfo.DeclaringType);
+                    }
 
-                        // Non-public [JsonInclude] property with getter/setter delegates provided
-                        // via UnsafeAccessor or reflection fallback — treat it as a valid property.
-                    }
-                    else
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
                 if (jsonPropertyInfo.MemberType == MemberTypes.Field && !jsonPropertyInfo.SrcGen_HasJsonInclude && !typeInfo.Options.IncludeFields)
@@ -249,11 +206,11 @@ namespace System.Text.Json.Serialization.Metadata
             string? name;
 
             // Property name settings.
-            if (declaredJsonPropertyName is not null)
+            if (declaredJsonPropertyName != null)
             {
                 name = declaredJsonPropertyName;
             }
-            else if (propertyInfo.Options.PropertyNamingPolicy is null)
+            else if (propertyInfo.Options.PropertyNamingPolicy == null)
             {
                 name = declaredPropertyName;
             }
@@ -263,7 +220,7 @@ namespace System.Text.Json.Serialization.Metadata
             }
 
             // Compat: We need to do validation before we assign Name so that we get InvalidOperationException rather than ArgumentNullException
-            if (name is null)
+            if (name == null)
             {
                 ThrowHelper.ThrowInvalidOperationException_SerializerPropertyNameNull(propertyInfo);
             }

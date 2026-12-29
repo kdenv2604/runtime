@@ -268,14 +268,30 @@ namespace System.Net.WebSockets.Compression
 
         private ZLibStreamHandle CreateInflater()
         {
+            ZLibStreamHandle? stream = null;
+            ErrorCode errorCode;
+
             try
             {
-                return ZLibStreamHandle.CreateForInflate(_windowBits);
+                errorCode = CreateZLibStreamForInflate(out stream, _windowBits);
             }
-            catch (Exception ex)
+            catch (Exception exception)
             {
-                throw new WebSocketException(ex.Message, ex.InnerException);
+                stream?.Dispose();
+                throw new WebSocketException(SR.ZLibErrorDLLLoadError, exception);
             }
+
+            if (errorCode == ErrorCode.Ok)
+            {
+                return stream;
+            }
+
+            stream.Dispose();
+
+            string message = errorCode == ErrorCode.MemError
+                ? SR.ZLibErrorNotEnoughMemory
+                : SR.Format(SR.ZLibErrorUnexpected, (int)errorCode);
+            throw new WebSocketException(message);
         }
     }
 }

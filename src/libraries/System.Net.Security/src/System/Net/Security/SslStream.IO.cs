@@ -19,7 +19,6 @@ namespace System.Net.Security
         internal new Stream InnerStream => base.InnerStream;
         private NestedState _nestedAuth;
         private bool _isRenego;
-        private bool _isReAuthentication;
 
         private TlsFrameHelper.TlsFrameInfo _lastFrame;
 
@@ -83,6 +82,24 @@ namespace System.Net.Security
                 {
                     NetSecurityTelemetry.Log.ConnectionClosed(GetSslProtocolInternal());
                 }
+            }
+        }
+
+        private ProtocolToken EncryptData(ReadOnlyMemory<byte> buffer)
+        {
+            ThrowIfExceptionalOrNotAuthenticated();
+
+            lock (_handshakeLock)
+            {
+                if (_handshakeWaiter != null)
+                {
+                    ProtocolToken token = default;
+                    // avoid waiting under lock.
+                    token.Status = new SecurityStatusPal(SecurityStatusPalErrorCode.TryAgain);
+                    return token;
+                }
+
+                return Encrypt(buffer);
             }
         }
 
@@ -160,14 +177,12 @@ namespace System.Net.Security
         private async Task ReplyOnReAuthenticationAsync<TIOAdapter>(byte[]? buffer, CancellationToken cancellationToken)
             where TIOAdapter : IReadWriteAdapter
         {
-            _isReAuthentication = true;
             try
             {
                 await ForceAuthenticationAsync<TIOAdapter>(receiveFirst: false, buffer, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
-                _isReAuthentication = false;
                 _handshakeWaiter!.SetResult(true);
                 _handshakeWaiter = null;
             }
@@ -244,18 +259,6 @@ namespace System.Net.Security
                 }
                 while (token.Status.ErrorCode == SecurityStatusPalErrorCode.ContinueNeeded);
 
-                if (token.Failed)
-                {
-                    Exception? exception = token.GetException();
-                    if (exception is not AuthenticationException)
-                    {
-                        exception = new AuthenticationException(SR.net_auth_SSPI, exception);
-                    }
-
-                    // Any alert in the failed token has already been sent to the peer.
-                    SendAuthResetSignal(default, ExceptionDispatchInfo.Capture(exception));
-                }
-
                 CompleteHandshake(_sslAuthenticationOptions);
             }
             finally
@@ -296,28 +299,9 @@ namespace System.Net.Security
 #if TARGET_APPLE
                 if (SslStreamPal.ShouldUseAsyncSecurityContext(_sslAuthenticationOptions))
                 {
+                    Debug.Assert(_sslAuthenticationOptions.IsClient);
                     byte[]? dummy = null;
-                    if (_sslAuthenticationOptions.IsClient)
-                    {
-                        AcquireClientCredentials(ref dummy, true);
-                    }
-                    else if (_sslAuthenticationOptions.ServerCertSelectionDelegate is null &&
-                             _sslAuthenticationOptions.CertSelectionDelegate is { } certSelectionDelegate)
-                    {
-                        // Match legacy SecureTransport PAL: when CertSelectionDelegate is
-                        // configured and returns null, surface NotSupportedException
-                        // instead of timing out the handshake.
-                        var tempCollection = new X509CertificateCollection();
-                        if (_sslAuthenticationOptions.CertificateContext?.TargetCertificate is X509Certificate2 ctx)
-                        {
-                            tempCollection.Add(ctx);
-                        }
-                        X509Certificate? selected = certSelectionDelegate(this, string.Empty, tempCollection, null, Array.Empty<string>());
-                        if (selected is null)
-                        {
-                            throw new NotSupportedException(SR.net_ssl_io_no_server_cert);
-                        }
-                    }
+                    AcquireClientCredentials(ref dummy, true);
 
                     Task<Exception?> handshakeTask = SslStreamPal.AsyncHandshakeAsync(ref _securityContext, this, cancellationToken);
                     await TIOAdapter.WaitAsync(handshakeTask).ConfigureAwait(false);
@@ -333,10 +317,6 @@ namespace System.Net.Security
 
                     CompleteHandshake(_sslAuthenticationOptions);
                     return;
-                }
-                else
-                {
-                    _sslAuthenticationOptions.ForceSyncPal = true;
                 }
 #endif // TARGET_APPLE
 
@@ -412,14 +392,6 @@ namespace System.Net.Security
                             throw new AuthenticationException(SR.Format(SR.net_auth_tls_alert, _lastFrame.AlertDescription.ToString()), token.GetException());
                         }
 
-                        if (token.Status.ErrorCode == SecurityStatusPalErrorCode.CertValidationFailed && token.GetException() is Exception certException)
-                        {
-                            // The cert-validation path carries the user-visible exception directly;
-                            // throw it without wrapping to preserve parity with the SendAuthResetSignal
-                            // path used after handshake completion on all platforms.
-                            ExceptionDispatchInfo.Throw(certException);
-                        }
-
                         throw new AuthenticationException(SR.net_auth_SSPI, token.GetException());
                     }
                     else if (token.Status.ErrorCode == SecurityStatusPalErrorCode.OK)
@@ -470,10 +442,6 @@ namespace System.Net.Security
                 throw new IOException(SR.net_io_eof);
             }
 
-#pragma warning disable CS0618
-            int handshakeTypeOffset = _lastFrame.Header.Version == SslProtocols.Ssl2 ? HandshakeTypeOffsetSsl2 : HandshakeTypeOffsetTls;
-#pragma warning restore CS0618
-
             // At this point, we have at least one TLS frame.
             switch (_lastFrame.Header.Type)
             {
@@ -484,33 +452,19 @@ namespace System.Net.Security
                     }
                     break;
                 case TlsContentType.Handshake:
-                    if (frameSize <= handshakeTypeOffset)
-                    {
-                        throw new IOException(SR.net_ssl_io_frame);
-                    }
-
-                    if (!_isRenego && _buffer.EncryptedReadOnlySpan[handshakeTypeOffset] == (byte)TlsHandshakeType.ClientHello &&
+#pragma warning disable CS0618
+                    if (!_isRenego && _buffer.EncryptedReadOnlySpan[_lastFrame.Header.Version == SslProtocols.Ssl2 ? HandshakeTypeOffsetSsl2 : HandshakeTypeOffsetTls] == (byte)TlsHandshakeType.ClientHello &&
                         _sslAuthenticationOptions!.IsServer) // guard against malicious endpoints. We should not see ClientHello on client.
+#pragma warning restore CS0618
                     {
-                        TlsFrameHelper.ProcessingOptions options = TlsFrameHelper.ProcessingOptions.ServerName;
-
+                        TlsFrameHelper.ProcessingOptions options = NetEventSource.Log.IsEnabled() ?
+                                                                    TlsFrameHelper.ProcessingOptions.All :
+                                                                    TlsFrameHelper.ProcessingOptions.ServerName;
                         if (OperatingSystem.IsMacOS() && _sslAuthenticationOptions.IsServer)
                         {
                             // macOS cannot process ALPN on server at the moment.
                             // We fallback to our own process similar to SNI bellow.
-                            // This will allocate.
                             options |= TlsFrameHelper.ProcessingOptions.RawApplicationProtocol;
-                        }
-
-                        if (NetEventSource.Log.IsEnabled())
-                        {
-                            options |= TlsFrameHelper.ProcessingOptions.ApplicationProtocol | TlsFrameHelper.ProcessingOptions.Versions;
-                        }
-
-                        if (_sslAuthenticationOptions.ServerOptionDelegate != null)
-                        {
-                            // We need to process supported versions extension to pass it to user callback.
-                            options |= TlsFrameHelper.ProcessingOptions.Versions;
                         }
 
                         // Process SNI from Client Hello message
@@ -550,19 +504,6 @@ namespace System.Net.Security
                     }
                     break;
 
-            }
-
-            // Per TLS spec, the first message from the client must be ClientHello.
-            // If we are the server and haven't started the security context yet
-            // (_securityContext == null), reject any frame that is not a ClientHello.
-            if (_sslAuthenticationOptions!.IsServer && _securityContext == null)
-            {
-                bool isClientHello = _lastFrame.Header.Type == TlsContentType.Handshake &&
-                    _buffer.EncryptedReadOnlySpan[handshakeTypeOffset] == (byte)TlsHandshakeType.ClientHello;
-                if (!isClientHello)
-                {
-                    throw new AuthenticationException(SR.net_ssl_io_frame);
-                }
             }
 
             return frameSize;
@@ -666,35 +607,11 @@ namespace System.Net.Security
             }
 #endif
 
-            sslPolicyErrors = SslPolicyErrors.None;
-#pragma warning disable CS0162 // unreachable code on some platforms
-            if (!SslStreamPal.CertValidationInCallback)
+            if (!VerifyRemoteCertificate(_sslAuthenticationOptions.CertValidationDelegate, _sslAuthenticationOptions.CertificateContext?.Trust, ref alertToken, out sslPolicyErrors, out chainStatus))
             {
-                if (!VerifyRemoteCertificate(_sslAuthenticationOptions.CertificateContext?.Trust, ref alertToken, ref sslPolicyErrors, out chainStatus))
-                {
-                    _handshakeCompleted = false;
-                    return false;
-                }
+                _handshakeCompleted = false;
+                return false;
             }
-            else if (_remoteCertificate is null)
-            {
-                // CertVerifyCallback was not called during the handshake. This happens when:
-                // 1. The session was resumed — the cert is available from the SSL handle
-                //    but OpenSSL skips the verify callback.
-                // 2. The peer didn't provide a certificate at all.
-                // In both cases, run VerifyRemoteCertificate to invoke the user's callback
-                // and perform full validation.
-                if (!VerifyRemoteCertificate(_sslAuthenticationOptions.CertificateContext?.Trust, ref alertToken, ref sslPolicyErrors, out chainStatus))
-                {
-                    _handshakeCompleted = false;
-                    return false;
-                }
-            }
-            else
-            {
-                chainStatus = X509ChainStatusFlags.NoError;
-            }
-#pragma warning restore CS0162 // unreachable code on some platforms
 
             _handshakeCompleted = true;
             return true;
@@ -705,26 +622,21 @@ namespace System.Net.Security
             ProtocolToken alertToken = default;
             if (!CompleteHandshake(ref alertToken, out SslPolicyErrors sslPolicyErrors, out X509ChainStatusFlags chainStatus))
             {
-                SendAuthResetSignal(new ReadOnlySpan<byte>(alertToken.Payload), ExceptionDispatchInfo.Capture(CreateCertificateValidationException(sslAuthenticationOptions, sslPolicyErrors, chainStatus)));
-            }
-        }
-
-        internal static Exception CreateCertificateValidationException(SslAuthenticationOptions options, SslPolicyErrors sslPolicyErrors, X509ChainStatusFlags chainStatus)
-        {
-            if (options.CertValidationDelegate != null)
-            {
-                // there may be some chain errors but the decision was made by custom callback. Details should be tracing if enabled.
-                return ExceptionDispatchInfo.SetCurrentStackTrace(new AuthenticationException(SR.net_ssl_io_cert_custom_validation, null));
-            }
-            else if (sslPolicyErrors == SslPolicyErrors.RemoteCertificateChainErrors && chainStatus != X509ChainStatusFlags.NoError)
-            {
-                // We failed only because of chain and we have some insight.
-                return ExceptionDispatchInfo.SetCurrentStackTrace(new AuthenticationException(SR.Format(SR.net_ssl_io_cert_chain_validation, chainStatus), null));
-            }
-            else
-            {
-                // Simple add sslPolicyErrors as crude info.
-                return ExceptionDispatchInfo.SetCurrentStackTrace(new AuthenticationException(SR.Format(SR.net_ssl_io_cert_validation, sslPolicyErrors), null));
+                if (sslAuthenticationOptions!.CertValidationDelegate != null)
+                {
+                    // there may be some chain errors but the decision was made by custom callback. Details should be tracing if enabled.
+                    SendAuthResetSignal(new ReadOnlySpan<byte>(alertToken.Payload), ExceptionDispatchInfo.Capture(new AuthenticationException(SR.net_ssl_io_cert_custom_validation, null)));
+                }
+                else if (sslPolicyErrors == SslPolicyErrors.RemoteCertificateChainErrors && chainStatus != X509ChainStatusFlags.NoError)
+                {
+                    // We failed only because of chain and we have some insight.
+                    SendAuthResetSignal(new ReadOnlySpan<byte>(alertToken.Payload), ExceptionDispatchInfo.Capture(new AuthenticationException(SR.Format(SR.net_ssl_io_cert_chain_validation, chainStatus), null)));
+                }
+                else
+                {
+                    // Simple add sslPolicyErrors as crude info.
+                    SendAuthResetSignal(new ReadOnlySpan<byte>(alertToken.Payload), ExceptionDispatchInfo.Capture(new AuthenticationException(SR.Format(SR.net_ssl_io_cert_validation, sslPolicyErrors), null)));
+                }
             }
         }
 
@@ -848,7 +760,6 @@ namespace System.Net.Security
         }
 
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        [RuntimeAsyncMethodGeneration(false)]
         private async ValueTask<int> EnsureFullTlsFrameAsync<TIOAdapter>(CancellationToken cancellationToken, int estimatedSize)
             where TIOAdapter : IReadWriteAdapter
         {
@@ -885,7 +796,7 @@ namespace System.Net.Security
                 }
 
                 _buffer.Commit(bytesRead);
-                if (frameSize == UnknownTlsFrameLength && _buffer.EncryptedLength >= TlsFrameHelper.HeaderSize)
+                if (frameSize == int.MaxValue && _buffer.EncryptedLength > TlsFrameHelper.HeaderSize)
                 {
                     // recalculate frame size if needed e.g. we could not get it before.
                     frameSize = GetFrameSize(_buffer.EncryptedReadOnlySpan);
@@ -896,8 +807,47 @@ namespace System.Net.Security
             return frameSize;
         }
 
+        private SecurityStatusPal DecryptData(int frameSize)
+        {
+            SecurityStatusPal status;
+
+            lock (_handshakeLock)
+            {
+                ThrowIfExceptionalOrNotAuthenticated();
+
+                // Decrypt will decrypt in-place and modify these to point to the actual decrypted data, which may be smaller.
+                status = Decrypt(_buffer.EncryptedSpanSliced(frameSize), out int decryptedOffset, out int decryptedCount);
+                _buffer.OnDecrypted(decryptedOffset, decryptedCount, frameSize);
+
+                if (status.ErrorCode == SecurityStatusPalErrorCode.Renegotiate)
+                {
+                    // The status indicates that peer wants to renegotiate. (Windows only)
+                    // In practice, there can be some other reasons too - like TLS1.3 session creation
+                    // of alert handling. We need to pass the data to lsass and it is not safe to do parallel
+                    // write any more as that can change TLS state and the EncryptData() can fail in strange ways.
+
+                    // To handle this we call DecryptData() under lock and we create TCS waiter.
+                    // EncryptData() checks that under same lock and if it exist it will not call low-level crypto.
+                    // Instead it will wait synchronously or asynchronously and it will try again after the wait.
+                    // The result will be set when ReplyOnReAuthenticationAsync() is finished e.g. lsass business is over.
+                    // If that happen before EncryptData() runs, _handshakeWaiter will be set to null
+                    // and EncryptData() will work normally e.g. no waiting, just exclusion with DecryptData()
+
+                    if (_sslAuthenticationOptions.AllowRenegotiation || SslProtocol == SslProtocols.Tls13 || _nestedAuth != NestedState.StreamNotInUse)
+                    {
+                        // create TCS only if we plan to proceed. If not, we will throw later outside of the lock.
+                        // Tls1.3 does not have renegotiation. However on Windows this error code is used
+                        // for session management e.g. anything lsass needs to see.
+                        // We also allow it when explicitly requested using RenegotiateAsync().
+                        _handshakeWaiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    }
+                }
+            }
+
+            return status;
+        }
+
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        [RuntimeAsyncMethodGeneration(false)]
         private async ValueTask<int> ReadAsyncInternal<TIOAdapter>(Memory<byte> buffer, CancellationToken cancellationToken)
             where TIOAdapter : IReadWriteAdapter
         {
@@ -956,13 +906,7 @@ namespace System.Net.Security
                         break;
                     }
 
-                    // Pass the user buffer to DecryptData so PALs that support it can decrypt directly
-                    // into the destination, avoiding a CopyDecryptedData memcpy. When the renegotiate
-                    // path is in flight we suppress the direct path by passing an empty span - the PAL
-                    // will fall back to in-place decrypt and the existing CopyDecryptedData path runs.
-                    Span<byte> destination = _handshakeWaiter == null ? buffer.Span : default;
-                    SecurityStatusPal status = DecryptData(payloadBytes, destination, out int directWritten);
-
+                    SecurityStatusPal status = DecryptData(payloadBytes);
                     if (status.ErrorCode != SecurityStatusPalErrorCode.OK)
                     {
                         byte[]? extraBuffer = null;
@@ -997,16 +941,7 @@ namespace System.Net.Security
                         }
                     }
 
-                    if (directWritten > 0)
-                    {
-                        processedLength += directWritten;
-                        buffer = buffer.Slice(directWritten);
-                        if (buffer.IsEmpty)
-                        {
-                            break;
-                        }
-                    }
-                    else if (_buffer.DecryptedLength > 0)
+                    if (_buffer.DecryptedLength > 0)
                     {
                         // This will either copy data from rented buffer or adjust final buffer as needed.
                         // In both cases _decryptedBytesOffset and _decryptedBytesCount will be updated as needed.

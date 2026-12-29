@@ -1,9 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
-
-using Internal.Text;
 using Internal.TypeSystem;
 
 namespace Internal.IL.Stubs
@@ -23,7 +20,7 @@ namespace Internal.IL.Stubs
             TypeSystemContext context = owningType.Context;
 
             Signature = new MethodSignature(MethodSignatureFlags.Static, 0,
-                context.SystemModule.GetKnownType("System.Reflection"u8, "Assembly"u8), TypeDesc.EmptyTypes);
+                context.SystemModule.GetKnownType("System.Reflection", "Assembly"), TypeDesc.EmptyTypes);
         }
 
         public override TypeSystemContext Context
@@ -39,11 +36,11 @@ namespace Internal.IL.Stubs
             get;
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "GetExecutingAssembly_"u8.Append(ExecutingAssembly.Name);
+                return $"GetExecutingAssembly_{ExecutingAssembly.GetName().Name}";
             }
         }
 
@@ -70,7 +67,7 @@ namespace Internal.IL.Stubs
             ILEmitter emit = new ILEmitter();
             ILCodeStream codeStream = emit.NewCodeStream();
 
-            MethodDesc classlibHelper = Context.GetHelperEntryPoint("ReflectionHelpers"u8, "GetExecutingAssembly"u8);
+            MethodDesc classlibHelper = Context.GetHelperEntryPoint("ReflectionHelpers", "GetExecutingAssembly");
 
             // Use the global module type as "a type from the assembly that has metadata"
             // Our reflection policy always makes sure this has metadata.

@@ -11,8 +11,7 @@ namespace Mono.Linker.Tests.Cases.LinkXml
         }
 
         [Kept]
-        [KeptBaseType(typeof(Base))]
-        class Unused : Base
+        class Unused
         {
             [Kept]
             public int Field1;
@@ -67,16 +66,6 @@ namespace Mono.Linker.Tests.Cases.LinkXml
             internal static void Method6()
             {
             }
-        }
-
-        [Kept]
-        class Base
-        {
-            public int PublicField;
-            protected int ProtectedField;
-            private int PrivateField;
-
-            public static int StaticField;
         }
     }
 }

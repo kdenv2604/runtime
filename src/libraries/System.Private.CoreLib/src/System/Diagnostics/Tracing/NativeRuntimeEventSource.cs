@@ -12,7 +12,7 @@ namespace System.Diagnostics.Tracing
     /// Microsoft-Windows-DotNETRuntime provider and will throw a NotImplementedException without hand-written overloads of the Events.
     /// To have a runtime event be fired from the managed code, you need to add a managed definition for that event
     /// and call into the native runtime that invoke the appropriate native sinks for the platform (i.e. ETW, EventPipe, LTTng).
-    /// To see some examples of this, refer to NativeRuntimeEventSource.Events.NativeSinks.cs and NativeRuntimeEventSource.Events.cs.
+    /// To see some examples of this, refer to NativeRuntimeEventSource.Threading.NativeSinks.cs and NativeRuntimeEventSource.Threading.cs.
     /// Then, modify NativeRuntimeEventSourceGenerator.cs to skip over the event so that it doesn't generate the dummy method.
     ///
     /// The events in NativeRuntimeEventSource.*.NativeSinks.cs do not call into the typical WriteEvent* APIs unlike most EventSources because that results in the
@@ -23,6 +23,7 @@ namespace System.Diagnostics.Tracing
     /// for the native platform.
     /// </summary>
     [EventSource(Guid = "E13C0D23-CCBC-4E12-931B-D9CC2EEE27E4", Name = EventSourceName)]
+    [EventSourceAutoGenerate]
     internal sealed partial class NativeRuntimeEventSource : EventSource
     {
         internal const string EventSourceName = "Microsoft-Windows-DotNETRuntime";
@@ -32,6 +33,10 @@ namespace System.Diagnostics.Tracing
         // multiple instances of the runtime within the same process, but then it seems unlikely that both instances' thread
         // pools would be in moderate use.
         private const ushort DefaultClrInstanceId = 0;
+
+        // Parameterized constructor to block initialization and ensure the EventSourceGenerator is creating the default constructor
+        // as you can't make a constructor partial.
+        private NativeRuntimeEventSource(int _) { }
 
 #if FEATURE_PERFTRACING
         /// <summary>

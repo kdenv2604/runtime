@@ -7,12 +7,17 @@
     <NoDefaultSlnGenSolutionFolder>true</NoDefaultSlnGenSolutionFolder>
   </PropertyGroup>
 
-  <Import Project="NetCoreAppLibraryProjectReferences.props" />
-
+  <!-- Reference all NetCoreAppCurrent shared framework generator projects. -->
   <ItemGroup>
-    <ProjectReference Include="@(NetCoreAppLibraryGeneratorProject)"
-                      GlobalPropertiesToRemove="LibrariesRuntimeFlavor;RuntimeFlavor"
-                      SetTargetFramework="TargetFramework=netstandard2.0" />
+    <AnyProject Include="$(MSBuildThisFileDirectory)*\gen\**\*.*proj"
+                Exclude="@(ProjectExclusions)"
+                OriginalIdentity="%(Identity)" />
+    <AnyProjectWithProjectName Include="@(AnyProject->Metadata('Filename'))" />
+    <NonNetCoreAppProjectWithProjectName Include="@(AnyProjectWithProjectName)"
+                                         Exclude="@(NetCoreAppLibraryGenerator)" />
+    <NetCoreAppProjectWithProjectName Include="@(AnyProjectWithProjectName)"
+                                      Exclude="@(NonNetCoreAppProjectWithProjectName)" />
+    <ProjectReference Include="@(NetCoreAppProjectWithProjectName->Metadata('OriginalIdentity'))" />
   </ItemGroup>
 
 </Project>

@@ -97,9 +97,9 @@ namespace Internal.TypeSystem
         {
             switch (name)
             {
-                case "System.__Canon":
+                case TypeSystem.CanonType.FullName:
                     return CanonType;
-                case "System.__UniversalCanon":
+                case TypeSystem.UniversalCanonType.FullName:
                     return UniversalCanonType;
             }
 

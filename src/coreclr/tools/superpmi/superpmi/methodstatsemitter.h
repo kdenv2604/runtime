@@ -15,7 +15,7 @@ class MethodStatsEmitter
 
 private:
     char*  statsTypes;
-    FILE*  hStatsFile;
+    HANDLE hStatsFile;
 
 public:
     MethodStatsEmitter(char* nameOfInput);

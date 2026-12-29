@@ -16,17 +16,45 @@ namespace System.Security.Cryptography.X509Certificates
     {
         public DSA? GetDSAPrivateKey()
         {
-            throw new PlatformNotSupportedException(SR.Format(SR.Cryptography_AlgorithmNotSupported, nameof(DSA)));
+            if (_identityHandle == null)
+                return null;
+
+            Debug.Assert(!_identityHandle.IsInvalid);
+            SafeSecKeyRefHandle publicKey = Interop.AppleCrypto.X509GetPublicKey(_certHandle);
+            SafeSecKeyRefHandle privateKey = Interop.AppleCrypto.X509GetPrivateKeyFromIdentity(_identityHandle);
+
+            if (publicKey.IsInvalid)
+            {
+                // SecCertificateCopyKey returns null for DSA, so fall back to manually building it.
+                publicKey = Interop.AppleCrypto.ImportEphemeralKey(_certData.SubjectPublicKeyInfo, false);
+            }
+
+            privateKey.SetParentHandle(_certHandle);
+            return new DSAImplementation.DSASecurityTransforms(publicKey, privateKey);
         }
 
         public ICertificatePal CopyWithPrivateKey(DSA privateKey)
         {
-            throw new PlatformNotSupportedException(SR.Format(SR.Cryptography_AlgorithmNotSupported, nameof(DSA)));
+            var typedKey = privateKey as DSAImplementation.DSASecurityTransforms;
+
+            if (typedKey != null)
+            {
+                return CopyWithPrivateKey(typedKey.GetKeys().PrivateKey);
+            }
+
+            DSAParameters dsaParameters = privateKey.ExportParameters(true);
+
+            using (PinAndClear.Track(dsaParameters.X!))
+            using (typedKey = new DSAImplementation.DSASecurityTransforms())
+            {
+                typedKey.ImportParameters(dsaParameters);
+                return CopyWithPrivateKey(typedKey.GetKeys().PrivateKey);
+            }
         }
 
         public ICertificatePal CopyWithPrivateKey(ECDsa privateKey)
         {
-            var typedKey = privateKey as ECDsaImplementation.ECDsaAppleCrypto;
+            var typedKey = privateKey as ECDsaImplementation.ECDsaSecurityTransforms;
             byte[] ecPrivateKey;
 
             if (typedKey != null)
@@ -61,7 +89,7 @@ namespace System.Security.Cryptography.X509Certificates
 
         public ICertificatePal CopyWithPrivateKey(ECDiffieHellman privateKey)
         {
-            var typedKey = privateKey as ECDiffieHellmanImplementation.ECDiffieHellmanAppleCrypto;
+            var typedKey = privateKey as ECDiffieHellmanImplementation.ECDiffieHellmanSecurityTransforms;
             byte[] ecPrivateKey;
 
             if (typedKey != null)
@@ -102,7 +130,7 @@ namespace System.Security.Cryptography.X509Certificates
 
         public ICertificatePal CopyWithPrivateKey(RSA privateKey)
         {
-            var typedKey = privateKey as RSAImplementation.RSAAppleCrypto;
+            var typedKey = privateKey as RSAImplementation.RSASecurityTransforms;
 
             if (typedKey != null)
             {

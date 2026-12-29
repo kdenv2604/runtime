@@ -5,7 +5,6 @@ using System;
 using System.Reflection;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Threading.Tasks;
 using System.Diagnostics.CodeAnalysis;
 
 [UnconditionalSuppressMessage("Trimming", "IL2055", Justification = "MakeGenericType - Intentional")]
@@ -31,7 +30,6 @@ class Generics
         TestInstantiatingUnboxingStubs.Run();
         TestNameManglingCollisionRegression.Run();
         TestSimpleGVMScenarios.Run();
-        TestAsyncGVMScenarios.Run();
         TestGvmDelegates.Run();
         TestGvmDependencies.Run();
         TestGvmLookups.Run();
@@ -57,19 +55,11 @@ class Generics
         TestRecursionThroughGenericLookups.Run();
         TestRecursionInFields.Run();
         TestGvmLookupDependency.Run();
-        TestGvmInliningDependencies.Run();
-        TestGvmInliningWithAbstract.Run();
-        TestGenericInliningWithReflection.Run();
-        TestGenericInliningMethodGenericsOnly.Run();
-        TestGenericInliningTypeGenericsOnly.Run();
         Test99198Regression.Run();
         Test102259Regression.Run();
-        Test129093Regression.Run();
         Test104913Regression.Run();
         Test105397Regression.Run();
         Test105880Regression.Run();
-        Test130028Regression.Run();
-        Test137774Regression.Run();
         TestInterfaceGenericCornerCase.Run();
         Test115442Regression.Run();
         TestInvokeMemberCornerCaseInGenerics.Run();
@@ -82,7 +72,6 @@ class Generics
         TestInterfaceDispatchTemplateDependencies.Run();
         TestByRefLikeVTables.Run();
         TestFunctionPointerLoading.Run();
-        TestTemplateArrayLayout.Run();
 
         return 100;
     }
@@ -769,43 +758,6 @@ class Generics
             }
         }
 
-        interface IHierarchy
-        {
-            Type GetBaseArgument();
-            Type GetDerivedArgument();
-        }
-
-        struct Value<T> { }
-
-        class GenericBase<T>
-        {
-            public virtual Type GetBaseArgument() => typeof(T);
-        }
-
-        class Middle<T, U> : GenericBase<U>, IHierarchy
-        {
-            public virtual Type GetDerivedArgument() => typeof(T);
-        }
-
-        class ReferenceDerived<T> : Middle<T, string> { }
-        class ValueDerived<T> : Middle<T, int> { }
-        class NestedValueDerived<T> : Middle<T, Value<T>> { }
-
-        class EmptyDictionaryBase<T> : IHierarchy
-        {
-            public Type GetBaseArgument() => typeof(int);
-            public virtual Type GetDerivedArgument() => typeof(int);
-        }
-
-        class EmptyDictionaryDerived<T> : EmptyDictionaryBase<T>
-        {
-            public override Type GetDerivedArgument() => typeof(T);
-        }
-
-        class ReusedDictionaryDerived<T> : EmptyDictionaryDerived<T> { }
-
-        private static Type s_argument = typeof(TestSlotsInHierarchy);
-
         public static void Run()
         {
             var derived = new Derived<string>();
@@ -816,24 +768,6 @@ class Generics
 
             if (derived.Cast("Hello") != "Hello")
                 throw new Exception();
-
-            CheckHierarchy(new ReferenceDerived<object>(), typeof(object), typeof(string));
-            CheckHierarchy(new ValueDerived<object>(), typeof(object), typeof(int));
-            CheckHierarchy(new NestedValueDerived<object>(), typeof(object), typeof(Value<object>));
-            CheckHierarchy(new EmptyDictionaryDerived<object>(), typeof(object), typeof(int));
-            CheckHierarchy(new ReusedDictionaryDerived<object>(), typeof(object), typeof(int));
-
-            CheckHierarchy((IHierarchy)Activator.CreateInstance(typeof(ReferenceDerived<>).MakeGenericType(s_argument)), s_argument, typeof(string));
-            CheckHierarchy((IHierarchy)Activator.CreateInstance(typeof(ValueDerived<>).MakeGenericType(s_argument)), s_argument, typeof(int));
-            CheckHierarchy((IHierarchy)Activator.CreateInstance(typeof(NestedValueDerived<>).MakeGenericType(s_argument)), s_argument, typeof(Value<>).MakeGenericType(s_argument));
-            CheckHierarchy((IHierarchy)Activator.CreateInstance(typeof(EmptyDictionaryDerived<>).MakeGenericType(s_argument)), s_argument, typeof(int));
-            CheckHierarchy((IHierarchy)Activator.CreateInstance(typeof(ReusedDictionaryDerived<>).MakeGenericType(s_argument)), s_argument, typeof(int));
-        }
-
-        private static void CheckHierarchy(IHierarchy value, Type derivedArgument, Type baseArgument)
-        {
-            if (value.GetBaseArgument() != baseArgument || value.GetDerivedArgument() != derivedArgument)
-                throw new Exception("Unexpected hierarchy dictionary");
         }
     }
 
@@ -1604,23 +1538,6 @@ class Generics
             if (s_NumErrors != 0)
                 throw new Exception();
         }
-    }
-
-    class TestAsyncGVMScenarios
-    {
-        public static void Run()
-        {
-            RunAsync().Wait();
-        }
-
-        static async Task RunAsync()
-        {
-            await new TestAsyncGVMScenarios().AsyncGvm1<object>();
-        }
-
-        public virtual async Task AsyncGvm1<T>() => await AsyncGvm2<T>();
-
-        public virtual async Task AsyncGvm2<T>() => await Task.CompletedTask;
     }
 
     class TestGvmDelegates
@@ -2587,25 +2504,11 @@ class Generics
     {
         struct Mine<T> { }
 
-        struct BranchMine<T> { }
-
         [MethodImpl(MethodImplOptions.NoInlining)]
         static bool CallWithNullable<T>(object m)
         {
             return m is T;
         }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        static bool CallWithNullableBranch<T>(object m)
-        {
-            if (m is T)
-                return Matched();
-
-            return false;
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        static bool Matched() => true;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         static bool CallWithReferenceType<T>(object m)
@@ -2619,15 +2522,6 @@ class Generics
                 throw new Exception();
 
             if (CallWithNullable<Nullable<Mine<object>>>(new Mine<string>()))
-                throw new Exception();
-
-            if (!CallWithNullableBranch<Nullable<BranchMine<object>>>(new BranchMine<object>()))
-                throw new Exception();
-
-            if (CallWithNullableBranch<Nullable<BranchMine<object>>>(new BranchMine<string>()))
-                throw new Exception();
-
-            if (CallWithNullableBranch<Nullable<BranchMine<object>>>(null))
                 throw new Exception();
 
             if (!CallWithReferenceType<object>(new Mine<object>()))
@@ -2777,128 +2671,6 @@ class Generics
                 if (!t.TypeHandle.Equals(typeof(delegate*<AlsoAlsoGen<Atom>, MyGen<Atom>>).TypeHandle))
                     throw new Exception();
             }
-        }
-    }
-
-    class TestTemplateArrayLayout
-    {
-        class Payload
-        {
-            public Payload() { }
-
-            public override string ToString() => "payload";
-        }
-
-        struct NoReferences<T>
-        {
-            public long Number;
-            public byte Tail;
-            public override string ToString() => $"{Number}:{Tail}";
-        }
-
-        struct AllReferences<T>
-        {
-            public T First;
-            public object Second;
-            public override string ToString() => $"{First}:{Second}";
-        }
-
-        struct MixedReferences<T>
-        {
-            public byte Head;
-            public T First;
-            public long Number;
-            public object Second;
-            public byte Tail;
-            public override string ToString() => $"{Head}:{First}:{Number}:{Second}:{Tail}";
-        }
-
-        interface ITest
-        {
-            void Run();
-        }
-
-        class Test<T> : ITest where T : new()
-        {
-            public void Run()
-            {
-                Check<T>(() => new T(), new T().ToString());
-                Check<NoReferences<T>>(
-                    () => new NoReferences<T> { Number = 123456789, Tail = 42 },
-                    "123456789:42");
-                Check<AllReferences<T>>(
-                    () => new AllReferences<T> { First = new T(), Second = new string('a', 23) },
-                    $"{new T()}:{new string('a', 23)}");
-                Check<MixedReferences<T>>(
-                    () => new MixedReferences<T> { Head = 17, First = new T(), Number = 123456789, Second = new string('b', 29), Tail = 42 },
-                    $"17:{new T()}:123456789:{new string('b', 29)}:42");
-                Check<MixedReferences<T>?>(
-                    () => new MixedReferences<T> { Head = 17, First = new T(), Number = 123456789, Second = new string('c', 31), Tail = 42 },
-                    $"17:{new T()}:123456789:{new string('c', 31)}:42");
-            }
-
-            private static void Check<TElement>(Func<TElement> createValue, string expected)
-            {
-                Type rankOneType = typeof(TElement).MakeArrayType(1);
-                if (rankOneType.IsSZArray || rankOneType.GetArrayRank() != 1 || rankOneType.TypeHandle.Equals(typeof(TElement[]).TypeHandle))
-                    throw new Exception($"Unexpected rank-one MD array type: {rankOneType}");
-
-                Array[] arrays =
-                [
-                    new TElement[3],
-                    new TElement[2, 3],
-                    new TElement[2, 2, 3],
-                ];
-
-                for (int i = 0; i < arrays.Length; i++)
-                {
-                    Array array = arrays[i];
-                    Type expectedType = i == 0 ? typeof(TElement[]) : typeof(TElement).MakeArrayType(i + 1);
-                    if (array.GetType() != expectedType)
-                        throw new Exception($"Unexpected array type: {array.GetType()}");
-
-                    Fill(array, createValue);
-                    GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-                }
-
-                foreach (Array array in arrays)
-                {
-                    foreach (object value in array)
-                    {
-                        if (value.ToString() != expected)
-                            throw new Exception($"Unexpected array value: {value}");
-                    }
-                }
-            }
-
-            [MethodImpl(MethodImplOptions.NoInlining)]
-            private static void Fill<TElement>(Array array, Func<TElement> createValue)
-            {
-                int[] indices = new int[array.Rank];
-                for (int i = 0; i < array.Length; i++)
-                {
-                    int remaining = i;
-                    for (int dimension = array.Rank - 1; dimension >= 0; dimension--)
-                    {
-                        indices[dimension] = remaining % array.GetLength(dimension);
-                        remaining /= array.GetLength(dimension);
-                    }
-
-                    array.SetValue(createValue(), indices);
-                }
-            }
-        }
-
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)]
-        private static Type s_payloadType = typeof(Payload);
-
-        public static void Run()
-        {
-            new Test<object>().Run();
-
-            Type testType = typeof(Test<>).MakeGenericType(s_payloadType);
-            ((ITest)Activator.CreateInstance(testType)).Run();
-            ((ITest)Activator.CreateInstance(testType)).Run();
         }
     }
 
@@ -3786,163 +3558,6 @@ class Generics
         }
     }
 
-    class TestGvmInliningDependencies
-    {
-        class Container<T>
-        {
-            public static int MyStaticField;
-        }
-
-        abstract class Base<T>
-        {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public virtual void VirtualMethod<TArg>()
-            {
-                Container<T>.MyStaticField = 3;
-            }
-        }
-
-        sealed class Derived : Base<IFoo>
-        {
-            public override void VirtualMethod<TArg>()
-            {
-                base.VirtualMethod<TArg>();
-            }
-        }
-
-        interface IFoo { }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        static Base<IFoo> Get() => new Derived();
-
-        public static void Run()
-        {
-            // Testing for compilation failures due to missing GVM dependencies.
-            // See: https://github.com/dotnet/runtime/issues/120847
-            Container<int>.MyStaticField = 3;
-            Get().VirtualMethod<object>();
-        }
-    }
-
-    // Additional testcases for GVM inlining dependencies with different inheritance patterns.
-    // See: https://github.com/dotnet/runtime/issues/120847
-    class TestGvmInliningWithAbstract
-    {
-        class Container<T>
-        {
-            public static int MyStaticField;
-        }
-
-        abstract class Base<T>
-        {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public abstract void VirtualMethod<TArg>();
-        }
-
-        class Mid<T> : Base<T>
-        {
-            public override void VirtualMethod<TArg>()
-            {
-                Container<T>.MyStaticField = 3;
-            }
-        }
-
-        sealed class Derived : Mid<IFoo>
-        {
-            public override void VirtualMethod<TArg>()
-            {
-                base.VirtualMethod<TArg>();
-            }
-        }
-
-        interface IFoo { }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        static Base<IFoo> Get() => new Derived();
-
-        public static void Run()
-        {
-            Container<int>.MyStaticField = 5;
-            Get().VirtualMethod<object>();
-        }
-    }
-
-    // Testcases for generic inlining with reflection.
-    // See: https://github.com/dotnet/runtime/issues/120847
-    class TestGenericInliningWithReflection
-    {
-        class Container<T> { }
-
-        class Base<T>
-        {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public string BaseMethod<U>() => new Container<T>().ToString();
-        }
-
-        class Derived : Base<object>
-        {
-            public string DerivedMethod<T>() where T : class => BaseMethod<T>();
-        }
-
-        static Type s_stringType = typeof(string);
-
-        public static void Run()
-        {
-            object r = typeof(Derived).GetMethod(nameof(Derived.DerivedMethod)).MakeGenericMethod(s_stringType).Invoke(new Derived(), []);
-            if (r is null || !r.ToString().Contains("Container"))
-                throw new Exception();
-        }
-    }
-
-    class TestGenericInliningMethodGenericsOnly
-    {
-        class Container<T> { }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static string CalleeMethod<T, U>() => new Container<T>().ToString();
-
-        public static string CallerMethod<T>() => CalleeMethod<object, T>();
-
-        static Type s_stringType = typeof(string);
-
-        public static void Run()
-        {
-            var r = typeof(TestGenericInliningMethodGenericsOnly).GetMethod(nameof(CallerMethod)).MakeGenericMethod(s_stringType).Invoke(null, []);
-            if (r is null || !r.ToString().Contains("Container"))
-                throw new Exception();
-        }
-    }
-
-    class TestGenericInliningTypeGenericsOnly
-    {
-        class Container<T> { }
-
-        class Base<T, U>
-        {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            public string BaseMethod()
-            {
-                return new Container<T>().ToString();
-            }
-        }
-
-        class Derived<T> : Base<object, T>
-        {
-            public string DerivedMethod() => base.BaseMethod();
-        }
-
-        static Type s_stringType = typeof(string);
-
-        public static void Run()
-        {
-            var type = typeof(Derived<>).MakeGenericType(s_stringType);
-            var instance = Activator.CreateInstance(type);
-            var r = type.GetMethod("DerivedMethod").Invoke(instance, null);
-            if (r is null || !r.ToString().Contains("Container"))
-                throw new Exception();
-        }
-    }
-
     class Test99198Regression
     {
         delegate void Set<T>(ref T t, IFoo ifoo);
@@ -4037,33 +3652,6 @@ class Generics
         }
     }
 
-    class Test129093Regression
-    {
-        class Gen<T>
-        {
-            [MethodImpl(MethodImplOptions.NoInlining)]
-            public static Type Method() => typeof(T);
-        }
-
-        // Inlineable generic method taking the address of a method that needs a generic context.
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static unsafe nint GetPtr<U>() => (nint)(delegate*<Type>)&Gen<U>.Method;
-
-        class Caller<X>
-        {
-            [MethodImpl(MethodImplOptions.NoInlining)]
-            public static nint Run() => GetPtr<X>();
-        }
-
-        public static unsafe void Run()
-        {
-            if (((delegate*<Type>)Caller<object>.Run())() != typeof(object))
-                throw new Exception();
-            if (((delegate*<Type>)Caller<string>.Run())() != typeof(string))
-                throw new Exception();
-        }
-    }
-
     class Test104913Regression
     {
         interface IFoo
@@ -4140,54 +3728,6 @@ class Generics
         public static void Run()
         {
             Console.WriteLine(new Baz());
-        }
-    }
-
-    class Test130028Regression
-    {
-        public class C
-        {
-            public static Array Create<T>() => new InlineArray65536<T>[1];
-            [InlineArray(65536)] struct InlineArray65536<T> { T field; }
-        }
-
-        public static void Run()
-        {
-            try
-            {
-                typeof(C).GetMethod("Create").MakeGenericMethod(typeof(object)).Invoke(null, []);
-            }
-            catch (TargetInvocationException e) when (e.InnerException is TypeLoadException)
-            {
-                return;
-            }
-
-            throw new Exception();
-        }
-    }
-
-    class Test137774Regression
-    {
-        public abstract class Base
-        {
-            public abstract T M<T>();
-        }
-
-        public class Mid<U> : Base
-        {
-            public override T M<T>() => default;
-        }
-
-        public sealed class Wrapper<U>(Mid<U> inner) : Base
-        {
-            public override T M<T>() => inner.M<T>();
-        }
-
-        public static void Run()
-        {
-            Base r = new Wrapper<string>(new Mid<string>());
-            if (r.M<int>() != 0)
-                throw new Exception();
         }
     }
 

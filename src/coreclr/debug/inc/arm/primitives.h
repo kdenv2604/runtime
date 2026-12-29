@@ -16,6 +16,7 @@
 #define THUMB_CODE 1
 #endif
 
+typedef ULONGLONG                   FPRegister64;
 typedef const BYTE                  CORDB_ADDRESS_TYPE;
 typedef DPTR(CORDB_ADDRESS_TYPE)    PTR_CORDB_ADDRESS_TYPE;
 
@@ -85,16 +86,16 @@ constexpr CorDebugRegister g_JITToCorDbgReg[] =
 //
 // inline function to access/modify the CONTEXT
 //
-inline void CORDbgSetIP(T_CONTEXT *context, LPVOID eip) {
+inline void CORDbgSetIP(DT_CONTEXT *context, LPVOID eip) {
     LIMITED_METHOD_CONTRACT;
 
     context->Pc = (UINT32)(size_t)eip;
 }
 
-inline CORDB_ADDRESS CORDbgGetSP(const T_CONTEXT * context) {
+inline LPVOID CORDbgGetSP(const DT_CONTEXT * context) {
     LIMITED_METHOD_CONTRACT;
 
-    return (CORDB_ADDRESS)(context->Sp);
+    return (LPVOID)(size_t)(context->Sp);
 }
 
 inline void CORDbgSetSP(DT_CONTEXT *context, LPVOID esp) {
@@ -116,9 +117,12 @@ inline LPVOID CORDbgGetFP(DT_CONTEXT* context)
     return (LPVOID)(UINT_PTR)0;
 }
 
+// compare the EIP, ESP, and EBP
 inline BOOL CompareControlRegisters(const DT_CONTEXT * pCtx1, const DT_CONTEXT * pCtx2)
 {
     LIMITED_METHOD_DAC_CONTRACT;
+
+    // @ARMTODO: Sort out frame registers
 
     if ((pCtx1->Pc == pCtx2->Pc) &&
         (pCtx1->Sp == pCtx2->Sp))
@@ -167,13 +171,13 @@ inline void CORDbgSetInstruction(CORDB_ADDRESS_TYPE* address,
 
 class Thread;
 // Enable single stepping.
-void SetSSFlag(T_CONTEXT *pCtx, Thread *pThread);
+void SetSSFlag(DT_CONTEXT *pCtx, Thread *pThread);
 
 // Disable single stepping
-void UnsetSSFlag(T_CONTEXT *pCtx, Thread *pThread);
+void UnsetSSFlag(DT_CONTEXT *pCtx, Thread *pThread);
 
 // Check if single stepping is enabled.
-bool IsSSFlagEnabled(T_CONTEXT *pCtx, Thread *pThread);
+bool IsSSFlagEnabled(DT_CONTEXT *pCtx, Thread *pThread);
 
 #include "arm_primitives.h"
 #endif // PRIMITIVES_H_

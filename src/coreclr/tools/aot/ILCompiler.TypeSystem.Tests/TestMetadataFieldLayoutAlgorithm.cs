@@ -30,26 +30,17 @@ namespace TypeSystemTests
 
         protected override ComputedInstanceFieldLayout ComputeInstanceFieldLayout(MetadataType type, int numInstanceFields)
         {
-            ClassLayoutMetadata layoutMetadata = type.GetClassLayout();
-            if (layoutMetadata.Kind == MetadataLayoutKind.Explicit)
+            if (type.IsExplicitLayout)
             {
-                return ComputeExplicitFieldLayout(type, numInstanceFields, layoutMetadata);
+                return ComputeExplicitFieldLayout(type, numInstanceFields);
             }
-            else if (layoutMetadata.Kind == MetadataLayoutKind.Sequential || type.IsEnum)
+            else if (type.IsSequentialLayout || type.IsEnum)
             {
-                return ComputeSequentialFieldLayout(type, numInstanceFields, layoutMetadata);
-            }
-            else if (layoutMetadata.Kind == MetadataLayoutKind.CStruct)
-            {
-                return ComputeCStructFieldLayout(type, numInstanceFields);
-            }
-            else if (layoutMetadata.Kind == MetadataLayoutKind.CUnion)
-            {
-                return ComputeCUnionFieldLayout(type, numInstanceFields);
+                return ComputeSequentialFieldLayout(type, numInstanceFields);
             }
             else
             {
-                return ComputeAutoFieldLayout(type, numInstanceFields, layoutMetadata);
+                return ComputeAutoFieldLayout(type, numInstanceFields);
             }
         }
     }

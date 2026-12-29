@@ -7,7 +7,7 @@
     <CrossGenTest>false</CrossGenTest>
 
     <!-- https://github.com/dotnet/runtime/issues/111191 -->
-    <NativeAotIncompatible>true</NativeAotIncompatible>
+    <NativeAotIncompatible>true</NativeAotIncompatible>    
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="notimplemented.il" />

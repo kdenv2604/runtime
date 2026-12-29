@@ -4,6 +4,7 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text.Encodings.Web;
 using System.Text.Unicode;
 
 namespace System.Text.Json
@@ -39,7 +40,8 @@ namespace System.Text.Json
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void ValidateNewLine(string value)
         {
-            ArgumentNullException.ThrowIfNull(value);
+            if (value is null)
+                ThrowHelper.ThrowArgumentNullException(nameof(value));
 
             if (value is not JsonConstants.NewLineLineFeed and not JsonConstants.NewLineCarriageReturnLineFeed)
                 ThrowHelper.ThrowArgumentOutOfRangeException_NewLine(nameof(value));
@@ -76,7 +78,7 @@ namespace System.Text.Json
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void ValidateDouble(double value)
         {
-            if (!double.IsFinite(value))
+            if (!JsonHelpers.IsFinite(value))
             {
                 ThrowHelper.ThrowArgumentException_ValueNotSupported();
             }
@@ -85,7 +87,7 @@ namespace System.Text.Json
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void ValidateSingle(float value)
         {
-            if (!float.IsFinite(value))
+            if (!JsonHelpers.IsFinite(value))
             {
                 ThrowHelper.ThrowArgumentException_ValueNotSupported();
             }
@@ -211,7 +213,7 @@ namespace System.Text.Json
                 val = utf8FormattedNumber[i];
             }
 
-            if (val is (byte)'e' or (byte)'E')
+            if (val == 'e' || val == 'E')
             {
                 i++;
 
@@ -222,7 +224,7 @@ namespace System.Text.Json
 
                 val = utf8FormattedNumber[i];
 
-                if (val is (byte)'+' or (byte)'-')
+                if (val == '+' || val == '-')
                 {
                     i++;
                 }
@@ -263,7 +265,20 @@ namespace System.Text.Json
 #else
             try
             {
-                _ = s_utf8Encoding.GetCharCount(bytes);
+#if NET
+                s_utf8Encoding.GetCharCount(bytes);
+#else
+                if (!bytes.IsEmpty)
+                {
+                    unsafe
+                    {
+                        fixed (byte* ptr = bytes)
+                        {
+                            s_utf8Encoding.GetCharCount(ptr, bytes.Length);
+                        }
+                    }
+                }
+#endif
                 return true;
             }
             catch (DecoderFallbackException)
@@ -284,7 +299,18 @@ namespace System.Text.Json
             written = 0;
             try
             {
-                written = s_utf8Encoding.GetBytes(source, destination);
+                if (!source.IsEmpty)
+                {
+                    unsafe
+                    {
+                        fixed (char* charPtr = source)
+                        fixed (byte* destPtr = destination)
+                        {
+                            written = s_utf8Encoding.GetBytes(charPtr, source.Length, destPtr, destination.Length);
+                        }
+                    }
+                }
+
                 return OperationStatus.Done;
             }
             catch (EncoderFallbackException)
@@ -300,9 +326,9 @@ namespace System.Text.Json
 
         internal delegate T WriteCallback<T>(ReadOnlySpan<byte> serializedValue);
 
-        internal static unsafe T WriteString<T>(ReadOnlySpan<byte> utf8Value, WriteCallback<T> writeCallback)
+        internal static T WriteString<T>(ReadOnlySpan<byte> utf8Value, WriteCallback<T> writeCallback)
         {
-            int firstByteToEscape = JsonWriterHelper.NeedsEscaping(utf8Value, encoder: null);
+            int firstByteToEscape = JsonWriterHelper.NeedsEscaping(utf8Value, JavaScriptEncoder.Default);
 
             if (firstByteToEscape == -1)
             {
@@ -323,7 +349,7 @@ namespace System.Text.Json
                 }
                 finally
                 {
-                    if (rented is not null)
+                    if (rented != null)
                     {
                         ArrayPool<byte>.Shared.Return(rented);
                     }
@@ -351,14 +377,14 @@ namespace System.Text.Json
                     }
 
                     escapedValue[0] = JsonConstants.Quote;
-                    JsonWriterHelper.EscapeString(utf8Value, escapedValue.Slice(1), firstByteToEscape, encoder: null, out int written);
+                    JsonWriterHelper.EscapeString(utf8Value, escapedValue.Slice(1), firstByteToEscape, JavaScriptEncoder.Default, out int written);
                     escapedValue[1 + written] = JsonConstants.Quote;
 
                     return writeCallback(escapedValue.Slice(0, written + 2));
                 }
                 finally
                 {
-                    if (rented is not null)
+                    if (rented != null)
                     {
                         ArrayPool<byte>.Shared.Return(rented);
                     }

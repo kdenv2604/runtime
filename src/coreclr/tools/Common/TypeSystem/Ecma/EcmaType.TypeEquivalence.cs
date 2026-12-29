@@ -28,7 +28,7 @@ namespace Internal.TypeSystem.Ecma
                 if (attributeHandle.IsNil)
                     return null;
 
-                guidAttribute = this.MetadataReader.GetCustomAttribute(attributeHandle).DecodeValue(new CustomAttributeTypeProvider(this.Module));
+                guidAttribute = this.MetadataReader.GetCustomAttribute(attributeHandle).DecodeValue(new CustomAttributeTypeProvider(this.EcmaModule));
             }
 
             if (!guidAttribute.HasValue)
@@ -41,10 +41,10 @@ namespace Internal.TypeSystem.Ecma
                 return null;
 
             string scope = (string)guidAttribute.Value.FixedArguments[0].Value;
-            string name = this.GetName();
+            string name = this.Name;
 
-            if (this.Namespace.Length > 0)
-                name = this.GetNamespace() + "." + name;
+            if (this.Namespace != null)
+                name = this.Namespace + "." + name;
 
             return new TypeIdentifierData(scope, name);
         }

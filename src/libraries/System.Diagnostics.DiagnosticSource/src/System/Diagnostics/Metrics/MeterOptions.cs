@@ -18,11 +18,7 @@ namespace System.Diagnostics.Metrics
         public string Name
         {
             get => _name;
-            set
-            {
-                ArgumentNullException.ThrowIfNull(value);
-                _name = value;
-            }
+            set => _name = value ?? throw new ArgumentNullException(nameof(value));
         }
 
         /// <summary>

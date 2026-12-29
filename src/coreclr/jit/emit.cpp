@@ -71,6 +71,20 @@ int emitLocation::GetInsOffset() const
     return emitGetInsOfsFromCodePos(codePos);
 }
 
+// Get the instruction offset in the current instruction group, which must be a funclet prolog group.
+// This is used to find an instruction offset used in unwind data.
+// TODO-AMD64-Bug?: We only support a single main function prolog group, but allow for multiple funclet prolog
+// groups (not that we actually use that flexibility, since the funclet prolog will be small). How to
+// handle that?
+UNATIVE_OFFSET emitLocation::GetFuncletPrologOffset(emitter* emit) const
+{
+    assert(ig->igFuncIdx != 0);
+    assert((ig->igFlags & IGF_FUNCLET_PROLOG) != 0);
+    assert(ig == emit->emitCurIG);
+
+    return emit->emitCurIGsize;
+}
+
 //------------------------------------------------------------------------
 // IsPreviousInsNum: Returns true if the emitter is on the next instruction
 //  of the same group as this emitLocation.
@@ -102,141 +116,9 @@ void emitLocation::Print(LONG compMethodID) const
 {
     unsigned insNum = emitGetInsNumFromCodePos(codePos);
     unsigned insOfs = emitGetInsOfsFromCodePos(codePos);
-    printf("(G_M%03u_IG%02u,ins#%d,ofs#%d)", compMethodID, ig->GetDisplayId(), insNum, insOfs);
+    printf("(G_M%03u_IG%02u,ins#%d,ofs#%d)", compMethodID, ig->igNum, insNum, insOfs);
 }
 #endif // DEBUG
-
-//------------------------------------------------------------------------
-// InitializeNum: Initialize this IG's order/display number.
-//
-// Each subsequently allocated group should be assigned a monotonically
-// increasing number.
-//
-// Arguments:
-//    num - The number
-//
-void insGroup::InitializeNum(unsigned num)
-{
-    igNum = num;
-}
-
-//------------------------------------------------------------------------
-// GetDisplayId: Get the ID of this group used for display.
-//
-// Return Value:
-//    A unique ID for this group.
-//
-unsigned insGroup::GetDisplayId() const
-{
-    return igNum;
-}
-
-//------------------------------------------------------------------------
-// IsBefore: Is this group before 'ig' in layout (IG list) order?
-//
-// Most groups are generated in-order, such that their 'numbers' reflect
-// both the layout and IG linked list order. However, for prologs/epilogs,
-// we can have extend groups that are generated after the IR-driven code,
-// and this function accounts for that.
-//
-// Arguments:
-//    ig - The group to compare to
-//
-// Return Value:
-//    Whether 'this' is before 'ig'.
-//
-bool insGroup::IsBefore(const insGroup* ig) const
-{
-    assert(ig != nullptr);
-
-    // All IGs are generated in order, except the extend groups that may hangs off prologs and epilogs.
-    // In turn, those groups themselves are generated in order within their respective regions.
-    unsigned positionOfThis;
-    if ((igFlags & IGF_OUT_OF_ORDER_MASK) != 0)
-    {
-        const insGroup* nextIG = igNext;
-        while (true)
-        {
-            if (nextIG == nullptr)
-            {
-                return false;
-            }
-            if (((nextIG->igFlags & IGF_OUT_OF_ORDER_MASK) == 0) || ((nextIG->igFlags & IGF_OUT_OF_ORDER_HEAD) != 0))
-            {
-                positionOfThis = nextIG->igNum - 1; // Position equal to the in-order 'head' of the region.
-                break;
-            }
-            if (nextIG == ig)
-            {
-                return true;
-            }
-
-            nextIG = nextIG->igNext;
-        }
-    }
-    else
-    {
-        positionOfThis = igNum;
-    }
-
-    unsigned positionOfIG;
-    if ((ig->igFlags & IGF_OUT_OF_ORDER_MASK) != 0)
-    {
-        const insGroup* nextIG = ig->igNext;
-        while (true)
-        {
-            if (nextIG == nullptr)
-            {
-                return true;
-            }
-            if (((nextIG->igFlags & IGF_OUT_OF_ORDER_MASK) == 0) || ((nextIG->igFlags & IGF_OUT_OF_ORDER_HEAD) != 0))
-            {
-                positionOfIG = nextIG->igNum - 1;
-                break;
-            }
-            if (nextIG == this)
-            {
-                return false;
-            }
-
-            nextIG = nextIG->igNext;
-        }
-    }
-    else
-    {
-        positionOfIG = ig->igNum;
-    }
-
-    return positionOfThis < positionOfIG;
-}
-
-//------------------------------------------------------------------------
-// IsBefore: Is this group before 'ig' in layout order, or equal to it?
-//
-// Arguments:
-//    ig - The group to compare to
-//
-// Return Value:
-//    Whether 'this' is before 'ig' or is equal to it.
-//
-bool insGroup::IsBeforeOrEqual(const insGroup* ig) const
-{
-    return !IsAfter(ig);
-}
-
-//------------------------------------------------------------------------
-// IsBefore: Is this group after 'ig' in layout order?
-//
-// Arguments:
-//    ig - The group to compare to
-//
-// Return Value:
-//    Whether 'this' is after 'ig'.
-//
-bool insGroup::IsAfter(const insGroup* ig) const
-{
-    return ig->IsBefore(this);
-}
 
 /*****************************************************************************
  *
@@ -757,7 +639,7 @@ void* emitter::emitGetMem(size_t sz)
     emitTotMemAlloc += sz;
 #endif
 
-    return m_compiler->getAllocator(CMK_InstDesc).allocate<char>(sz);
+    return emitComp->getAllocator(CMK_InstDesc).allocate<char>(sz);
 }
 
 /*****************************************************************************
@@ -860,7 +742,7 @@ unsigned emitLclVarAddr::lvaOffset() const // returns the offset into the variab
 
 void emitter::emitBegCG(Compiler* comp, COMP_HANDLE cmpHandle)
 {
-    m_compiler      = comp;
+    emitComp        = comp;
     emitCmpHandle   = cmpHandle;
     m_debugInfoSize = sizeof(instrDescDebugInfo*);
 #ifndef DEBUG
@@ -869,13 +751,13 @@ void emitter::emitBegCG(Compiler* comp, COMP_HANDLE cmpHandle)
 #endif
 
 #if defined(TARGET_AMD64)
-    rbmFltCalleeTrash = m_compiler->rbmFltCalleeTrash;
-    rbmIntCalleeTrash = m_compiler->rbmIntCalleeTrash;
-    rbmAllInt         = m_compiler->rbmAllInt;
+    rbmFltCalleeTrash = emitComp->rbmFltCalleeTrash;
+    rbmIntCalleeTrash = emitComp->rbmIntCalleeTrash;
+    rbmAllInt         = emitComp->rbmAllInt;
 #endif // TARGET_AMD64
 
 #if defined(TARGET_XARCH)
-    rbmMskCalleeTrash = m_compiler->rbmMskCalleeTrash;
+    rbmMskCalleeTrash = emitComp->rbmMskCalleeTrash;
 #endif // TARGET_XARCH
 }
 
@@ -906,6 +788,9 @@ void emitter::emitGenIG(insGroup* ig)
     {
         IMPL_LIMITATION("Too many arguments pushed on stack");
     }
+
+    //  printf("Start IG #%02u [stk=%02u]\n", ig->igNum, emitCurStackLvl);
+
 #endif
 
     if (emitNoGCIG)
@@ -955,7 +840,7 @@ void emitter::emitNewIG()
     emitGenIG(ig);
 
 #ifdef DEBUG
-    if (m_compiler->verbose)
+    if (emitComp->verbose)
     {
         printf("Created:\n      ");
         emitDispIG(ig, /* displayFunc */ false, /* displayInstructions */ false, /* displayLocation */ false);
@@ -1002,7 +887,7 @@ insGroup* emitter::emitSavIG(bool emitAdd)
     {
         // Is the initial set of live GC vars different from the previous one?
 
-        if (emitForceStoreGCState || !VarSetOps::Equal(m_compiler, emitPrevGCrefVars, emitInitGCrefVars))
+        if (emitForceStoreGCState || !VarSetOps::Equal(emitComp, emitPrevGCrefVars, emitInitGCrefVars))
         {
             // Remember that we will have a new set of live GC variables
 
@@ -1046,25 +931,25 @@ insGroup* emitter::emitSavIG(bool emitAdd)
     if (ig->igFlags & IGF_GC_VARS)
     {
         // Record the liveset in front the of the instructions
-        VarSetOps::AssignNoCopy(m_compiler, (*castto(id, VARSET_TP*)), VarSetOps::MakeEmpty(m_compiler));
-        VarSetOps::Assign(m_compiler, (*castto(id, VARSET_TP*)++), emitInitGCrefVars);
+        VarSetOps::AssignNoCopy(emitComp, (*castto(id, VARSET_TP*)), VarSetOps::MakeEmpty(emitComp));
+        VarSetOps::Assign(emitComp, (*castto(id, VARSET_TP*)++), emitInitGCrefVars);
     }
 
     // Record the collected instructions
 
     assert((ig->igFlags & IGF_PLACEHOLDER) == 0);
     ig->igData = id;
-    INDEBUG(ig->igDataSize = sz;)
+    INDEBUG(ig->igDataSize = gs;)
 
     memcpy(id, emitCurIGfreeBase, sz);
 
 #ifdef DEBUG
-    if (false && m_compiler->verbose) // this is not useful in normal dumps (hence it is normally under if (false))
+    if (false && emitComp->verbose) // this is not useful in normal dumps (hence it is normally under if (false))
     {
         // If there's an error during emission, we may want to connect the post-copy address
         // of an instrDesc with the pre-copy address (the one that was originally created).  This
         // printing enables that.
-        printf("copying instruction group from [%p..%p) to [%p..%p).\n", dspPtr(emitCurIGfreeBase),
+        printf("copying instruction group from [0x%x..0x%x) to [0x%x..0x%x).\n", dspPtr(emitCurIGfreeBase),
                dspPtr(emitCurIGfreeBase + sz), dspPtr(id), dspPtr(id + sz));
     }
 #endif
@@ -1076,10 +961,6 @@ insGroup* emitter::emitSavIG(bool emitAdd)
 
     ig->igInsCnt = (BYTE)emitCurIGinsCnt;
     ig->igSize   = (unsigned short)emitCurIGsize;
-    if (ig->igSize != 0)
-    {
-        emitLastSavedIGWasNoGC = (ig->igFlags & IGF_NOGCINTERRUPT) != 0;
-    }
     emitCurCodeOffset += emitCurIGsize;
     assert(IsCodeAligned(emitCurCodeOffset));
 
@@ -1123,7 +1004,7 @@ insGroup* emitter::emitSavIG(bool emitAdd)
         // emitter GC ref sets will be when the next IG is processed in the
         // emitter.
 
-        VarSetOps::Assign(m_compiler, emitPrevGCrefVars, emitThisGCrefVars);
+        VarSetOps::Assign(emitComp, emitPrevGCrefVars, emitThisGCrefVars);
         emitPrevGCrefRegs = emitThisGCrefRegs;
         emitPrevByrefRegs = emitThisByrefRegs;
 
@@ -1137,9 +1018,9 @@ insGroup* emitter::emitSavIG(bool emitAdd)
     }
 
 #ifdef DEBUG
-    if (m_compiler->opts.dspCode)
+    if (emitComp->opts.dspCode)
     {
-        if (m_compiler->verbose)
+        if (emitComp->verbose)
         {
             printf("Saved:\n      ");
             emitDispIG(ig, /* displayFunc */ false, /* displayInstructions */ false, /* displayLocation */ false);
@@ -1242,14 +1123,16 @@ insGroup* emitter::emitSavIG(bool emitAdd)
 
             assert(last == nullptr || last->idjOffs > nj->idjOffs);
 
-            if ((ig->igFlags & IGF_OUT_OF_ORDER_MASK) != 0)
+            if (ig->igFlags & IGF_FUNCLET_PROLOG)
             {
-                // Our out of order groups have short jumps. If we ever need the shortening capability
-                // for these jumps, we'll need to insert them at the appropriate place in emitJumpList.
-                nj->idjNext           = emitFixedSizeJumpList;
-                emitFixedSizeJumpList = nj;
-                assert(nj->idjShort);
-                continue;
+                // Our funclet prologs have short jumps, if the prolog would ever have
+                // long jumps, then we'd have to insert the list in sorted order than
+                // just append to the emitJumpList.
+                noway_assert(nj->idjShort);
+                if (nj->idjShort)
+                {
+                    continue;
+                }
             }
 
             // Append the new jump to the list
@@ -1266,7 +1149,8 @@ insGroup* emitter::emitSavIG(bool emitAdd)
         if (last != nullptr)
         {
             // Append the jump(s) from this IG to the global list
-            if (emitJumpList == nullptr)
+            bool prologJump = (ig == emitPrologIG);
+            if ((emitJumpList == nullptr) || prologJump)
             {
                 last->idjNext = emitJumpList;
                 emitJumpList  = list;
@@ -1277,7 +1161,10 @@ insGroup* emitter::emitSavIG(bool emitAdd)
                 emitJumpLast->idjNext = list;
             }
 
-            emitJumpLast = last;
+            if (!prologJump || (emitJumpLast == nullptr))
+            {
+                emitJumpLast = last;
+            }
         }
     }
 
@@ -1336,9 +1223,9 @@ void emitter::emitBegFN(bool hasFramePtr
     emitIGbuffSize    = 0;
 
 #if FEATURE_LOOP_ALIGN
-    emitLastAlignedIG = nullptr;
-    emitLastLoopStart = nullptr;
-    emitLastLoopEnd   = nullptr;
+    emitLastAlignedIgNum = 0;
+    emitLastLoopStart    = 0;
+    emitLastLoopEnd      = 0;
 #endif
 
     /* Record stack frame info (the temp size is just an estimate) */
@@ -1348,8 +1235,6 @@ void emitter::emitBegFN(bool hasFramePtr
 #ifdef DEBUG
     emitChkAlign = chkAlign;
 #endif
-
-    emitPrologEndPos.Init();
 
     /* We have no epilogs yet */
 
@@ -1370,13 +1255,11 @@ void emitter::emitBegFN(bool hasFramePtr
     /* We don't have any jumps */
 
     emitJumpList = emitJumpLast = nullptr;
-    emitFixedSizeJumpList       = nullptr;
     emitCurIGjmpList            = nullptr;
 
     emitFwdJumps                       = false;
     emitNoGCRequestCount               = 0;
     emitNoGCIG                         = false;
-    emitLastSavedIGWasNoGC             = false;
     emitForceNewIG                     = false;
     emitContainsRemovableJmpCandidates = false;
 
@@ -1389,9 +1272,9 @@ void emitter::emitBegFN(bool hasFramePtr
 
     /* We have not recorded any live sets */
 
-    assert(VarSetOps::IsEmpty(m_compiler, emitThisGCrefVars));
-    assert(VarSetOps::IsEmpty(m_compiler, emitInitGCrefVars));
-    assert(VarSetOps::IsEmpty(m_compiler, emitPrevGCrefVars));
+    assert(VarSetOps::IsEmpty(emitComp, emitThisGCrefVars));
+    assert(VarSetOps::IsEmpty(emitComp, emitInitGCrefVars));
+    assert(VarSetOps::IsEmpty(emitComp, emitPrevGCrefVars));
     emitThisGCrefRegs = RBM_NONE;
     emitInitGCrefRegs = RBM_NONE;
     emitPrevGCrefRegs = RBM_NONE;
@@ -1423,7 +1306,7 @@ void emitter::emitBegFN(bool hasFramePtr
     emitFirstColdIG   = nullptr;
     emitTotalCodeSize = 0;
 
-#if defined(TARGET_LOONGARCH64)
+#if defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
     emitCounts_INS_OPTS_J = 0;
 #endif
 
@@ -1445,12 +1328,20 @@ void emitter::emitBegFN(bool hasFramePtr
     emitCntStackDepth = sizeof(int);
 #endif
 
+#ifdef PSEUDORANDOM_NOP_INSERTION
+    // for random NOP insertion
+
+    emitEnableRandomNops();
+    emitComp->info.compRNG.Init(emitComp->info.compChecksum);
+    emitNextNop           = emitNextRandomNop();
+    emitInInstrumentation = false;
+#endif // PSEUDORANDOM_NOP_INSERTION
+
     /* Create the first IG, it will be used for the prolog */
 
     emitNxtIGnum = 1;
 
-    emitIGlist = emitIGlast = emitCurIG = ig = emitAllocIG();
-    emitCurIG->igFlags |= (IGF_PROLOG | IGF_OUT_OF_ORDER_HEAD);
+    emitPrologIG = emitIGlist = emitIGlast = emitCurIG = ig = emitAllocIG();
 
     emitLastIns   = nullptr;
     emitLastInsIG = nullptr;
@@ -1466,12 +1357,21 @@ void emitter::emitBegFN(bool hasFramePtr
     ig->igPrev          = nullptr;
 #endif
 
-    /* Append another group, to start generating the method body */
-    emitNewIG();
+#ifdef DEBUG
+    emitScratchSigInfo = nullptr;
+#endif // DEBUG
 
-    /* The group after the placeholder prolog group doesn't get the "propagate" flags */
-    emitCurIG->igFlags &= ~IGF_PROPAGATE_MASK;
+    /* Append another group, to start generating the method body */
+
+    emitNewIG();
 }
+
+#ifdef PSEUDORANDOM_NOP_INSERTION
+int emitter::emitNextRandomNop()
+{
+    return emitComp->info.compRNG.Next(1, 9);
+}
+#endif
 
 /*****************************************************************************
  *
@@ -1513,7 +1413,7 @@ float emitter::insEvaluateExecutionCost(instrDesc* id)
     insExecutionCharacteristics result        = getInsExecutionCharacteristics(id);
     float                       throughput    = result.insThroughput;
     float                       latency       = result.insLatency;
-    PerfScoreMemoryAccessKind   memAccessKind = result.insMemoryAccessKind;
+    unsigned                    memAccessKind = result.insMemoryAccessKind;
 
     // Check for PERFSCORE_THROUGHPUT_ILLEGAL and PERFSCORE_LATENCY_ILLEGAL.
     // Note that 0.0 throughput is allowed for pseudo-instructions in the instrDesc list that won't actually
@@ -1521,7 +1421,7 @@ float emitter::insEvaluateExecutionCost(instrDesc* id)
     assert(throughput >= 0.0);
     assert(latency >= 0.0);
 
-    if ((memAccessKind == PerfScoreMemoryAccessKind::Write) || (memAccessKind == PerfScoreMemoryAccessKind::ReadWrite))
+    if (memAccessKind == PERFSCORE_MEMORY_WRITE || memAccessKind == PERFSCORE_MEMORY_READ_WRITE)
     {
         // We assume that we won't read back from memory for the next WR_GENERAL cycles
         // Thus we normally won't pay latency costs for writes.
@@ -1564,6 +1464,8 @@ void emitter::perfScoreUnhandledInstruction(instrDesc* id, insExecutionCharacter
     pResult->insLatency    = PERFSCORE_LATENCY_1C;
 }
 
+#endif // defined(DEBUG) || defined(LATE_DISASM)
+
 //----------------------------------------------------------------------------------------
 // getCurrentBlockWeight: Return the block weight for the currently active block
 //
@@ -1574,30 +1476,23 @@ void emitter::perfScoreUnhandledInstruction(instrDesc* id, insExecutionCharacter
 //    The block weight for the current block
 //
 // Notes:
-//    The current block is recorded in m_compiler->compCurBB by
+//    The current block is recorded in emitComp->compCurBB by
 //    CodeGen::genCodeForBBlist() as it walks the blocks.
 //    When we are in the prolog/epilog this value is nullptr.
 //
 weight_t emitter::getCurrentBlockWeight()
 {
     // If we have a non-null compCurBB, then use it to get the current block weight
-    if (m_compiler->compCurBB != nullptr)
+    if (emitComp->compCurBB != nullptr)
     {
-        return m_compiler->compCurBB->getBBWeight(m_compiler);
+        return emitComp->compCurBB->getBBWeight(emitComp);
     }
-    else if (emitCurIG != nullptr)
+    else // we have a null compCurBB
     {
-        // Prolog or epilog case, use the weight of the head group or its extensions.
-        assert((emitCurIG->igFlags & IGF_OUT_OF_ORDER_MASK) != 0);
-        return emitCurIG->igWeight;
-    }
-    else
-    {
-        // This is the prolog case (when we're just initializing the IG list).
+        // prolog or epilog case, so just use the standard weight
         return BB_UNITY_WEIGHT;
     }
 }
-#endif // defined(DEBUG) || defined(LATE_DISASM)
 
 #if defined(TARGET_LOONGARCH64)
 void emitter::dispIns(instrDesc* id)
@@ -1605,15 +1500,19 @@ void emitter::dispIns(instrDesc* id)
     // For LoongArch64 using the emitDisInsName().
     NYI_LOONGARCH64("Not used on LOONGARCH64.");
 }
+#elif defined(TARGET_RISCV64)
+void emitter::dispIns(instrDesc* id)
+{
+    // For RISCV64 using the emitDisInsName().
+    NYI_RISCV64("Not used on RISCV64.");
+}
 #else
-// Note:
-//    For RISCV64, `emitter::emitInsSanityCheck` is left empty.
 void emitter::dispIns(instrDesc* id)
 {
 #ifdef DEBUG
     emitInsSanityCheck(id);
 
-    if (m_compiler->opts.dspCode)
+    if (emitComp->opts.dspCode)
     {
         emitDispIns(id, true, false, false);
     }
@@ -1655,7 +1554,7 @@ void emitter::appendToCurIG(instrDesc* id)
 void emitter::emitDispInsAddr(const BYTE* code)
 {
 #ifdef DEBUG
-    if (m_compiler->opts.disAddr)
+    if (emitComp->opts.disAddr)
     {
         printf(FMT_ADDR, DBG_ADDR(code));
     }
@@ -1710,12 +1609,53 @@ void* emitter::emitAllocAnyInstr(size_t sz, emitAttr opsz)
 {
 #ifdef DEBUG
     // Under STRESS_EMITTER, put every instruction in its own instruction group.
-    if (m_compiler->compStressCompile(Compiler::STRESS_EMITTER, 1) && (emitCurIGinsCnt != 0) &&
-        !emitCurIG->endsWithAlignInstr())
+    // We can't do this for a prolog, epilog, funclet prolog, or funclet epilog,
+    // because those are generated out of order. We currently have a limitation
+    // where the jump shortening pass uses the instruction group number to determine
+    // if something is earlier or later in the code stream. This implies that
+    // these groups cannot be more than a single instruction group. Note that
+    // the prolog/epilog placeholder groups ARE generated in order, and are
+    // re-used. But generating additional groups would not work.
+    if (emitComp->compStressCompile(Compiler::STRESS_EMITTER, 1) && emitCurIGinsCnt && !emitIGisInProlog(emitCurIG) &&
+        !emitIGisInEpilog(emitCurIG) && !emitCurIG->endsWithAlignInstr() && !emitIGisInFuncletProlog(emitCurIG) &&
+        !emitIGisInFuncletEpilog(emitCurIG))
     {
         emitNxtIG(true);
     }
 #endif
+
+#ifdef PSEUDORANDOM_NOP_INSERTION
+    // TODO-ARM-Bug?: PSEUDORANDOM_NOP_INSERTION is not defined for TARGET_ARM
+    //     ARM - This is currently broken on TARGET_ARM
+    //     When nopSize is odd we misalign emitCurIGsize
+    //
+    if (!emitComp->IsAot() && !emitInInstrumentation &&
+        !emitIGisInProlog(emitCurIG) && // don't do this in prolog or epilog
+        !emitIGisInEpilog(emitCurIG) &&
+        emitRandomNops // sometimes we turn off where exact codegen is needed (pinvoke inline)
+    )
+    {
+        if (emitNextNop == 0)
+        {
+            int nopSize           = 4;
+            emitInInstrumentation = true;
+            instrDesc* idnop      = emitNewInstr();
+            emitInInstrumentation = false;
+            idnop->idInsFmt(IF_NONE);
+            idnop->idIns(INS_nop);
+#if defined(TARGET_XARCH)
+            idnop->idCodeSize(nopSize);
+#else
+#error "Undefined target for pseudorandom NOP insertion"
+#endif
+
+            emitCurIGsize += nopSize;
+            emitNextNop = emitNextRandomNop();
+        }
+        else
+            emitNextNop--;
+    }
+#endif // PSEUDORANDOM_NOP_INSERTION
 
     assert(IsCodeAligned(emitCurIGsize));
 
@@ -1771,24 +1711,31 @@ void* emitter::emitAllocAnyInstr(size_t sz, emitAttr opsz)
 #endif
 
     // Make sure that idAddrUnion is just a union of various pointer sized things
-    static_assert(sizeof(CORINFO_FIELD_HANDLE) <= sizeof(void*));
-    static_assert(sizeof(CORINFO_METHOD_HANDLE) <= sizeof(void*));
+    C_ASSERT(sizeof(CORINFO_FIELD_HANDLE) <= sizeof(void*));
+    C_ASSERT(sizeof(CORINFO_METHOD_HANDLE) <= sizeof(void*));
 #ifdef TARGET_XARCH
-    static_assert(sizeof(emitter::emitAddrMode) <= sizeof(void*));
+    C_ASSERT(sizeof(emitter::emitAddrMode) <= sizeof(void*));
 #endif // TARGET_XARCH
-    static_assert(sizeof(emitLclVarAddr) <= sizeof(void*));
-    static_assert(sizeof(emitter::instrDesc) == (SMALL_IDSC_SIZE + sizeof(void*)));
+    C_ASSERT(sizeof(emitLclVarAddr) <= sizeof(void*));
+    C_ASSERT(sizeof(emitter::instrDesc) == (SMALL_IDSC_SIZE + sizeof(void*)));
 
     emitInsCount++;
 
     if (m_debugInfoSize > 0)
     {
-        instrDescDebugInfo* info =
-            new (emitGetMem(sizeof(instrDescDebugInfo)), jitstd::placement_t()) instrDescDebugInfo();
+        instrDescDebugInfo* info = (instrDescDebugInfo*)emitGetMem(sizeof(*info));
+        memset(info, 0, sizeof(instrDescDebugInfo));
+
+        // These fields should have been zero-ed by the above
+        assert(info->idVarRefOffs == 0);
+        assert(info->idMemCookie == 0);
+        assert(info->idFlags == GTF_EMPTY);
+        assert(info->idFinallyCall == false);
+        assert(info->idCatchRet == false);
+        assert(info->idCallSig == nullptr);
 
         info->idNum  = emitInsCount;
         info->idSize = sz;
-
         id->idDebugOnlyInfo(info);
     }
 
@@ -1818,7 +1765,7 @@ void* emitter::emitAllocAnyInstr(size_t sz, emitAttr opsz)
     // Amd64: ip-relative addressing is supported even when not generating relocatable AOT code
     if (EA_IS_DSP_RELOC(opsz)
 #ifndef TARGET_AMD64
-        && m_compiler->opts.compReloc
+        && emitComp->opts.compReloc
 #endif // TARGET_AMD64
     )
     {
@@ -1827,7 +1774,7 @@ void* emitter::emitAllocAnyInstr(size_t sz, emitAttr opsz)
         id->idSetIsDspReloc();
     }
 
-    if (EA_IS_CNS_RELOC(opsz) && m_compiler->opts.compReloc)
+    if (EA_IS_CNS_RELOC(opsz) && emitComp->opts.compReloc)
     {
         /* Mark idInfo()->idCnsReloc to remember that the            */
         /* instruction has an immediate constant that is relocatable */
@@ -1843,12 +1790,12 @@ void* emitter::emitAllocAnyInstr(size_t sz, emitAttr opsz)
     emitCurIGinsCnt++;
 
 #ifdef DEBUG
-    if (m_compiler->compCurBB != emitCurIG->lastGeneratedBlock)
+    if (emitComp->compCurBB != emitCurIG->lastGeneratedBlock)
     {
-        emitCurIG->igBlocks.push_back(m_compiler->compCurBB);
-        emitCurIG->lastGeneratedBlock = m_compiler->compCurBB;
+        emitCurIG->igBlocks.push_back(emitComp->compCurBB);
+        emitCurIG->lastGeneratedBlock = emitComp->compCurBB;
 
-        JITDUMP("Mapped " FMT_BB " to %s\n", m_compiler->compCurBB->bbNum, emitLabelString(emitCurIG));
+        JITDUMP("Mapped " FMT_BB " to %s\n", emitComp->compCurBB->bbNum, emitLabelString(emitCurIG));
     }
 #endif // DEBUG
 
@@ -1871,13 +1818,15 @@ void* emitter::emitAllocAnyInstr(size_t sz, emitAttr opsz)
 //
 void emitter::emitCheckIGList()
 {
+    assert(emitPrologIG != nullptr);
+
 #if EMIT_BACKWARDS_NAVIGATION
     struct IGIDPair
     {
         insGroup*  ig;
         instrDesc* id;
     };
-    jitstd::list<IGIDPair> insList(m_compiler->getAllocator(CMK_DebugOnly));
+    jitstd::list<IGIDPair> insList(emitComp->getAllocator(CMK_DebugOnly));
 #endif // EMIT_BACKWARDS_NAVIGATION
 
     size_t currentOffset = 0;
@@ -1890,7 +1839,7 @@ void emitter::emitCheckIGList()
 
         if (currIG->igOffs != currentOffset)
         {
-            printf("IG%02u has offset %08X, expected %08zX\n", currIG->GetDisplayId(), currIG->igOffs, currentOffset);
+            printf("IG%02u has offset %08X, expected %08X\n", currIG->igNum, currIG->igOffs, currentOffset);
             assert(!"bad block offset");
         }
 
@@ -1902,18 +1851,17 @@ void emitter::emitCheckIGList()
             assert((currIG->igFlags & IGF_EXTEND) == 0);
 
             // First IG must be the function prolog.
-            assert((currIG->igFlags & IGF_PROLOG) != 0);
+            assert(currIG == emitPrologIG);
         }
 
-        if ((currIG->igFlags & IGF_PROLOG) != 0)
+        if (currIG == emitPrologIG)
         {
             // If we're in the function prolog, we can't be in any other prolog or epilog.
             assert((currIG->igFlags & (IGF_FUNCLET_PROLOG | IGF_FUNCLET_EPILOG | IGF_EPILOG)) == 0);
         }
 
         // An IG can have at most one of the prolog and epilog flags set.
-        assert(genCountBits((unsigned)currIG->igFlags &
-                            (IGF_PROLOG | IGF_FUNCLET_PROLOG | IGF_FUNCLET_EPILOG | IGF_EPILOG)) <= 1);
+        assert(genCountBits((unsigned)currIG->igFlags & (IGF_FUNCLET_PROLOG | IGF_FUNCLET_EPILOG | IGF_EPILOG)) <= 1);
 
         // An IG can't have both IGF_HAS_ALIGN and IGF_REMOVED_ALIGN.
         assert(genCountBits((unsigned)currIG->igFlags & (IGF_HAS_ALIGN | IGF_REMOVED_ALIGN)) <= 1);
@@ -1929,13 +1877,16 @@ void emitter::emitCheckIGList()
             // not be EXTEND groups, and would there be a benefit to that? Since epilogs are NOGC
             // it would help eliminate NOGC EXTEND groups.
             //
+            // Note that function prologs must currently exist entirely within one IG and there is
+            // no flag to indicate a function prolog (the `emitPrologIG` variable points to the single
+            // unique prolog IG).
+            //
             // Thus, we can't have this assert:
             // assert((currIG->igFlags & (IGF_FUNCLET_PROLOG | IGF_FUNCLET_EPILOG | IGF_EPILOG)) ==
             //        (prevIG->igFlags & (IGF_FUNCLET_PROLOG | IGF_FUNCLET_EPILOG | IGF_EPILOG)));
 
-            // If this is a prolog IG, then it can only extend another prolog IG.
-            assert((currIG->igFlags & (IGF_PROLOG | IGF_FUNCLET_PROLOG)) ==
-                   (prevIG->igFlags & (IGF_PROLOG | IGF_FUNCLET_PROLOG)));
+            // If this is a funclet prolog IG, then it can only extend another funclet prolog IG.
+            assert((currIG->igFlags & IGF_FUNCLET_PROLOG) == (prevIG->igFlags & IGF_FUNCLET_PROLOG));
 
             // If this is a function epilog IG, it can't extend a funclet prolog or funclet epilog IG.
             if (currIG->igFlags & IGF_EPILOG)
@@ -1981,7 +1932,7 @@ void emitter::emitCheckIGList()
 
     if (emitTotalCodeSize != 0 && emitTotalCodeSize != currentOffset)
     {
-        printf("Total code size is %08X, expected %08zX\n", emitTotalCodeSize, currentOffset);
+        printf("Total code size is %08X, expected %08X\n", emitTotalCodeSize, currentOffset);
         assert(!"bad total code size");
     }
 
@@ -2017,10 +1968,16 @@ void emitter::emitCheckIGList()
 
 void emitter::emitBegProlog()
 {
+    assert(emitComp->compGeneratingProlog);
+
 #if EMIT_TRACK_STACK_DEPTH
+
     /* Don't measure stack depth inside the prolog, it's misleading */
+
     emitCntStackDepth = 0;
+
     assert(emitCurStackLvl == 0);
+
 #endif
 
     emitNoGCRequestCount = 1;
@@ -2028,13 +1985,14 @@ void emitter::emitBegProlog()
     emitForceNewIG       = false;
 
     /* Switch to the pre-allocated prolog IG */
-    emitGenIG(emitGetFirstPrologIG());
+
+    emitGenIG(emitPrologIG);
 
     /* Nothing is live on entry to the prolog */
 
     // These were initialized to Empty at the start of compilation.
-    VarSetOps::ClearD(m_compiler, emitInitGCrefVars);
-    VarSetOps::ClearD(m_compiler, emitPrevGCrefVars);
+    VarSetOps::ClearD(emitComp, emitInitGCrefVars);
+    VarSetOps::ClearD(emitComp, emitPrevGCrefVars);
     emitInitGCrefRegs = RBM_NONE;
     emitPrevGCrefRegs = RBM_NONE;
     emitInitByrefRegs = RBM_NONE;
@@ -2043,15 +2001,35 @@ void emitter::emitBegProlog()
 
 /*****************************************************************************
  *
+ *  Return the code offset of the current location in the prolog.
+ */
+
+unsigned emitter::emitGetPrologOffsetEstimate()
+{
+    /* For now only allow a single prolog ins group */
+
+    assert(emitPrologIG);
+    assert(emitPrologIG == emitCurIG);
+
+    return emitCurIGsize;
+}
+
+/*****************************************************************************
+ *
  *  Mark the code offset of the current location as the end of the prolog,
- *  so it can be used later to compute the actual size of the prolog for
- *  GCInfo purposes. We may still generate more code into "prolog" IGs.
+ *  so it can be used later to compute the actual size of the prolog.
  */
 
 void emitter::emitMarkPrologEnd()
 {
-    assert(emitGeneratingPrologOrFuncletProlog());
-    emitPrologEndPos.CaptureLocation(this);
+    assert(emitComp->compGeneratingProlog);
+
+    /* For now only allow a single prolog ins group */
+
+    assert(emitPrologIG);
+    assert(emitPrologIG == emitCurIG);
+
+    emitPrologEndPos = emitCurOffset();
 }
 
 /*****************************************************************************
@@ -2061,14 +2039,14 @@ void emitter::emitMarkPrologEnd()
 
 void emitter::emitEndProlog()
 {
-    assert(emitGeneratingPrologOrFuncletProlog());
+    assert(emitComp->compGeneratingProlog);
 
     emitNoGCRequestCount = 0;
     emitNoGCIG           = false;
 
     /* Save the prolog IG if non-empty or if only one block */
 
-    if (emitCurIGnonEmpty() || (emitCurIG == emitGetFirstPrologIG()))
+    if (emitCurIGnonEmpty() || emitCurIG == emitPrologIG)
     {
         emitSavIG();
     }
@@ -2116,8 +2094,8 @@ void emitter::emitCreatePlaceholderIG(insGroupPlaceholderType igType,
 
     if (!extend)
     {
-        VarSetOps::Assign(m_compiler, emitThisGCrefVars, GCvars);
-        VarSetOps::Assign(m_compiler, emitInitGCrefVars, GCvars);
+        VarSetOps::Assign(emitComp, emitThisGCrefVars, GCvars);
+        VarSetOps::Assign(emitComp, emitInitGCrefVars, GCvars);
         emitThisGCrefRegs = emitInitGCrefRegs = gcrefRegs;
         emitThisByrefRegs = emitInitByrefRegs = byrefRegs;
     }
@@ -2132,7 +2110,7 @@ void emitter::emitCreatePlaceholderIG(insGroupPlaceholderType igType,
      * case, we need to make sure any re-used fields, such as igFuncIdx, are correct.
      */
 
-    igPh->igFuncIdx = m_compiler->funCurrentFuncIdx();
+    igPh->igFuncIdx = emitComp->funCurrentFuncIdx();
 
     /* Create a separate block of memory to store placeholder information.
      * We could use unions to put some of this into the insGroup itself, but we don't
@@ -2140,19 +2118,19 @@ void emitter::emitCreatePlaceholderIG(insGroupPlaceholderType igType,
      * insGroup fields are getting set and used elsewhere.
      */
 
-    igPh->igPhData = new (m_compiler, CMK_InstDesc) insPlaceholderGroupData;
+    igPh->igPhData = new (emitComp, CMK_InstDesc) insPlaceholderGroupData;
 
     igPh->igPhData->igPhNext = nullptr;
     igPh->igPhData->igPhType = igType;
     igPh->igPhData->igPhBB   = igBB;
 
-    VarSetOps::AssignNoCopy(m_compiler, igPh->igPhData->igPhPrevGCrefVars, VarSetOps::UninitVal());
-    VarSetOps::Assign(m_compiler, igPh->igPhData->igPhPrevGCrefVars, emitPrevGCrefVars);
+    VarSetOps::AssignNoCopy(emitComp, igPh->igPhData->igPhPrevGCrefVars, VarSetOps::UninitVal());
+    VarSetOps::Assign(emitComp, igPh->igPhData->igPhPrevGCrefVars, emitPrevGCrefVars);
     igPh->igPhData->igPhPrevGCrefRegs = emitPrevGCrefRegs;
     igPh->igPhData->igPhPrevByrefRegs = emitPrevByrefRegs;
 
-    VarSetOps::AssignNoCopy(m_compiler, igPh->igPhData->igPhInitGCrefVars, VarSetOps::UninitVal());
-    VarSetOps::Assign(m_compiler, igPh->igPhData->igPhInitGCrefVars, emitInitGCrefVars);
+    VarSetOps::AssignNoCopy(emitComp, igPh->igPhData->igPhInitGCrefVars, VarSetOps::UninitVal());
+    VarSetOps::Assign(emitComp, igPh->igPhData->igPhInitGCrefVars, emitInitGCrefVars);
     igPh->igPhData->igPhInitGCrefRegs = emitInitGCrefRegs;
     igPh->igPhData->igPhInitByrefRegs = emitInitByrefRegs;
 
@@ -2176,7 +2154,6 @@ void emitter::emitCreatePlaceholderIG(insGroupPlaceholderType igType,
     {
         igPh->igFlags |= IGF_FUNCLET_EPILOG;
     }
-    igPh->igFlags |= IGF_OUT_OF_ORDER_HEAD;
 
     /* Link it into the placeholder list */
 
@@ -2195,12 +2172,11 @@ void emitter::emitCreatePlaceholderIG(insGroupPlaceholderType igType,
     // increment emitCurCodeOffset since we are not calling emitNewIG()
     //
     emitCurIGsize += MAX_PLACEHOLDER_IG_SIZE;
-    emitLastSavedIGWasNoGC = true;
     emitCurCodeOffset += emitCurIGsize;
 
     // Add the appropriate IP mapping debugging record for this placeholder
     // group. genExitCode() adds the mapping for main function epilogs.
-    if (m_compiler->opts.compDbgInfo)
+    if (emitComp->opts.compDbgInfo)
     {
         if (igType == IGPT_FUNCLET_PROLOG)
         {
@@ -2246,6 +2222,7 @@ void emitter::emitCreatePlaceholderIG(insGroupPlaceholderType igType,
         emitForceStoreGCState = true;
 
         /* The group after the placeholder group doesn't get the "propagate" flags */
+
         emitCurIG->igFlags &= ~IGF_PROPAGATE_MASK;
     }
 
@@ -2254,7 +2231,7 @@ void emitter::emitCreatePlaceholderIG(insGroupPlaceholderType igType,
     emitLastInsIG = nullptr;
 
 #ifdef DEBUG
-    if (m_compiler->verbose)
+    if (emitComp->verbose)
     {
         printf("*************** After placeholder IG creation\n");
         emitDispIGlist(/* displayInstructions */ false);
@@ -2313,7 +2290,7 @@ void emitter::emitGeneratePrologEpilog()
             case IGPT_FUNCLET_EPILOG:
                 INDEBUG(++funcletEpilogCnt);
                 emitBegFuncletEpilog(igPh);
-                codeGen->genFuncletEpilog(igPhBB);
+                codeGen->genFuncletEpilog();
                 emitEndFuncletEpilog();
                 break;
 
@@ -2323,16 +2300,19 @@ void emitter::emitGeneratePrologEpilog()
     }
 
 #ifdef DEBUG
-    if (m_compiler->verbose)
+    if (emitComp->verbose)
     {
         printf("%d prologs, %d epilogs", prologCnt, epilogCnt);
-        printf(", %d funclet prologs, %d funclet epilogs", funcletPrologCnt, funcletEpilogCnt);
+        if (emitComp->UsesFunclets())
+        {
+            printf(", %d funclet prologs, %d funclet epilogs", funcletPrologCnt, funcletEpilogCnt);
+        }
         printf("\n");
 
         // prolog/epilog code doesn't use this yet
         // noway_assert(prologCnt == 1);
         // noway_assert(epilogCnt == emitEpilogCnt); // Is this correct?
-        assert(funcletPrologCnt == m_compiler->ehFuncletCount());
+        assert(funcletPrologCnt == emitComp->ehFuncletCount());
     }
 #endif // DEBUG
 }
@@ -2367,26 +2347,11 @@ void emitter::emitFinishPrologEpilogGeneration()
     emitCurIG = nullptr;
 }
 
-bool emitter::emitGeneratingPrologOrFuncletProlog() const
-{
-    return emitIGisInProlog(emitCurIG) || emitIGisInFuncletProlog(emitCurIG);
-}
-
-bool emitter::emitGeneratingEpilogOrFuncletEpilog() const
-{
-    return emitIGisInEpilog(emitCurIG) || emitIGisInFuncletEpilog(emitCurIG);
-}
-
 /*****************************************************************************
  *
  *  Common code for prolog / epilog beginning. Convert the placeholder group to actual code IG,
  *  and set it as the current group.
  */
-insGroup* emitter::emitGetFirstPrologIG() const
-{
-    assert(emitIGisInProlog(emitIGlist));
-    return emitIGlist;
-}
 
 void emitter::emitBegPrologEpilog(insGroup* igPh)
 {
@@ -2413,28 +2378,27 @@ void emitter::emitBegPrologEpilog(insGroup* igPh)
 
     /* Set up the GC info that we stored in the placeholder */
 
-    VarSetOps::Assign(m_compiler, emitPrevGCrefVars, igPh->igPhData->igPhPrevGCrefVars);
+    VarSetOps::Assign(emitComp, emitPrevGCrefVars, igPh->igPhData->igPhPrevGCrefVars);
     emitPrevGCrefRegs = igPh->igPhData->igPhPrevGCrefRegs;
     emitPrevByrefRegs = igPh->igPhData->igPhPrevByrefRegs;
 
-    VarSetOps::Assign(m_compiler, emitThisGCrefVars, igPh->igPhData->igPhInitGCrefVars);
-    VarSetOps::Assign(m_compiler, emitInitGCrefVars, igPh->igPhData->igPhInitGCrefVars);
+    VarSetOps::Assign(emitComp, emitThisGCrefVars, igPh->igPhData->igPhInitGCrefVars);
+    VarSetOps::Assign(emitComp, emitInitGCrefVars, igPh->igPhData->igPhInitGCrefVars);
     emitThisGCrefRegs = emitInitGCrefRegs = igPh->igPhData->igPhInitGCrefRegs;
     emitThisByrefRegs = emitInitByrefRegs = igPh->igPhData->igPhInitByrefRegs;
-
-    // Set the current BB for label creation.
-    m_compiler->compCurBB = igPh->igPhData->igPhBB;
 
     igPh->igPhData = nullptr;
 
     /* Create a non-placeholder group pointer that we'll now use */
+
     insGroup* ig = igPh;
 
     /* Set the current function using the function index we stored */
-    m_compiler->funSetCurrentFunc(ig->igFuncIdx);
+
+    emitComp->funSetCurrentFunc(ig->igFuncIdx);
 
     /* Set the new IG as the place to generate code */
-    emitCurCodeOffset = ig->igOffs;
+
     emitGenIG(ig);
 
 #if EMIT_TRACK_STACK_DEPTH
@@ -2488,7 +2452,7 @@ void emitter::emitBegFnEpilog(insGroup* igPh)
 
 #ifdef JIT32_GCENCODER
 
-    EpilogList* el = new (m_compiler, CMK_GC) EpilogList();
+    EpilogList* el = new (emitComp, CMK_GC) EpilogList();
 
     if (emitEpilogLast != nullptr)
     {
@@ -2553,6 +2517,7 @@ void emitter::emitEndFnEpilog()
 
 void emitter::emitBegFuncletProlog(insGroup* igPh)
 {
+    assert(emitComp->UsesFunclets());
     emitBegPrologEpilog(igPh);
 }
 
@@ -2563,6 +2528,7 @@ void emitter::emitBegFuncletProlog(insGroup* igPh)
 
 void emitter::emitEndFuncletProlog()
 {
+    assert(emitComp->UsesFunclets());
     emitEndPrologEpilog();
 }
 
@@ -2573,6 +2539,7 @@ void emitter::emitEndFuncletProlog()
 
 void emitter::emitBegFuncletEpilog(insGroup* igPh)
 {
+    assert(emitComp->UsesFunclets());
     emitBegPrologEpilog(igPh);
 }
 
@@ -2583,6 +2550,7 @@ void emitter::emitBegFuncletEpilog(insGroup* igPh)
 
 void emitter::emitEndFuncletEpilog()
 {
+    assert(emitComp->UsesFunclets());
     emitEndPrologEpilog();
 }
 
@@ -2623,7 +2591,7 @@ bool emitter::emitHasEpilogEnd()
 
 void emitter::emitStartExitSeq()
 {
-    assert(emitGeneratingEpilogOrFuncletEpilog());
+    assert(emitComp->compGeneratingEpilog);
 
     emitExitSeqBegLoc.CaptureLocation(this);
 }
@@ -2642,7 +2610,7 @@ void emitter::emitStartExitSeq()
 
 void emitter::emitSetFrameRangeGCRs(int offsLo, int offsHi)
 {
-    assert(emitGeneratingPrologOrFuncletProlog());
+    assert(emitComp->compGeneratingProlog);
     assert(offsHi > offsLo);
 
 #ifdef DEBUG
@@ -2663,7 +2631,7 @@ void emitter::emitSetFrameRangeGCRs(int offsLo, int offsHi)
     //     257 ..    512 ===>      4 count (100% of total)
     //     513 ..   1024 ===>      0 count (100% of total)
 
-    if (m_compiler->verbose)
+    if (emitComp->verbose)
     {
         unsigned count = (offsHi - offsLo) / TARGET_POINTER_SIZE;
         printf("%u tracked GC refs are at stack offsets ", count);
@@ -2675,7 +2643,7 @@ void emitter::emitSetFrameRangeGCRs(int offsLo, int offsHi)
         }
         else
 #if defined(TARGET_ARM) && defined(PROFILING_SUPPORTED)
-            if (!m_compiler->compIsProfilerHookNeeded())
+            if (!emitComp->compIsProfilerHookNeeded())
 #endif
         {
 #ifdef TARGET_AMD64
@@ -2853,7 +2821,7 @@ void* emitter::emitAddLabel(VARSET_VALARG_TP GCvars, regMaskTP gcrefRegs, regMas
     bool currIGWasNonEmpty = emitCurIGnonEmpty();
 
     // if starting a new block that can be a target of a branch and the last instruction was GC-capable call.
-    if ((prevBlock != nullptr) && m_compiler->compCurBB->HasFlag(BBF_HAS_LABEL) && emitLastInsIsCallWithGC())
+    if ((prevBlock != nullptr) && emitComp->compCurBB->HasFlag(BBF_HAS_LABEL) && emitLastInsIsCallWithGC())
     {
         // no GC-capable calls expected in prolog
         assert(!emitIGisInEpilog(emitLastInsIG));
@@ -2864,7 +2832,7 @@ void* emitter::emitAddLabel(VARSET_VALARG_TP GCvars, regMaskTP gcrefRegs, regMas
         // regardless how it is reached.
         // One way to ensure that is by adding an instruction (NOP or BRK) after the call.
         if ((emitThisGCrefRegs != gcrefRegs) || (emitThisByrefRegs != byrefRegs) ||
-            !VarSetOps::Equal(m_compiler, emitThisGCrefVars, GCvars))
+            !VarSetOps::Equal(emitComp, emitThisGCrefVars, GCvars))
         {
             if (prevBlock->KindIs(BBJ_THROW))
             {
@@ -2915,16 +2883,16 @@ void* emitter::emitAddLabel(VARSET_VALARG_TP GCvars, regMaskTP gcrefRegs, regMas
 #endif
     }
 
-    VarSetOps::Assign(m_compiler, emitThisGCrefVars, GCvars);
-    VarSetOps::Assign(m_compiler, emitInitGCrefVars, GCvars);
+    VarSetOps::Assign(emitComp, emitThisGCrefVars, GCvars);
+    VarSetOps::Assign(emitComp, emitInitGCrefVars, GCvars);
     emitThisGCrefRegs = emitInitGCrefRegs = gcrefRegs;
     emitThisByrefRegs = emitInitByrefRegs = byrefRegs;
 
 #ifdef DEBUG
     if (EMIT_GC_VERBOSE)
     {
-        printf("Label: %s, GCvars=%s ", emitLabelString(emitCurIG), VarSetOps::ToString(m_compiler, GCvars));
-        dumpConvertedVarSet(m_compiler, GCvars);
+        printf("Label: %s, GCvars=%s ", emitLabelString(emitCurIG), VarSetOps::ToString(emitComp, GCvars));
+        dumpConvertedVarSet(emitComp, GCvars);
         printf(", gcrefRegs=");
         printRegMaskInt(gcrefRegs);
         emitDispRegSet(gcrefRegs);
@@ -2954,7 +2922,7 @@ void* emitter::emitAddInlineLabel()
 //
 void emitter::emitPrintLabel(const insGroup* ig) const
 {
-    printf("G_M%03u_IG%02u", m_compiler->compMethodID, ig->GetDisplayId());
+    printf("G_M%03u_IG%02u", emitComp->compMethodID, ig->igNum);
 }
 
 //-----------------------------------------------------------------------------
@@ -2972,7 +2940,7 @@ const char* emitter::emitLabelString(const insGroup* ig) const
     static char     buf[4][TEMP_BUFFER_LEN];
     const char*     retbuf;
 
-    sprintf_s(buf[curBuf], TEMP_BUFFER_LEN, "G_M%03u_IG%02u", m_compiler->compMethodID, ig->GetDisplayId());
+    sprintf_s(buf[curBuf], TEMP_BUFFER_LEN, "G_M%03u_IG%02u", emitComp->compMethodID, ig->igNum);
     retbuf = buf[curBuf];
     curBuf = (curBuf + 1) % 4;
     return retbuf;
@@ -3059,7 +3027,7 @@ void emitter::emitSplit(emitLocation*         startLoc,
         {
 #ifdef DEBUG
             if (EMITVERBOSE)
-                printf("emitSplit: can't split at IG%02u; we don't have a candidate to report\n", ig->GetDisplayId());
+                printf("emitSplit: can't split at IG%02u; we don't have a candidate to report\n", ig->igNum);
 #endif
             return;
         }
@@ -3070,7 +3038,7 @@ void emitter::emitSplit(emitLocation*         startLoc,
         {
 #ifdef DEBUG
             if (EMITVERBOSE)
-                printf("emitSplit: can't split at IG%02u; we already reported it\n", igLastCandidate->GetDisplayId());
+                printf("emitSplit: can't split at IG%02u; we already reported it\n", igLastCandidate->igNum);
 #endif
             return;
         }
@@ -3083,7 +3051,7 @@ void emitter::emitSplit(emitLocation*         startLoc,
         {
 #ifdef DEBUG
             if (EMITVERBOSE)
-                printf("emitSplit: can't split at IG%02u; zero-sized candidate\n", igLastCandidate->GetDisplayId());
+                printf("emitSplit: can't split at IG%02u; zero-sized candidate\n", igLastCandidate->igNum);
 #endif
             return;
         }
@@ -3094,13 +3062,13 @@ void emitter::emitSplit(emitLocation*         startLoc,
         if (EMITVERBOSE)
         {
             printf("emitSplit: split at IG%02u is size %x, %s than requested maximum size of %x\n",
-                   igLastCandidate->GetDisplayId(), candidateSize, (candidateSize >= maxSplitSize) ? "larger" : "less",
+                   igLastCandidate->igNum, candidateSize, (candidateSize >= maxSplitSize) ? "larger" : "less",
                    maxSplitSize);
         }
 #endif
 
         // hand memory ownership to the callback function
-        emitLocation* pEmitLoc = new (m_compiler, CMK_Unknown) emitLocation(igLastCandidate);
+        emitLocation* pEmitLoc = new (emitComp, CMK_Unknown) emitLocation(igLastCandidate);
         callbackFunc(context, pEmitLoc);
         igLastReported  = igLastCandidate;
         igLastCandidate = NULL;
@@ -3117,10 +3085,8 @@ void emitter::emitSplit(emitLocation*         startLoc,
         // IGs are marked as prolog or epilog. We don't actually know if two adjacent
         // IGs are part of the *same* prolog or epilog, so we have to assume they are.
 
-        if (igPrev && (((igPrev->igFlags & IGF_PROLOG) && (ig->igFlags & IGF_PROLOG)) ||
-                       ((igPrev->igFlags & IGF_EPILOG) && (ig->igFlags & IGF_EPILOG)) ||
-                       ((igPrev->igFlags & IGF_FUNCLET_PROLOG) && (ig->igFlags & IGF_FUNCLET_PROLOG)) ||
-                       ((igPrev->igFlags & IGF_FUNCLET_EPILOG) && (ig->igFlags & IGF_FUNCLET_EPILOG))))
+        if (igPrev && (((igPrev->igFlags & IGF_FUNCLET_PROLOG) && (ig->igFlags & IGF_FUNCLET_PROLOG)) ||
+                       ((igPrev->igFlags & IGF_EPILOG) && (ig->igFlags & IGF_EPILOG))))
         {
             // We can't update the candidate
         }
@@ -3145,7 +3111,7 @@ void emitter::emitSplit(emitLocation*         startLoc,
     if ((igLastCandidate != nullptr) && (curSize == candidateSize))
     {
         JITDUMP("emitSplit: can't split at last candidate IG%02u because it would create a zero-sized fragment\n",
-                igLastCandidate->GetDisplayId());
+                igLastCandidate->igNum);
     }
     else
     {
@@ -3497,7 +3463,6 @@ const char* emitter::emitGetFrameReg()
 
 void emitter::emitDispRegSet(regMaskTP regs)
 {
-#if HAS_FIXED_REGISTER_SET
     regNumber reg;
     bool      sp = false;
 
@@ -3531,7 +3496,6 @@ void emitter::emitDispRegSet(regMaskTP regs)
     }
 
     printf("}");
-#endif // HAS_FIXED_REGISTER_SET
 }
 
 /*****************************************************************************
@@ -3610,28 +3574,6 @@ void emitter::emitSetSecondRetRegGCType(instrDescCGCA* id, emitAttr secondRetSiz
 }
 #endif // MULTIREG_HAS_SECOND_GC_RET
 
-#ifndef TARGET_WASM
-//------------------------------------------------------------------------
-// emitIns_ShortJ: Emit a 'forced' short jump.
-//
-// Jumps in prologs are hardcoded to be short since we don't shorten
-// them in binding.
-//
-// Arguments:
-//    ins - The jump instruction
-//    dst - The destination label (must already be bound to an IG)
-//
-void emitter::emitIns_ShortJ(instruction ins, BasicBlock* dst)
-{
-    assert((emitCurIG->igFlags & IGF_OUT_OF_ORDER_MASK) != 0);
-
-    // We currently have a limitation where all jumps in the prolog must be short.
-    // This is mostly because we the prolog can't change size in emission, as we
-    // currently hardcode offsets from it into the unwind info during IG building.
-    // We also don't insert the jumps into the jump list in layout order.
-    emitIns_J(ins, dst, /* keepShort */ true);
-}
-
 /*****************************************************************************
  *
  *  Allocate an instruction descriptor for an indirect call.
@@ -3664,9 +3606,9 @@ emitter::instrDesc* emitter::emitNewInstrCallInd(int              argCnt,
     // call returns a two-register-returned struct and the second
     // register (RDX) is a GCRef or ByRef pointer.
 
-    if (!VarSetOps::IsEmpty(m_compiler, GCvars) || // any frame GCvars live
-        (gcRefRegsInScratch) ||                    // any register gc refs live in scratch regs
-        (byrefRegs != 0) ||                        // any register byrefs live
+    if (!VarSetOps::IsEmpty(emitComp, GCvars) || // any frame GCvars live
+        (gcRefRegsInScratch) ||                  // any register gc refs live in scratch regs
+        (byrefRegs != 0) ||                      // any register byrefs live
 #ifdef TARGET_XARCH
         (disp < AM_DISP_MIN) ||        // displacement too negative
         (disp > AM_DISP_MAX) ||        // displacement too positive
@@ -3683,7 +3625,7 @@ emitter::instrDesc* emitter::emitNewInstrCallInd(int              argCnt,
 
         id->idSetIsLargeCall();
 
-        VarSetOps::Assign(m_compiler, id->idcGCvars, GCvars);
+        VarSetOps::Assign(emitComp, id->idcGCvars, GCvars);
         id->idcGcrefRegs = gcrefRegs;
         id->idcByrefRegs = byrefRegs;
         id->idcArgCnt    = argCnt;
@@ -3751,12 +3693,12 @@ emitter::instrDesc* emitter::emitNewInstrCallDir(int              argCnt,
 
     bool gcRefRegsInScratch = ((gcrefRegs & RBM_CALLEE_TRASH) != 0);
 
-    if (!VarSetOps::IsEmpty(m_compiler, GCvars) || // any frame GCvars live
-        gcRefRegsInScratch ||                      // any register gc refs live in scratch regs
-        (byrefRegs != 0) ||                        // any register byrefs live
-        (argCnt > ID_MAX_SMALL_CNS) ||             // too many args
-        (argCnt < 0)                               // caller pops arguments
-                                                   // There is a second ref/byref return register.
+    if (!VarSetOps::IsEmpty(emitComp, GCvars) || // any frame GCvars live
+        gcRefRegsInScratch ||                    // any register gc refs live in scratch regs
+        (byrefRegs != 0) ||                      // any register byrefs live
+        (argCnt > ID_MAX_SMALL_CNS) ||           // too many args
+        (argCnt < 0)                             // caller pops arguments
+                                                 // There is a second ref/byref return register.
         MULTIREG_HAS_SECOND_GC_RET_ONLY(|| EA_IS_GCREF_OR_BYREF(secondRetSize)) ||
         hasAsyncRet)
     {
@@ -3766,7 +3708,7 @@ emitter::instrDesc* emitter::emitNewInstrCallDir(int              argCnt,
 
         id->idSetIsLargeCall();
 
-        VarSetOps::Assign(m_compiler, id->idcGCvars, GCvars);
+        VarSetOps::Assign(emitComp, id->idcGCvars, GCvars);
         id->idcGcrefRegs = gcrefRegs;
         id->idcByrefRegs = byrefRegs;
         id->idcDisp      = 0;
@@ -3796,8 +3738,6 @@ emitter::instrDesc* emitter::emitNewInstrCallDir(int              argCnt,
         return id;
     }
 }
-
-#endif // TARGET_WASM
 
 /*****************************************************************************
  *
@@ -3894,9 +3834,6 @@ const size_t hexEncodingSize = 19;
 #elif defined(TARGET_RISCV64)
 const size_t basicIndent     = 12;
 const size_t hexEncodingSize = 19;
-#elif defined(TARGET_WASM)
-const size_t basicIndent     = 12;
-const size_t hexEncodingSize = 19; // 8 bytes (wasm-objdump default) + 1 space.
 #endif
 
 #ifdef DEBUG
@@ -3906,8 +3843,8 @@ const size_t hexEncodingSize = 19; // 8 bytes (wasm-objdump default) + 1 space.
 //
 void emitter::emitDispInsIndent()
 {
-    size_t indent = m_compiler->opts.disDiffable ? basicIndent : basicIndent + hexEncodingSize;
-    printf("%.*s", static_cast<int>(indent), "                             ");
+    size_t indent = emitComp->opts.disDiffable ? basicIndent : basicIndent + hexEncodingSize;
+    printf("%.*s", indent, "                             ");
 }
 //------------------------------------------------------------------------
 // emitDispGCDeltaTitle: Print an appropriately indented title for a GC info delta
@@ -3960,23 +3897,23 @@ void emitter::emitDispGCRegDelta(const char* title, regMaskTP prevRegs, regMaskT
 //
 void emitter::emitDispGCVarDelta()
 {
-    if (!VarSetOps::Equal(m_compiler, debugPrevGCrefVars, debugThisGCrefVars))
+    if (!VarSetOps::Equal(emitComp, debugPrevGCrefVars, debugThisGCrefVars))
     {
         emitDispGCDeltaTitle("GC ptr vars");
-        VARSET_TP sameGCrefVars(VarSetOps::Intersection(m_compiler, debugPrevGCrefVars, debugThisGCrefVars));
-        VARSET_TP GCrefVarsRemoved(VarSetOps::Diff(m_compiler, debugPrevGCrefVars, debugThisGCrefVars));
-        VARSET_TP GCrefVarsAdded(VarSetOps::Diff(m_compiler, debugThisGCrefVars, debugPrevGCrefVars));
-        if (!VarSetOps::IsEmpty(m_compiler, GCrefVarsRemoved))
+        VARSET_TP sameGCrefVars(VarSetOps::Intersection(emitComp, debugPrevGCrefVars, debugThisGCrefVars));
+        VARSET_TP GCrefVarsRemoved(VarSetOps::Diff(emitComp, debugPrevGCrefVars, debugThisGCrefVars));
+        VARSET_TP GCrefVarsAdded(VarSetOps::Diff(emitComp, debugThisGCrefVars, debugPrevGCrefVars));
+        if (!VarSetOps::IsEmpty(emitComp, GCrefVarsRemoved))
         {
             printf(" -");
-            dumpConvertedVarSet(m_compiler, GCrefVarsRemoved);
+            dumpConvertedVarSet(emitComp, GCrefVarsRemoved);
         }
-        if (!VarSetOps::IsEmpty(m_compiler, GCrefVarsAdded))
+        if (!VarSetOps::IsEmpty(emitComp, GCrefVarsAdded))
         {
             printf(" +");
-            dumpConvertedVarSet(m_compiler, GCrefVarsAdded);
+            dumpConvertedVarSet(emitComp, GCrefVarsAdded);
         }
-        VarSetOps::Assign(m_compiler, debugPrevGCrefVars, debugThisGCrefVars);
+        VarSetOps::Assign(emitComp, debugPrevGCrefVars, debugThisGCrefVars);
         printf("\n");
     }
 }
@@ -4062,14 +3999,6 @@ void emitter::emitDispIGflags(unsigned flags)
     {
         printf(", byref");
     }
-    if (flags & IGF_PROLOG)
-    {
-        printf(", prolog");
-    }
-    if (flags & IGF_EPILOG)
-    {
-        printf(", epilog");
-    }
     if (flags & IGF_FUNCLET_PROLOG)
     {
         printf(", funclet prolog");
@@ -4077,6 +4006,10 @@ void emitter::emitDispIGflags(unsigned flags)
     if (flags & IGF_FUNCLET_EPILOG)
     {
         printf(", funclet epilog");
+    }
+    if (flags & IGF_EPILOG)
+    {
+        printf(", epilog");
     }
     if (flags & IGF_NOGCINTERRUPT)
     {
@@ -4107,7 +4040,7 @@ void emitter::emitDispIG(insGroup* ig, bool displayFunc, bool displayInstruction
     // We dump less information when we're only interleaving GC info with a disassembly listing,
     // than we do in the jitdump case. (Note that the verbose argument to this method is
     // distinct from the verbose on Compiler.)
-    bool jitdump = m_compiler->verbose;
+    bool jitdump = emitComp->verbose;
 
     if (jitdump && displayFunc)
     {
@@ -4140,7 +4073,7 @@ void emitter::emitDispIG(insGroup* ig, bool displayFunc, bool displayInstruction
         printf("%s placeholder, next placeholder=", pszType);
         if (igPh->igPhData->igPhNext)
         {
-            printf("IG%02u ", igPh->igPhData->igPhNext->GetDisplayId());
+            printf("IG%02u ", igPh->igPhData->igPhNext->igNum);
         }
         else
         {
@@ -4172,9 +4105,9 @@ void emitter::emitDispIG(insGroup* ig, bool displayFunc, bool displayInstruction
 
         printf("\n");
 
-        printf("%*s;   PrevGCVars=%s ", static_cast<int>(strlen(buff)), "",
-               VarSetOps::ToString(m_compiler, igPh->igPhData->igPhPrevGCrefVars));
-        dumpConvertedVarSet(m_compiler, igPh->igPhData->igPhPrevGCrefVars);
+        printf("%*s;   PrevGCVars=%s ", strlen(buff), "",
+               VarSetOps::ToString(emitComp, igPh->igPhData->igPhPrevGCrefVars));
+        dumpConvertedVarSet(emitComp, igPh->igPhData->igPhPrevGCrefVars);
         printf(", PrevGCrefRegs=");
         printRegMaskInt(igPh->igPhData->igPhPrevGCrefRegs);
         emitDispRegSet(igPh->igPhData->igPhPrevGCrefRegs);
@@ -4183,9 +4116,9 @@ void emitter::emitDispIG(insGroup* ig, bool displayFunc, bool displayInstruction
         emitDispRegSet(igPh->igPhData->igPhPrevByrefRegs);
         printf("\n");
 
-        printf("%*s;   InitGCVars=%s ", static_cast<int>(strlen(buff)), "",
-               VarSetOps::ToString(m_compiler, igPh->igPhData->igPhInitGCrefVars));
-        dumpConvertedVarSet(m_compiler, igPh->igPhData->igPhInitGCrefVars);
+        printf("%*s;   InitGCVars=%s ", strlen(buff), "",
+               VarSetOps::ToString(emitComp, igPh->igPhData->igPhInitGCrefVars));
+        dumpConvertedVarSet(emitComp, igPh->igPhData->igPhInitGCrefVars);
         printf(", InitGCrefRegs=");
         printRegMaskInt(igPh->igPhData->igPhInitGCrefRegs);
         emitDispRegSet(igPh->igPhData->igPhInitGCrefRegs);
@@ -4210,7 +4143,7 @@ void emitter::emitDispIG(insGroup* ig, bool displayFunc, bool displayInstruction
         printf("%sbbWeight=%s", separator, refCntWtd2str(ig->igWeight));
         separator = ", ";
 
-        if (m_compiler->compCodeGenDone)
+        if (emitComp->compCodeGenDone)
         {
             printf("%sPerfScore %.2f", separator, ig->igPerfScore);
             separator = ", ";
@@ -4218,8 +4151,8 @@ void emitter::emitDispIG(insGroup* ig, bool displayFunc, bool displayInstruction
 
         if (ig->igFlags & IGF_GC_VARS)
         {
-            printf("%sgcVars=%s ", separator, VarSetOps::ToString(m_compiler, ig->igGCvars()));
-            dumpConvertedVarSet(m_compiler, ig->igGCvars());
+            printf("%sgcVars=%s ", separator, VarSetOps::ToString(emitComp, ig->igGCvars()));
+            dumpConvertedVarSet(emitComp, ig->igGCvars());
             separator = ", ";
         }
 
@@ -4242,7 +4175,7 @@ void emitter::emitDispIG(insGroup* ig, bool displayFunc, bool displayInstruction
 #if FEATURE_LOOP_ALIGN
         if (ig->igLoopBackEdge != nullptr)
         {
-            printf("%sloop=IG%02u", separator, ig->igLoopBackEdge->GetDisplayId());
+            printf("%sloop=IG%02u", separator, ig->igLoopBackEdge->igNum);
             separator = ", ";
         }
 #endif // FEATURE_LOOP_ALIGN
@@ -4263,6 +4196,10 @@ void emitter::emitDispIG(insGroup* ig, bool displayFunc, bool displayInstruction
             if (ig == emitCurIG)
             {
                 printf(" <-- Current IG");
+            }
+            if (ig == emitPrologIG)
+            {
+                printf(" <-- Prolog IG");
             }
         }
 
@@ -4324,7 +4261,7 @@ void emitter::emitDispGCinfo()
 {
     printf("Emitter GC tracking info:");
     printf("\n  emitPrevGCrefVars ");
-    dumpConvertedVarSet(m_compiler, emitPrevGCrefVars);
+    dumpConvertedVarSet(emitComp, emitPrevGCrefVars);
     printf("\n  emitPrevGCrefRegs(0x%p)=", dspPtr(&emitPrevGCrefRegs));
     printRegMaskInt(emitPrevGCrefRegs);
     emitDispRegSet(emitPrevGCrefRegs);
@@ -4332,7 +4269,7 @@ void emitter::emitDispGCinfo()
     printRegMaskInt(emitPrevByrefRegs);
     emitDispRegSet(emitPrevByrefRegs);
     printf("\n  emitInitGCrefVars ");
-    dumpConvertedVarSet(m_compiler, emitInitGCrefVars);
+    dumpConvertedVarSet(emitComp, emitInitGCrefVars);
     printf("\n  emitInitGCrefRegs(0x%p)=", dspPtr(&emitInitGCrefRegs));
     printRegMaskInt(emitInitGCrefRegs);
     emitDispRegSet(emitInitGCrefRegs);
@@ -4340,7 +4277,7 @@ void emitter::emitDispGCinfo()
     printRegMaskInt(emitInitByrefRegs);
     emitDispRegSet(emitInitByrefRegs);
     printf("\n  emitThisGCrefVars ");
-    dumpConvertedVarSet(m_compiler, emitThisGCrefVars);
+    dumpConvertedVarSet(emitComp, emitThisGCrefVars);
     printf("\n  emitThisGCrefRegs(0x%p)=", dspPtr(&emitThisGCrefRegs));
     printRegMaskInt(emitThisGCrefRegs);
     emitDispRegSet(emitThisGCrefRegs);
@@ -4359,7 +4296,7 @@ void emitter::emitDispJumpList()
     unsigned int jmpCount = 0;
     for (instrDescJmp* jmp = emitJumpList; jmp != nullptr; jmp = jmp->idjNext)
     {
-        printf("IG%02u IN%04x %3s[%u]", jmp->idjIG->GetDisplayId(), jmp->idDebugOnlyInfo()->idNum,
+        printf("IG%02u IN%04x %3s[%u]", jmp->idjIG->igNum, jmp->idDebugOnlyInfo()->idNum,
                codeGen->genInsDisplayName(jmp), jmp->idCodeSize());
 
         if (!jmp->idIsBound())
@@ -4380,7 +4317,7 @@ void emitter::emitDispJumpList()
                 }
                 else
                 {
-                    printf(" -> IG%02u", targetGroup->GetDisplayId());
+                    printf(" -> IG%02u", targetGroup->igNum);
                 }
             }
 
@@ -4402,9 +4339,9 @@ void emitter::emitDispJumpList()
 #endif // TARGET_XARCH
 
 #if defined(TARGET_AMD64)
-            if (jmp->idjIsAfterCall)
+            if (jmp->idjIsAfterCallBeforeEpilog)
             {
-                printf(" ; after call");
+                printf(" ; after call before epilog");
             }
 #endif // TARGET_AMD64
         }
@@ -4472,7 +4409,7 @@ size_t emitter::emitIssue1Instr(insGroup* ig, instrDesc* id, BYTE** dp)
     float insExeCost = insEvaluateExecutionCost(id);
     // All compPerfScore calculations must be performed using doubles
     double insPerfScore = (double)(ig->igWeight / (double)BB_UNITY_WEIGHT) * insExeCost;
-    m_compiler->Metrics.PerfScore += insPerfScore;
+    emitComp->Metrics.PerfScore += insPerfScore;
     ig->igPerfScore += insPerfScore;
 #endif // defined(DEBUG) || defined(LATE_DISASM)
 
@@ -4502,7 +4439,7 @@ size_t emitter::emitIssue1Instr(insGroup* ig, instrDesc* id, BYTE** dp)
 
 #if FEATURE_LOOP_ALIGN
         // Should never over-estimate align instruction or any instruction before the last align instruction of a method
-        assert(id->idIns() != INS_align && ((emitLastAlignedIG == nullptr) || emitCurIG->IsAfter(emitLastAlignedIG)));
+        assert(id->idIns() != INS_align && emitCurIG->igNum > emitLastAlignedIgNum);
 #endif
 
 #if DEBUG_EMIT
@@ -4539,7 +4476,7 @@ size_t emitter::emitIssue1Instr(insGroup* ig, instrDesc* id, BYTE** dp)
     /* Make sure the instruction descriptor size also matches our expectations */
     if (is != emitSizeOfInsDsc(id))
     {
-        printf("%s at %u: Expected size = %zu , actual size = %zu\n", emitIfName(id->idInsFmt()),
+        printf("%s at %u: Expected size = %u , actual size = %u\n", emitIfName(id->idInsFmt()),
                id->idDebugOnlyInfo()->idNum, is, emitSizeOfInsDsc(id));
         assert(is == emitSizeOfInsDsc(id));
     }
@@ -4589,10 +4526,8 @@ void emitter::emitRecomputeIGoffsets()
 //
 void emitter::emitDispCommentForHandle(size_t handle, size_t cookie, GenTreeFlags flag) const
 {
-#if defined(TARGET_XARCH)
+#ifdef TARGET_XARCH
     const char* commentPrefix = "      ;";
-#elif defined(TARGET_WASM)
-    const char* commentPrefix = "      ;;";
 #else
     const char* commentPrefix = "      //";
 #endif
@@ -4605,16 +4540,16 @@ void emitter::emitDispCommentForHandle(size_t handle, size_t cookie, GenTreeFlag
     {
         if (flag == GTF_ICON_FTN_ADDR)
         {
-            const char* methName = m_compiler->eeGetMethodFullName(reinterpret_cast<CORINFO_METHOD_HANDLE>(cookie),
-                                                                   true, true, buffer, sizeof(buffer));
+            const char* methName = emitComp->eeGetMethodFullName(reinterpret_cast<CORINFO_METHOD_HANDLE>(cookie), true,
+                                                                 true, buffer, sizeof(buffer));
             printf("%s code for %s", commentPrefix, methName);
             return;
         }
 
         if ((flag == GTF_ICON_STATIC_HDL) || (flag == GTF_ICON_STATIC_BOX_PTR))
         {
-            const char* fieldName = m_compiler->eeGetFieldName(reinterpret_cast<CORINFO_FIELD_HANDLE>(cookie), true,
-                                                               buffer, sizeof(buffer));
+            const char* fieldName =
+                emitComp->eeGetFieldName(reinterpret_cast<CORINFO_FIELD_HANDLE>(cookie), true, buffer, sizeof(buffer));
             printf("%s %s for %s", commentPrefix, flag == GTF_ICON_STATIC_HDL ? "data" : "box", fieldName);
             return;
         }
@@ -4639,14 +4574,14 @@ void emitter::emitDispCommentForHandle(size_t handle, size_t cookie, GenTreeFlag
     else if (flag == GTF_ICON_OBJ_HDL)
     {
 #ifdef DEBUG
-        m_compiler->eePrintObjectDescription(commentPrefix, (CORINFO_OBJECT_HANDLE)handle);
+        emitComp->eePrintObjectDescription(commentPrefix, (CORINFO_OBJECT_HANDLE)handle);
 #else
         str = "frozen object handle";
 #endif
     }
     else if (flag == GTF_ICON_CLASS_HDL)
     {
-        str = m_compiler->eeGetClassName(reinterpret_cast<CORINFO_CLASS_HANDLE>(handle));
+        str = emitComp->eeGetClassName(reinterpret_cast<CORINFO_CLASS_HANDLE>(handle));
     }
     else if (flag == GTF_ICON_CONST_PTR)
     {
@@ -4658,7 +4593,7 @@ void emitter::emitDispCommentForHandle(size_t handle, size_t cookie, GenTreeFlag
     }
     else if (flag == GTF_ICON_FIELD_HDL)
     {
-        str = m_compiler->eeGetFieldName(reinterpret_cast<CORINFO_FIELD_HANDLE>(handle), true, buffer, sizeof(buffer));
+        str = emitComp->eeGetFieldName(reinterpret_cast<CORINFO_FIELD_HANDLE>(handle), true, buffer, sizeof(buffer));
     }
     else if (flag == GTF_ICON_STATIC_HDL)
     {
@@ -4666,8 +4601,8 @@ void emitter::emitDispCommentForHandle(size_t handle, size_t cookie, GenTreeFlag
     }
     else if (flag == GTF_ICON_METHOD_HDL)
     {
-        str = m_compiler->eeGetMethodFullName(reinterpret_cast<CORINFO_METHOD_HANDLE>(handle), true, true, buffer,
-                                              sizeof(buffer));
+        str = emitComp->eeGetMethodFullName(reinterpret_cast<CORINFO_METHOD_HANDLE>(handle), true, true, buffer,
+                                            sizeof(buffer));
     }
     else if (flag == GTF_ICON_FTN_ADDR)
     {
@@ -4718,8 +4653,8 @@ void emitter::emitRemoveJumpToNextInst()
     instrDescJmp*  jmp              = emitJumpList;
     instrDescJmp*  previousJmp      = nullptr;
 #if DEBUG
-    insGroup*    previousJumpIG     = nullptr;
-    unsigned int previousJumpInsNum = -1;
+    UNATIVE_OFFSET previousJumpIgNum  = (UNATIVE_OFFSET)-1;
+    unsigned int   previousJumpInsNum = -1;
 #endif // DEBUG
 
     while (jmp)
@@ -4732,9 +4667,9 @@ void emitter::emitRemoveJumpToNextInst()
 #if DEBUG
             assert(jmp->idInsFmt() == IF_LABEL);
             assert(emitIsUncondJump(jmp));
-            assert((previousJumpIG == nullptr) || jmpGroup->IsAfter(previousJumpIG) ||
-                   ((jmpGroup == previousJumpIG) && (jmp->idDebugOnlyInfo()->idNum > previousJumpInsNum)));
-            previousJumpIG     = jmpGroup;
+            assert((jmpGroup->igNum > previousJumpIgNum) || (previousJumpIgNum == (UNATIVE_OFFSET)-1) ||
+                   ((jmpGroup->igNum == previousJumpIgNum) && (jmp->idDebugOnlyInfo()->idNum > previousJumpInsNum)));
+            previousJumpIgNum  = jmpGroup->igNum;
             previousJumpInsNum = jmp->idDebugOnlyInfo()->idNum;
 #endif // DEBUG
 
@@ -4762,7 +4697,7 @@ void emitter::emitRemoveJumpToNextInst()
                 if (jmp != id)
                 {
                     printf("jmp != id, dumping context information\n");
-                    printf("method: %s\n", m_compiler->impInlineRoot()->info.compMethodName);
+                    printf("method: %s\n", emitComp->impInlineRoot()->info.compMethodName);
                     printf("  jmp: %u: ", jmp->idDebugOnlyInfo()->idNum);
                     emitDispIns(jmp, false, true, false, 0, nullptr, 0, jmpGroup);
                     printf("   id: %u: ", id->idDebugOnlyInfo()->idNum);
@@ -4776,7 +4711,7 @@ void emitter::emitRemoveJumpToNextInst()
 
                 JITDUMP("IG%02u IN%04x is the last instruction in the group and jumps to the next instruction group "
                         "IG%02u %s, removing.\n",
-                        jmpGroup->GetDisplayId(), jmp->idDebugOnlyInfo()->idNum, targetGroup->GetDisplayId(),
+                        jmpGroup->igNum, jmp->idDebugOnlyInfo()->idNum, targetGroup->igNum,
                         emitLabelString(targetGroup));
 #endif // DEBUG
 
@@ -4799,12 +4734,21 @@ void emitter::emitRemoveJumpToNextInst()
                 jmp->idCodeSize(0);
 
 #ifdef TARGET_AMD64
-                // Preserve the call's return PC in its EH region and keep its GC state distinct
-                // from the branch target's state. This also separates the call from an OS epilog.
-                if (jmp->idjIsAfterCall)
+                // If the removed jump is after a call and before an OS epilog, it needs to be replaced by a nop
+                if (jmp->idjIsAfterCallBeforeEpilog)
                 {
-                    jmp->idCodeSize(1);
-                    codeSize--;
+                    if ((targetGroup->igFlags & IGF_EPILOG) != 0)
+                    {
+                        // This jump will become a nop, so set its size now to ensure below calculations are correct
+                        jmp->idCodeSize(1);
+                        codeSize--;
+                    }
+                    else
+                    {
+                        // We don't need a nop if the removed jump isn't before an OS epilog,
+                        // so zero jmp->idjIsAfterCallBeforeEpilog to avoid emitting a nop
+                        jmp->idjIsAfterCallBeforeEpilog = 0;
+                    }
                 }
 #endif // TARGET_AMD64
 
@@ -4824,24 +4768,24 @@ void emitter::emitRemoveJumpToNextInst()
 #if DEBUG
                 if (targetGroup == nullptr)
                 {
-                    JITDUMP("IG%02u IN%04x jump target is not set!, keeping.\n", jmpGroup->GetDisplayId(),
+                    JITDUMP("IG%02u IN%04x jump target is not set!, keeping.\n", jmpGroup->igNum,
                             jmp->idDebugOnlyInfo()->idNum);
                 }
                 else if (jmpGroup->igNext != targetGroup)
                 {
-                    JITDUMP("IG%02u IN%04x does not jump to the next instruction group, keeping.\n",
-                            jmpGroup->GetDisplayId(), jmp->idDebugOnlyInfo()->idNum);
+                    JITDUMP("IG%02u IN%04x does not jump to the next instruction group, keeping.\n", jmpGroup->igNum,
+                            jmp->idDebugOnlyInfo()->idNum);
                 }
                 else if ((jmpGroup->igFlags & IGF_HAS_REMOVABLE_JMP) == 0)
                 {
                     JITDUMP("IG%02u IN%04x containing instruction group is not marked with IGF_HAS_REMOVABLE_JMP, "
                             "keeping.\n",
-                            jmpGroup->GetDisplayId(), jmp->idDebugOnlyInfo()->idNum);
+                            jmpGroup->igNum, jmp->idDebugOnlyInfo()->idNum);
                 }
                 else if (jmpGroup->endsWithAlignInstr())
                 {
-                    JITDUMP("IG%02u IN%04x containing instruction group has alignment, keeping.\n",
-                            jmpGroup->GetDisplayId(), jmp->idDebugOnlyInfo()->idNum);
+                    JITDUMP("IG%02u IN%04x containing instruction group has alignment, keeping.\n", jmpGroup->igNum,
+                            jmp->idDebugOnlyInfo()->idNum);
                 }
 #endif // DEBUG
             }
@@ -4856,9 +4800,9 @@ void emitter::emitRemoveJumpToNextInst()
         {
             insGroup* adjOffIG     = jmpGroup->igNext;
             insGroup* adjOffUptoIG = nextJmp != nullptr ? nextJmp->idjIG : emitIGlast;
-            while ((adjOffIG != nullptr) && adjOffIG->IsBeforeOrEqual(adjOffUptoIG))
+            while ((adjOffIG != nullptr) && (adjOffIG->igNum <= adjOffUptoIG->igNum))
             {
-                JITDUMP("Adjusted offset of IG%02u from %04X to %04X\n", adjOffIG->GetDisplayId(), adjOffIG->igOffs,
+                JITDUMP("Adjusted offset of IG%02u from %04X to %04X\n", adjOffIG->igNum, adjOffIG->igOffs,
                         (adjOffIG->igOffs - totalRemovedSize));
                 adjOffIG->igOffs -= totalRemovedSize;
                 adjOffIG = adjOffIG->igNext;
@@ -4896,7 +4840,7 @@ void emitter::emitRemoveJumpToNextInst()
 /*****************************************************************************
  *  Bind targets of relative jumps to choose the smallest possible encoding.
  *  X86 and AMD64 have a small and large encoding.
- *  ARM and RISC-V have a small, medium, and large encoding. The large encoding is a pseudo-op
+ *  ARM has a small, medium, and large encoding. The large encoding is a pseudo-op
  *      to handle greater range than the conditional branch instructions can handle.
  *  ARM64 has a small and large encoding for both conditional branch and loading label addresses.
  *      The large encodings are pseudo-ops that represent a multiple instruction sequence, similar to ARM. (Currently
@@ -4904,11 +4848,11 @@ void emitter::emitRemoveJumpToNextInst()
  *  LoongArch64 has an individual implementation for emitJumpDistBind().
  */
 
-#if !defined(TARGET_LOONGARCH64)
+#if !defined(TARGET_LOONGARCH64) && !defined(TARGET_RISCV64)
 void emitter::emitJumpDistBind()
 {
 #ifdef DEBUG
-    if (m_compiler->verbose)
+    if (emitComp->verbose)
     {
         printf("*************** In emitJumpDistBind()\n");
     }
@@ -4923,28 +4867,22 @@ void emitter::emitJumpDistBind()
     }
 #endif
 
-    // For the fixed-size jumps, we only need to bind them.
-    for (instrDescJmp* jmp = emitFixedSizeJumpList; jmp != nullptr; jmp = jmp->idjNext)
-    {
-        if (!jmp->idIsBound())
-        {
-            emitBindJump(jmp);
-        }
-    }
-
     instrDescJmp* jmp;
 
     UNATIVE_OFFSET minShortExtra; // The smallest offset greater than that required for a jump to be converted
                                   // to a small jump. If it is small enough, we will iterate in hopes of
                                   // converting those jumps we missed converting the first (or second...) time.
 
-#if defined(TARGET_ARM) || defined(TARGET_RISCV64)
+#if defined(TARGET_ARM)
     UNATIVE_OFFSET minMediumExtra; // Same as 'minShortExtra', but for medium-sized jumps.
-#endif                             // TARGET_ARM || TARGET_RISCV64
+#endif                             // TARGET_ARM
 
     UNATIVE_OFFSET adjIG;
     UNATIVE_OFFSET adjLJ;
     insGroup*      lstIG;
+#ifdef DEBUG
+    insGroup* prologIG = emitPrologIG;
+#endif // DEBUG
 
     int jmp_iteration = 1;
 
@@ -4973,9 +4911,9 @@ AGAIN:
     adjIG         = 0;
     minShortExtra = (UNATIVE_OFFSET)-1;
 
-#if defined(TARGET_ARM) || defined(TARGET_RISCV64)
+#if defined(TARGET_ARM)
     minMediumExtra = (UNATIVE_OFFSET)-1;
-#endif // TARGET_ARM || TARGET_RISCV64
+#endif // TARGET_ARM
 
     for (jmp = emitJumpList; jmp; jmp = jmp->idjNext)
     {
@@ -4988,12 +4926,12 @@ AGAIN:
         NATIVE_OFFSET  nsd = 0; // small  jump max. neg distance
         NATIVE_OFFSET  psd = 0; // small  jump max. pos distance
 
-#if defined(TARGET_ARM) || defined(TARGET_RISCV64)
+#if defined(TARGET_ARM)
         UNATIVE_OFFSET msz = 0; // medium jump size
         NATIVE_OFFSET  nmd = 0; // medium jump max. neg distance
         NATIVE_OFFSET  pmd = 0; // medium jump max. pos distance
         NATIVE_OFFSET  mextra;  // How far beyond the medium jump range is this jump offset?
-#endif                          // TARGET_ARM || TARGET_RISCV64
+#endif                          // TARGET_ARM
 
         NATIVE_OFFSET  extra;           // How far beyond the short jump range is this jump offset?
         UNATIVE_OFFSET srcInstrOffs;    // offset of the source instruction of the jump
@@ -5101,41 +5039,14 @@ AGAIN:
         }
 #endif // TARGET_ARM64
 
-#ifdef TARGET_RISCV64
-        /* Figure out the smallest size we can end up with */
-
-        // TODO-RISC64-RVC: add compressed branches and jumps
-        if (emitIsCmpJump(jmp))
-        {
-            ssz = sizeof(code_t);
-            nsd = B_DIST_SMALL_MAX_NEG;
-            psd = B_DIST_SMALL_MAX_POS;
-
-            // 2 instructions: "reverse cmp-and-branch; jal offset;"
-            // Move bounds to the right by 'ssz' to account for the reversed branch instruction size.
-            msz = sizeof(code_t) * 2;
-            nmd = J_DIST_SMALL_MAX_NEG + ssz;
-            pmd = J_DIST_SMALL_MAX_POS + ssz;
-        }
-        else if (emitIsUncondJump(jmp))
-        {
-            ssz = sizeof(code_t);
-            nsd = J_DIST_SMALL_MAX_NEG;
-            psd = J_DIST_SMALL_MAX_POS;
-        }
-        else
-        {
-            assert(!"Unknown jump instruction");
-        }
-#endif // TARGET_RISCV64
-
         /* Make sure the jumps are properly ordered */
 
 #ifdef DEBUG
         assert(lastLJ == nullptr || lastIG != jmp->idjIG || lastLJ->idjOffs < jmp->idjOffs);
         lastLJ = (lastIG == jmp->idjIG) ? jmp : nullptr;
 
-        assert(lastIG == nullptr || lastIG->IsBeforeOrEqual(jmp->idjIG) || emitIGisInProlog(jmp->idjIG));
+        assert(lastIG == nullptr || lastIG->igNum <= jmp->idjIG->igNum || jmp->idjIG == prologIG ||
+               emitNxtIGnum > unsigned(0xFFFF)); // igNum might overflow
         lastIG = jmp->idjIG;
 #endif // DEBUG
 
@@ -5164,8 +5075,8 @@ AGAIN:
 #ifdef DEBUG
                     if (EMITVERBOSE)
                     {
-                        printf("Adjusted offset of " FMT_BB " from %04X to %04X\n", lstIG->GetDisplayId(),
-                               lstIG->igOffs, lstIG->igOffs - adjIG);
+                        printf("Adjusted offset of " FMT_BB " from %04X to %04X\n", lstIG->igNum, lstIG->igOffs,
+                               lstIG->igOffs - adjIG);
                     }
 #endif // DEBUG
                     lstIG->igOffs -= adjIG;
@@ -5249,7 +5160,40 @@ AGAIN:
         else
         {
             /* First time we've seen this label, convert its target */
-            tgtIG = emitBindJump(jmp);
+
+#ifdef DEBUG
+            if (EMITVERBOSE)
+            {
+                printf("Binding: ");
+                emitDispIns(jmp, false, false, false);
+                printf("Binding L_M%03u_" FMT_BB, emitComp->compMethodID, jmp->idAddr()->iiaBBlabel->bbNum);
+            }
+#endif // DEBUG
+
+            tgtIG = (insGroup*)emitCodeGetCookie(jmp->idAddr()->iiaBBlabel);
+
+#ifdef DEBUG
+            if (EMITVERBOSE)
+            {
+                if (tgtIG)
+                {
+                    printf(" to %s\n", emitLabelString(tgtIG));
+                }
+                else
+                {
+                    printf("-- ERROR, no emitter cookie for " FMT_BB "; it is probably missing BBF_HAS_LABEL.\n",
+                           jmp->idAddr()->iiaBBlabel->bbNum);
+                }
+            }
+#endif // DEBUG
+
+            assert(jmp->idAddr()->iiaBBlabel->HasFlag(BBF_HAS_LABEL));
+            assert(tgtIG);
+
+            /* Record the bound target */
+
+            jmp->idAddr()->iiaIGlabel = tgtIG;
+            jmp->idSetIsBound();
         }
 
         // We should not be jumping/branching across funclets/functions
@@ -5300,14 +5244,14 @@ AGAIN:
 #if defined(TARGET_ARM)
         srcEncodingOffs =
             srcInstrOffs + 4; // For relative branches, ARM PC is always considered to be the instruction address + 4
-#elif defined(TARGET_ARM64) || defined(TARGET_RISCV64)
-        srcEncodingOffs = srcInstrOffs; // For relative branches, ARM64 and RISC-V PC is always considered to be the
-                                        // instruction address
+#elif defined(TARGET_ARM64)
+        srcEncodingOffs =
+            srcInstrOffs; // For relative branches, ARM64 PC is always considered to be the instruction address
 #else
         srcEncodingOffs = srcInstrOffs + ssz; // Encoding offset of relative offset for small branch
 #endif
 
-        if (jmpIG->IsBefore(tgtIG))
+        if (jmpIG->igNum < tgtIG->igNum)
         {
             /* Forward jump */
 
@@ -5345,7 +5289,7 @@ AGAIN:
             }
             if (EMITVERBOSE)
             {
-                printf("Estimate of fwd jump [%p/%03u]: %04X -> %04X = %04X\n", dspPtr(jmp),
+                printf("Estimate of fwd jump [%08X/%03u]: %04X -> %04X = %04X\n", dspPtr(jmp),
                        jmp->idDebugOnlyInfo()->idNum, srcInstrOffs, dstOffs, jmpDist);
             }
 #endif // DEBUG_EMIT
@@ -5388,7 +5332,7 @@ AGAIN:
             }
             if (EMITVERBOSE)
             {
-                printf("Estimate of bwd jump [%p/%03u]: %04X -> %04X = %04X\n", dspPtr(jmp),
+                printf("Estimate of bwd jump [%08X/%03u]: %04X -> %04X = %04X\n", dspPtr(jmp),
                        jmp->idDebugOnlyInfo()->idNum, srcInstrOffs, dstOffs, jmpDist);
             }
 #endif // DEBUG_EMIT
@@ -5416,16 +5360,16 @@ AGAIN:
             minShortExtra = (unsigned)extra;
         }
 
-#if defined(TARGET_ARM) || defined(TARGET_RISCV64)
+#if defined(TARGET_ARM)
 
         // If we're here, we couldn't convert to a small jump.
         // Handle conversion to medium-sized conditional jumps.
         // 'srcInstrOffs', 'srcEncodingOffs', 'dstOffs', 'jmpDist' have already been computed
         // and don't need to be recomputed.
 
-        if (emitIsCmpJump(jmp))
+        if (emitIsCondJump(jmp))
         {
-            if (jmpIG->IsBefore(tgtIG))
+            if (jmpIG->igNum < tgtIG->igNum)
             {
                 /* Forward jump */
 
@@ -5488,7 +5432,7 @@ AGAIN:
                 minMediumExtra = (unsigned)mextra;
         }
 
-#endif // TARGET_ARM || TARGET_RISCV64
+#endif // TARGET_ARM
 
         /*****************************************************************************
          * We arrive here if the jump must stay long, at least for now.
@@ -5531,18 +5475,13 @@ AGAIN:
         // The size of IF_LARGEJMP/IF_LARGEADR/IF_LARGELDC are 8 or 12.
         // All other code size is 4.
         assert((sizeDif == 4) || (sizeDif == 8));
-#elif defined(TARGET_RISCV64)
-        assert((sizeDif == 0) || (sizeDif == 4) || (sizeDif == 8));
-#elif defined(TARGET_WASM)
-        // We should never call emitJumpDistBind() for wasm, as wasm has no variable-length jumps.
-        unreached();
 #else
 #error Unsupported or unset target architecture
 #endif
 
         goto NEXT_JMP;
 
-#if defined(TARGET_ARM) || defined(TARGET_RISCV64)
+#if defined(TARGET_ARM)
 
         /*****************************************************************************/
         /* Handle conversion to medium jump                                          */
@@ -5569,7 +5508,7 @@ AGAIN:
 
         goto NEXT_JMP;
 
-#endif // TARGET_ARM || TARGET_RISCV64
+#endif // TARGET_ARM
 
         /*****************************************************************************/
 
@@ -5582,7 +5521,7 @@ AGAIN:
 #ifdef DEBUG
         if (EMITVERBOSE)
         {
-            printf("Shrinking jump [%p/%03u]\n", dspPtr(jmp), jmp->idDebugOnlyInfo()->idNum);
+            printf("Shrinking jump [%08X/%03u]\n", dspPtr(jmp), jmp->idDebugOnlyInfo()->idNum);
         }
 #endif
         noway_assert((unsigned short)sizeDif == sizeDif);
@@ -5616,7 +5555,7 @@ AGAIN:
 #ifdef DEBUG
             if (EMITVERBOSE)
             {
-                printf("Adjusted offset of " FMT_BB " from %04X to %04X\n", lstIG->GetDisplayId(), lstIG->igOffs,
+                printf("Adjusted offset of " FMT_BB " from %04X to %04X\n", lstIG->igNum, lstIG->igOffs,
                        lstIG->igOffs - adjIG);
             }
 #endif // DEBUG
@@ -5669,54 +5608,6 @@ AGAIN:
 
     emitCheckIGList();
 #endif // DEBUG
-}
-
-//------------------------------------------------------------------------
-// emitBindJump: 'Bind' a jump by assigning its target label field.
-//
-// Arguments:
-//    jmp - The jump instruction
-//
-// Return Value:
-//    The target IG "jmp" was bound to.
-//
-insGroup* emitter::emitBindJump(instrDescJmp* jmp)
-{
-    assert(!jmp->idIsBound());
-
-#ifdef DEBUG
-    if (EMITVERBOSE)
-    {
-        printf("Binding: ");
-        emitDispIns(jmp, false, false, false);
-        printf("Binding L_M%03u_" FMT_BB, m_compiler->compMethodID, jmp->idAddr()->iiaBBlabel->bbNum);
-    }
-#endif // DEBUG
-
-    insGroup* tgtIG = (insGroup*)emitCodeGetCookie(jmp->idAddr()->iiaBBlabel);
-
-#ifdef DEBUG
-    if (EMITVERBOSE)
-    {
-        if (tgtIG)
-        {
-            printf(" to %s\n", emitLabelString(tgtIG));
-        }
-        else
-        {
-            printf("-- ERROR, no emitter cookie for " FMT_BB "; it is probably missing BBF_HAS_LABEL.\n",
-                   jmp->idAddr()->iiaBBlabel->bbNum);
-        }
-    }
-#endif // DEBUG
-
-    assert(jmp->idAddr()->iiaBBlabel->HasFlag(BBF_HAS_LABEL));
-    assert(tgtIG != nullptr);
-
-    /* Record the bound target */
-    jmp->idAddr()->iiaIGlabel = tgtIG;
-    jmp->idSetIsBound();
-    return tgtIG;
 }
 #endif
 
@@ -5868,8 +5759,8 @@ void emitter::emitLongLoopAlign(unsigned alignmentBoundary DEBUG_ARG(bool isPlac
 //
 void emitter::emitConnectAlignInstrWithCurIG()
 {
-    JITDUMP("Mapping 'align' instruction in IG%02u to target IG%02u\n", emitAlignLastGroup->idaIG->GetDisplayId(),
-            emitCurIG->GetDisplayId());
+    JITDUMP("Mapping 'align' instruction in IG%02u to target IG%02u\n", emitAlignLastGroup->idaIG->igNum,
+            emitCurIG->igNum);
     // Since we never align overlapping instructions, it is always guaranteed that
     // the emitAlignLastGroup points to the loop that is in process of getting aligned.
 
@@ -5891,9 +5782,9 @@ void emitter::emitLoopAlignment(DEBUG_ARG1(bool isPlacedBehindJmp))
 #if defined(TARGET_XARCH)
     // For xarch, each align instruction can be maximum of MAX_ENCODED_SIZE bytes and if
     // more padding is needed, multiple MAX_ENCODED_SIZE bytes instructions are added.
-    if ((m_compiler->opts.compJitAlignLoopBoundary > 16) && (!m_compiler->opts.compJitAlignLoopAdaptive))
+    if ((emitComp->opts.compJitAlignLoopBoundary > 16) && (!emitComp->opts.compJitAlignLoopAdaptive))
     {
-        paddingBytes = m_compiler->opts.compJitAlignLoopBoundary;
+        paddingBytes = emitComp->opts.compJitAlignLoopBoundary;
         emitLongLoopAlign(paddingBytes DEBUG_ARG(isPlacedBehindJmp));
     }
     else
@@ -5905,13 +5796,13 @@ void emitter::emitLoopAlignment(DEBUG_ARG1(bool isPlacedBehindJmp))
 #elif defined(TARGET_ARM64)
     // For Arm64, each align instruction is 4-bytes long because of fixed-length encoding.
     // The padding added will be always be in multiple of 4-bytes.
-    if (m_compiler->opts.compJitAlignLoopAdaptive)
+    if (emitComp->opts.compJitAlignLoopAdaptive)
     {
-        paddingBytes = m_compiler->opts.compJitAlignLoopBoundary >> 1;
+        paddingBytes = emitComp->opts.compJitAlignLoopBoundary >> 1;
     }
     else
     {
-        paddingBytes = m_compiler->opts.compJitAlignLoopBoundary;
+        paddingBytes = emitComp->opts.compJitAlignLoopBoundary;
     }
     emitLongLoopAlign(paddingBytes DEBUG_ARG(isPlacedBehindJmp));
 #endif
@@ -5942,15 +5833,17 @@ bool emitter::emitEndsWithAlignInstr()
 //      isAlignAdjusted   - DEBUG only. Determine if adjustments are done to the align instructions or not.
 //                          During generating code, it is 'false' (because we haven't adjusted the size yet).
 //                          During outputting code, it is 'true'.
-//      containingIG      - DEBUG only. IG that contains the current align instruction we are processing.
-//      loopHeadPredIG    - DEBUG only. IG that precedes the IG that we are aligning with current align
+//      containingIGNum   - DEBUG only. IG number of IG that contains the current align instruction we are processing.
+//      loopHeadPredIGNum - DEBUG only. IG number of IG that precedes the IG that we are aligning with current align
 //                          instruction.
 //
 //  Returns:  size of a loop in bytes.
 //
-unsigned emitter::getLoopSize(insGroup*            igLoopHeader,
-                              unsigned maxLoopSize DEBUGARG(bool isAlignAdjusted) DEBUGARG(insGroup* containingIG)
-                                  DEBUGARG(insGroup* loopHeadPredIG))
+unsigned emitter::getLoopSize(insGroup* igLoopHeader,
+                              unsigned maxLoopSize                      //
+                                  DEBUG_ARG(bool isAlignAdjusted)       //
+                              DEBUG_ARG(UNATIVE_OFFSET containingIGNum) //
+                              DEBUG_ARG(UNATIVE_OFFSET loopHeadPredIGNum))
 {
     unsigned loopSize = 0;
 
@@ -6007,12 +5900,12 @@ unsigned emitter::getLoopSize(insGroup*            igLoopHeader,
             {
                 char buffer[5000];
                 int  written = sprintf_s(buffer, 35, "Mismatch in align instruction.\n");
-                written += sprintf_s(buffer + written, 100, "Containing IG: IG%02u\n", containingIG->GetDisplayId());
-                written += sprintf_s(buffer + written, 100, "loopHeadPredIG: IG%02u\n", loopHeadPredIG->GetDisplayId());
-                written += sprintf_s(buffer + written, 100, "loopHeadIG: IG%02u\n", igLoopHeader->GetDisplayId());
-                written += sprintf_s(buffer + written, 100, "igInLoop: IG%02u\n", igInLoop->GetDisplayId());
+                written += sprintf_s(buffer + written, 100, "Containing IG: IG%02u\n", containingIGNum);
+                written += sprintf_s(buffer + written, 100, "loopHeadPredIG: IG%02u\n", loopHeadPredIGNum);
+                written += sprintf_s(buffer + written, 100, "loopHeadIG: IG%02u\n", igLoopHeader->igNum);
+                written += sprintf_s(buffer + written, 100, "igInLoop: IG%02u\n", igInLoop->igNum);
                 written += sprintf_s(buffer + written, 100, "igInLoop->igLoopBackEdge: IG%02u\n",
-                                     igInLoop->igLoopBackEdge->GetDisplayId());
+                                     igInLoop->igLoopBackEdge->igNum);
 
 #if EMIT_BACKWARDS_NAVIGATION
                 if (igInLoop->endsWithAlignInstr())
@@ -6021,7 +5914,7 @@ unsigned emitter::getLoopSize(insGroup*            igLoopHeader,
                     instrDescAlign* alignInstr = (instrDescAlign*)igInLoop->igLastIns;
                     assert(alignInstr->idaIG == igInLoop);
                     written += sprintf_s(buffer + written, 100, "igInLoop has align instruction for : IG%02u\n",
-                                         alignInstr->idaLoopHeadPredIG->igNext->GetDisplayId());
+                                         alignInstr->idaLoopHeadPredIG->igNext->igNum);
                 }
 #endif // EMIT_BACKWARDS_NAVIGATION
 
@@ -6030,12 +5923,12 @@ unsigned emitter::getLoopSize(insGroup*            igLoopHeader,
                 for (igIter = igLoopHeader; (igIter != nullptr) && (igIter->igLoopBackEdge != igLoopHeader);
                      igIter = igIter->igNext)
                 {
-                    written += sprintf_s(buffer + written, 100, "\tIG%02u\n", igIter->GetDisplayId());
+                    written += sprintf_s(buffer + written, 100, "\tIG%02u\n", igIter->igNum);
                 }
                 if (igIter == nullptr)
                 {
                     written += sprintf_s(buffer + written, 100, "Did not find IG with back edge to IG%02u\n",
-                                         igLoopHeader->GetDisplayId());
+                                         igLoopHeader->igNum);
                 }
                 printf("\n\n%s", buffer);
                 assert(false && !"Mismatch in align instruction");
@@ -6050,7 +5943,7 @@ unsigned emitter::getLoopSize(insGroup*            igLoopHeader,
                 // Find the alignInstr for igInLoop IG.
                 for (; alignInstr != nullptr; alignInstr = alignInstr->idaNext)
                 {
-                    if (alignInstr->idaIG == igInLoop)
+                    if (alignInstr->idaIG->igNum == igInLoop->igNum)
                     {
                         foundAlignInstr = true;
                         break;
@@ -6059,7 +5952,7 @@ unsigned emitter::getLoopSize(insGroup*            igLoopHeader,
                 assert(foundAlignInstr);
 
                 unsigned adjustedPadding = 0;
-                if (m_compiler->opts.compJitAlignLoopAdaptive)
+                if (emitComp->opts.compJitAlignLoopAdaptive)
                 {
                     adjustedPadding = alignInstr->idCodeSize();
                 }
@@ -6079,9 +5972,9 @@ unsigned emitter::getLoopSize(insGroup*            igLoopHeader,
 #endif // DEBUG
             {
                 JITDUMP(" but ends with align instruction, taking off %u bytes.",
-                        m_compiler->opts.compJitAlignPaddingLimit);
+                        emitComp->opts.compJitAlignPaddingLimit);
                 // The current loop size should exclude the align instruction size reserved for next loop.
-                loopSize -= m_compiler->opts.compJitAlignPaddingLimit;
+                loopSize -= emitComp->opts.compJitAlignPaddingLimit;
             }
         }
         if ((igInLoop->igLoopBackEdge == igLoopHeader) || (loopSize > maxLoopSize))
@@ -6142,11 +6035,11 @@ bool emitter::emitSetLoopBackEdge(const BasicBlock* loopTopBlock)
         return false;
     }
 
-    if (dstIG->IsAfter(emitCurIG))
+    if (dstIG->igNum > emitCurIG->igNum)
     {
         // Is this possible?
-        JITDUMP("ALIGN: found forward branch from IG%02u to IG%02u; not marking IG back edge.\n",
-                emitCurIG->GetDisplayId(), dstIG->GetDisplayId());
+        JITDUMP("ALIGN: found forward branch from IG%02u to IG%02u; not marking IG back edge.\n", emitCurIG->igNum,
+                dstIG->igNum);
         return false;
     }
 
@@ -6154,18 +6047,17 @@ bool emitter::emitSetLoopBackEdge(const BasicBlock* loopTopBlock)
     bool alignCurrentLoop = true;
     bool alignLastLoop    = true;
 
-    insGroup* currLoopStart = dstIG;
-    insGroup* currLoopEnd   = emitCurIG;
+    unsigned currLoopStart = dstIG->igNum;
+    unsigned currLoopEnd   = emitCurIG->igNum;
 
     // Only mark back-edge if current loop starts after the last inner loop ended.
-    if ((emitLastLoopEnd == nullptr) || emitLastLoopEnd->IsBefore(currLoopStart))
+    if (emitLastLoopEnd < currLoopStart)
     {
         assert(emitCurIG->igLoopBackEdge == nullptr);
         emitCurIG->igLoopBackEdge = dstIG;
         backEdgeSet               = true;
 
-        JITDUMP("** IG%02u jumps back to IG%02u forming a loop.\n", currLoopEnd->GetDisplayId(),
-                currLoopStart->GetDisplayId());
+        JITDUMP("** IG%02u jumps back to IG%02u forming a loop.\n", currLoopEnd, currLoopStart);
 
         emitLastLoopStart = currLoopStart;
         emitLastLoopEnd   = currLoopEnd;
@@ -6183,13 +6075,13 @@ bool emitter::emitSetLoopBackEdge(const BasicBlock* loopTopBlock)
         //               |-----.
         //
     }
-    else if (currLoopStart->IsBefore(emitLastLoopStart) && emitLastLoopEnd->IsBefore(currLoopEnd))
+    else if ((currLoopStart < emitLastLoopStart) && (emitLastLoopEnd < currLoopEnd))
     {
         // if current loop completely encloses last loop,
         // then current loop should not be aligned.
         alignCurrentLoop = false;
     }
-    else if (emitLastLoopStart->IsBefore(currLoopStart) && currLoopEnd->IsBefore(emitLastLoopEnd))
+    else if ((emitLastLoopStart < currLoopStart) && (currLoopEnd < emitLastLoopEnd))
     {
         // if last loop completely encloses current loop,
         // then last loop should not be aligned.
@@ -6223,13 +6115,12 @@ bool emitter::emitSetLoopBackEdge(const BasicBlock* loopTopBlock)
                 markedCurrLoop = true;
                 JITDUMP(";; Skip alignment for current loop IG%02u ~ IG%02u because it encloses an aligned loop "
                         "IG%02u ~ IG%02u.\n",
-                        currLoopStart->GetDisplayId(), currLoopEnd->GetDisplayId(), emitLastLoopStart->GetDisplayId(),
-                        emitLastLoopEnd->GetDisplayId());
+                        currLoopStart, currLoopEnd, emitLastLoopStart, emitLastLoopEnd);
             }
 
             // Find the IG that has 'align' instruction to align the last loop
             // and clear the IGF_HAS_ALIGN flag.
-            if (!alignLastLoop && (loopHeadIG != nullptr) && (loopHeadIG == emitLastLoopStart))
+            if (!alignLastLoop && (loopHeadIG != nullptr) && (loopHeadIG->igNum == emitLastLoopStart))
             {
                 assert(!markedLastLoop);
                 assert(alignInstr->idaIG->endsWithAlignInstr() || alignInstr->idaIG->hadAlignInstr());
@@ -6240,8 +6131,7 @@ bool emitter::emitSetLoopBackEdge(const BasicBlock* loopTopBlock)
                 markedLastLoop = true;
                 JITDUMP(";; Skip alignment for aligned loop IG%02u ~ IG%02u because it encloses the current loop "
                         "IG%02u ~ IG%02u.\n",
-                        emitLastLoopStart->GetDisplayId(), emitLastLoopEnd->GetDisplayId(),
-                        currLoopStart->GetDisplayId(), currLoopEnd->GetDisplayId());
+                        emitLastLoopStart, emitLastLoopEnd, currLoopStart, currLoopEnd);
             }
 
             if (markedLastLoop && markedCurrLoop)
@@ -6276,14 +6166,14 @@ void emitter::emitLoopAlignAdjustments()
     }
 
     JITDUMP("*************** In emitLoopAlignAdjustments()\n");
-    JITDUMP("compJitAlignLoopAdaptive       = %s\n", dspBool(m_compiler->opts.compJitAlignLoopAdaptive));
-    JITDUMP("compJitAlignLoopBoundary       = %u\n", m_compiler->opts.compJitAlignLoopBoundary);
-    JITDUMP("compJitAlignLoopMinBlockWeight = %u\n", m_compiler->opts.compJitAlignLoopMinBlockWeight);
-    JITDUMP("compJitAlignLoopForJcc         = %s\n", dspBool(m_compiler->opts.compJitAlignLoopForJcc));
-    JITDUMP("compJitAlignLoopMaxCodeSize    = %u\n", m_compiler->opts.compJitAlignLoopMaxCodeSize);
-    JITDUMP("compJitAlignPaddingLimit       = %u\n", m_compiler->opts.compJitAlignPaddingLimit);
+    JITDUMP("compJitAlignLoopAdaptive       = %s\n", dspBool(emitComp->opts.compJitAlignLoopAdaptive));
+    JITDUMP("compJitAlignLoopBoundary       = %u\n", emitComp->opts.compJitAlignLoopBoundary);
+    JITDUMP("compJitAlignLoopMinBlockWeight = %u\n", emitComp->opts.compJitAlignLoopMinBlockWeight);
+    JITDUMP("compJitAlignLoopForJcc         = %s\n", dspBool(emitComp->opts.compJitAlignLoopForJcc));
+    JITDUMP("compJitAlignLoopMaxCodeSize    = %u\n", emitComp->opts.compJitAlignLoopMaxCodeSize);
+    JITDUMP("compJitAlignPaddingLimit       = %u\n", emitComp->opts.compJitAlignPaddingLimit);
 
-    unsigned estimatedPaddingNeeded = m_compiler->opts.compJitAlignPaddingLimit;
+    unsigned estimatedPaddingNeeded = emitComp->opts.compJitAlignPaddingLimit;
 
     unsigned        alignBytesRemoved = 0;
     unsigned        loopIGOffset      = 0;
@@ -6297,8 +6187,8 @@ void emitter::emitLoopAlignAdjustments()
         insGroup* loopHeadIG     = alignInstr->loopHeadIG();
         insGroup* containingIG   = alignInstr->idaIG;
 
-        JITDUMP("  Adjusting 'align' instruction in IG%02u that is targeted for IG%02u \n",
-                containingIG->GetDisplayId(), loopHeadIG->GetDisplayId());
+        JITDUMP("  Adjusting 'align' instruction in IG%02u that is targeted for IG%02u \n", containingIG->igNum,
+                loopHeadIG->igNum);
 
         // Since we only adjust the padding up to the next align instruction which is behind the jump, we make sure
         // that we take into account all the alignBytes we removed until that point. Hence " - alignBytesRemoved"
@@ -6313,8 +6203,9 @@ void emitter::emitLoopAlignAdjustments()
 
         unsigned actualPaddingNeeded =
             containingIG->endsWithAlignInstr()
-                ? emitCalculatePaddingForLoopAlignment(loopHeadIG, loopIGOffset DEBUGARG(false) DEBUGARG(containingIG)
-                                                                       DEBUGARG(loopHeadPredIG))
+                ? emitCalculatePaddingForLoopAlignment(loopHeadIG,
+                                                       loopIGOffset DEBUG_ARG(false) DEBUG_ARG(containingIG->igNum)
+                                                           DEBUG_ARG(loopHeadPredIG->igNum))
                 : 0;
 
         assert(estimatedPaddingNeeded >= actualPaddingNeeded);
@@ -6335,7 +6226,7 @@ void emitter::emitLoopAlignAdjustments()
             }
 
 #ifdef TARGET_XARCH
-            if (m_compiler->opts.compJitAlignLoopAdaptive)
+            if (emitComp->opts.compJitAlignLoopAdaptive)
             {
                 assert(actualPaddingNeeded < MAX_ENCODED_SIZE);
                 alignInstr->idCodeSize(actualPaddingNeeded);
@@ -6348,12 +6239,12 @@ void emitter::emitLoopAlignAdjustments()
 #ifdef DEBUG
 #if defined(TARGET_XARCH)
                 int instrAdjusted =
-                    (m_compiler->opts.compJitAlignLoopBoundary + (MAX_ENCODED_SIZE - 1)) / MAX_ENCODED_SIZE;
+                    (emitComp->opts.compJitAlignLoopBoundary + (MAX_ENCODED_SIZE - 1)) / MAX_ENCODED_SIZE;
 #elif defined(TARGET_ARM64)
-                unsigned short instrAdjusted = (m_compiler->opts.compJitAlignLoopBoundary >> 1) / INSTR_ENCODED_SIZE;
-                if (!m_compiler->opts.compJitAlignLoopAdaptive)
+                unsigned short instrAdjusted = (emitComp->opts.compJitAlignLoopBoundary >> 1) / INSTR_ENCODED_SIZE;
+                if (!emitComp->opts.compJitAlignLoopAdaptive)
                 {
-                    instrAdjusted = m_compiler->opts.compJitAlignLoopBoundary / INSTR_ENCODED_SIZE;
+                    instrAdjusted = emitComp->opts.compJitAlignLoopBoundary / INSTR_ENCODED_SIZE;
                 }
 #endif // TARGET_XARCH & TARGET_ARM64
 #endif // DEBUG
@@ -6394,7 +6285,7 @@ void emitter::emitLoopAlignAdjustments()
         insGroup*       adjOffIG     = containingIG->igNext;
         instrDescAlign* nextAlign    = emitAlignInNextIG(alignInstr);
         insGroup*       adjOffUptoIG = nextAlign != nullptr ? nextAlign->idaIG : emitIGlast;
-        while ((adjOffIG != nullptr) && adjOffIG->IsBeforeOrEqual(adjOffUptoIG))
+        while ((adjOffIG != nullptr) && (adjOffIG->igNum <= adjOffUptoIG->igNum))
         {
             JITDUMP("Adjusted offset of %s from %04X to %04X\n", emitLabelString(adjOffIG), adjOffIG->igOffs,
                     (adjOffIG->igOffs - alignBytesRemoved));
@@ -6407,9 +6298,9 @@ void emitter::emitLoopAlignAdjustments()
         if (actualPaddingNeeded > 0)
         {
             // Record the last loop IG that will be aligned. No overestimation
-            // adjustment will be done after emitLastAlignedIG.
+            // adjustment will be done after emitLastAlignedIgNum.
             JITDUMP("Recording last aligned IG: %s\n", emitLabelString(loopHeadPredIG));
-            emitLastAlignedIG = loopHeadPredIG;
+            emitLastAlignedIgNum = loopHeadPredIG->igNum;
         }
     }
 
@@ -6428,8 +6319,8 @@ void emitter::emitLoopAlignAdjustments()
 //       isAlignAdjusted - Determine if adjustments are done to the align instructions or not.
 //                         During generating code, it is 'false' (because we haven't adjusted the size yet).
 //                         During outputting code, it is 'true'.
-//      containingIG     - IG that contains the current align instruction we are processing.
-//      loopHeadPredIG   - IG that preceds the IG that we are aligning with current align instruction.
+//      containingIGNum  - IG number of IG that contains the current align instruction we are processing.
+//      loopHeadPredIGNum - IG number of IG that preceds the IG that we are aligning with current align instruction.
 //
 //  Returns: Padding amount.
 //    0 means no padding is needed, either because loop is already aligned or it
@@ -6454,11 +6345,11 @@ void emitter::emitLoopAlignAdjustments()
 //     3c. return paddingNeeded.
 //
 unsigned emitter::emitCalculatePaddingForLoopAlignment(insGroup*     loopHeadIG,
-                                                       size_t offset DEBUGARG(bool isAlignAdjusted)
-                                                           DEBUGARG(insGroup* containingIG)
-                                                               DEBUGARG(insGroup* loopHeadPredIG))
+                                                       size_t offset DEBUG_ARG(bool isAlignAdjusted)
+                                                           DEBUG_ARG(UNATIVE_OFFSET containingIGNum)
+                                                               DEBUG_ARG(UNATIVE_OFFSET loopHeadPredIGNum))
 {
-    unsigned alignmentBoundary = m_compiler->opts.compJitAlignLoopBoundary;
+    unsigned alignmentBoundary = emitComp->opts.compJitAlignLoopBoundary;
 
     // No padding if loop is already aligned
     if ((offset & (alignmentBoundary - 1)) == 0)
@@ -6471,7 +6362,7 @@ unsigned emitter::emitCalculatePaddingForLoopAlignment(insGroup*     loopHeadIG,
     unsigned maxLoopSize          = 0;
     int      maxLoopBlocksAllowed = 0;
 
-    if (m_compiler->opts.compJitAlignLoopAdaptive)
+    if (emitComp->opts.compJitAlignLoopAdaptive)
     {
         // For adaptive, adjust the loop size depending on the alignment boundary
         maxLoopBlocksAllowed = genLog2(alignmentBoundary) - 1;
@@ -6480,11 +6371,11 @@ unsigned emitter::emitCalculatePaddingForLoopAlignment(insGroup*     loopHeadIG,
     else
     {
         // For non-adaptive, just take whatever is supplied using DOTNET_ variables
-        maxLoopSize = m_compiler->opts.compJitAlignLoopMaxCodeSize;
+        maxLoopSize = emitComp->opts.compJitAlignLoopMaxCodeSize;
     }
 
-    unsigned loopSize =
-        getLoopSize(loopHeadIG, maxLoopSize DEBUGARG(isAlignAdjusted) DEBUGARG(containingIG) DEBUGARG(loopHeadPredIG));
+    unsigned loopSize = getLoopSize(loopHeadIG, maxLoopSize DEBUG_ARG(isAlignAdjusted) DEBUG_ARG(containingIGNum)
+                                                    DEBUG_ARG(loopHeadPredIGNum));
 
     // No padding if loop is big
     if (loopSize > maxLoopSize)
@@ -6498,7 +6389,7 @@ unsigned emitter::emitCalculatePaddingForLoopAlignment(insGroup*     loopHeadIG,
     unsigned minBlocksNeededForLoop = (loopSize + alignmentBoundary - 1) / alignmentBoundary;
     bool     skipPadding            = false;
 
-    if (m_compiler->opts.compJitAlignLoopAdaptive)
+    if (emitComp->opts.compJitAlignLoopAdaptive)
     {
         // adaptive loop alignment
         unsigned nMaxPaddingBytes = (1 << (maxLoopBlocksAllowed - minBlocksNeededForLoop + 1));
@@ -6544,7 +6435,7 @@ unsigned emitter::emitCalculatePaddingForLoopAlignment(insGroup*     loopHeadIG,
             // Padding is needed only if loop starts at or after the current offset.
             // Otherwise, the loop just fits in minBlocksNeededForLoop and so can skip alignment.
             size_t extraBytesNotInLoop =
-                (size_t)(m_compiler->opts.compJitAlignLoopBoundary * minBlocksNeededForLoop) - loopSize;
+                (size_t)(emitComp->opts.compJitAlignLoopBoundary * minBlocksNeededForLoop) - loopSize;
             size_t currentOffset = (size_t)offset % alignmentBoundary;
 
             if (currentOffset > extraBytesNotInLoop)
@@ -6569,7 +6460,7 @@ unsigned emitter::emitCalculatePaddingForLoopAlignment(insGroup*     loopHeadIG,
 
 #ifdef DEBUG
         // Mitigate JCC erratum by making sure the jmp doesn't fall on the boundary
-        if (m_compiler->opts.compJitAlignLoopForJcc)
+        if (emitComp->opts.compJitAlignLoopForJcc)
         {
             // TODO: See if extra padding we might end up adding to mitigate JCC erratum is worth doing?
             currentOffset++;
@@ -6648,6 +6539,13 @@ void emitter::emitCheckFuncletBranch(instrDesc* jmp, insGroup* jmpIG)
     }
 #endif
 
+    if (jmp->idAddr()->iiaHasInstrCount())
+    {
+        // Too hard to figure out funclets from just an instruction count
+        // You're on your own!
+        return;
+    }
+
 #ifdef TARGET_ARM64
     // No interest if it's not jmp.
     if (emitIsLoadLabel(jmp) || emitIsLoadConstant(jmp))
@@ -6667,34 +6565,34 @@ void emitter::emitCheckFuncletBranch(instrDesc* jmp, insGroup* jmpIG)
 
             // No branches back to the root method
             assert(tgtIG->igFuncIdx > 0);
-            FuncInfoDsc* tgtFunc = m_compiler->funGetFunc(tgtIG->igFuncIdx);
+            FuncInfoDsc* tgtFunc = emitComp->funGetFunc(tgtIG->igFuncIdx);
             assert(tgtFunc->funKind == FUNC_HANDLER);
-            EHblkDsc* tgtEH = m_compiler->ehGetDsc(tgtFunc->funEHIndex);
+            EHblkDsc* tgtEH = emitComp->ehGetDsc(tgtFunc->funEHIndex);
 
             // Only branches to finallys (not faults, catches, filters, etc.)
             assert(tgtEH->HasFinallyHandler());
 
             // Only to the first block of the finally (which is properly marked)
-            BasicBlock* tgtBlk = tgtFunc->GetStartBlock(m_compiler);
-            assert(m_compiler->bbIsFuncletBeg(tgtBlk));
+            BasicBlock* tgtBlk = tgtEH->ebdHndBeg;
+            assert(emitComp->bbIsFuncletBeg(tgtBlk));
 
             // And now we made it back to where we started
             assert(tgtIG == emitCodeGetCookie(tgtBlk));
-            assert(tgtIG->igFuncIdx == m_compiler->funGetFuncIdx(tgtBlk));
+            assert(tgtIG->igFuncIdx == emitComp->funGetFuncIdx(tgtBlk));
         }
         else if (jmp->idDebugOnlyInfo()->idCatchRet)
         {
             // Again there isn't enough information to prove this correct
             // so just allow a 'branch' to any other 'parent' funclet
 
-            FuncInfoDsc* jmpFunc = m_compiler->funGetFunc(jmpIG->igFuncIdx);
+            FuncInfoDsc* jmpFunc = emitComp->funGetFunc(jmpIG->igFuncIdx);
             assert(jmpFunc->funKind == FUNC_HANDLER);
-            EHblkDsc* jmpEH = m_compiler->ehGetDsc(jmpFunc->funEHIndex);
+            EHblkDsc* jmpEH = emitComp->ehGetDsc(jmpFunc->funEHIndex);
 
             // Only branches out of catches
             assert(jmpEH->HasCatchHandler());
 
-            FuncInfoDsc* tgtFunc = m_compiler->funGetFunc(tgtIG->igFuncIdx);
+            FuncInfoDsc* tgtFunc = emitComp->funGetFunc(tgtIG->igFuncIdx);
             assert(tgtFunc);
             if (tgtFunc->funKind == FUNC_HANDLER)
             {
@@ -6735,7 +6633,7 @@ void emitter::emitCheckFuncletBranch(instrDesc* jmp, insGroup* jmpIG)
 
 void emitter::emitComputeCodeSizes()
 {
-    assert((m_compiler->fgFirstColdBlock == nullptr) == (emitFirstColdIG == nullptr));
+    assert((emitComp->fgFirstColdBlock == nullptr) == (emitFirstColdIG == nullptr));
 
     if (emitFirstColdIG)
     {
@@ -6748,11 +6646,11 @@ void emitter::emitComputeCodeSizes()
         emitTotalColdCodeSize = 0;
     }
 
-    m_compiler->info.compTotalHotCodeSize  = emitTotalHotCodeSize;
-    m_compiler->info.compTotalColdCodeSize = emitTotalColdCodeSize;
+    emitComp->info.compTotalHotCodeSize  = emitTotalHotCodeSize;
+    emitComp->info.compTotalColdCodeSize = emitTotalColdCodeSize;
 
 #ifdef DEBUG
-    if (m_compiler->verbose)
+    if (emitComp->verbose)
     {
         printf("\nHot  code size = 0x%X bytes\n", emitTotalHotCodeSize);
         printf("Cold code size = 0x%X bytes\n", emitTotalColdCodeSize);
@@ -6775,6 +6673,8 @@ void emitter::emitComputeCodeSizes()
 //    codeAddrRW     - [OUT] Read/write address of the code buffer
 //    coldCodeAddr   - [OUT] address of the cold code buffer (if any)
 //    coldCodeAddrRW - [OUT] Read/write address of the cold code buffer (if any)
+//    consAddr       - [OUT] address of the read only constant buffer (if any)
+//    consAddrRW     - [OUT] Read/write address of the read only constant buffer (if any)
 //    instrCount     - [OUT] [DEBUG ONLY] number of instructions generated.
 //
 // Notes:
@@ -6785,31 +6685,39 @@ void emitter::emitComputeCodeSizes()
 // Returns:
 //    size of the method code, in bytes
 //
-unsigned emitter::emitEndCodeGen(Compiler*             comp,
-                                 bool                  contTrkPtrLcls,
-                                 bool                  fullyInt,
-                                 bool                  fullPtrMap,
-                                 unsigned              xcptnsCount,
-                                 unsigned*             prologSize,
-                                 unsigned*             epilogSize,
-                                 void**                codeAddr,
-                                 void**                codeAddrRW,
-                                 void**                coldCodeAddr,
-                                 void** coldCodeAddrRW DEBUGARG(unsigned* instrCount))
+unsigned emitter::emitEndCodeGen(Compiler*         comp,
+                                 bool              contTrkPtrLcls,
+                                 bool              fullyInt,
+                                 bool              fullPtrMap,
+                                 unsigned          xcptnsCount,
+                                 unsigned*         prologSize,
+                                 unsigned*         epilogSize,
+                                 void**            codeAddr,
+                                 void**            codeAddrRW,
+                                 void**            coldCodeAddr,
+                                 void**            coldCodeAddrRW,
+                                 void**            consAddr,
+                                 void** consAddrRW DEBUGARG(unsigned* instrCount))
 {
 #ifdef DEBUG
-    if (m_compiler->verbose)
+    if (emitComp->verbose)
     {
         printf("*************** In emitEndCodeGen()\n");
     }
 #endif
 
+    BYTE* consBlock;
+    BYTE* consBlockRW;
+    BYTE* codeBlock;
+    BYTE* codeBlockRW;
+    BYTE* coldCodeBlock;
+    BYTE* coldCodeBlockRW;
+    BYTE* cp;
+
     assert(emitCurIG == nullptr);
 
-    emitCodeBlock        = nullptr;
-    emitDataChunks       = nullptr;
-    emitDataChunkOffsets = nullptr;
-    emitNumDataChunks    = 0;
+    emitCodeBlock = nullptr;
+    emitConsBlock = nullptr;
 
     emitOffsAdj = 0;
 
@@ -6819,7 +6727,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
     emitFullGCinfo = fullPtrMap;
 #if TARGET_X86
     // On x86 with funclets we emit full ptr map even for EBP frames
-    emitFullArgInfo = fullPtrMap;
+    emitFullArgInfo = comp->UsesFunclets() ? fullPtrMap : !emitHasFramePtr;
 #else
     emitFullArgInfo = !emitHasFramePtr;
 #endif
@@ -6896,16 +6804,21 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
     emitCheckIGList();
 #endif
 
-    // Allocate the code block (and optionally the data blocks)
+    /* Allocate the code block (and optionally the data blocks) */
 
     // If we're doing procedure splitting and we found cold blocks, then
     // allocate hot and cold buffers.  Otherwise only allocate a hot
     // buffer.
 
-    AllocMemChunk codeChunk = {};
-    codeChunk.alignment     = 1;
-    codeChunk.size          = emitTotalHotCodeSize;
-    codeChunk.flags         = CORJIT_ALLOCMEM_HOT_CODE;
+    coldCodeBlock = nullptr;
+
+    // This restricts the data alignment to: 4, 8, 16, 32 or 64 bytes
+    // Alignments greater than 64 would require VM support in ICorJitInfo::allocMem
+    uint32_t dataAlignment = emitConsDsc.alignment;
+    assert((dataSection::MIN_DATA_ALIGN <= dataAlignment) && (dataAlignment <= dataSection::MAX_DATA_ALIGN) &&
+           isPow2(dataAlignment));
+
+    uint32_t codeAlignment = TARGET_POINTER_SIZE;
 
 #ifdef TARGET_X86
     //
@@ -6920,19 +6833,19 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
     //    aligned (VSWhidbey #373938). To minimize size impact of this optimization,
     //    we do not align large methods because of the penalty is amortized for them.
     //
-    if (m_compiler->fgHaveProfileData())
+    if (emitComp->fgHaveProfileData())
     {
         const weight_t scenarioHotWeight = 256.0;
-        if (m_compiler->fgCalledCount > (scenarioHotWeight * m_compiler->fgProfileRunsCount()))
+        if (emitComp->fgCalledCount > (scenarioHotWeight * emitComp->fgProfileRunsCount()))
         {
-            codeChunk.alignment = 16;
+            codeAlignment = 16;
         }
     }
     else
     {
         if (emitTotalHotCodeSize <= 16)
         {
-            codeChunk.alignment = 16;
+            codeAlignment = 16;
         }
     }
 #endif
@@ -6941,64 +6854,112 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
     // For x64/x86/arm64, align methods that contain a loop to 32 byte boundaries if
     // they are larger than 16 bytes and loop alignment is enabled.
     //
-    if (codeGen->ShouldAlignLoops() && (emitTotalHotCodeSize > 16) && m_compiler->fgHasLoops)
+    if (codeGen->ShouldAlignLoops() && (emitTotalHotCodeSize > 16) && emitComp->fgHasLoops)
     {
-        codeChunk.alignment = 32;
+        codeAlignment = 32;
     }
 #endif
 
-    AllocMemChunk coldCodeChunk = {};
-    if (emitTotalColdCodeSize > 0)
+#if defined(TARGET_ARM64) || defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
+    // For arm64/LoongArch64, we're going to put the data in the code section. So make sure the code section has
+    // adequate alignment.
+    if (emitConsDsc.dsdOffs > 0)
     {
-        coldCodeChunk.alignment = 1;
-        coldCodeChunk.size      = emitTotalColdCodeSize;
-        coldCodeChunk.flags     = CORJIT_ALLOCMEM_COLD_CODE;
+        codeAlignment = max(codeAlignment, dataAlignment);
+    }
+#endif
+
+    // Note that we don't support forcing code alignment of 8 bytes on 32-bit platforms; an omission?
+    assert((TARGET_POINTER_SIZE <= codeAlignment) && (codeAlignment <= 32) && isPow2(codeAlignment));
+
+    CorJitAllocMemFlag allocMemFlagCodeAlign = CORJIT_ALLOCMEM_DEFAULT_CODE_ALIGN;
+    if (codeAlignment == 32)
+    {
+        allocMemFlagCodeAlign = CORJIT_ALLOCMEM_FLG_32BYTE_ALIGN;
+    }
+    else if (codeAlignment == 16)
+    {
+        allocMemFlagCodeAlign = CORJIT_ALLOCMEM_FLG_16BYTE_ALIGN;
     }
 
-    unsigned numDataChunks = 0;
-    for (dataSection* sec = emitConsDsc.dsdList; sec != nullptr; sec = sec->dsNext)
+    CorJitAllocMemFlag allocMemFlagDataAlign = static_cast<CorJitAllocMemFlag>(0);
+    if (dataAlignment == 16)
     {
-        numDataChunks++;
+        allocMemFlagDataAlign = CORJIT_ALLOCMEM_FLG_RODATA_16BYTE_ALIGN;
+    }
+    else if (dataAlignment == 32)
+    {
+        allocMemFlagDataAlign = CORJIT_ALLOCMEM_FLG_RODATA_32BYTE_ALIGN;
+    }
+    else if (dataAlignment == 64)
+    {
+        allocMemFlagDataAlign = CORJIT_ALLOCMEM_FLG_RODATA_64BYTE_ALIGN;
     }
 
-    emitDataChunks       = numDataChunks == 0 ? nullptr : new (m_compiler, CMK_Codegen) AllocMemChunk[numDataChunks]{};
-    emitDataChunkOffsets = numDataChunks == 0 ? nullptr : new (m_compiler, CMK_Codegen) unsigned[numDataChunks]{};
-    emitNumDataChunks    = numDataChunks;
+    CorJitAllocMemFlag allocMemFlag = static_cast<CorJitAllocMemFlag>(allocMemFlagCodeAlign | allocMemFlagDataAlign);
 
-    AllocMemChunk* dataChunk       = emitDataChunks;
-    unsigned*      dataChunkOffset = emitDataChunkOffsets;
+    AllocMemArgs args;
+    memset(&args, 0, sizeof(args));
 
-    for (dataSection* sec = emitConsDsc.dsdList; sec != nullptr; sec = sec->dsNext, dataChunk++, dataChunkOffset++)
+    args.hotCodeSize  = emitTotalHotCodeSize;
+    args.coldCodeSize = emitTotalColdCodeSize;
+    args.roDataSize   = emitConsDsc.dsdOffs;
+    args.xcptnsCount  = xcptnsCount;
+    args.flag         = allocMemFlag;
+
+    comp->Metrics.AllocatedHotCodeBytes  = args.hotCodeSize;
+    comp->Metrics.AllocatedColdCodeBytes = args.coldCodeSize;
+    comp->Metrics.ReadOnlyDataBytes      = args.roDataSize;
+
+    emitComp->eeAllocMem(&args, emitConsDsc.alignment);
+
+    codeBlock       = (BYTE*)args.hotCodeBlock;
+    codeBlockRW     = (BYTE*)args.hotCodeBlockRW;
+    coldCodeBlock   = (BYTE*)args.coldCodeBlock;
+    coldCodeBlockRW = (BYTE*)args.coldCodeBlockRW;
+    consBlock       = (BYTE*)args.roDataBlock;
+    consBlockRW     = (BYTE*)args.roDataBlockRW;
+
+#ifdef DEBUG
+    if ((allocMemFlag & CORJIT_ALLOCMEM_FLG_32BYTE_ALIGN) != 0)
     {
-        comp->Metrics.ReadOnlyDataBytes += sec->dsSize;
-
-        dataChunk->alignment = sec->dsAlignment;
-        dataChunk->size      = sec->dsSize;
-        dataChunk->flags     = CORJIT_ALLOCMEM_READONLY_DATA;
-
-        if (sec->dsType == dataSection::asyncResumeInfo)
-        {
-            dataChunk->flags = CORJIT_ALLOCMEM_READONLY_DATA | CORJIT_ALLOCMEM_HAS_POINTERS_TO_CODE;
-        }
-
-        // The logical offset assigned to each section (see emitDataGenBeg) is what instructions
-        // reference and what emitDataOffsetToPtr maps back to a chunk, so use it here rather than
-        // recomputing a packed offset that would ignore inter-section alignment padding.
-        *dataChunkOffset = sec->dsOffset;
+        // For AOT, codeBlock will not be necessarily aligned, but it is aligned in final obj file.
+        assert((((size_t)codeBlock & 31) == 0) || emitComp->IsAot());
+    }
+#if 0
+    // TODO: we should be able to assert the following, but it appears crossgen2 doesn't respect them,
+    // or maybe it respects them in the written image but not in the buffer pointer given to the JIT.
+    if ((allocMemFlag & CORJIT_ALLOCMEM_FLG_16BYTE_ALIGN) != 0)
+    {
+        assert(((size_t)codeBlock & 15) == 0);
     }
 
-    comp->Metrics.AllocatedHotCodeBytes  = emitTotalHotCodeSize;
-    comp->Metrics.AllocatedColdCodeBytes = emitTotalColdCodeSize;
+    if ((allocMemFlag & CORJIT_ALLOCMEM_FLG_RODATA_64BYTE_ALIGN) != 0)
+    {
+        assert(((size_t)consBlock & 63) == 0);
+    }
+    else if ((allocMemFlag & CORJIT_ALLOCMEM_FLG_RODATA_32BYTE_ALIGN) != 0)
+    {
+        assert(((size_t)consBlock & 31) == 0);
+    }
+    else if ((allocMemFlag & CORJIT_ALLOCMEM_FLG_RODATA_16BYTE_ALIGN) != 0)
+    {
+        assert(((size_t)consBlock & 15) == 0);
+    }
+#endif // 0
+#endif
 
-    m_compiler->eeAllocMem(codeChunk, coldCodeChunk.size > 0 ? &coldCodeChunk : nullptr, emitDataChunks, numDataChunks,
-                           xcptnsCount);
+    // if (emitConsDsc.dsdOffs)
+    //     printf("Cons=%08X\n", consBlock);
 
-    // Give the block addresses to the caller and other functions here
+    /* Give the block addresses to the caller and other functions here */
 
-    *codeAddr = emitCodeBlock = codeChunk.block;
-    *codeAddrRW               = codeChunk.blockRW;
-    *coldCodeAddr = emitColdCodeBlock = coldCodeChunk.size > 0 ? coldCodeChunk.block : nullptr;
-    *coldCodeAddrRW                   = coldCodeChunk.size > 0 ? coldCodeChunk.blockRW : nullptr;
+    *codeAddr = emitCodeBlock = codeBlock;
+    *codeAddrRW               = codeBlockRW;
+    *coldCodeAddr = emitColdCodeBlock = coldCodeBlock;
+    *coldCodeAddrRW                   = coldCodeBlockRW;
+    *consAddr = emitConsBlock = consBlock;
+    *consAddrRW               = consBlockRW;
 
     /* Nothing has been pushed on the stack */
 
@@ -7008,10 +6969,10 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 
     /* Assume no live GC ref variables on entry */
 
-    VarSetOps::ClearD(m_compiler, emitThisGCrefVars); // This is initialized to Empty at the start of codegen.
+    VarSetOps::ClearD(emitComp, emitThisGCrefVars); // This is initialized to Empty at the start of codegen.
 #if defined(DEBUG) && defined(JIT32_ENCODER)
-    VarSetOps::ClearD(m_compiler, debugThisGCRefVars);
-    VarSetOps::ClearD(m_compiler, debugPrevGCRefVars);
+    VarSetOps::ClearD(emitComp, debugThisGCRefVars);
+    VarSetOps::ClearD(emitComp, debugPrevGCRefVars);
     debugPrevRegPtrDsc = nullptr;
 #endif
     emitThisGCrefRegs = emitThisByrefRegs = RBM_NONE;
@@ -7023,10 +6984,10 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 
     // We don't use these after this point
 
-    VarSetOps::AssignNoCopy(m_compiler, emitPrevGCrefVars, VarSetOps::UninitVal());
+    VarSetOps::AssignNoCopy(emitComp, emitPrevGCrefVars, VarSetOps::UninitVal());
     emitPrevGCrefRegs = emitPrevByrefRegs = 0xBAADFEED;
 
-    VarSetOps::AssignNoCopy(m_compiler, emitInitGCrefVars, VarSetOps::UninitVal());
+    VarSetOps::AssignNoCopy(emitComp, emitInitGCrefVars, VarSetOps::UninitVal());
     emitInitGCrefRegs = emitInitByrefRegs = 0xBAADFEED;
 
 #endif
@@ -7039,10 +7000,10 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
     emitSyncThisObjReg  = REG_NA; /* REG_NA  means not set */
 
 #ifdef JIT32_GCENCODER
-    if (m_compiler->lvaKeepAliveAndReportThis())
+    if (emitComp->lvaKeepAliveAndReportThis())
     {
-        assert(m_compiler->lvaIsOriginalThisArg(0));
-        LclVarDsc* thisDsc = m_compiler->lvaGetDesc(0U);
+        assert(emitComp->lvaIsOriginalThisArg(0));
+        LclVarDsc* thisDsc = emitComp->lvaGetDesc(0U);
 
         /* If "this" (which is passed in as a register argument in REG_ARG_0)
            is enregistered, we normally spot the "mov REG_ARG_0 -> thisReg"
@@ -7060,7 +7021,8 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
         {
             emitSyncThisObjReg = thisDsc->GetRegNum();
 
-            if (emitSyncThisObjReg == (int)REG_ARG_0 && (codeGen->calleeRegArgMaskLiveIn & genRegMask(REG_ARG_0)))
+            if (emitSyncThisObjReg == (int)REG_ARG_0 &&
+                (codeGen->intRegState.rsCalleeRegArgMaskLiveIn & genRegMask(REG_ARG_0)))
             {
                 if (emitFullGCinfo)
                 {
@@ -7114,7 +7076,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
            Entries of Tracked stack byrefs have the lower bit set to 1.
         */
 
-        emitTrkVarCnt = cnt = m_compiler->lvaTrackedCount;
+        emitTrkVarCnt = cnt = emitComp->lvaTrackedCount;
         assert(cnt);
         emitGCrFrameOffsTab = tab = (int*)emitGetMem(cnt * sizeof(int));
 
@@ -7122,20 +7084,15 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 
         /* Now fill in all the actual used entries */
 
-        for (num = 0, dsc = m_compiler->lvaTable, cnt = m_compiler->lvaCount; num < cnt; num++, dsc++)
+        for (num = 0, dsc = emitComp->lvaTable, cnt = emitComp->lvaCount; num < cnt; num++, dsc++)
         {
             if (!dsc->lvOnFrame || (dsc->lvIsParam && !dsc->lvIsRegArg))
             {
                 continue;
             }
 
-            if (m_compiler->lvaLocalIsOnUnknownSizeFrame(num))
-            {
-                continue;
-            }
-
 #if FEATURE_FIXED_OUT_ARGS
-            if (num == m_compiler->lvaOutgoingArgSpaceVar)
+            if (num == emitComp->lvaOutgoingArgSpaceVar)
             {
                 continue;
             }
@@ -7155,7 +7112,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 
                 if (!emitContTrkPtrLcls)
                 {
-                    if (!m_compiler->lvaIsGCTracked(dsc))
+                    if (!emitComp->lvaIsGCTracked(dsc))
                     {
                         continue;
                     }
@@ -7169,9 +7126,19 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 
                 assert(dsc->TypeIs(TYP_REF, TYP_BYREF));
 
-                assert(indx < m_compiler->lvaTrackedCount);
+                assert(indx < emitComp->lvaTrackedCount);
 
                 // printf("Variable #%2u/%2u is at stack offset %d\n", num, indx, offs);
+
+#if defined(JIT32_GCENCODER) && defined(FEATURE_EH_WINDOWS_X86)
+                // Remember the frame offset of the "this" argument for synchronized methods.
+                if (!emitComp->UsesFunclets() && emitComp->lvaIsOriginalThisArg(num) &&
+                    emitComp->lvaKeepAliveAndReportThis())
+                {
+                    emitSyncThisObjOffs = offs;
+                    offs |= this_OFFSET_FLAG;
+                }
+#endif // JIT32_GCENCODER && FEATURE_EH_WINDOWS_X86
 
                 if (dsc->TypeIs(TYP_BYREF))
                 {
@@ -7190,7 +7157,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
     }
 
 #ifdef DEBUG
-    if (m_compiler->verbose)
+    if (emitComp->verbose)
     {
         printf("\n***************************************************************************\n");
         printf("Instructions as they come out of the scheduler\n\n");
@@ -7198,14 +7165,14 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 #endif
 
     /* Issue all instruction groups in order */
-    BYTE* cp        = codeChunk.block;
-    writeableOffset = codeChunk.blockRW - codeChunk.block;
+    cp              = codeBlock;
+    writeableOffset = codeBlockRW - codeBlock;
 
 #define DEFAULT_CODE_BUFFER_INIT 0xcc
 
 #ifdef DEBUG
     *instrCount                                       = 0;
-    jitstd::list<RichIPMapping>::iterator nextMapping = m_compiler->genRichIPmappings.begin();
+    jitstd::list<RichIPMapping>::iterator nextMapping = emitComp->genRichIPmappings.begin();
 #endif
 #if defined(DEBUG) && defined(TARGET_ARM64)
     instrDesc* prevId = nullptr;
@@ -7236,16 +7203,22 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
         {
             assert(emitCurCodeOffs(cp) == emitTotalHotCodeSize);
 
-            assert(coldCodeChunk.size > 0);
-            cp              = coldCodeChunk.block;
-            writeableOffset = coldCodeChunk.blockRW - coldCodeChunk.block;
+            assert(coldCodeBlock);
+            cp              = coldCodeBlock;
+            writeableOffset = coldCodeBlockRW - coldCodeBlock;
             emitOffsAdj     = 0;
 #ifdef DEBUG
-            if (m_compiler->opts.disAsm || m_compiler->verbose)
+            if (emitComp->opts.disAsm || emitComp->verbose)
             {
                 printf("\n************** Beginning of cold code **************\n");
             }
 #endif
+        }
+
+        /* Are we overflowing? */
+        if (ig->igNext && (ig->igNum + 1 != ig->igNext->igNum))
+        {
+            NO_WAY("Too many instruction groups");
         }
 
         instrDesc* id = emitFirstInstrDesc(ig->igData);
@@ -7253,9 +7226,9 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 #ifdef DEBUG
         /* Print the IG label, but only if it is a branch label */
 
-        if (m_compiler->opts.disAsm || m_compiler->verbose)
+        if (emitComp->opts.disAsm || emitComp->verbose)
         {
-            if (m_compiler->verbose || m_compiler->opts.disasmWithGC)
+            if (emitComp->verbose || emitComp->opts.disasmWithGC)
             {
                 printf("\n");
                 emitDispIG(ig); // Display the flags, IG data, etc.
@@ -7263,9 +7236,9 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
             else
             {
                 printf("\n%s:", emitLabelString(ig));
-                if (!m_compiler->opts.disDiffable)
+                if (!emitComp->opts.disDiffable)
                 {
-                    if (m_compiler->opts.disAddr)
+                    if (emitComp->opts.disAddr)
                         printf("            ");
                     printf("  ;; offset=0x%04X", emitCurCodeOffs(cp));
                 }
@@ -7273,10 +7246,10 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
             }
         }
 #else  // DEBUG
-        if (m_compiler->opts.disAsm)
+        if (emitComp->opts.disAsm)
         {
             printf("\n%s:", emitLabelString(ig));
-            if (!m_compiler->opts.disDiffable)
+            if (!emitComp->opts.disDiffable)
             {
                 printf("                ;; offset=0x%04X", emitCurCodeOffs(cp));
             }
@@ -7293,7 +7266,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 #if DEBUG_EMIT
 #ifdef DEBUG
         // Under DEBUG, only output under verbose flag.
-        if (m_compiler->verbose)
+        if (emitComp->verbose)
 #endif // DEBUG
         {
             if (newOffsAdj != 0)
@@ -7374,7 +7347,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
                 }
             }
 #ifdef DEBUG
-            if (EMIT_GC_VERBOSE || m_compiler->opts.disasmWithGC)
+            if (EMIT_GC_VERBOSE || emitComp->opts.disasmWithGC)
             {
                 emitDispGCInfoDelta();
             }
@@ -7392,7 +7365,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
         emitCurIG = ig;
 
         // Fast loop without any JitDisasm/JitDump TP overhead
-        if (!m_compiler->opts.disAsm INDEBUG(&&!m_compiler->verbose))
+        if (!emitComp->opts.disAsm INDEBUG(&&!emitComp->verbose))
         {
             for (unsigned cnt = ig->igInsCnt; cnt > 0; cnt--)
             {
@@ -7409,11 +7382,11 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
                 size_t     curInstrAddr = (size_t)cp;
                 instrDesc* curInstrDesc = id;
 #ifdef DEBUG
-                if ((m_compiler->opts.disAsm || m_compiler->verbose) && (JitConfig.JitDisasmWithDebugInfo() != 0) &&
+                if ((emitComp->opts.disAsm || emitComp->verbose) && (JitConfig.JitDisasmWithDebugInfo() != 0) &&
                     (id->idCodeSize() > 0))
                 {
                     UNATIVE_OFFSET curCodeOffs = emitCurCodeOffs(cp);
-                    while (nextMapping != m_compiler->genRichIPmappings.end())
+                    while (nextMapping != emitComp->genRichIPmappings.end())
                     {
                         UNATIVE_OFFSET mappingOffs = nextMapping->nativeLoc.CodeOffset(this);
 
@@ -7440,8 +7413,8 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
                 emitAdvanceInstrDesc(&id, insSize);
 
                 // Print the alignment boundary
-                if ((m_compiler->opts.disAsm INDEBUG(|| m_compiler->verbose)) &&
-                    (INDEBUG(m_compiler->opts.disAddr ||) m_compiler->opts.disAlignment))
+                if ((emitComp->opts.disAsm INDEBUG(|| emitComp->verbose)) &&
+                    (INDEBUG(emitComp->opts.disAddr ||) emitComp->opts.disAlignment))
                 {
                     size_t      afterInstrAddr   = (size_t)cp;
                     instruction curIns           = curInstrDesc->idIns();
@@ -7489,7 +7462,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
                         if (isJccAffectedIns)
                         {
                             unsigned bytesCrossedBoundary = (unsigned)(afterInstrAddr & jccAlignBoundaryMask);
-                            printf("; ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ (%s: %d ; jcc erratum) %zuB boundary "
+                            printf("; ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ (%s: %d ; jcc erratum) %dB boundary "
                                    "...............................\n",
                                    codeGen->genInsDisplayName(curInstrDesc), bytesCrossedBoundary, jccAlignBoundary);
                         }
@@ -7506,7 +7479,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
                     // Jcc affected instruction boundaries were printed above; handle other cases here.
                     if (!isJccAffectedIns)
                     {
-                        size_t alignBoundaryMask = (size_t)m_compiler->opts.compJitAlignLoopBoundary - 1;
+                        size_t alignBoundaryMask = (size_t)emitComp->opts.compJitAlignLoopBoundary - 1;
                         size_t lastBoundaryAddr  = afterInstrAddr & ~alignBoundaryMask;
 
                         // draw boundary if beforeAddr was before the lastBoundary.
@@ -7524,7 +7497,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
                                 printf("; ...............................");
                             }
                             printf(" %dB boundary ...............................\n",
-                                   m_compiler->opts.compJitAlignLoopBoundary);
+                                   emitComp->opts.compJitAlignLoopBoundary);
                         }
                     }
                 }
@@ -7532,14 +7505,14 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
         }
 
 #ifdef DEBUG
-        if (m_compiler->opts.disAsm || m_compiler->verbose)
+        if (emitComp->opts.disAsm || emitComp->verbose)
         {
-            printf("\t\t\t\t\t\t;; size=%td bbWeight=%s PerfScore %.2f", (cp - bp), refCntWtd2str(ig->igWeight),
+            printf("\t\t\t\t\t\t;; size=%d bbWeight=%s PerfScore %.2f", (cp - bp), refCntWtd2str(ig->igWeight),
                    ig->igPerfScore);
         }
         *instrCount += ig->igInsCnt;
 #else  // DEBUG
-        if (m_compiler->opts.disAsm)
+        if (emitComp->opts.disAsm)
         {
             // Separate IGs with a blank line
             printf(" ");
@@ -7584,7 +7557,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 
     if (emitConsDsc.dsdOffs != 0)
     {
-        emitOutputDataSec(&emitConsDsc, emitDataChunks);
+        emitOutputDataSec(&emitConsDsc, consBlock);
     }
 
     /* Make sure all GC ref variables are marked as dead */
@@ -7656,12 +7629,12 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 
                     if (jmp->idjShort)
                     {
-                        printf("[5] Jump        is at %08zX\n", static_cast<size_t>(adr + 1 - emitCodeBlock));
+                        printf("[5] Jump        is at %08X\n", (adr + 1 - emitCodeBlock));
                         printf("[5] Jump distance is  %02X - %02X = %02X\n", *(BYTE*)adr, adj, *(BYTE*)adr - adj);
                     }
                     else
                     {
-                        printf("[5] Jump        is at %08zX\n", static_cast<size_t>(adr + 4 - emitCodeBlock));
+                        printf("[5] Jump        is at %08X\n", (adr + 4 - emitCodeBlock));
                         printf("[5] Jump distance is  %08X - %02X = %08X\n", *(int*)adr, adj, *(int*)adr - adj);
                     }
                 }
@@ -7677,11 +7650,10 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
                     // Presumably we could also just call "emitOutputLJ(NULL, adr, jmp)", like for long jumps?
                     *(short int*)(adr + writeableOffset) -= (short)adj;
 #elif defined(TARGET_ARM64)
+                    assert(!jmp->idAddr()->iiaHasInstrCount());
                     emitOutputLJ(NULL, adr, jmp);
 #elif defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
                     // For LoongArch64 and RiscV64 `emitFwdJumps` is always false.
-                    unreached();
-#elif defined(TARGET_WASM)
                     unreached();
 #else
 #error Unsupported or unset target architecture
@@ -7693,11 +7665,10 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 #if defined(TARGET_XARCH)
                     *(int*)(adr + writeableOffset) -= adj;
 #elif defined(TARGET_ARMARCH)
+                    assert(!jmp->idAddr()->iiaHasInstrCount());
                     emitOutputLJ(NULL, adr, jmp);
 #elif defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
                     // For LoongArch64 and RiscV64 `emitFwdJumps` is always false.
-                    unreached();
-#elif defined(TARGET_WASM)
                     unreached();
 #else
 #error Unsupported or unset target architecture
@@ -7708,7 +7679,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
     }
 
 #ifdef DEBUG
-    if (m_compiler->opts.disAsm)
+    if (emitComp->opts.disAsm)
     {
         printf("\n");
     }
@@ -7769,7 +7740,7 @@ unsigned emitter::emitEndCodeGen(Compiler*             comp,
 #endif // DEBUG
 
     // Assign the real prolog size
-    *prologSize = emitPrologEndPos.CodeOffset(this);
+    *prologSize = emitCodeOffset(emitPrologIG, emitPrologEndPos);
 
     /* Return the amount of code we've generated */
 
@@ -7860,6 +7831,9 @@ UNATIVE_OFFSET emitter::emitFindOffset(const insGroup* ig, unsigned insNum) cons
 //
 UNATIVE_OFFSET emitter::emitDataGenBeg(unsigned size, unsigned alignment, var_types dataType)
 {
+    unsigned     secOffs;
+    dataSection* secDesc;
+
     assert(emitDataSecCur == nullptr);
 
     // The size must not be zero and must be a multiple of MIN_DATA_ALIGN
@@ -7870,23 +7844,50 @@ UNATIVE_OFFSET emitter::emitDataGenBeg(unsigned size, unsigned alignment, var_ty
     // simpler to allow it than to check and block it.
     //
     assert((size != 0) && ((size % dataSection::MIN_DATA_ALIGN) == 0));
+    assert(isPow2(alignment) && (alignment <= dataSection::MAX_DATA_ALIGN));
 
-    // Keep the logical layout in sync with the per-chunk alignment used by the EE.
-    unsigned secOffs = AlignUp(emitConsDsc.dsdOffs, alignment);
+    /* Get hold of the current offset */
+    secOffs = emitConsDsc.dsdOffs;
+
+    if (((secOffs % alignment) != 0) && (alignment > dataSection::MIN_DATA_ALIGN))
+    {
+        // As per the above comment, the minimum alignment is actually (MIN_DATA_ALIGN)
+        // bytes so we don't need to make any adjustments if the requested
+        // alignment is less than MIN_DATA_ALIGN.
+        //
+        // The maximum requested alignment is tracked and the memory allocator
+        // will end up ensuring offset 0 is at an address matching that
+        // alignment.  So if the requested alignment is greater than MIN_DATA_ALIGN,
+        // we need to pad the space out so the offset is a multiple of the requested.
+        //
+        uint8_t zeros[dataSection::MAX_DATA_ALIGN] = {}; // auto initialize to all zeros
+
+        unsigned  zeroSize  = alignment - (secOffs % alignment);
+        unsigned  zeroAlign = dataSection::MIN_DATA_ALIGN;
+        var_types zeroType  = TYP_INT;
+
+        emitBlkConst(&zeros, zeroSize, zeroAlign, zeroType);
+        secOffs = emitConsDsc.dsdOffs;
+    }
+
+    assert((secOffs % alignment) == 0);
+    if (emitConsDsc.alignment < alignment)
+    {
+        JITDUMP("Increasing data section alignment from %u to %u for type %s\n", emitConsDsc.alignment, alignment,
+                varTypeName(dataType));
+        emitConsDsc.alignment = alignment;
+    }
+
     /* Advance the current offset */
-    emitConsDsc.dsdOffs = secOffs + size;
+    emitConsDsc.dsdOffs += size;
 
     /* Allocate a data section descriptor and add it to the list */
 
-    dataSection* secDesc = emitDataSecCur = (dataSection*)emitGetMem(sizeof(*secDesc));
-    secDesc->dsType                       = dataSection::data;
-    secDesc->Data()                       = (BYTE*)emitGetMem(size);
+    secDesc = emitDataSecCur = (dataSection*)emitGetMem(roundUp(sizeof(*secDesc) + size));
 
     secDesc->dsSize = size;
 
-    secDesc->dsAlignment = alignment;
-
-    secDesc->dsOffset = secOffs;
+    secDesc->dsType = dataSection::data;
 
     secDesc->dsDataType = dataType;
 
@@ -7919,29 +7920,32 @@ UNATIVE_OFFSET emitter::emitBBTableDataGenBeg(unsigned numEntries, bool relative
 
     assert(emitDataSecCur == nullptr);
 
-    unsigned elemSize = relativeAddr ? 4 : TARGET_POINTER_SIZE;
+    UNATIVE_OFFSET emittedSize;
 
-    UNATIVE_OFFSET emittedSize = numEntries * elemSize;
+    if (relativeAddr)
+    {
+        emittedSize = numEntries * 4;
+    }
+    else
+    {
+        emittedSize = numEntries * TARGET_POINTER_SIZE;
+    }
 
-    /* Get hold of the current offset, aligned for the element size */
+    /* Get hold of the current offset */
 
-    secOffs = AlignUp(emitConsDsc.dsdOffs, elemSize);
+    secOffs = emitConsDsc.dsdOffs;
 
     /* Advance the current offset */
 
-    emitConsDsc.dsdOffs = secOffs + emittedSize;
+    emitConsDsc.dsdOffs += emittedSize;
 
     /* Allocate a data section descriptor and add it to the list */
 
-    secDesc = emitDataSecCur = (dataSection*)emitGetMem(sizeof(*secDesc));
-    secDesc->dsType          = relativeAddr ? dataSection::blockRelative32 : dataSection::blockAbsoluteAddr;
-    secDesc->Blocks()        = (BasicBlock**)emitGetMem(numEntries * sizeof(BasicBlock*));
+    secDesc = emitDataSecCur = (dataSection*)emitGetMem(roundUp(sizeof(*secDesc) + numEntries * sizeof(BasicBlock*)));
 
     secDesc->dsSize = emittedSize;
 
-    secDesc->dsAlignment = elemSize;
-
-    secDesc->dsOffset = secOffs;
+    secDesc->dsType = relativeAddr ? dataSection::blockRelative32 : dataSection::blockAbsoluteAddr;
 
     secDesc->dsDataType = TYP_UNKNOWN;
 
@@ -7961,56 +7965,6 @@ UNATIVE_OFFSET emitter::emitBBTableDataGenBeg(unsigned numEntries, bool relative
     return secOffs;
 }
 
-//---------------------------------------------------------------------------
-// emitAsyncResumeTable:
-//   Allocate space for an async resumption info table in the data sections.
-//
-// Arguments:
-//    numEntries    - Number of entries in the table
-//    dataSecOffset - [out] Offset of the data section that was allocated
-//    dataSec       - [out] Information about the data section that was allocated
-//
-void emitter::emitAsyncResumeTable(unsigned numEntries, UNATIVE_OFFSET* dataSecOffs, emitter::dataSection** dataSec)
-{
-    unsigned       emittedSize = sizeof(CORINFO_AsyncResumeInfo) * numEntries;
-    UNATIVE_OFFSET secOffs     = AlignUp(emitConsDsc.dsdOffs, TARGET_POINTER_SIZE);
-    emitConsDsc.dsdOffs        = secOffs + emittedSize;
-
-    dataSection* secDesc = (dataSection*)emitGetMem(sizeof(dataSection));
-    secDesc->dsType      = dataSection::asyncResumeInfo;
-    secDesc->Locations() = (emitLocation*)emitGetMem(numEntries * sizeof(emitLocation));
-
-    for (unsigned i = 0; i < numEntries; i++)
-        new (&secDesc->Locations()[i], jitstd::placement_t()) emitLocation();
-
-    secDesc->dsSize      = emittedSize;
-    secDesc->dsAlignment = TARGET_POINTER_SIZE;
-    secDesc->dsOffset    = secOffs;
-    secDesc->dsDataType  = TYP_UNKNOWN;
-    secDesc->dsNext      = nullptr;
-
-    if (emitConsDsc.dsdLast)
-    {
-        emitConsDsc.dsdLast->dsNext = secDesc;
-    }
-    else
-    {
-        emitConsDsc.dsdList = secDesc;
-    }
-
-    emitConsDsc.dsdLast = secDesc;
-
-    *dataSecOffs = secOffs;
-    *dataSec     = secDesc;
-
-    // We will need the resume stub. Get it from the EE now so we can display
-    // it before we emit the actual table later.
-    if (emitAsyncResumeStub == NO_METHOD_HANDLE)
-    {
-        emitAsyncResumeStub = emitCmpHandle->getAsyncResumptionStub(&emitAsyncResumeStubEntryPoint);
-    }
-}
-
 /*****************************************************************************
  *
  *  Emit the given block of bits into the current data section.
@@ -8022,7 +7976,7 @@ void emitter::emitDataGenData(unsigned offs, const void* data, UNATIVE_OFFSET si
 
     assert(emitDataSecCur->dsType == dataSection::data);
 
-    memcpy(emitDataSecCur->Data() + offs, data, size);
+    memcpy(emitDataSecCur->dsCont + offs, data, size);
 }
 
 /*****************************************************************************
@@ -8040,7 +7994,7 @@ void emitter::emitDataGenData(unsigned index, BasicBlock* label)
 
     assert(emitDataSecCur->dsSize >= emittedElemSize * (index + 1));
 
-    emitDataSecCur->Blocks()[index] = label;
+    ((BasicBlock**)(emitDataSecCur->dsCont))[index] = label;
 }
 
 /*****************************************************************************
@@ -8072,6 +8026,7 @@ UNATIVE_OFFSET emitter::emitDataGenFind(const void* cnsAddr, unsigned cnsSize, u
 {
     UNATIVE_OFFSET cnum     = INVALID_UNATIVE_OFFSET;
     unsigned       cmpCount = 0;
+    unsigned       curOffs  = 0;
     dataSection*   secDesc  = emitConsDsc.dsdList;
     while (secDesc != nullptr)
     {
@@ -8081,14 +8036,11 @@ UNATIVE_OFFSET emitter::emitDataGenFind(const void* cnsAddr, unsigned cnsSize, u
         // We match the bit pattern, so the dataType can be different
         // Only match constants when the dsType is 'data'
         //
-        // The existing entry must also satisfy the requested alignment.
-        //
-        if ((secDesc->dsType == dataSection::data) && (secDesc->dsSize >= cnsSize) &&
-            (secDesc->dsAlignment >= alignment))
+        if ((secDesc->dsType == dataSection::data) && (secDesc->dsSize >= cnsSize) && ((curOffs % alignment) == 0))
         {
-            if (memcmp(cnsAddr, secDesc->Data(), cnsSize) == 0)
+            if (memcmp(cnsAddr, secDesc->dsCont, cnsSize) == 0)
             {
-                cnum = secDesc->dsOffset;
+                cnum = curOffs;
 
                 // We also might want to update the dsDataType
                 //
@@ -8105,6 +8057,7 @@ UNATIVE_OFFSET emitter::emitDataGenFind(const void* cnsAddr, unsigned cnsSize, u
             }
         }
 
+        curOffs += secDesc->dsSize;
         secDesc = secDesc->dsNext;
 
         if (++cmpCount > 64)
@@ -8164,7 +8117,7 @@ CORINFO_FIELD_HANDLE emitter::emitBlkConst(const void* cnsAddr, unsigned cnsSize
     emitDataGenData(0, cnsAddr, cnsSize);
     emitDataGenEnd();
 
-    return m_compiler->eeFindJitDataOffs(cnum);
+    return emitComp->eeFindJitDataOffs(cnum);
 }
 
 //------------------------------------------------------------------------
@@ -8209,7 +8162,7 @@ CORINFO_FIELD_HANDLE emitter::emitFltOrDblConst(double constValue, emitAttr attr
     unsigned cnsAlign = cnsSize;
 
 #ifdef TARGET_XARCH
-    if (m_compiler->compCodeOpt() == Compiler::SMALL_CODE)
+    if (emitComp->compCodeOpt() == Compiler::SMALL_CODE)
     {
         // Some platforms don't require doubles to be aligned and so
         // we can use a smaller alignment to help with smaller code
@@ -8219,7 +8172,7 @@ CORINFO_FIELD_HANDLE emitter::emitFltOrDblConst(double constValue, emitAttr attr
 #endif // TARGET_XARCH
 
     UNATIVE_OFFSET cnum = emitDataConst(cnsAddr, cnsSize, cnsAlign, dataType);
-    return m_compiler->eeFindJitDataOffs(cnum);
+    return emitComp->eeFindJitDataOffs(cnum);
 }
 
 #if defined(FEATURE_SIMD)
@@ -8243,14 +8196,14 @@ CORINFO_FIELD_HANDLE emitter::emitSimd8Const(simd8_t constValue)
     unsigned cnsAlign = cnsSize;
 
 #ifdef TARGET_XARCH
-    if (m_compiler->compCodeOpt() == Compiler::SMALL_CODE)
+    if (emitComp->compCodeOpt() == Compiler::SMALL_CODE)
     {
         cnsAlign = dataSection::MIN_DATA_ALIGN;
     }
 #endif // TARGET_XARCH
 
     UNATIVE_OFFSET cnum = emitDataConst(&constValue, cnsSize, cnsAlign, TYP_SIMD8);
-    return m_compiler->eeFindJitDataOffs(cnum);
+    return emitComp->eeFindJitDataOffs(cnum);
 }
 
 CORINFO_FIELD_HANDLE emitter::emitSimd16Const(simd16_t constValue)
@@ -8259,14 +8212,14 @@ CORINFO_FIELD_HANDLE emitter::emitSimd16Const(simd16_t constValue)
     unsigned cnsAlign = cnsSize;
 
 #ifdef TARGET_XARCH
-    if (m_compiler->compCodeOpt() == Compiler::SMALL_CODE)
+    if (emitComp->compCodeOpt() == Compiler::SMALL_CODE)
     {
         cnsAlign = dataSection::MIN_DATA_ALIGN;
     }
 #endif // TARGET_XARCH
 
     UNATIVE_OFFSET cnum = emitDataConst(&constValue, cnsSize, cnsAlign, TYP_SIMD16);
-    return m_compiler->eeFindJitDataOffs(cnum);
+    return emitComp->eeFindJitDataOffs(cnum);
 }
 
 #ifdef TARGET_XARCH
@@ -8289,17 +8242,17 @@ CORINFO_FIELD_HANDLE emitter::emitSimdConst(simd_t* constValue, emitAttr attr)
 {
     unsigned  cnsSize  = EA_SIZE(attr);
     unsigned  cnsAlign = cnsSize;
-    var_types dataType = (cnsSize >= 8) ? m_compiler->getSIMDTypeForSize(cnsSize) : TYP_FLOAT;
+    var_types dataType = (cnsSize >= 8) ? emitComp->getSIMDTypeForSize(cnsSize) : TYP_FLOAT;
 
 #ifdef TARGET_XARCH
-    if (m_compiler->compCodeOpt() == Compiler::SMALL_CODE)
+    if (emitComp->compCodeOpt() == Compiler::SMALL_CODE)
     {
         cnsAlign = dataSection::MIN_DATA_ALIGN;
     }
 #endif // TARGET_XARCH
 
     UNATIVE_OFFSET cnum = emitDataConst(constValue, cnsSize, cnsAlign, dataType);
-    return m_compiler->eeFindJitDataOffs(cnum);
+    return emitComp->eeFindJitDataOffs(cnum);
 }
 
 //------------------------------------------------------------------------
@@ -8325,22 +8278,26 @@ void emitter::emitSimdConstCompressedLoad(simd_t* constValue, emitAttr attr, reg
 
     if ((dataSize == 64) && (constValue->v256[1] == constValue->v256[0]))
     {
-        assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX512));
+        assert(emitComp->compIsaSupportedDebugOnly(InstructionSet_AVX512));
         dataSize = 32;
         ins      = INS_vbroadcastf32x8;
     }
 
     if ((dataSize == 32) && (constValue->v128[1] == constValue->v128[0]))
     {
-        assert(m_compiler->compIsaSupportedDebugOnly(InstructionSet_AVX));
+        assert(emitComp->compIsaSupportedDebugOnly(InstructionSet_AVX));
         dataSize = 16;
         ins      = INS_vbroadcastf32x4;
     }
 
     if ((dataSize == 16) && (constValue->u64[1] == constValue->u64[0]))
     {
-        dataSize = 8;
-        ins      = (cnsSize == 16) ? INS_movddup : INS_vbroadcastsd;
+        if (((cnsSize == 16) && emitComp->compOpportunisticallyDependsOn(InstructionSet_SSE42)) ||
+            emitComp->compOpportunisticallyDependsOn(InstructionSet_AVX))
+        {
+            dataSize = 8;
+            ins      = (cnsSize == 16) ? INS_movddup : INS_vbroadcastsd;
+        }
     }
 
     // `vbroadcastss` fills the full SIMD register, so we can't do this last step if the
@@ -8348,7 +8305,7 @@ void emitter::emitSimdConstCompressedLoad(simd_t* constValue, emitAttr attr, reg
 
     if ((dataSize == 8) && (cnsSize >= 16) && (constValue->u32[1] == constValue->u32[0]))
     {
-        if (m_compiler->compOpportunisticallyDependsOn(InstructionSet_AVX))
+        if (emitComp->compOpportunisticallyDependsOn(InstructionSet_AVX))
         {
             dataSize = 4;
             ins      = INS_vbroadcastss;
@@ -8410,24 +8367,24 @@ CORINFO_FIELD_HANDLE emitter::emitSimdMaskConst(simdmask_t constValue)
     unsigned cnsAlign = cnsSize;
 
 #ifdef TARGET_XARCH
-    if (m_compiler->compCodeOpt() == Compiler::SMALL_CODE)
+    if (emitComp->compCodeOpt() == Compiler::SMALL_CODE)
     {
         cnsAlign = dataSection::MIN_DATA_ALIGN;
     }
 #endif // TARGET_XARCH
 
     UNATIVE_OFFSET cnum = emitDataConst(&constValue, cnsSize, cnsAlign, TYP_MASK);
-    return m_compiler->eeFindJitDataOffs(cnum);
+    return emitComp->eeFindJitDataOffs(cnum);
 }
 #endif // FEATURE_MASKED_HW_INTRINSICS
 #endif // FEATURE_SIMD
 
 /*****************************************************************************
  *
- *  Output the given data section into the specified memory chunks.
+ *  Output the given data section at the specified address.
  */
 
-void emitter::emitOutputDataSec(dataSecDsc* sec, AllocMemChunk* chunks)
+void emitter::emitOutputDataSec(dataSecDsc* sec, BYTE* dst)
 {
 #ifdef DEBUG
     if (EMITVERBOSE)
@@ -8438,35 +8395,37 @@ void emitter::emitOutputDataSec(dataSecDsc* sec, AllocMemChunk* chunks)
     unsigned secNum = 0;
 #endif
 
-    if (m_compiler->opts.disAsm)
+    if (emitComp->opts.disAsm)
     {
-        emitDispDataSec(sec, chunks);
+        emitDispDataSec(sec, dst);
     }
 
+    assert(dst);
     assert(sec->dsdOffs);
     assert(sec->dsdList);
 
     /* Walk and emit the contents of all the data blocks */
 
-    AllocMemChunk* chunk = chunks;
+    dataSection* dsc;
+    size_t       curOffs = 0;
 
-    for (dataSection* dsc = sec->dsdList; dsc; dsc = dsc->dsNext, chunk++)
+    for (dsc = sec->dsdList; dsc; dsc = dsc->dsNext)
     {
         size_t dscSize = dsc->dsSize;
 
-        BYTE* dstRW = chunk->blockRW;
+        BYTE* dstRW = dst + writeableOffset;
 
         // absolute label table
         if (dsc->dsType == dataSection::blockAbsoluteAddr)
         {
-            JITDUMP("  section %u, size %zu, block absolute addr\n", secNum++, dscSize);
+            JITDUMP("  section %u, size %u, block absolute addr\n", secNum++, dscSize);
 
             assert(dscSize && dscSize % TARGET_POINTER_SIZE == 0);
             size_t         numElems = dscSize / TARGET_POINTER_SIZE;
             target_size_t* bDstRW   = (target_size_t*)dstRW;
             for (unsigned i = 0; i < numElems; i++)
             {
-                BasicBlock* block = dsc->Blocks()[i];
+                BasicBlock* block = ((BasicBlock**)dsc->dsCont)[i];
 
                 // Convert the BasicBlock* value to an IG address
                 insGroup* lab = (insGroup*)emitCodeGetCookie(block);
@@ -8475,32 +8434,29 @@ void emitter::emitOutputDataSec(dataSecDsc* sec, AllocMemChunk* chunks)
                 BYTE* target = emitOffsetToPtr(lab->igOffs);
 
 #ifdef TARGET_ARM
-                if (!m_compiler->opts.compReloc)
-                {
-                    target = (BYTE*)((size_t)target | 1); // Or in thumb bit
-                }
+                target = (BYTE*)((size_t)target | 1); // Or in thumb bit
 #endif
                 bDstRW[i] = (target_size_t)(size_t)target;
-                if (m_compiler->opts.compReloc)
+                if (emitComp->opts.compReloc)
                 {
-                    emitRecordRelocation(&(bDstRW[i]), target, CorInfoReloc::DIRECT);
+                    emitRecordRelocation(&(bDstRW[i]), target, IMAGE_REL_BASED_HIGHLOW);
                 }
 
-                JITDUMP("  " FMT_BB ": 0x%llx\n", block->bbNum, static_cast<unsigned long long>(bDstRW[i]));
+                JITDUMP("  " FMT_BB ": 0x%p\n", block->bbNum, bDstRW[i]);
             }
         }
         // relative label table
         else if (dsc->dsType == dataSection::blockRelative32)
         {
-            JITDUMP("  section %u, size %zu, block relative addr\n", secNum++, dscSize);
+            JITDUMP("  section %u, size %u, block relative addr\n", secNum++, dscSize);
 
             size_t    numElems = dscSize / 4;
             unsigned* uDstRW   = (unsigned*)dstRW;
-            insGroup* labFirst = (insGroup*)emitCodeGetCookie(m_compiler->fgFirstBB);
+            insGroup* labFirst = (insGroup*)emitCodeGetCookie(emitComp->fgFirstBB);
 
             for (unsigned i = 0; i < numElems; i++)
             {
-                BasicBlock* block = dsc->Blocks()[i];
+                BasicBlock* block = ((BasicBlock**)dsc->dsCont)[i];
 
                 // Convert the BasicBlock* value to an IG address
                 insGroup* lab = (insGroup*)emitCodeGetCookie(block);
@@ -8511,59 +8467,21 @@ void emitter::emitOutputDataSec(dataSecDsc* sec, AllocMemChunk* chunks)
                 JITDUMP("  " FMT_BB ": 0x%x\n", block->bbNum, uDstRW[i]);
             }
         }
-        else if (dsc->dsType == dataSection::asyncResumeInfo)
-        {
-            JITDUMP("  section %u, size %zu, async resume info\n", secNum++, dscSize);
-
-            size_t numElems = dscSize / sizeof(CORINFO_AsyncResumeInfo);
-
-            CORINFO_AsyncResumeInfo* aDstRW = (CORINFO_AsyncResumeInfo*)dstRW;
-            for (size_t i = 0; i < numElems; i++)
-            {
-                emitLocation* emitLoc = &dsc->Locations()[i];
-
-                // Async call may have been removed very late, after we have introduced suspension/resumption.
-                // In those cases just encode null.
-#ifdef TARGET_WASM
-                BYTE* target = emitLoc->Valid() && m_compiler->IsReadyToRun() ? emitCodeBlock : nullptr;
-#else
-                BYTE* target = emitLoc->Valid() ? emitOffsetToPtr(emitLoc->CodeOffset(this)) : nullptr;
-#endif
-                aDstRW[i].Resume       = (target_size_t)(uintptr_t)emitAsyncResumeStubEntryPoint;
-                aDstRW[i].DiagnosticIP = (target_size_t)(uintptr_t)target;
-
-                if (m_compiler->opts.compReloc)
-                {
-                    emitRecordRelocation(&aDstRW[i].Resume, emitAsyncResumeStubEntryPoint, CorInfoReloc::DIRECT);
-                    if (target != nullptr)
-                    {
-#ifdef TARGET_WASM
-                        emitRecordRelocation(&aDstRW[i].DiagnosticIP, target,
-                                             CorInfoReloc::WASM_METHOD_RELATIVE_VIRTUAL_IP_I32);
-#else
-                        emitRecordRelocation(&aDstRW[i].DiagnosticIP, target, CorInfoReloc::DIRECT);
-#endif
-                    }
-                }
-
-                JITDUMP("  Resume=%p, FinalResumeIP=%p\n", emitAsyncResumeStubEntryPoint, (void*)target);
-            }
-        }
         else
         {
             // Simple binary data: copy the bytes to the target
             assert(dsc->dsType == dataSection::data);
 
-            memcpy(dstRW, dsc->Data(), dscSize);
+            memcpy(dstRW, dsc->dsCont, dscSize);
 
 #ifdef DEBUG
             if (EMITVERBOSE)
             {
-                printf("  section %3u, size %2zu, RWD%2zu:\t", secNum++, dscSize, (size_t)dsc->dsOffset);
+                printf("  section %3u, size %2u, RWD%2u:\t", secNum++, dscSize, curOffs);
 
                 for (size_t i = 0; i < dscSize; i++)
                 {
-                    printf("%02x ", dsc->Data()[i]);
+                    printf("%02x ", dsc->dsCont[i]);
                     if ((((i + 1) % 16) == 0) && (i + 1 != dscSize))
                     {
                         printf("\n\t\t\t\t\t");
@@ -8573,10 +8491,10 @@ void emitter::emitOutputDataSec(dataSecDsc* sec, AllocMemChunk* chunks)
                 {
                     case TYP_FLOAT:
                         printf(" ; float  %9.6g",
-                               FloatingPointUtils::convertToDouble(*reinterpret_cast<float*>(dsc->Data())));
+                               FloatingPointUtils::convertToDouble(*reinterpret_cast<float*>(&dsc->dsCont)));
                         break;
                     case TYP_DOUBLE:
-                        printf(" ; double %12.9g", *reinterpret_cast<double*>(dsc->Data()));
+                        printf(" ; double %12.9g", *reinterpret_cast<double*>(&dsc->dsCont));
                         break;
                     default:
                         break;
@@ -8585,6 +8503,9 @@ void emitter::emitOutputDataSec(dataSecDsc* sec, AllocMemChunk* chunks)
             }
 #endif // DEBUG
         }
+
+        curOffs += dscSize;
+        dst += dscSize;
     }
 }
 
@@ -8592,37 +8513,39 @@ void emitter::emitOutputDataSec(dataSecDsc* sec, AllocMemChunk* chunks)
 // emitDispDataSec: Dump a data section to stdout.
 //
 // Arguments:
-//    section    - the data section description
-//    dataChunks - allocations for each data section
+//    section - the data section description
+//    dst     - address of the data section
 //
 // Notes:
 //    The output format attempts to mirror typical assembler syntax.
 //    Data section entries lack type information so float/double entries
 //    are displayed as if they are integers/longs.
 //
-void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
+void emitter::emitDispDataSec(dataSecDsc* section, BYTE* dst)
 {
     printf("\n");
 
-    AllocMemChunk* chunk = dataChunks;
+    unsigned offset = 0;
 
-    for (dataSection* data = section->dsdList; data != nullptr; data = data->dsNext, chunk++)
+    for (dataSection* data = section->dsdList; data != nullptr; data = data->dsNext)
     {
 #ifdef DEBUG
-        if (m_compiler->opts.disAddr)
+        if (emitComp->opts.disAddr)
         {
-            printf("; @" FMT_ADDR "\n", DBG_ADDR(chunk->block));
+            printf("; @" FMT_ADDR "\n", DBG_ADDR(dst));
         }
 #endif
 
         const char* labelFormat = "%-7s";
         char        label[64];
-        sprintf_s(label, ArrLen(label), "RWD%02zu", (size_t)data->dsOffset);
+        sprintf_s(label, ArrLen(label), "RWD%02u", offset);
         printf(labelFormat, label);
+        offset += data->dsSize;
+        dst += data->dsSize;
 
         if ((data->dsType == dataSection::blockRelative32) || (data->dsType == dataSection::blockAbsoluteAddr))
         {
-            insGroup* igFirst    = static_cast<insGroup*>(emitCodeGetCookie(m_compiler->fgFirstBB));
+            insGroup* igFirst    = static_cast<insGroup*>(emitCodeGetCookie(emitComp->fgFirstBB));
             bool      isRelative = (data->dsType == dataSection::blockRelative32);
             size_t    blockCount = data->dsSize / (isRelative ? 4 : TARGET_POINTER_SIZE);
 
@@ -8633,7 +8556,7 @@ void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
                     printf(labelFormat, "");
                 }
 
-                BasicBlock* block = data->Blocks()[i];
+                BasicBlock* block = reinterpret_cast<BasicBlock**>(data->dsCont)[i];
                 insGroup*   ig    = static_cast<insGroup*>(emitCodeGetCookie(block));
 
                 const char* blockLabel = emitLabelString(ig);
@@ -8641,7 +8564,7 @@ void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
 
                 if (isRelative)
                 {
-                    if (m_compiler->opts.disDiffable)
+                    if (emitComp->opts.disDiffable)
                     {
                         printf("\tdd\t%s - %s\n", blockLabel, firstLabel);
                     }
@@ -8654,7 +8577,7 @@ void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
                 {
 #ifndef TARGET_64BIT
                     // We have a 32-BIT target
-                    if (m_compiler->opts.disDiffable)
+                    if (emitComp->opts.disDiffable)
                     {
                         printf("\tdd\t%s\n", blockLabel);
                     }
@@ -8664,56 +8587,20 @@ void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
                     }
 #else  // TARGET_64BIT
        // We have a 64-BIT target
-                    if (m_compiler->opts.disDiffable)
+                    if (emitComp->opts.disDiffable)
                     {
                         printf("\tdq\t%s\n", blockLabel);
                     }
                     else
                     {
-                        printf("\tdq\t%016llXh", static_cast<unsigned long long>(
-                                                     reinterpret_cast<uint64_t>(emitOffsetToPtr(ig->igOffs))));
+                        printf("\tdq\t%016llXh", reinterpret_cast<uint64_t>(emitOffsetToPtr(ig->igOffs)));
                     }
 #endif // TARGET_64BIT
                 }
 
-                if (!m_compiler->opts.disDiffable)
+                if (!emitComp->opts.disDiffable)
                 {
                     printf(" ; case %s\n", blockLabel);
-                }
-            }
-        }
-        else if (data->dsType == dataSection::asyncResumeInfo)
-        {
-            assert(emitAsyncResumeStub != NO_METHOD_HANDLE);
-            assert(emitAsyncResumeStubEntryPoint != nullptr);
-
-            char        nameBuffer[256];
-            const char* resumeStubName =
-                m_compiler->eeGetMethodFullName(emitAsyncResumeStub, true, true, nameBuffer, sizeof(nameBuffer));
-
-            size_t infoCount = data->dsSize / sizeof(emitLocation);
-            for (size_t i = 0; i < infoCount; i++)
-            {
-                if (i > 0)
-                {
-                    sprintf_s(label, ArrLen(label), "RWD%02zu",
-                              static_cast<size_t>(data->dsOffset) + (i * sizeof(CORINFO_AsyncResumeInfo)));
-                    printf(labelFormat, label);
-                }
-
-                emitLocation* emitLoc = &data->Locations()[i];
-
-                printf("\tdq\t%s\n", resumeStubName);
-
-                UNATIVE_OFFSET codeOffset = emitLoc->CodeOffset(this);
-                if (codeOffset != emitLoc->GetIG()->igOffs)
-                {
-                    printf("\tdq\t%s + %zu\n", emitLabelString(emitLoc->GetIG()),
-                           static_cast<size_t>(codeOffset - emitLoc->GetIG()->igOffs));
-                }
-                else
-                {
-                    printf("\tdq\t%s\n", emitLabelString(emitLoc->GetIG()));
                 }
             }
         }
@@ -8752,10 +8639,9 @@ void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
                         {
                             printf("\t<Unexpected data size %d (expected >= 4)\n", data->dsSize);
                         }
-                        printf("\tdd\t%08llXh\t", static_cast<unsigned long long>(
-                                                      (UINT64) * reinterpret_cast<uint32_t*>(&data->Data()[i])));
+                        printf("\tdd\t%08llXh\t", (UINT64) * reinterpret_cast<uint32_t*>(&data->dsCont[i]));
                         printf("\t; %9.6g",
-                               FloatingPointUtils::convertToDouble(*reinterpret_cast<float*>(&data->Data()[i])));
+                               FloatingPointUtils::convertToDouble(*reinterpret_cast<float*>(&data->dsCont[i])));
                         i += 4;
                         break;
 
@@ -8764,9 +8650,8 @@ void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
                         {
                             printf("\t<Unexpected data size %d (expected >= 8)\n", data->dsSize);
                         }
-                        printf("\tdq\t%016llXh",
-                               static_cast<unsigned long long>(*reinterpret_cast<uint64_t*>(&data->Data()[i])));
-                        printf("\t; %12.9g", *reinterpret_cast<double*>(&data->Data()[i]));
+                        printf("\tdq\t%016llXh", *reinterpret_cast<uint64_t*>(&data->dsCont[i]));
+                        printf("\t; %12.9g", *reinterpret_cast<double*>(&data->dsCont[i]));
                         i += 8;
                         break;
 
@@ -8774,12 +8659,12 @@ void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
                         switch (elemSize)
                         {
                             case 1:
-                                printf("\tdb\t%02Xh", *reinterpret_cast<uint8_t*>(&data->Data()[i]));
+                                printf("\tdb\t%02Xh", *reinterpret_cast<uint8_t*>(&data->dsCont[i]));
                                 for (j = 1; j < 16; j++)
                                 {
                                     if (i + j >= data->dsSize)
                                         break;
-                                    printf(", %02Xh", *reinterpret_cast<uint8_t*>(&data->Data()[i + j]));
+                                    printf(", %02Xh", *reinterpret_cast<uint8_t*>(&data->dsCont[i + j]));
                                 }
                                 i += j;
                                 break;
@@ -8789,12 +8674,12 @@ void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
                                 {
                                     printf("\t<Unexpected data size %d (expected size%%2 == 0)\n", data->dsSize);
                                 }
-                                printf("\tdw\t%04Xh", *reinterpret_cast<uint16_t*>(&data->Data()[i]));
+                                printf("\tdw\t%04Xh", *reinterpret_cast<uint16_t*>(&data->dsCont[i]));
                                 for (j = 2; j < 24; j += 2)
                                 {
                                     if (i + j >= data->dsSize)
                                         break;
-                                    printf(", %04Xh", *reinterpret_cast<uint16_t*>(&data->Data()[i + j]));
+                                    printf(", %04Xh", *reinterpret_cast<uint16_t*>(&data->dsCont[i + j]));
                                 }
                                 i += j;
                                 break;
@@ -8805,12 +8690,12 @@ void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
                                 {
                                     printf("\t<Unexpected data size %d (expected size%%4 == 0)\n", data->dsSize);
                                 }
-                                printf("\tdd\t%08Xh", *reinterpret_cast<uint32_t*>(&data->Data()[i]));
+                                printf("\tdd\t%08Xh", *reinterpret_cast<uint32_t*>(&data->dsCont[i]));
                                 for (j = 4; j < 24; j += 4)
                                 {
                                     if (i + j >= data->dsSize)
                                         break;
-                                    printf(", %08Xh", *reinterpret_cast<uint32_t*>(&data->Data()[i + j]));
+                                    printf(", %08Xh", *reinterpret_cast<uint32_t*>(&data->dsCont[i + j]));
                                 }
                                 i += j;
                                 break;
@@ -8823,14 +8708,12 @@ void emitter::emitDispDataSec(dataSecDsc* section, AllocMemChunk* dataChunks)
                                 {
                                     printf("\t<Unexpected data size %d (expected size%%8 == 0)\n", data->dsSize);
                                 }
-                                printf("\tdq\t%016llXh",
-                                       static_cast<unsigned long long>(*reinterpret_cast<uint64_t*>(&data->Data()[i])));
+                                printf("\tdq\t%016llXh", *reinterpret_cast<uint64_t*>(&data->dsCont[i]));
                                 for (j = 8; j < 64; j += 8)
                                 {
                                     if (i + j >= data->dsSize)
                                         break;
-                                    printf(", %016llXh", static_cast<unsigned long long>(
-                                                             *reinterpret_cast<uint64_t*>(&data->Data()[i + j])));
+                                    printf(", %016llXh", *reinterpret_cast<uint64_t*>(&data->dsCont[i + j]));
                                 }
                                 i += j;
                                 break;
@@ -8872,7 +8755,7 @@ void emitter::emitGCvarLiveSet(int offs, GCtype gcType, BYTE* addr, ssize_t disp
 
     /* Allocate a lifetime record */
 
-    desc = new (m_compiler, CMK_GC) varPtrDsc;
+    desc = new (emitComp, CMK_GC) varPtrDsc;
 
     desc->vpdBegOfs = emitCurCodeOffs(addr);
 #ifdef DEBUG
@@ -8884,6 +8767,13 @@ void emitter::emitGCvarLiveSet(int offs, GCtype gcType, BYTE* addr, ssize_t disp
     desc->vpdNext = nullptr;
 
     /* the lower 2 bits encode props about the stk ptr */
+
+#if defined(JIT32_GCENCODER) && defined(FEATURE_EH_WINDOWS_X86)
+    if (!emitComp->UsesFunclets() && offs == emitSyncThisObjOffs)
+    {
+        desc->vpdVarNum |= this_OFFSET_FLAG;
+    }
+#endif
 
     if (gcType == GCT_BYREF)
     {
@@ -8970,19 +8860,19 @@ void emitter::emitUpdateLiveGCvars(VARSET_VALARG_TP vars, BYTE* addr)
 
     /* Is the current set accurate and unchanged? */
 
-    if (emitThisGCrefVset && VarSetOps::Equal(m_compiler, emitThisGCrefVars, vars))
+    if (emitThisGCrefVset && VarSetOps::Equal(emitComp, emitThisGCrefVars, vars))
     {
         return;
     }
 
 #ifdef DEBUG
-    if (EMIT_GC_VERBOSE || m_compiler->opts.disasmWithGC)
+    if (EMIT_GC_VERBOSE || emitComp->opts.disasmWithGC)
     {
-        VarSetOps::Assign(m_compiler, debugThisGCrefVars, vars);
+        VarSetOps::Assign(emitComp, debugThisGCrefVars, vars);
     }
 #endif
 
-    VarSetOps::Assign(m_compiler, emitThisGCrefVars, vars);
+    VarSetOps::Assign(emitComp, emitThisGCrefVars, vars);
 
     /* Are there any GC ref variables on the stack? */
 
@@ -9007,7 +8897,7 @@ void emitter::emitUpdateLiveGCvars(VARSET_VALARG_TP vars, BYTE* addr)
 
                 // printf("var #%2u at %3d is now %s\n", num, offs, (vars & 1) ? "live" : "dead");
 
-                if (VarSetOps::IsMember(m_compiler, vars, num))
+                if (VarSetOps::IsMember(emitComp, vars, num))
                 {
                     GCtype gcType = (val & byref_OFFSET_FLAG) ? GCT_BYREF : GCT_GCREF;
                     emitGCvarLiveUpd(offs, INT_MAX, gcType, addr DEBUG_ARG(num));
@@ -9098,7 +8988,7 @@ void emitter::emitRecordGCcall(BYTE* codePos, unsigned char callInstrSize)
 
     /* Allocate a 'call site' descriptor and start filling it in */
 
-    call = new (m_compiler, CMK_GC) callDsc;
+    call = new (emitComp, CMK_GC) callDsc;
 
     call->cdBlock = nullptr;
     call->cdOffs  = offs;
@@ -9152,7 +9042,7 @@ void emitter::emitRecordGCcall(BYTE* codePos, unsigned char callInstrSize)
             return;
         }
 
-        call->cdArgTable = new (m_compiler, CMK_GC) unsigned[u2.emitGcArgTrackCnt];
+        call->cdArgTable = new (emitComp, CMK_GC) unsigned[u2.emitGcArgTrackCnt];
 
         unsigned gcArgs = 0;
         unsigned stkLvl = emitCurStackLvl / sizeof(int);
@@ -9193,7 +9083,6 @@ void emitter::emitUpdateLiveGCregs(GCtype gcType, regMaskTP regs, BYTE* addr)
         return;
     }
 
-#if EMIT_GENERATE_GCINFO && HAS_FIXED_REGISTER_SET
     regMaskTP life;
     regMaskTP dead;
     regMaskTP chg;
@@ -9248,7 +9137,6 @@ void emitter::emitUpdateLiveGCregs(GCtype gcType, regMaskTP regs, BYTE* addr)
     // The 2 GC reg masks can't be overlapping
 
     assert((emitThisGCrefRegs & emitThisByrefRegs) == 0);
-#endif // EMIT_GENERATE_GCINFO && HAS_FIXED_REGISTER_SET
 }
 
 /*****************************************************************************
@@ -9263,7 +9151,7 @@ void emitter::emitGCregLiveSet(GCtype gcType, regMaskTP regMask, BYTE* addr, boo
 
     regPtrDsc* regPtrNext;
 
-    assert(!isThis || m_compiler->lvaKeepAliveAndReportThis());
+    assert(!isThis || emitComp->lvaKeepAliveAndReportThis());
     // assert(emitFullyInt || isThis);
     assert(emitFullGCinfo);
 
@@ -9310,43 +9198,6 @@ void emitter::emitGCregDeadSet(GCtype gcType, regMaskTP regMask, BYTE* addr)
     regPtrNext->rpdArg             = false;
     regPtrNext->rpdCompiler.rpdAdd = 0;
     regPtrNext->rpdCompiler.rpdDel = (regMaskSmall)regMask;
-}
-
-//------------------------------------------------------------------------
-// Convert offset to a piece of data into a pointer to that piece of data.
-//
-// Arguments:
-//    offset - The offset
-//
-// Returns:
-//    Pointer to the data that EE allocated for it.
-//
-BYTE* emitter::emitDataOffsetToPtr(UNATIVE_OFFSET offset)
-{
-    assert(offset < emitDataSize());
-    unsigned min = 0;
-    unsigned max = emitNumDataChunks;
-    while (min < max)
-    {
-        unsigned mid = min + (max - min) / 2;
-        if (emitDataChunkOffsets[mid] == offset)
-        {
-            return emitDataChunks[mid].block;
-        }
-        if (emitDataChunkOffsets[mid] < offset)
-        {
-            min = mid + 1;
-        }
-        else
-        {
-            max = mid;
-        }
-    }
-
-    assert((min > 0) && (min <= emitNumDataChunks));
-    const unsigned chunkIndex = min - 1;
-    assert((offset - emitDataChunkOffsets[chunkIndex]) < emitDataChunks[chunkIndex].size);
-    return emitDataChunks[chunkIndex].block + (offset - emitDataChunkOffsets[chunkIndex]);
 }
 
 /*****************************************************************************
@@ -9535,44 +9386,13 @@ UNATIVE_OFFSET emitter::emitCodeOffset(void* blockPtr, unsigned codePos)
 
         of = emitGetInsOfsFromCodePos(codePos);
 
+        // printf("[IG=%02u;ID=%03u;OF=%04X] <= %08X\n", ig->igNum, emitGetInsNumFromCodePos(codePos), of, codePos);
+
         /* Make sure the offset estimate is accurate */
         assert(of == emitFindOffset(ig, emitGetInsNumFromCodePos(codePos)));
     }
 
     return ig->igOffs + of;
-}
-
-//------------------------------------------------------------------------
-// emitGetCurrentCodeOffsetFrom: Get current code offset relative to "ig".
-//
-// This is used to retrieve the current offset within a prolog being generated
-// for unwind info. Thus, the offset we return from here can't later shrink,
-// and overestimating the code size of prolog instructions is fatal.
-//
-// Arguments:
-//    ig - IG denoting the start of code, "nullptr" for main function prolog
-//
-// Return Value:
-//    Effectively "<current code offset> - ig->igOffs".
-//
-UNATIVE_OFFSET emitter::emitGetCurrentCodeOffsetFrom(insGroup* ig)
-{
-    if (ig == nullptr)
-    {
-        ig = emitGetFirstPrologIG();
-    }
-    assert((ig->igFlags & IGF_OUT_OF_ORDER_HEAD) != 0);
-
-    unsigned igKind = ig->igFlags & (IGF_PROLOG | IGF_FUNCLET_PROLOG);
-    unsigned offset = 0;
-    while (ig != emitCurIG)
-    {
-        offset += ig->igSize;
-        ig = ig->igNext;
-    }
-    assert((ig->igFlags & igKind) == igKind);
-
-    return offset + emitCurIGsize;
 }
 
 /*****************************************************************************
@@ -9584,7 +9404,6 @@ void emitter::emitGCregLiveUpd(GCtype gcType, regNumber reg, BYTE* addr)
 {
     assert(emitIssuing);
 
-#if EMIT_GENERATE_GCINFO && HAS_FIXED_REGISTER_SET
     // Don't track GC changes in epilogs
     if (emitIGisInEpilog(emitCurIG))
     {
@@ -9626,7 +9445,6 @@ void emitter::emitGCregLiveUpd(GCtype gcType, regNumber reg, BYTE* addr)
     // The 2 GC reg masks can't be overlapping
 
     assert((emitThisGCrefRegs & emitThisByrefRegs) == 0);
-#endif // EMIT_GENERATE_GCINFO && HAS_FIXED_REGISTER_SET
 }
 
 /*****************************************************************************
@@ -9644,7 +9462,6 @@ void emitter::emitGCregDeadUpdMask(regMaskTP regs, BYTE* addr)
         return;
     }
 
-#if EMIT_GENERATE_GCINFO && HAS_FIXED_REGISTER_SET
     // First, handle the gcref regs going dead
 
     regMaskTP gcrefRegs = emitThisGCrefRegs & regs;
@@ -9680,7 +9497,6 @@ void emitter::emitGCregDeadUpdMask(regMaskTP regs, BYTE* addr)
 
         emitThisByrefRegs &= ~byrefRegs;
     }
-#endif // EMIT_GENERATE_GCINFO && HAS_FIXED_REGISTER_SET
 }
 
 /*****************************************************************************
@@ -9692,7 +9508,6 @@ void emitter::emitGCregDeadUpd(regNumber reg, BYTE* addr)
 {
     assert(emitIssuing);
 
-#if EMIT_GENERATE_GCINFO && HAS_FIXED_REGISTER_SET
     // Don't track GC changes in epilogs
     if (emitIGisInEpilog(emitCurIG))
     {
@@ -9721,7 +9536,6 @@ void emitter::emitGCregDeadUpd(regNumber reg, BYTE* addr)
 
         emitThisByrefRegs &= ~regMask;
     }
-#endif // EMIT_GENERATE_GCINFO && HAS_FIXED_REGISTER_SET
 }
 
 /*****************************************************************************
@@ -9738,7 +9552,7 @@ void emitter::emitGCvarLiveUpd(int offs, int varNum, GCtype gcType, BYTE* addr D
     assert(needsGC(gcType));
 
 #if FEATURE_FIXED_OUT_ARGS
-    if ((unsigned)varNum == m_compiler->lvaOutgoingArgSpaceVar)
+    if ((unsigned)varNum == emitComp->lvaOutgoingArgSpaceVar)
     {
         if (emitFullGCinfo)
         {
@@ -9776,8 +9590,8 @@ void emitter::emitGCvarLiveUpd(int offs, int varNum, GCtype gcType, BYTE* addr D
                 if (varNum >= 0)
                 {
                     // This is NOT a spill temp
-                    const LclVarDsc* varDsc = m_compiler->lvaGetDesc(varNum);
-                    isTracked               = m_compiler->lvaIsGCTracked(varDsc);
+                    const LclVarDsc* varDsc = emitComp->lvaGetDesc(varNum);
+                    isTracked               = emitComp->lvaIsGCTracked(varDsc);
                 }
 
                 if (!isTracked)
@@ -9786,8 +9600,8 @@ void emitter::emitGCvarLiveUpd(int offs, int varNum, GCtype gcType, BYTE* addr D
                     assert(!emitContTrkPtrLcls ||
                            // EBP based variables in the double-aligned frames are indeed input arguments.
                            // and we don't require them to fall into the "interesting" range.
-                           ((m_compiler->rpFrameType == FT_DOUBLE_ALIGN_FRAME) && (varNum >= 0) &&
-                            (m_compiler->lvaTable[varNum].lvFramePointerBased == 1)));
+                           ((emitComp->rpFrameType == FT_DOUBLE_ALIGN_FRAME) && (varNum >= 0) &&
+                            (emitComp->lvaTable[varNum].lvFramePointerBased == 1)));
 #else
                     assert(!emitContTrkPtrLcls);
 #endif
@@ -9808,11 +9622,10 @@ void emitter::emitGCvarLiveUpd(int offs, int varNum, GCtype gcType, BYTE* addr D
             {
                 emitGCvarLiveSet(offs, gcType, addr, disp);
 #ifdef DEBUG
-                if ((EMIT_GC_VERBOSE || m_compiler->opts.disasmWithGC) && (actualVarNum < m_compiler->lvaCount) &&
-                    m_compiler->lvaGetDesc(actualVarNum)->lvTracked)
+                if ((EMIT_GC_VERBOSE || emitComp->opts.disasmWithGC) && (actualVarNum < emitComp->lvaCount) &&
+                    emitComp->lvaGetDesc(actualVarNum)->lvTracked)
                 {
-                    VarSetOps::AddElemD(m_compiler, debugThisGCrefVars,
-                                        m_compiler->lvaGetDesc(actualVarNum)->lvVarIndex);
+                    VarSetOps::AddElemD(emitComp, debugThisGCrefVars, emitComp->lvaGetDesc(actualVarNum)->lvVarIndex);
                 }
 #endif
             }
@@ -9845,13 +9658,13 @@ void emitter::emitGCvarDeadUpd(int offs, BYTE* addr DEBUG_ARG(unsigned varNum))
 
         if (emitGCrFrameLiveTab[disp] != nullptr)
         {
-            assert(!m_compiler->lvaKeepAliveAndReportThis() || (offs != emitSyncThisObjOffs));
+            assert(!emitComp->lvaKeepAliveAndReportThis() || (offs != emitSyncThisObjOffs));
             emitGCvarDeadSet(offs, addr, disp);
 #ifdef DEBUG
-            if ((EMIT_GC_VERBOSE || m_compiler->opts.disasmWithGC) && (varNum < m_compiler->lvaCount) &&
-                m_compiler->lvaGetDesc(varNum)->lvTracked)
+            if ((EMIT_GC_VERBOSE || emitComp->opts.disasmWithGC) && (varNum < emitComp->lvaCount) &&
+                emitComp->lvaGetDesc(varNum)->lvTracked)
             {
-                VarSetOps::RemoveElemD(m_compiler, debugThisGCrefVars, m_compiler->lvaGetDesc(varNum)->lvVarIndex);
+                VarSetOps::RemoveElemD(emitComp, debugThisGCrefVars, emitComp->lvaGetDesc(varNum)->lvVarIndex);
             }
 #endif
         }
@@ -9897,8 +9710,7 @@ insGroup* emitter::emitAllocIG()
     ig        = (insGroup*)emitGetMem(sz);
 
 #ifdef DEBUG
-    ig->igSelf     = ig;
-    ig->igDataSize = 0;
+    ig->igSelf = ig;
 #endif
 
 #if EMITTER_STATS
@@ -9923,7 +9735,7 @@ void emitter::emitInitIG(insGroup* ig)
 {
     /* Assign the next available index to the instruction group */
 
-    ig->InitializeNum(emitNxtIGnum);
+    ig->igNum = emitNxtIGnum;
 
     emitNxtIGnum++;
 
@@ -9934,7 +9746,7 @@ void emitter::emitInitIG(insGroup* ig)
 
     /* Set the current function index */
 
-    ig->igFuncIdx = m_compiler->funCurrentFuncIdx();
+    ig->igFuncIdx = emitComp->funCurrentFuncIdx();
 
     ig->igFlags = 0;
 
@@ -9948,7 +9760,6 @@ void emitter::emitInitIG(insGroup* ig)
        sure we act the same in non-DEBUG builds.
     */
 
-    ig->igData   = nullptr;
     ig->igSize   = 0;
     ig->igGCregs = RBM_NONE;
     ig->igInsCnt = 0;
@@ -9964,7 +9775,7 @@ void emitter::emitInitIG(insGroup* ig)
 #ifdef DEBUG
     ig->lastGeneratedBlock = nullptr;
     // Explicitly call init, since IGs don't actually have a constructor.
-    ig->igBlocks.jitstd::list<BasicBlock*>::init(m_compiler->getAllocator(CMK_DebugOnly));
+    ig->igBlocks.jitstd::list<BasicBlock*>::init(emitComp->getAllocator(CMK_DebugOnly));
 #endif
 }
 
@@ -10004,7 +9815,12 @@ void emitter::emitInsertIGAfter(insGroup* insertAfterIG, insGroup* ig)
 
 void emitter::emitNxtIG(bool extend)
 {
+    /* Right now we don't allow multi-IG prologs */
+
+    assert(emitCurIG != emitPrologIG);
+
     /* First save the current group */
+
     emitSavIG(extend);
 
     /* Update the GC live sets for the group's start
@@ -10012,7 +9828,7 @@ void emitter::emitNxtIG(bool extend)
 
     if (!extend)
     {
-        VarSetOps::Assign(m_compiler, emitInitGCrefVars, emitThisGCrefVars);
+        VarSetOps::Assign(emitComp, emitInitGCrefVars, emitThisGCrefVars);
         emitInitGCrefRegs = emitThisGCrefRegs;
         emitInitByrefRegs = emitThisByrefRegs;
     }
@@ -10128,7 +9944,7 @@ void emitter::emitRemoveLastInstruction()
  *  emitGetInsSC: Get the instruction's constant value.
  */
 
-cnsval_ssize_t emitter::emitGetInsSC(const instrDesc* id)
+cnsval_ssize_t emitter::emitGetInsSC(const instrDesc* id) const
 {
 #ifdef TARGET_ARM // should it be TARGET_ARMARCH? Why do we need this? Note that on ARM64 we store scaled immediates
                   // for some formats
@@ -10140,14 +9956,14 @@ cnsval_ssize_t emitter::emitGetInsSC(const instrDesc* id)
         int       offs = id->idAddr()->iiaLclVar.lvaOffset();
 #if defined(TARGET_ARM)
         int adr =
-            m_compiler->lvaFrameAddress(varNum, id->idIsLclFPBase(), &baseReg, offs, CodeGen::instIsFP(id->idIns()));
+            emitComp->lvaFrameAddress(varNum, id->idIsLclFPBase(), &baseReg, offs, CodeGen::instIsFP(id->idIns()));
         int dsp = adr + offs;
         if ((id->idIns() == INS_sub) || (id->idIns() == INS_subw))
             dsp = -dsp;
 #elif defined(TARGET_ARM64)
         // TODO-ARM64-Cleanup: this is currently unreachable. Do we need it?
         bool FPbased;
-        int  adr = m_compiler->lvaFrameAddress(varNum, &FPbased);
+        int  adr = emitComp->lvaFrameAddress(varNum, &FPbased);
         int  dsp = adr + offs;
         if (id->idIns() == INS_sub)
             dsp = -dsp;
@@ -10272,7 +10088,7 @@ void emitter::emitStackPop(BYTE* addr, bool isCall, unsigned char callInstrSize,
         // recorded (when we're doing the ptr reg map for a non-fully-interruptible method).
         if (emitFullGCinfo
 #ifndef JIT32_GCENCODER
-            || (m_compiler->IsFullPtrRegMapRequired() && !m_compiler->GetInterruptible() && isCall)
+            || (emitComp->IsFullPtrRegMapRequired() && !emitComp->GetInterruptible() && isCall)
 #endif // JIT32_GCENCODER
         )
         {
@@ -10343,7 +10159,6 @@ void emitter::emitStackPushLargeStk(BYTE* addr, GCtype gcType, unsigned count)
 
 void emitter::emitStackPopLargeStk(BYTE* addr, bool isCall, unsigned char callInstrSize, unsigned count)
 {
-#if EMIT_GENERATE_GCINFO
     assert(emitIssuing);
 
     unsigned argStkCnt;
@@ -10398,10 +10213,9 @@ void emitter::emitStackPopLargeStk(BYTE* addr, bool isCall, unsigned char callIn
     assert(regMaskTP::FromIntRegSet(SingleTypeRegSet(byrefRegs << REG_INT_FIRST)) == emitThisByrefRegs);
 
 #ifdef JIT32_GCENCODER
-    // x86 only reports GC refs/byrefs in callee saves at call sites -- no return registers.
-    unsigned reportedRegs = (RBM_INT_CALLEE_SAVED | RBM_EBP).GetIntRegSet() >> REG_INT_FIRST;
-    gcrefRegs &= reportedRegs;
-    byrefRegs &= reportedRegs;
+    // x86 does not report GC refs/byrefs in return registers at call sites
+    gcrefRegs &= ~(1u << (REG_INTRET - REG_INT_FIRST));
+    byrefRegs &= ~(1u << (REG_INTRET - REG_INT_FIRST));
 
     // For the general encoder, we always have to record calls, so we don't take this early return.    /* Are there any
     // args to pop at this call site?
@@ -10449,7 +10263,6 @@ void emitter::emitStackPopLargeStk(BYTE* addr, bool isCall, unsigned char callIn
     regPtrNext->rpdArg           = true;
     regPtrNext->rpdArgType       = (unsigned short)GCInfo::rpdARG_POP;
     regPtrNext->rpdPtrArg        = argRecCnt.Value();
-#endif // EMIT_GENERATE_GCINFO
 }
 
 /*****************************************************************************
@@ -10539,39 +10352,35 @@ void emitter::emitStackKillArgs(BYTE* addr, unsigned count, unsigned char callIn
     }
 }
 
-/*****************************************************************************/
-#endif // EMIT_TRACK_STACK_DEPTH
-/*****************************************************************************/
-
 /*****************************************************************************
  *  A helper for recording a relocation with the EE.
  */
 
 #ifdef DEBUG
 
-void emitter::emitRecordRelocationHelp(void*        location,       /* IN */
-                                       void*        target,         /* IN */
-                                       CorInfoReloc fRelocType,     /* IN */
-                                       const char*  relocTypeName,  /* IN */
-                                       int32_t      addlDelta /* = 0 */) /* IN */
+void emitter::emitRecordRelocationHelp(void*       location,        /* IN */
+                                       void*       target,          /* IN */
+                                       uint16_t    fRelocType,      /* IN */
+                                       const char* relocTypeName,   /* IN */
+                                       int32_t     addlDelta /* = 0 */) /* IN */
 
 #else // !DEBUG
 
-void emitter::emitRecordRelocation(void*        location,       /* IN */
-                                   void*        target,         /* IN */
-                                   CorInfoReloc fRelocType,     /* IN */
-                                   int32_t      addlDelta /* = 0 */) /* IN */
+void emitter::emitRecordRelocation(void*    location,           /* IN */
+                                   void*    target,             /* IN */
+                                   uint16_t fRelocType,         /* IN */
+                                   int32_t  addlDelta /* = 0 */) /* IN */
 
 #endif // !DEBUG
 {
     void* locationRW = (BYTE*)location + writeableOffset;
 
     JITDUMP("recordRelocation: %p (rw: %p) => %p, type %u (%s), delta %d\n", dspPtr(location), dspPtr(locationRW),
-            dspPtr(target), (unsigned)fRelocType, relocTypeName, addlDelta);
+            dspPtr(target), fRelocType, relocTypeName, addlDelta);
 
     // If we're an unmatched altjit, don't tell the VM anything. We still record the relocation for
     // late disassembly; maybe we'll need it?
-    if (m_compiler->info.compMatchedVM)
+    if (emitComp->info.compMatchedVM)
     {
         emitCmpHandle->recordRelocation(location, locationRW, target, fRelocType, addlDelta);
     }
@@ -10592,13 +10401,13 @@ void emitter::emitRecordRelocation(void*        location,       /* IN */
 void emitter::emitHandlePCRelativeMov32(void* location, /* IN */
                                         void* target)   /* IN */
 {
-    if (m_compiler->opts.jitFlags->IsSet(JitFlags::JIT_FLAG_RELATIVE_CODE_RELOCS))
+    if (emitComp->opts.jitFlags->IsSet(JitFlags::JIT_FLAG_RELATIVE_CODE_RELOCS))
     {
-        emitRecordRelocation(location, target, CorInfoReloc::ARM32_THUMB_MOV32_PCREL);
+        emitRecordRelocation(location, target, IMAGE_REL_BASED_REL_THUMB_MOV32_PCREL);
     }
     else
     {
-        emitRecordRelocation(location, target, CorInfoReloc::ARM32_THUMB_MOV32);
+        emitRecordRelocation(location, target, IMAGE_REL_BASED_THUMB_MOV32);
     }
 }
 #endif // TARGET_ARM
@@ -10623,7 +10432,7 @@ void emitter::emitRecordCallSite(ULONG                 instrOffset,  /* IN */
         // will be nullptr, because the target is present in a register.
         if ((methodHandle != nullptr) && (Compiler::eeGetHelperNum(methodHandle) == CORINFO_HELP_UNDEF))
         {
-            m_compiler->eeGetMethodSig(methodHandle, &sigInfo);
+            emitComp->eeGetMethodSig(methodHandle, &sigInfo);
             callSig = &sigInfo;
         }
     }
@@ -10632,6 +10441,9 @@ void emitter::emitRecordCallSite(ULONG                 instrOffset,  /* IN */
 #endif // defined(DEBUG)
 }
 
+/*****************************************************************************/
+#endif // EMIT_TRACK_STACK_DEPTH
+/*****************************************************************************/
 /*****************************************************************************/
 
 #ifdef DEBUG
@@ -10696,7 +10508,6 @@ const char* emitter::emitOffsetToLabel(unsigned offs)
 
 #endif // DEBUG
 
-#if HAS_FIXED_REGISTER_SET
 //------------------------------------------------------------------------
 // emitGetGCRegsSavedOrModified: Returns the set of registers that keeps gcrefs and byrefs across the call.
 //
@@ -10714,16 +10525,16 @@ const char* emitter::emitOffsetToLabel(unsigned offs)
 regMaskTP emitter::emitGetGCRegsSavedOrModified(CORINFO_METHOD_HANDLE methHnd)
 {
     // Is it a helper with a special saved set?
-    bool            isNoGCHelper = emitNoGChelper(methHnd);
-    CorInfoHelpFunc helper       = Compiler::eeGetHelperNum(methHnd);
-
+    bool isNoGCHelper = emitNoGChelper(methHnd);
     if (isNoGCHelper)
     {
+        CorInfoHelpFunc helpFunc = Compiler::eeGetHelperNum(methHnd);
+
         // Get the set of registers that this call kills and remove it from the saved set.
-        regMaskTP savedSet = RBM_ALLINT & ~emitGetGCRegsKilledByNoGCCall(helper);
+        regMaskTP savedSet = RBM_ALLINT & ~emitGetGCRegsKilledByNoGCCall(helpFunc);
 
 #ifdef DEBUG
-        if (m_compiler->verbose)
+        if (emitComp->verbose)
         {
             printf("NoGC Call: savedSet=");
             printRegMaskInt(savedSet);
@@ -10733,13 +10544,6 @@ regMaskTP emitter::emitGetGCRegsSavedOrModified(CORINFO_METHOD_HANDLE methHnd)
 #endif
         return savedSet;
     }
-#ifdef RBM_INTERFACELOOKUP_FOR_SLOT_TRASH
-    else if (helper == CORINFO_HELP_INTERFACELOOKUP_FOR_SLOT)
-    {
-        // This one is not no-gc, but it preserves arg registers.
-        return RBM_ALLINT & ~RBM_INTERFACELOOKUP_FOR_SLOT_TRASH;
-    }
-#endif
     else
     {
         // This is the saved set of registers after a normal call.
@@ -10751,7 +10555,10 @@ regMaskTP emitter::emitGetGCRegsSavedOrModified(CORINFO_METHOD_HANDLE methHnd)
 // emitGetGCRegsKilledByNoGCCall: Gets a register mask that represents the set of registers that no longer
 // contain GC or byref pointers, for "NO GC" helper calls. This is used by the emitter when determining
 // what registers to remove from the current live GC/byref sets (and thus what to report as dead in the
-// GC info).
+// GC info). Note that for the CORINFO_HELP_ASSIGN_BYREF helper, in particular, the kill set reported by
+// compHelperCallKillSet() doesn't match this kill set. compHelperCallKillSet() reports the dst/src
+// address registers as killed for liveness purposes, since their values change. However, they still are
+// valid byref pointers after the call, so the dst/src address registers are NOT reported as killed here.
 //
 // Note: This list may not be complete and defaults to the default RBM_CALLEE_TRASH_NOGC registers.
 //
@@ -10770,6 +10577,10 @@ regMaskTP emitter::emitGetGCRegsKilledByNoGCCall(CorInfoHelpFunc helper)
         case CORINFO_HELP_ASSIGN_REF:
         case CORINFO_HELP_CHECKED_ASSIGN_REF:
             result = RBM_CALLEE_GCTRASH_WRITEBARRIER;
+            break;
+
+        case CORINFO_HELP_ASSIGN_BYREF:
+            result = RBM_CALLEE_GCTRASH_WRITEBARRIER_BYREF;
             break;
 
 #if !defined(TARGET_LOONGARCH64) && !defined(TARGET_RISCV64)
@@ -10808,11 +10619,10 @@ regMaskTP emitter::emitGetGCRegsKilledByNoGCCall(CorInfoHelpFunc helper)
 
     // compHelperCallKillSet returns a superset of the registers which values are not guaranteed to be the same
     // after the call, if a register loses its GC or byref it has to be in the compHelperCallKillSet set as well.
-    assert((result & m_compiler->compHelperCallKillSet(helper)) == result);
+    assert((result & emitComp->compHelperCallKillSet(helper)) == result);
 
     return result;
 }
-#endif // HAS_FIXED_REGISTER_SET
 
 //------------------------------------------------------------------------
 // emitDisableGC: Requests that the following instruction groups are not GC-interruptible.
@@ -10837,21 +10647,6 @@ regMaskTP emitter::emitGetGCRegsKilledByNoGCCall(CorInfoHelpFunc helper)
 
 void emitter::emitDisableGC()
 {
-    // For debuggable codegen, ensure there is an interruptible instruction between
-    // adjacent no-gc regions, if we're at a stack-empty point.
-    //
-    if (m_compiler->opts.compDbgCode && (emitNoGCRequestCount == 0) && emitLastCodeIsNoGC() &&
-        !m_compiler->genIPmappings.empty())
-    {
-        const IPmappingDsc& mapping = m_compiler->genIPmappings.back();
-        if ((mapping.ipmdKind == IPmappingDscKind::Normal) &&
-            ((mapping.ipmdLoc.GetSourceTypes() & ICorDebugInfo::STACK_EMPTY) != 0) &&
-            mapping.ipmdNativeLoc.IsCurrentLocation(this))
-        {
-            emitIns(INS_nop);
-        }
-    }
-
     assert(emitNoGCRequestCount < 10); // We really shouldn't have many nested "no gc" requests.
     ++emitNoGCRequestCount;
 
@@ -10878,20 +10673,9 @@ void emitter::emitDisableGC()
     }
 }
 
-//------------------------------------------------------------------------
-// emitLastCodeIsNoGC: Check whether the last emitted native code is in a non-interruptible region.
-//
-// Return Value:
-//    true if the last non-empty instruction group is non-interruptible.
-//
-bool emitter::emitLastCodeIsNoGC() const
+bool emitter::emitGCDisabled()
 {
-    if ((emitCurIG != nullptr) && (emitCurIGsize != 0))
-    {
-        return (emitCurIG->igFlags & IGF_NOGCINTERRUPT) != 0;
-    }
-
-    return emitLastSavedIGWasNoGC;
+    return emitNoGCIG == true;
 }
 
 //------------------------------------------------------------------------

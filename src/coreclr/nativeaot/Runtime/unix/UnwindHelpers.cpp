@@ -4,7 +4,6 @@
 #include "common.h"
 #include "daccess.h"
 #include "rhassert.h"
-#include <minipal/utils.h>
 
 #define UNW_STEP_SUCCESS 1
 #define UNW_STEP_END     0
@@ -48,6 +47,8 @@ using libunwind::CompactUnwinder_arm64;
 using libunwind::Registers_loongarch;
 #elif defined(TARGET_RISCV64)
 using libunwind::Registers_riscv;
+#elif defined(TARGET_X86)
+using libunwind::Registers_x86;
 #else
 #error "Unwinding is not implemented for this architecture yet."
 #endif
@@ -65,10 +66,6 @@ LocalAddressSpace _addressSpace;
 // Shim that implements methods required by libunwind over REGDISPLAY
 struct Registers_REGDISPLAY : REGDISPLAY
 {
-    typedef uint64_t reg_t;
-    typedef uint64_t link_reg_t;
-    typedef const link_reg_t &link_hardened_reg_arg_t;
-
     static int  getArch() { return libunwind::REGISTERS_X86_64; }
 
     inline uint64_t getRegister(int regNum) const
@@ -118,8 +115,7 @@ struct Registers_REGDISPLAY : REGDISPLAY
         abort();
     }
 
-    // Callee-saved registers are tracked by the location they were saved at, see setRegisterLocation
-    inline void setRegister(int regNum, uint64_t value)
+    inline void setRegister(int regNum, uint64_t value, uint64_t location)
     {
         switch (regNum)
         {
@@ -128,20 +124,7 @@ struct Registers_REGDISPLAY : REGDISPLAY
             IP = value;
             return;
         case UNW_REG_SP:
-        case UNW_X86_64_RSP:
             SP = value;
-            return;
-        }
-    }
-
-    inline void setRegisterLocation(int regNum, uint64_t location)
-    {
-        switch (regNum)
-        {
-        case UNW_REG_IP:
-        case UNW_X86_64_RIP:
-        case UNW_REG_SP:
-        case UNW_X86_64_RSP:
             return;
         case UNW_X86_64_RAX:
             pRax = (PTR_uintptr_t)location;
@@ -163,6 +146,9 @@ struct Registers_REGDISPLAY : REGDISPLAY
             return;
         case UNW_X86_64_RBP:
             pRbp = (PTR_uintptr_t)location;
+            return;
+        case UNW_X86_64_RSP:
+            SP = value;
             return;
         case UNW_X86_64_R8:
             pR8 = (PTR_uintptr_t)location;
@@ -220,37 +206,144 @@ struct Registers_REGDISPLAY : REGDISPLAY
     inline   void setVectorRegister(int, ...) { abort(); }
 
     uint64_t  getSP() const { return SP; }
-    void      setSP(uint64_t value) { SP = value; }
+    void      setSP(uint64_t value, uint64_t location) { SP = value; }
 
     uint64_t  getIP() const { return IP; }
 
-    void      setIP(uint64_t value) { IP = value; }
+    void      setIP(uint64_t value, uint64_t location) { IP = value; }
 
-    // Called by the compact unwinder, which reports where each register was saved through
-    // setRegisterLocation right after. REGDISPLAY only tracks that location, so the value is unused.
     uint64_t  getRBP() const { return *pRbp; }
-    void      setRBP(uint64_t) { }
+    void      setRBP(uint64_t value, uint64_t location) { pRbp = (PTR_uintptr_t)location; }
     uint64_t  getRBX() const { return *pRbx; }
-    void      setRBX(uint64_t) { }
+    void      setRBX(uint64_t value, uint64_t location) { pRbx = (PTR_uintptr_t)location; }
     uint64_t  getR12() const { return *pR12; }
-    void      setR12(uint64_t) { }
+    void      setR12(uint64_t value, uint64_t location) { pR12 = (PTR_uintptr_t)location; }
     uint64_t  getR13() const { return *pR13; }
-    void      setR13(uint64_t) { }
+    void      setR13(uint64_t value, uint64_t location) { pR13 = (PTR_uintptr_t)location; }
     uint64_t  getR14() const { return *pR14; }
-    void      setR14(uint64_t) { }
+    void      setR14(uint64_t value, uint64_t location) { pR14 = (PTR_uintptr_t)location; }
     uint64_t  getR15() const { return *pR15; }
-    void      setR15(uint64_t) { }
+    void      setR15(uint64_t value, uint64_t location) { pR15 = (PTR_uintptr_t)location; }
 };
 
 #endif // TARGET_AMD64
+#if defined(TARGET_X86)
+struct Registers_REGDISPLAY : REGDISPLAY
+{
+    static int  getArch() { return libunwind::REGISTERS_X86; }
+
+    inline uint64_t getRegister(int regNum) const
+    {
+        switch (regNum)
+        {
+        case UNW_REG_IP:
+            return IP;
+        case UNW_REG_SP:
+            return SP;
+        case UNW_X86_EAX:
+            return *pRax;
+        case UNW_X86_EDX:
+            return *pRdx;
+        case UNW_X86_ECX:
+            return *pRcx;
+        case UNW_X86_EBX:
+            return *pRbx;
+        case UNW_X86_ESI:
+            return *pRsi;
+        case UNW_X86_EDI:
+            return *pRdi;
+        case UNW_X86_EBP:
+            return *pRbp;
+        case UNW_X86_ESP:
+            return SP;
+        }
+
+        // Unsupported register requested
+        abort();
+    }
+
+    inline void setRegister(int regNum, uint64_t value, uint64_t location)
+    {
+        switch (regNum)
+        {
+        case UNW_REG_IP:
+            IP = value;
+            return;
+        case UNW_REG_SP:
+            SP = value;
+            return;
+        case UNW_X86_EAX:
+            pRax = (PTR_uintptr_t)location;
+            return;
+        case UNW_X86_EDX:
+            pRdx = (PTR_uintptr_t)location;
+            return;
+        case UNW_X86_ECX:
+            pRcx = (PTR_uintptr_t)location;
+            return;
+        case UNW_X86_EBX:
+            pRbx = (PTR_uintptr_t)location;
+            return;
+        case UNW_X86_ESI:
+            pRsi = (PTR_uintptr_t)location;
+            return;
+        case UNW_X86_EDI:
+            pRdi = (PTR_uintptr_t)location;
+            return;
+        case UNW_X86_EBP:
+            pRbp = (PTR_uintptr_t)location;
+            return;
+        case UNW_X86_ESP:
+            SP = value;
+            return;
+        }
+
+        // Unsupported x86_64 register
+        abort();
+    }
+
+    // N/A for x86
+    inline bool validFloatRegister(int) { return false; }
+    inline bool validVectorRegister(int) { return false; }
+
+    static constexpr int lastDwarfRegNum() { return 16; }
+
+    inline bool validRegister(int regNum) const
+    {
+        if (regNum == UNW_REG_IP)
+            return true;
+        if (regNum == UNW_REG_SP)
+            return true;
+        if (regNum < 0)
+            return false;
+        if (regNum > 15)
+            return false;
+        return true;
+    }
+
+    // N/A for x86
+    inline double getFloatRegister(int) const { abort(); }
+    inline   void setFloatRegister(int, double) { abort(); }
+    inline double getVectorRegister(int) const { abort(); }
+    inline   void setVectorRegister(int, ...) { abort(); }
+
+    void      setSP(uint64_t value, uint64_t location) { SP = value; }
+
+    uint64_t  getIP() const { return IP; }
+
+    void      setIP(uint64_t value, uint64_t location) { IP = value; }
+
+    uint64_t  getEBP() const { return *pRbp; }
+    void      setEBP(uint64_t value, uint64_t location) { pRbp = (PTR_uintptr_t)location; }
+    uint64_t  getEBX() const { return *pRbx; }
+    void      setEBX(uint64_t value, uint64_t location) { pRbx = (PTR_uintptr_t)location; }
+};
+
+#endif // TARGET_X86
 #if defined(TARGET_ARM)
 
 struct Registers_REGDISPLAY : REGDISPLAY
 {
-    typedef uint32_t reg_t;
-    typedef uint32_t link_reg_t;
-    typedef const link_reg_t &link_hardened_reg_arg_t;
-
     inline static int  getArch() { return libunwind::REGISTERS_ARM; }
     static constexpr int lastDwarfRegNum() { return _LIBUNWIND_HIGHEST_DWARF_REGISTER_ARM; }
 
@@ -259,8 +352,7 @@ struct Registers_REGDISPLAY : REGDISPLAY
     bool        validVectorRegister(int num) const { return false; }
 
     uint32_t    getRegister(int num) const;
-    void        setRegister(int num, uint32_t value);
-    void        setRegisterLocation(int num, uint32_t location);
+    void        setRegister(int num, uint32_t value, uint32_t location);
 
     unw_fpreg_t getFloatRegister(int num) const;
     void        setFloatRegister(int num, unw_fpreg_t value);
@@ -269,10 +361,11 @@ struct Registers_REGDISPLAY : REGDISPLAY
     void        setVectorRegister(int num, libunwind::v128 value) { abort(); }
 
     uint32_t    getSP() const         { return SP; }
-    void        setSP(uint32_t value) { SP = value; }
+    void        setSP(uint32_t value, uint32_t location) { SP = value; }
     uint32_t    getIP() const         { return IP; }
-    void        setIP(uint32_t value) { IP = value; }
+    void        setIP(uint32_t value, uint32_t location) { IP = value; }
     uint32_t    getFP() const         { return *pR11; }
+    void        setFP(uint32_t value, uint32_t location) { pR11 = (PTR_uintptr_t)location; }
 };
 
 struct ArmUnwindCursor : public libunwind::AbstractUnwindCursor
@@ -282,8 +375,8 @@ public:
   ArmUnwindCursor(Registers_REGDISPLAY *registers) : _registers(registers) {}
   virtual bool        validReg(int num) { return _registers->validRegister(num); }
   virtual unw_word_t  getReg(int num) { return _registers->getRegister(num); }
-  virtual void        setReg(int num, unw_word_t value) { _registers->setRegister(num, value); }
-  virtual void        setRegLocation(int num, unw_word_t location) { _registers->setRegisterLocation(num, location); }
+  virtual void        setReg(int num, unw_word_t value, unw_word_t location) { _registers->setRegister(num, value, location); }
+  virtual unw_word_t  getRegLocation(int num) { abort(); }
   virtual bool        validFloatReg(int num) { return _registers->validFloatRegister(num); }
   virtual unw_fpreg_t getFloatReg(int num) { return _registers->getFloatRegister(num); }
   virtual void        setFloatReg(int num, unw_fpreg_t value) { _registers->setFloatRegister(num, value); }
@@ -360,27 +453,20 @@ inline uint32_t Registers_REGDISPLAY::getRegister(int regNum) const {
     PORTABILITY_ASSERT("unsupported arm register");
 }
 
-// Callee-saved registers are tracked by the location they were saved at, see setRegisterLocation
-void Registers_REGDISPLAY::setRegister(int num, uint32_t value)
+void Registers_REGDISPLAY::setRegister(int num, uint32_t value, uint32_t location)
 {
     if (num == UNW_REG_SP || num == UNW_ARM_SP) {
         SP = (uintptr_t )value;
         return;
     }
 
-    if (num == UNW_REG_IP || num == UNW_ARM_IP) {
-        IP = value;
-        return;
-    }
-}
-
-void Registers_REGDISPLAY::setRegisterLocation(int num, uint32_t location)
-{
-    if (num == UNW_REG_SP || num == UNW_ARM_SP || num == UNW_REG_IP || num == UNW_ARM_IP)
-        return;
-
     if (num == UNW_ARM_LR) {
         pLR = (PTR_uintptr_t)location;
+        return;
+    }
+
+    if (num == UNW_REG_IP || num == UNW_ARM_IP) {
+        IP = value;
         return;
     }
 
@@ -449,10 +535,6 @@ void Registers_REGDISPLAY::setFloatRegister(int num, unw_fpreg_t value)
 // Shim that implements methods required by libunwind over REGDISPLAY
 struct Registers_REGDISPLAY : REGDISPLAY
 {
-    typedef uint64_t reg_t;
-    typedef uint64_t link_reg_t;
-    typedef const link_reg_t &link_hardened_reg_arg_t;
-
     inline static int  getArch() { return libunwind::REGISTERS_ARM64; }
     static constexpr int lastDwarfRegNum() { return _LIBUNWIND_HIGHEST_DWARF_REGISTER_ARM64; }
 
@@ -461,8 +543,7 @@ struct Registers_REGDISPLAY : REGDISPLAY
     bool        validVectorRegister(int num) const { return false; }
 
     uint64_t    getRegister(int num) const;
-    void        setRegister(int num, uint64_t value);
-    void        setRegisterLocation(int num, uint64_t location);
+    void        setRegister(int num, uint64_t value, uint64_t location);
 
     double      getFloatRegister(int num) const;
     void        setFloatRegister(int num, double value);
@@ -471,13 +552,11 @@ struct Registers_REGDISPLAY : REGDISPLAY
     void        setVectorRegister(int num, libunwind::v128 value) { abort(); }
 
     uint64_t    getSP() const         { return SP; }
-    void        setSP(uint64_t value) { SP = value; }
+    void        setSP(uint64_t value, uint64_t location) { SP = value; }
     uint64_t    getIP() const         { return IP; }
-    void        setIP(uint64_t value) { IP = value; }
+    void        setIP(uint64_t value, uint64_t location) { IP = value; }
     uint64_t    getFP() const         { return *pFP; }
-    // Called by the compact unwinder, which reports where FP was saved through setRegisterLocation
-    // right after. REGDISPLAY only tracks that location, so the value is unused.
-    void        setFP(uint64_t) { }
+    void        setFP(uint64_t value, uint64_t location) { pFP = (PTR_uintptr_t)location; }
 };
 
 inline bool Registers_REGDISPLAY::validRegister(int num) const {
@@ -582,24 +661,12 @@ inline uint64_t Registers_REGDISPLAY::getRegister(int regNum) const {
     PORTABILITY_ASSERT("unsupported arm64 register");
 }
 
-// Callee-saved registers are tracked by the location they were saved at, see setRegisterLocation
-void Registers_REGDISPLAY::setRegister(int num, uint64_t value)
+void Registers_REGDISPLAY::setRegister(int num, uint64_t value, uint64_t location)
 {
     if (num == UNW_REG_SP || num == UNW_ARM64_SP) {
         SP = (uintptr_t )value;
         return;
     }
-
-    if (num == UNW_REG_IP) {
-        IP = value;
-        return;
-    }
-}
-
-void Registers_REGDISPLAY::setRegisterLocation(int num, uint64_t location)
-{
-    if (num == UNW_REG_SP || num == UNW_ARM64_SP || num == UNW_REG_IP)
-        return;
 
     if (num == UNW_ARM64_FP) {
         pFP = (PTR_uintptr_t)location;
@@ -608,6 +675,11 @@ void Registers_REGDISPLAY::setRegisterLocation(int num, uint64_t location)
 
     if (num == UNW_ARM64_LR) {
         pLR = (PTR_uintptr_t)location;
+        return;
+    }
+
+    if (num == UNW_REG_IP) {
+        IP = value;
         return;
     }
 
@@ -724,10 +796,6 @@ void Registers_REGDISPLAY::setFloatRegister(int num, double value)
 // Shim that implements methods required by libunwind over REGDISPLAY
 struct Registers_REGDISPLAY : REGDISPLAY
 {
-    typedef uint64_t reg_t;
-    typedef uint64_t link_reg_t;
-    typedef const link_reg_t &link_hardened_reg_arg_t;
-
     inline static int  getArch() { return libunwind::REGISTERS_LOONGARCH; }
     static constexpr int lastDwarfRegNum() { return _LIBUNWIND_HIGHEST_DWARF_REGISTER_LOONGARCH; }
 
@@ -736,8 +804,7 @@ struct Registers_REGDISPLAY : REGDISPLAY
     bool        validVectorRegister(int num) const { return false; }
 
     uint64_t    getRegister(int num) const;
-    void        setRegister(int num, uint64_t value);
-    void        setRegisterLocation(int num, uint64_t location);
+    void        setRegister(int num, uint64_t value, uint64_t location);
 
     double      getFloatRegister(int num) const;
     void        setFloatRegister(int num, double value);
@@ -746,10 +813,11 @@ struct Registers_REGDISPLAY : REGDISPLAY
     void        setVectorRegister(int num, libunwind::v128 value) { abort(); }
 
     uint64_t    getSP() const         { return SP; }
-    void        setSP(uint64_t value) { SP = value; }
+    void        setSP(uint64_t value, uint64_t location) { SP = value; }
     uint64_t    getIP() const         { return IP; }
-    void        setIP(uint64_t value) { IP = value; }
+    void        setIP(uint64_t value, uint64_t location) { IP = value; }
     uint64_t    getFP() const         { return *pFP; }
+    void        setFP(uint64_t value, uint64_t location) { pFP = (PTR_uintptr_t)location; }
 };
 
 inline bool Registers_REGDISPLAY::validRegister(int num) const {
@@ -854,24 +922,12 @@ inline uint64_t Registers_REGDISPLAY::getRegister(int regNum) const {
     PORTABILITY_ASSERT("unsupported loongarch64 register");
 }
 
-// Callee-saved registers are tracked by the location they were saved at, see setRegisterLocation
-void Registers_REGDISPLAY::setRegister(int num, uint64_t value)
+void Registers_REGDISPLAY::setRegister(int num, uint64_t value, uint64_t location)
 {
     if (num == UNW_REG_SP || num == UNW_LOONGARCH_R3) {
         SP = (uintptr_t )value;
         return;
     }
-
-    if (num == UNW_REG_IP) {
-        IP = value;
-        return;
-    }
-}
-
-void Registers_REGDISPLAY::setRegisterLocation(int num, uint64_t location)
-{
-    if (num == UNW_REG_SP || num == UNW_LOONGARCH_R3 || num == UNW_REG_IP)
-        return;
 
     if (num == UNW_LOONGARCH_R22) {
         pFP = (PTR_uintptr_t)location;
@@ -880,6 +936,11 @@ void Registers_REGDISPLAY::setRegisterLocation(int num, uint64_t location)
 
     if (num == UNW_LOONGARCH_R1) {
         pRA = (PTR_uintptr_t)location;
+        return;
+    }
+
+    if (num == UNW_REG_IP) {
+        IP = value;
         return;
     }
 
@@ -996,10 +1057,6 @@ void Registers_REGDISPLAY::setFloatRegister(int num, double value)
 // Shim that implements methods required by libunwind over REGDISPLAY
 struct Registers_REGDISPLAY : REGDISPLAY
 {
-    typedef uint64_t reg_t;
-    typedef uint64_t link_reg_t;
-    typedef const link_reg_t &link_hardened_reg_arg_t;
-
     inline static int  getArch() { return libunwind::REGISTERS_RISCV; }
     static constexpr int lastDwarfRegNum() { return _LIBUNWIND_HIGHEST_DWARF_REGISTER_RISCV; }
 
@@ -1008,8 +1065,7 @@ struct Registers_REGDISPLAY : REGDISPLAY
     bool        validVectorRegister(int num) const { return false; }
 
     uint64_t    getRegister(int num) const;
-    void        setRegister(int num, uint64_t value);
-    void        setRegisterLocation(int num, uint64_t location);
+    void        setRegister(int num, uint64_t value, uint64_t location);
 
     double      getFloatRegister(int num) const;
     void        setFloatRegister(int num, double value);
@@ -1018,10 +1074,11 @@ struct Registers_REGDISPLAY : REGDISPLAY
     void        setVectorRegister(int num, libunwind::v128 value) { abort(); }
 
     uint64_t    getSP() const         { return SP; }
-    void        setSP(uint64_t value) { SP = value; }
+    void        setSP(uint64_t value, uint64_t location) { SP = value; }
     uint64_t    getIP() const         { return IP; }
-    void        setIP(uint64_t value) { IP = value; }
+    void        setIP(uint64_t value, uint64_t location) { IP = value; }
     uint64_t    getFP() const         { return *pFP; }
+    void        setFP(uint64_t value, uint64_t location) { pFP = (PTR_uintptr_t)location; }
 };
 
 inline bool Registers_REGDISPLAY::validRegister(int num) const {
@@ -1098,29 +1155,18 @@ inline uint64_t Registers_REGDISPLAY::getRegister(int regNum) const {
     }
 }
 
-// Callee-saved registers are tracked by the location they were saved at, see setRegisterLocation
-void Registers_REGDISPLAY::setRegister(int regNum, uint64_t value)
+void Registers_REGDISPLAY::setRegister(int regNum, uint64_t value, uint64_t location)
 {
     switch (regNum) {
     case UNW_REG_IP:
         IP = (uintptr_t)value;
         break;
+    case UNW_RISCV_X1:
+        pRA = (PTR_uintptr_t)location;
+        break;
     case UNW_REG_SP:
     case UNW_RISCV_X2:
         SP = (uintptr_t)value;
-        break;
-    }
-}
-
-void Registers_REGDISPLAY::setRegisterLocation(int regNum, uint64_t location)
-{
-    switch (regNum) {
-    case UNW_REG_IP:
-    case UNW_REG_SP:
-    case UNW_RISCV_X2:
-        break;
-    case UNW_RISCV_X1:
-        pRA = (PTR_uintptr_t)location;
         break;
     case UNW_RISCV_X3:
         pGP = (PTR_uintptr_t)location;
@@ -1245,9 +1291,7 @@ bool UnwindHelpers::StepFrame(REGDISPLAY *regs, unw_word_t start_ip, uint32_t fo
 
 #endif
 
-    // libunwind applies only the CFI rows before pc; pass pc + 1 so the row at pc applies too,
-    // which unwinding from an interrupted instruction requires.
-    uintptr_t pc = regs->GetIP() + 1;
+    uintptr_t pc = regs->GetIP();
     bool isSignalFrame = false;
 
     DwarfInstructions<LocalAddressSpace, Registers_REGDISPLAY> dwarfInst;
@@ -1274,57 +1318,23 @@ bool UnwindHelpers::StepFrame(REGDISPLAY *regs, unw_word_t start_ip, uint32_t fo
     return true;
 }
 
-#if _LIBUNWIND_SUPPORT_DWARF_UNWIND && defined(_LIBUNWIND_SUPPORT_DWARF_INDEX)
-// Finds the FDE covering the address through the .eh_frame_hdr binary search table, and returns false
-// only when that table is present and no FDE covers the address. libunwind would otherwise scan the
-// whole .eh_frame section, which in a large image takes long enough that a thread interrupted for
-// suspension in a range extension thunk between two sections of managed code makes no progress.
-template <typename R>
-static bool FindFdeOffsetInDwarfIndex(PCODE pc, const UnwindInfoSections &uwInfoSections, uint32_t *pDwarfOffset)
-{
-    LocalAddressSpace::pint_t indexStart = uwInfoSections.dwarf_index_section;
-    if (indexStart == 0)
-    {
-        return true;
-    }
-
-    LocalAddressSpace::pint_t indexEnd = indexStart + uwInfoSections.dwarf_index_section_length;
-    libunwind::EHHeaderParser<LocalAddressSpace>::EHHeaderInfo indexInfo;
-    if (!libunwind::EHHeaderParser<LocalAddressSpace>::decodeEHHdr(_addressSpace, indexStart, indexEnd, indexInfo) ||
-        indexInfo.fde_count == 0)
-    {
-        return true;
-    }
-
-    libunwind::CFI_Parser<LocalAddressSpace>::FDE_Info fdeInfo;
-    libunwind::CFI_Parser<LocalAddressSpace>::CIE_Info cieInfo;
-    if (!libunwind::EHHeaderParser<LocalAddressSpace>::template findFDE<R>(
-            _addressSpace, pc, indexStart, (uint32_t)uwInfoSections.dwarf_index_section_length, &fdeInfo, &cieInfo))
-    {
-        return false;
-    }
-
-    *pDwarfOffset = (uint32_t)(fdeInfo.fdeStart - uwInfoSections.dwarf_section);
-    return true;
-}
-#endif
-
 bool UnwindHelpers::GetUnwindProcInfo(PCODE pc, UnwindInfoSections &uwInfoSections, unw_proc_info_t *procInfo)
 {
 #if defined(TARGET_AMD64)
-    using NativeRegisters = Registers_x86_64;
+    libunwind::UnwindCursor<LocalAddressSpace, Registers_x86_64> uc(_addressSpace);
 #elif defined(TARGET_ARM)
-    using NativeRegisters = Registers_arm;
+    libunwind::UnwindCursor<LocalAddressSpace, Registers_arm> uc(_addressSpace);
 #elif defined(TARGET_ARM64)
-    using NativeRegisters = Registers_arm64;
+    libunwind::UnwindCursor<LocalAddressSpace, Registers_arm64> uc(_addressSpace);
+#elif defined(HOST_X86)
+    libunwind::UnwindCursor<LocalAddressSpace, Registers_x86> uc(_addressSpace);
 #elif defined(HOST_LOONGARCH64)
-    using NativeRegisters = Registers_loongarch;
+    libunwind::UnwindCursor<LocalAddressSpace, Registers_loongarch> uc(_addressSpace);
 #elif defined(HOST_RISCV64)
-    using NativeRegisters = Registers_riscv;
+    libunwind::UnwindCursor<LocalAddressSpace, Registers_riscv> uc(_addressSpace);
 #else
     #error "Unwinding is not implemented for this architecture yet."
 #endif
-    libunwind::UnwindCursor<LocalAddressSpace, NativeRegisters> uc(_addressSpace, nullptr);
 
 #if _LIBUNWIND_SUPPORT_DWARF_UNWIND
     uint32_t dwarfOffsetHint = 0;
@@ -1361,13 +1371,6 @@ bool UnwindHelpers::GetUnwindProcInfo(PCODE pc, UnwindInfoSections &uwInfoSectio
 #else
         PORTABILITY_ASSERT("GetUnwindProcInfo");
 #endif
-    }
-#endif
-
-#if defined(_LIBUNWIND_SUPPORT_DWARF_INDEX)
-    if (dwarfOffsetHint == 0 && !FindFdeOffsetInDwarfIndex<NativeRegisters>(pc, uwInfoSections, &dwarfOffsetHint))
-    {
-        return false;
     }
 #endif
 

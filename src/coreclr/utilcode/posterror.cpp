@@ -23,6 +23,77 @@
 // Local prototypes.
 HRESULT FillErrorInfo(LPCWSTR szMsg, DWORD dwHelpContext);
 
+void GetResourceCultureCallbacks(
+        FPGETTHREADUICULTURENAMES* fpGetThreadUICultureNames,
+        FPGETTHREADUICULTUREID* fpGetThreadUICultureId)
+{
+    WRAPPER_NO_CONTRACT;
+    CCompRC::GetDefaultCallbacks(
+        fpGetThreadUICultureNames,
+        fpGetThreadUICultureId
+    );
+}
+//*****************************************************************************
+// Set callbacks to get culture info
+//*****************************************************************************
+void SetResourceCultureCallbacks(
+    FPGETTHREADUICULTURENAMES fpGetThreadUICultureNames,
+    FPGETTHREADUICULTUREID fpGetThreadUICultureId       // TODO: Don't rely on the LCID, only the name
+)
+{
+    WRAPPER_NO_CONTRACT;
+    CCompRC::SetDefaultCallbacks(
+        fpGetThreadUICultureNames,
+        fpGetThreadUICultureId
+    );
+
+}
+
+//*****************************************************************************
+// Public function to load a resource string
+//*****************************************************************************
+STDAPI UtilLoadStringRC(
+    UINT iResourceID,
+    _Out_writes_(iMax) LPWSTR szBuffer,
+    int iMax,
+    int bQuiet
+)
+{
+    WRAPPER_NO_CONTRACT;
+    return UtilLoadResourceString(bQuiet? CCompRC::Optional : CCompRC::Required,iResourceID, szBuffer, iMax);
+}
+
+HRESULT UtilLoadResourceString(CCompRC::ResourceCategory eCategory, UINT iResourceID, _Out_writes_ (iMax) LPWSTR szBuffer, int iMax)
+{
+    CONTRACTL
+    {
+        DISABLED(NOTHROW);
+        GC_NOTRIGGER;
+    }
+    CONTRACTL_END;
+
+    HRESULT retVal = E_OUTOFMEMORY;
+
+    SString::Startup();
+    EX_TRY
+    {
+        CCompRC *pResourceDLL = CCompRC::GetDefaultResourceDll();
+
+        if (pResourceDLL != NULL)
+        {
+            retVal = pResourceDLL->LoadString(eCategory, iResourceID, szBuffer, iMax);
+        }
+    }
+    EX_CATCH
+    {
+        // Catch any errors and return E_OUTOFMEMORY;
+        retVal = E_OUTOFMEMORY;
+    }
+    EX_END_CATCH
+
+    return retVal;
+}
+
 //*****************************************************************************
 // Format a Runtime Error message.
 //*****************************************************************************
@@ -49,7 +120,7 @@ static HRESULT FormatRuntimeErrorVA(
     // If this is one of our errors or if it is simply a resource ID, then grab the error from the rc file.
     if ((HRESULT_FACILITY(hrRpt) == FACILITY_URT) || (HIWORD(hrRpt) == 0))
     {
-        hr = CCompRC::LoadString(LOWORD(hrRpt), rcBuf, ARRAY_SIZE(rcBuf));
+        hr = UtilLoadStringRC(LOWORD(hrRpt), rcBuf, ARRAY_SIZE(rcBuf), true);
         if (hr == S_OK)
         {
             hr = E_OUTOFMEMORY; // Out of memory is possible
@@ -71,7 +142,9 @@ static HRESULT FormatRuntimeErrorVA(
     // find the text for it.
     else
     {
-        if (GetSystemErrorMessage(hrRpt, rcMsg, cchMsg))
+        if (FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM,
+                0, hrRpt, 0,
+                rcMsg, cchMsg, 0/*<TODO>@todo: marker</TODO>*/))
         {
             hr = S_OK;
 
@@ -81,7 +154,7 @@ static HRESULT FormatRuntimeErrorVA(
                 rcMsg[iLen - 2] = '\0';
         }
         else
-            hr = E_FAIL;
+            hr = HRESULT_FROM_GetLastError();
     }
 
     _ASSERTE(SUCCEEDED(hr));

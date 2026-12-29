@@ -11,10 +11,18 @@ using Xunit;
 public class Async2SynchronizationContext
 {
     [Fact]
-    public static async Task TestSyncContextContinue()
+    public static void TestSyncContextContinue()
     {
-        SynchronizationContext.SetSynchronizationContext(new MySyncContext());
-        await TestSyncContextContinueAsync();
+        SynchronizationContext prevContext = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new MySyncContext());
+            TestSyncContextContinueAsync().GetAwaiter().GetResult();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(prevContext);
+        }
     }
 
     private static async Task TestSyncContextContinueAsync()
@@ -59,11 +67,8 @@ public class Async2SynchronizationContext
 
     private class MySyncContext : SynchronizationContext
     {
-        public int NumPosts;
-
         public override void Post(SendOrPostCallback d, object state)
         {
-            NumPosts++;
             ThreadPool.UnsafeQueueUserWorkItem(_ =>
             {
                 SynchronizationContext prevContext = Current;
@@ -104,10 +109,18 @@ public class Async2SynchronizationContext
     }
 
     [Fact]
-    public static async Task TestSyncContextSaveRestore()
+    public static void TestSyncContextSaveRestore()
     {
-        SynchronizationContext.SetSynchronizationContext(new SyncContextWithoutRestore());
-        await TestSyncContextSaveRestoreAsync();
+        SynchronizationContext prevContext = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new SyncContextWithoutRestore());
+            TestSyncContextSaveRestoreAsync().GetAwaiter().GetResult();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(prevContext);
+        }
     }
 
     private static async Task TestSyncContextSaveRestoreAsync()
@@ -123,10 +136,18 @@ public class Async2SynchronizationContext
     }
 
     [Fact]
-    public static async Task TestSyncContextNotRestored()
+    public static void TestSyncContextNotRestored()
     {
-        SynchronizationContext.SetSynchronizationContext(new SyncContextWithoutRestore());
-        await TestSyncContextNotRestoredAsync();
+        SynchronizationContext prevContext = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new SyncContextWithoutRestore());
+            TestSyncContextNotRestoredAsync().GetAwaiter().GetResult();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(prevContext);
+        }
     }
 
     private static async Task TestSyncContextNotRestoredAsync()
@@ -162,7 +183,20 @@ public class Async2SynchronizationContext
     }
 
     [Fact]
-    public static async Task TestContinueOnCorrectSyncContextAsync()
+    public static void TestContinueOnCorrectSyncContext()
+    {
+        SynchronizationContext prevContext = SynchronizationContext.Current;
+        try
+        {
+            TestContinueOnCorrectSyncContextAsync().GetAwaiter().GetResult();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(prevContext);
+        }
+    }
+
+    private static async Task TestContinueOnCorrectSyncContextAsync()
     {
         MySyncContext context1 = new MySyncContext();
         MySyncContext context2 = new MySyncContext();
@@ -181,38 +215,5 @@ public class Async2SynchronizationContext
 
         if (suspend)
             await Task.Yield();
-    }
-
-    [Fact]
-    public static async Task TestNoSyncContextInRuntimeCallableThunk()
-    {
-        SynchronizationContext.SetSynchronizationContext(new MySyncContext());
-        Task task = TestNoSyncContextInRuntimeCallableThunkAsync();
-#pragma warning disable xUnit1030 // Keep the test's own continuation from posting to the context under test.
-        await task.ConfigureAwait(false);
-#pragma warning restore xUnit1030
-    }
-
-    private static async Task TestNoSyncContextInRuntimeCallableThunkAsync()
-    {
-        MySyncContext syncCtx = (MySyncContext)SynchronizationContext.Current;
-        await Task.Delay(100).ConfigureAwait(false);
-        Assert.Equal(0, syncCtx.NumPosts);
-    }
-
-    [Fact]
-    public static async Task TestAsyncToSyncContextSwitchAsync()
-    {
-        MySyncContext context1 = new MySyncContext();
-        MySyncContext context2 = new MySyncContext();
-        SynchronizationContext.SetSynchronizationContext(context1);
-        await SyncMethodThatSwitchesContext(context2);
-        Assert.Same(context2, SynchronizationContext.Current);
-    }
-
-    private static Task SyncMethodThatSwitchesContext(MySyncContext context)
-    {
-        SynchronizationContext.SetSynchronizationContext(context);
-        return Task.CompletedTask;
     }
 }

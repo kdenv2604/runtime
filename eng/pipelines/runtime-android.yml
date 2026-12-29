@@ -24,6 +24,7 @@ extends:
 
       - template: /eng/pipelines/extra-platforms/runtime-extra-platforms-android.yml
         parameters:
+          useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
           isExtraPlatformsBuild: ${{ variables.isExtraPlatformsBuild }}
           isAndroidOnlyBuild: ${{ variables.isAndroidOnlyBuild }}
-          useHelixMonitor: ${{ variables.enableHelixJobMonitor }}
+          isRollingBuild: ${{ variables.isRollingBuild }}

@@ -11,9 +11,19 @@ namespace System.Net
     {
         // methods
         // Parse and canonicalize
-        internal static unsafe string ParseCanonicalName(string str, int start, int end, ref bool isLoopback)
+        internal static string ParseCanonicalName(string str, int start, int end, ref bool isLoopback)
         {
-            long result = ParseNonCanonical(str.AsSpan(start, end - start), out _, true);
+            // end includes ports, so changedEnd may be different from end
+            int changedEnd = end;
+            long result;
+
+            unsafe
+            {
+                fixed (char* ipString = str)
+                {
+                    result = ParseNonCanonical(ipString, start, ref changedEnd, true);
+                }
+            }
 
             Debug.Assert(result != Invalid, $"Failed to parse after already validated: {str}");
 

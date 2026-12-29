@@ -14,22 +14,13 @@
 #include "stdafx.h"
 #include "primitives.h"
 
-namespace
-{
-    TADDR ReadCtxReg(CordbThread * pThread,
-                     ContextBuffer contextBuffer,
-                     CorDebugRegister reg)
-    {
-        CORDB_REGISTER value = 0;
-        IDacDbiInterface * pDAC = pThread->GetProcess()->GetDAC();
-        IfFailThrow(pDAC->ReadRegistersFromContext(
-            contextBuffer,
-            &reg,
-            1,
-            &value));
-        return (TADDR)value;
-    }
-}
+#if defined(TARGET_X86)
+static const ULONG32 REGISTER_X86_MAX  = REGISTER_X86_FPSTACK_7 + 1;
+static const ULONG32 MAX_MASK_COUNT    = (REGISTER_X86_MAX + 7) >> 3;
+#elif defined(TARGET_AMD64)
+static const ULONG32 REGISTER_AMD64_MAX = REGISTER_AMD64_XMM15 + 1;
+static const ULONG32 MAX_MASK_COUNT     = (REGISTER_AMD64_MAX + 7) >> 3;
+#endif
 
 ShimStackWalk::ShimStackWalk(ShimProcess * pProcess, ICorDebugThread * pThread)
   : m_pChainEnumList(NULL),
@@ -40,11 +31,6 @@ ShimStackWalk::ShimStackWalk(ShimProcess * pProcess, ICorDebugThread * pThread)
     m_pThread.Assign(pThread);
 
     Populate();
-}
-
-ULONG32 ShimStackWalk::GetContextSize()
-{
-    return static_cast<CordbThread *>(m_pThread.GetValue())->GetProcess()->GetTargetContextSize();
 }
 
 ShimStackWalk::~ShimStackWalk()
@@ -149,28 +135,28 @@ BOOL ShimStackWalk::ShouldTrackUMChain(StackWalkInfo * pswInfo)
     // #DacShimSwWorkAround
     //
     // This part cannot be determined using DBI alone. We must call through to the DAC
-    // because we have no other way to get at TS_Hijacked & TS_DebugSyncSuspended.  When the
+    // because we have no other way to get at TS_Hijacked & TS_SyncSuspended.  When the
     // rearchitecture is complete, this DAC call should be able to go away, and we
     // should be able to use DBI for all the info we need.
     //
-    // One might think one could avoid the DAC for TS_DebugSyncSuspended by just checking
+    // One might think one could avoid the DAC for TS_SyncSuspended by just checking
     // USER_SUSPENDED, but that won't work. Although USER_SUSPENDED will be returned some
-    // of the time when TS_DebugSyncSuspended is set, that will not be the case when the
+    // of the time when TS_SyncSuspended is set, that will not be the case when the
     // debugger must suspend the thread. Example: if the given thread is in the middle of
-    // throwing a managed exception when the debugger breaks in, then TS_DebugSyncSuspended
+    // throwing a managed exception when the debugger breaks in, then TS_SyncSuspended
     // will be set due to the debugger's breaking, but USER_SUSPENDED will not be set, so
     // we'll think the UM chain should be tracked, resulting in a stack that differs from
     // Whidbey.
     if (m_pProcess->IsThreadSuspendedOrHijacked(m_pThread))
         return FALSE;
 
-    // In the case the thread is throwing a managed exception,
-    // TS_DebugSyncSuspended might not yet be set, resulting in IsThreadSuspendedOrHijacked
+    // In the case the thread is throwing a managed exception, 
+    // TS_SyncSuspended might not yet be set, resulting in IsThreadSuspendedOrHijacked 
     // returning false above. We need to check the exception state to make sure we don't
-    // track the chain in this case. Since we know the type of Frame we are dealing with,
+    // track the chain in this case. Since we know the type of Frame we are dealing with, 
     // we can make a more accurate determination of whether we should track the chain.
     // However if we are interop debugging and the thread is hijacked, we should track the chain.
-    if (!pswInfo->ExhaustedAllInternalFrames() && !m_pProcess->IsUnmanagedThreadHijacked(m_pThread) && GetInternalFrameType(pswInfo->GetCurrentInternalFrame()) == STUBFRAME_EXCEPTION)
+    if (!pswInfo->ExhaustedAllInternalFrames() && !m_pProcess->IsUnmanagedThreadHijacked(m_pThread) && GetInternalFrameType(pswInfo->GetCurrentInternalFrame()) == STUBFRAME_EXCEPTION) 
         return FALSE;
 
     return TRUE;
@@ -198,7 +184,7 @@ void ShimStackWalk::Populate()
     IfFailThrow(hr);
 
     // structs used to store information during the stackwalk
-    ChainInfo     chainInfo(GetContextSize());
+    ChainInfo     chainInfo;
     StackWalkInfo swInfo;
 
     // use the ICDStackWalk to retrieve the internal frames
@@ -225,6 +211,7 @@ void ShimStackWalk::Populate()
             swInfo.m_ppInternalFrame2.Assign(i, pTmpArray[i]);
             pTmpArray[i]->Release();
         }
+        pTmpArray.Clear();
     }
 
     //
@@ -369,7 +356,7 @@ void ShimStackWalk::Populate()
                     {
                         // If we have hit any managed stack frame, then we may need to send
                         // an enter-managed chain later.  Save the CONTEXT now.
-                        SaveChainContext(pSW, &chainInfo, chainInfo.GetLeafManagedContext());
+                        SaveChainContext(pSW, &chainInfo, &(chainInfo.m_leafManagedContext));
                         chainInfo.m_fNeedEnterManagedChain = true;
                     }
 
@@ -424,7 +411,7 @@ void ShimStackWalk::Populate()
                 // we have exhausted all the stack frames.
 
                 // We need to save the CONTEXT to start tracking an unmanaged chain.
-                SaveChainContext(pSW, &chainInfo, chainInfo.GetLeafNativeContext());
+                SaveChainContext(pSW, &chainInfo, &(chainInfo.m_leafNativeContext));
                 chainInfo.m_fLeafNativeContextIsValid = true;
 
                 // begin tracking UM chain if we're supposed to
@@ -449,6 +436,7 @@ void ShimStackWalk::Populate()
                                 // These frame types are tracked specially.
                                 break;
 
+                            case STUBFRAME_APPDOMAIN_TRANSITION:    // fall through
                             case STUBFRAME_LIGHTWEIGHT_FUNCTION:    // fall through
                             case STUBFRAME_INTERNALCALL:
                                 // These frame types don't correspond to chains.
@@ -799,7 +787,7 @@ void ShimStackWalk::EnumerateChains(ICorDebugChainEnum ** ppChainEnum)
     (*ppChainEnum)->AddRef();
     AddChainEnum(pChainEnum);
 
-    pChainEnum.Detach();
+    pChainEnum.SuppressRelease();
 }
 
 // This is the shim implementation of ICDThread::GetActiveChain().
@@ -967,11 +955,9 @@ void ShimStackWalk::GetCalleeForFrame(ICorDebugFrame * pFrame, ICorDebugFrame **
     }
 }
 
-FramePointer ShimStackWalk::GetFramePointerForChain(ContextBuffer contextBuffer)
+FramePointer ShimStackWalk::GetFramePointerForChain(DT_CONTEXT * pContext)
 {
-    CordbThread * pThread = static_cast<CordbThread *>(m_pThread.GetValue());
-    TADDR sp = ReadCtxReg(pThread, contextBuffer, REGISTER_STACK_POINTER);
-    return FramePointer::MakeFramePointer(reinterpret_cast<void *>(sp));
+    return FramePointer::MakeFramePointer(CORDbgGetSP(pContext));
 }
 
 FramePointer ShimStackWalk::GetFramePointerForChain(ICorDebugInternalFrame2 * pInternalFrame2)
@@ -1012,8 +998,8 @@ CorDebugInternalFrameType ShimStackWalk::GetInternalFrameType(ICorDebugInternalF
 
 void ShimStackWalk::AppendFrame(ICorDebugFrame * pFrame, StackWalkInfo * pStackWalkInfo)
 {
-    // We've detected we're in a stackwalk where we have an exception and no further managed frames
-    // are on top of this frame. To ensure our IP points to the user line that threw the exception,
+    // We've detected we're in a stackwalk where we have an exception and no further managed frames 
+    // are on top of this frame. To ensure our IP points to the user line that threw the exception, 
     // we ask the frame to adjust the IP to the call instruction as currently it points to the instruction after it.
     if (pStackWalkInfo->m_fHasException && pStackWalkInfo->m_cFrame == 0)
     {
@@ -1023,7 +1009,7 @@ void ShimStackWalk::AppendFrame(ICorDebugFrame * pFrame, StackWalkInfo * pStackW
         {
             CordbJITILFrame* JITILFrameToAdjustIP = (static_cast<CordbJITILFrame*>(pNFrame3.GetValue()));
             JITILFrameToAdjustIP->AdjustIPAfterException();
-            pStackWalkInfo->m_fHasException = false;
+            pStackWalkInfo->m_fHasException = false;                                    
         }
     }
     // grow the
@@ -1065,14 +1051,14 @@ void ShimStackWalk::AppendFrame(ICorDebugInternalFrame2 * pInternalFrame2, Stack
 //
 
 void ShimStackWalk::AppendChainWorker(StackWalkInfo *     pStackWalkInfo,
-                                      ContextBuffer       contextBuffer,
+                                      DT_CONTEXT *        pLeafContext,
                                       FramePointer        fpRoot,
                                       CorDebugChainReason chainReason,
                                       BOOL                fIsManagedChain)
 {
     // first, create the chain
     NewHolder<ShimChain> pChain(new ShimChain(this,
-                                              contextBuffer,
+                                              pLeafContext,
                                               fpRoot,
                                               pStackWalkInfo->m_cChain,
                                               pStackWalkInfo->m_firstFrameInChain,
@@ -1092,7 +1078,7 @@ void ShimStackWalk::AppendChainWorker(StackWalkInfo *     pStackWalkInfo,
     pStackWalkInfo->m_firstFrameInChain = pStackWalkInfo->m_cFrame;
 
     // If all goes well, suppress the release so that the ShimChain won't go away.
-    pChain.Detach();
+    pChain.SuppressRelease();
 }
 
 // ----------------------------------------------------------------------------
@@ -1119,12 +1105,12 @@ void ShimStackWalk::AppendChain(ChainInfo * pChainInfo, StackWalkInfo * pStackWa
         fManagedChain = TRUE;
     }
 
-    ContextBuffer pChainContext = { NULL, 0 };
+    DT_CONTEXT * pChainContext = NULL;
     if (fManagedChain)
     {
         // The chain to be added is managed itself.  So we don't need to send an enter-managed chain.
         pChainInfo->m_fNeedEnterManagedChain = false;
-        pChainContext = pChainInfo->GetLeafManagedContext();
+        pChainContext = &(pChainInfo->m_leafManagedContext);
     }
     else
     {
@@ -1133,27 +1119,17 @@ void ShimStackWalk::AppendChain(ChainInfo * pChainInfo, StackWalkInfo * pStackWa
         {
             // We need to send an extra enter-managed chain.
             _ASSERTE(pChainInfo->m_fLeafNativeContextIsValid);
-            CordbThread * pThread = static_cast<CordbThread *>(m_pThread.GetValue());
-            ContextBuffer nativeContext = pChainInfo->GetLeafNativeContext();
-            BYTE * sp = reinterpret_cast<BYTE *>(
-                ReadCtxReg(pThread, nativeContext, REGISTER_STACK_POINTER));
-            IDacDbiInterface::TargetInfo targetInfo;
+            BYTE * sp = reinterpret_cast<BYTE *>(CORDbgGetSP(&(pChainInfo->m_leafNativeContext)));
+#if !defined(TARGET_ARM) &&  !defined(TARGET_ARM64)
             // Dev11 324806: on ARM we use the caller's SP for a frame's ending delimiter so we cannot
-            // subtract from the chain's ending delimiter else the frame might never be in range.
+            // subtract 4 bytes from the chain's ending delimiter else the frame might never be in range.
             // TODO: revisit overlapping ranges on ARM, it would be nice to make it consistent with the other architectures.
-            CordbProcess * pProcess = static_cast<CordbProcess *>(m_pProcess->GetProcess());
-            if (pProcess != NULL &&
-                SUCCEEDED(pProcess->GetTargetInfo(&targetInfo)) &&
-                targetInfo.arch != IDacDbiInterface::kArchArm &&
-                targetInfo.arch != IDacDbiInterface::kArchArm64)
-            {
-                sp -= targetInfo.pointerSize;
-            }
+            sp -= sizeof(LPVOID);
+#endif
             FramePointer fp = FramePointer::MakeFramePointer(sp);
 
-            ContextBuffer managedContext = pChainInfo->GetLeafManagedContext();
             AppendChainWorker(pStackWalkInfo,
-                              managedContext,
+                              &(pChainInfo->m_leafManagedContext),
                               fp,
                               CHAIN_ENTER_MANAGED,
                               TRUE);
@@ -1161,7 +1137,7 @@ void ShimStackWalk::AppendChain(ChainInfo * pChainInfo, StackWalkInfo * pStackWa
             pChainInfo->m_fNeedEnterManagedChain = false;
         }
         _ASSERTE(pChainInfo->m_fLeafNativeContextIsValid);
-        pChainContext = pChainInfo->GetLeafNativeContext();
+        pChainContext = &(pChainInfo->m_leafNativeContext);
     }
 
     // Add the actual chain.
@@ -1182,23 +1158,18 @@ void ShimStackWalk::AppendChain(ChainInfo * pChainInfo, StackWalkInfo * pStackWa
 // Arguments:
 //    * pSW        - the ICDStackWalk for the current stackwalk
 //    * pChainInfo - the ChainInfo keeping track of the current chain
-//    * contextBuffer - the destination CONTEXT
+//    * pContext   - the destination CONTEXT
 //
 
-void ShimStackWalk::SaveChainContext(ICorDebugStackWalk * pSW, ChainInfo * pChainInfo, ContextBuffer contextBuffer)
+void ShimStackWalk::SaveChainContext(ICorDebugStackWalk * pSW, ChainInfo * pChainInfo, DT_CONTEXT * pContext)
 {
-    if ((contextBuffer.pContextBytes == NULL) || (contextBuffer.contextSize < GetContextSize()))
-    {
-        ThrowHR(E_INVALIDARG);
-    }
-
     HRESULT hr = pSW->GetContext(CONTEXT_FULL,
-                                 contextBuffer.contextSize,
+                                 sizeof(*pContext),
                                  NULL,
-                                 contextBuffer.pContextBytes);
+                                 reinterpret_cast<BYTE *>(pContext));
     IfFailThrow(hr);
 
-    pChainInfo->m_rootFP = GetFramePointerForChain(contextBuffer);
+    pChainInfo->m_rootFP = GetFramePointerForChain(pContext);
 }
 
 // ----------------------------------------------------------------------------
@@ -1239,14 +1210,14 @@ BOOL ShimStackWalk::CheckInternalFrame(ICorDebugFrame *     pNextStackFrame,
         hr = pThread3->CreateStackWalk(&pTmpSW);
         IfFailThrow(hr);
 
-        // retrieve the current CONTEXT into an opaque target-sized buffer
-        ULONG32 ctxSize = GetContextSize();
-        NewArrayHolder<BYTE> ctx(new BYTE[ctxSize]);
-        hr = pSW->GetContext(CONTEXT_FULL, ctxSize, NULL, ctx);
+        // retrieve the current CONTEXT
+        DT_CONTEXT ctx;
+        ctx.ContextFlags = DT_CONTEXT_FULL;
+        hr = pSW->GetContext(ctx.ContextFlags, sizeof(ctx), NULL, reinterpret_cast<BYTE *>(&ctx));
         IfFailThrow(hr);
 
         // set the CONTEXT on the temporary ICDStackWalk
-        hr = pTmpSW->SetContext(SET_CONTEXT_FLAG_ACTIVE_FRAME, ctxSize, ctx);
+        hr = pTmpSW->SetContext(SET_CONTEXT_FLAG_ACTIVE_FRAME, sizeof(ctx), reinterpret_cast<BYTE *>(&ctx));
         IfFailThrow(hr);
 
         // unwind the temporary ICDStackWalk by one frame
@@ -1255,14 +1226,11 @@ BOOL ShimStackWalk::CheckInternalFrame(ICorDebugFrame *     pNextStackFrame,
 
         // Unwinding from a managed stack frame will land us either in a managed stack frame or a native
         // stack frame.  In either case, we have a CONTEXT.
-        hr = pTmpSW->GetContext(CONTEXT_FULL, ctxSize, NULL, ctx);
+        hr = pTmpSW->GetContext(ctx.ContextFlags, sizeof(ctx), NULL, reinterpret_cast<BYTE *>(&ctx));
         IfFailThrow(hr);
 
         // Get the SP from the CONTEXT.  This is the caller SP.
-        CordbThread * pThread = static_cast<CordbThread *>(m_pThread.GetValue());
-        ContextBuffer contextBuffer = { ctx, ctxSize };
-        CORDB_ADDRESS sp = PTR_TO_CORDB_ADDRESS(
-            ReadCtxReg(pThread, contextBuffer, REGISTER_STACK_POINTER));
+        CORDB_ADDRESS sp = PTR_TO_CORDB_ADDRESS(CORDbgGetSP(&ctx));
 
         // get the frame address
         CORDB_ADDRESS frameAddr = 0;
@@ -1431,7 +1399,8 @@ void ShimStackWalk::TrackUMChain(ChainInfo * pChainInfo, StackWalkInfo * pStackW
             // Sometimes we may not want to show an UM chain b/c we know it's just
             // code inside of mscorwks. (Eg: Funcevals & AD transitions both fall into this category).
             // These are perfectly valid UM chains and we could give them if we wanted to.
-            if (pStackWalkInfo->m_internalFrameType == STUBFRAME_FUNC_EVAL)
+            if ((pStackWalkInfo->m_internalFrameType == STUBFRAME_APPDOMAIN_TRANSITION) ||
+                (pStackWalkInfo->m_internalFrameType == STUBFRAME_FUNC_EVAL))
             {
                 pChainInfo->CancelUMChain();
             }
@@ -1461,8 +1430,7 @@ void ShimStackWalk::TrackUMChain(ChainInfo * pChainInfo, StackWalkInfo * pStackW
     {
         // check whether we get any stack range
         _ASSERTE(pChainInfo->m_fLeafNativeContextIsValid);
-        ContextBuffer contextBuffer = pChainInfo->GetLeafNativeContext();
-        FramePointer fpLeaf = GetFramePointerForChain(contextBuffer);
+        FramePointer fpLeaf = GetFramePointerForChain(&(pChainInfo->m_leafNativeContext));
 
         // Don't bother creating an unmanaged chain if the stack range is empty.
         if (fpLeaf != pChainInfo->m_rootFP)
@@ -1606,7 +1574,7 @@ BOOL ShimStackWalk::StackWalkInfo::HasConvertedFrame()
 
 
 ShimChain::ShimChain(ShimStackWalk *     pSW,
-                     ContextBuffer       contextBuffer,
+                     DT_CONTEXT *        pContext,
                      FramePointer        fpRoot,
                      UINT32              chainIndex,
                      UINT32              frameStartIndex,
@@ -1614,7 +1582,7 @@ ShimChain::ShimChain(ShimStackWalk *     pSW,
                      CorDebugChainReason chainReason,
                      BOOL                fIsManaged,
                      RSLock *            pShimLock)
-  : m_contextSize(pSW->GetContextSize()),
+  : m_context(*pContext),
     m_fpRoot(fpRoot),
     m_pStackWalk(pSW),
     m_refCount(0),
@@ -1626,14 +1594,6 @@ ShimChain::ShimChain(ShimStackWalk *     pSW,
     m_fIsNeutered(FALSE),
     m_pShimLock(pShimLock)
 {
-    if ((contextBuffer.pContextBytes == NULL) || (contextBuffer.contextSize < m_contextSize))
-    {
-        ThrowHR(E_INVALIDARG);
-    }
-
-    // Own a copy of the leaf CONTEXT as an opaque target-sized byte buffer.
-    m_pContext = new BYTE[m_contextSize];
-    memcpy(m_pContext, contextBuffer.pContextBytes, m_contextSize);
 }
 
 ShimChain::~ShimChain()
@@ -1719,10 +1679,7 @@ HRESULT ShimChain::GetStackRange(CORDB_ADDRESS * pStart, CORDB_ADDRESS * pEnd)
         // The leafmost end is represented by the register set.
         if (pStart)
         {
-            CordbThread * pThread = static_cast<CordbThread *>(m_pStackWalk->GetThread());
-            ContextBuffer contextBuffer = { m_pContext, m_contextSize };
-            *pStart = PTR_TO_CORDB_ADDRESS(
-                ReadCtxReg(pThread, contextBuffer, REGISTER_STACK_POINTER));
+            *pStart = PTR_TO_CORDB_ADDRESS(CORDbgGetSP(&m_context));
         }
 
         // Return the rootmost end of the stack range.  It is represented by the frame pointer of the chain.
@@ -1830,7 +1787,7 @@ HRESULT ShimChain::EnumerateFrames(ICorDebugFrameEnum ** ppFrames)
         // link the new ShimFramEnum into the list on the ShimStackWalk
         pSW->AddFrameEnum(pFrameEnum);
 
-        pFrameEnum.Detach();
+        pFrameEnum.SuppressRelease();
     }
     EX_CATCH_HRESULT(hr);
 
@@ -1875,8 +1832,7 @@ HRESULT ShimChain::GetRegisterSet(ICorDebugRegisterSet ** ppRegisters)
 
         // This is a private hook for calling back into the RS.  Alternatively, we could have created a
         // ShimRegisterSet, but that's too much work for now.
-        ContextBuffer contextBuffer = { m_pContext, m_contextSize };
-        pThread->CreateCordbRegisterSet(contextBuffer,
+        pThread->CreateCordbRegisterSet(&m_context,
                                         (m_chainIndex == 0),
                                         m_chainReason,
                                         ppRegisters);
@@ -2021,7 +1977,7 @@ HRESULT ShimChainEnum::Clone(ICorDebugEnum ** ppEnum)
         (*ppEnum)->AddRef();
         m_pStackWalk->AddChainEnum(pChainEnum);
 
-        pChainEnum.Detach();
+        pChainEnum.SuppressRelease();
     }
     EX_CATCH_HRESULT(hr);
     return hr;
@@ -2235,7 +2191,7 @@ HRESULT ShimFrameEnum::Clone(ICorDebugEnum ** ppEnum)
         (*ppEnum)->AddRef();
         m_pStackWalk->AddFrameEnum(pFrameEnum);
 
-        pFrameEnum.Detach();
+        pFrameEnum.SuppressRelease();
     }
     EX_CATCH_HRESULT(hr);
 

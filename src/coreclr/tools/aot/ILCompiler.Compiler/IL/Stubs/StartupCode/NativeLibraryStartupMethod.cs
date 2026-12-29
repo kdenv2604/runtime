@@ -1,10 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System;
 using System.Collections.Generic;
 
-using Internal.Text;
 using Internal.TypeSystem;
 
 namespace Internal.IL.Stubs.StartupCode
@@ -41,11 +39,11 @@ namespace Internal.IL.Stubs.StartupCode
             }
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "NativeLibraryStartup"u8;
+                return "NativeLibraryStartup";
             }
         }
 
@@ -71,10 +69,10 @@ namespace Internal.IL.Stubs.StartupCode
                 }
             }
 
-            MetadataType startup = Context.GetOptionalHelperType("StartupCodeHelpers"u8);
+            MetadataType startup = Context.GetOptionalHelperType("StartupCodeHelpers");
 
             // Run module initializers
-            MethodDesc runModuleInitializers = startup?.GetMethod("RunModuleInitializers"u8, null);
+            MethodDesc runModuleInitializers = startup?.GetMethod("RunModuleInitializers", null);
             if (runModuleInitializers != null)
             {
                 codeStream.Emit(ILOpcode.call, emitter.NewToken(runModuleInitializers));

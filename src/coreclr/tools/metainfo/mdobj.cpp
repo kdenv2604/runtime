@@ -5,7 +5,6 @@
 #include <ctype.h>
 #include <crtdbg.h>
 #include "mdinfo.h"
-#include "minipal.h"
 
 #ifndef STRING_BUFFER_LEN
 #define STRING_BUFFER_LEN 4096
@@ -60,33 +59,38 @@ static HRESULT FindObjMetaData(PVOID pImage, PVOID *ppMetaData, long *pcbMetaDat
 // This function returns the address to the MapView of file and file size.
 void GetMapViewOfFile(_In_ WCHAR *szFile, PBYTE *ppbMap, DWORD *pdwFileSize)
 {
-    VMToOSInterface::MemoryMapHandle hFile = VMToOSInterface::OpenFile(reinterpret_cast<const char16_t*>(szFile), /* executable */ false);
-    if (hFile == VMToOSInterface::InvalidFileHandle)
-        MDInfo::Error("OpenFile failed!");
+    HANDLE      hMapFile;
+    DWORD       dwHighSize;
 
-    uint64_t fileSize;
-    if (!VMToOSInterface::GetFileSize(hFile, &fileSize) || fileSize > UINT32_MAX)
+    HANDLE hFile = WszCreateFile(szFile,
+                               GENERIC_READ,
+                               FILE_SHARE_READ,
+                               NULL,
+                               OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+                               NULL);
+    if (hFile == INVALID_HANDLE_VALUE)
+        MDInfo::Error("CreateFileA failed!");
+
+    *pdwFileSize = GetFileSize(hFile, &dwHighSize);
+
+    if ((*pdwFileSize == 0xFFFFFFFF) && (GetLastError() != NO_ERROR))
     {
-        VMToOSInterface::CloseFile(hFile);
+        CloseHandle(hFile);
         MDInfo::Error("GetFileSize failed!");
     }
-    *pdwFileSize = (DWORD)fileSize;
+    _ASSERTE(dwHighSize == 0);
 
-    VMToOSInterface::MemoryMapHandle hMapFile =
-        VMToOSInterface::CreateMemoryMapping(hFile, 0, VMToOSInterface::MemoryProtection::ReadOnly);
-    if (hMapFile == VMToOSInterface::InvalidMemoryMapHandle)
-    {
-        VMToOSInterface::CloseFile(hFile);
-        MDInfo::Error("CreateMemoryMapping failed!");
-    }
+    hMapFile = CreateFileMappingW(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
+    CloseHandle(hFile);
+    if (!hMapFile)
+        MDInfo::Error("CreateFileMappingW failed!");
 
-    *ppbMap = (PBYTE) VMToOSInterface::MapMemory(hMapFile, 0, nullptr, *pdwFileSize,
-        VMToOSInterface::MemoryProtection::ReadOnly, true);
-    VMToOSInterface::CloseMemoryMapping(hMapFile);
-    VMToOSInterface::CloseFile(hFile);
+    *ppbMap = (PBYTE) MapViewOfFile(hMapFile, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(hMapFile);
 
     if (!*ppbMap)
-        MDInfo::Error("MapMemory failed!");
+        MDInfo::Error("MapViewOfFile failed!");
 } // void GetMapViewOfFile()
 
 // This function skips a member given the pointer to the member header
@@ -204,12 +208,13 @@ void DisplayArchive(_In_z_ WCHAR* szFile, ULONG DumpFilter, _In_opt_z_ WCHAR* sz
     {
         if((szName = GetNameOfObj(pbLongNameAddress, (PIMAGE_ARCHIVE_MEMBER_HEADER)pbMapAddress, szBuf))!=NULL)
         {
-            minipal_convert_utf8_to_utf16(szName, strlen(szName) + 1, (CHAR16_T*)wzName, 1024, 0);
+            if (MultiByteToWideChar(CP_ACP, 0, szName, -1, wzName, 1024) == -1)
+                MDInfo::Error("Conversion from Multi-Byte to Wide-Char failed.");
 
             // Display metadata only for object files.
             // If szObjName is specified, display metadata only for that one object file.
             if (!_stricmp(&szName[strlen(szName) - OBJ_EXT_LEN], OBJ_EXT) &&
-                (!szObjName || !u16_stricmp(szObjName, wzName)))
+                (!szObjName || !_wcsicmp(szObjName, wzName)))
             {
                 // Try to find the MetaData section in the current object file.
                 hr = FindObjMetaData(pbMapAddress+IMAGE_SIZEOF_ARCHIVE_MEMBER_HDR, &pvMetaData, &cbMetaData);
@@ -236,7 +241,7 @@ void DisplayArchive(_In_z_ WCHAR* szFile, ULONG DumpFilter, _In_opt_z_ WCHAR* sz
         pbMapAddress = SkipMember(pbMapAddress);
     }
 
-    VMToOSInterface::UnmapMemory(pbStartAddress, dwFileSize);
+    UnmapViewOfFile(pbStartAddress);
 } // void DisplayArchive()
 
 // DisplayFile() function
@@ -281,13 +286,13 @@ void DisplayFile(_In_z_ WCHAR* szFile, BOOL isFile, ULONG DumpFilter, _In_opt_z_
 
     if (DumpFilter & MDInfo::dumpValidate)
     {
-        if (pExt && (!u16_stricmp(pExt, OBJ_EXT_W) || !u16_stricmp(pExt, LIB_EXT_W)))
+        if (pExt && (!_wcsicmp(pExt, OBJ_EXT_W) || !_wcsicmp(pExt, LIB_EXT_W)))
             g_ValModuleType = ValidatorModuleTypeObj;
         else
             g_ValModuleType = ValidatorModuleTypePE;
     }
 
-    if (pExt && !u16_stricmp(pExt, LIB_EXT_W))
+    if (pExt && !_wcsicmp(pExt, LIB_EXT_W))
         DisplayArchive(szFile, DumpFilter, szObjName, pDisplayString);
     else
     {

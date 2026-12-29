@@ -305,8 +305,8 @@ namespace ILCompiler.IBC
 
             var typeEntry = (BlobEntry.ExternalTypeEntry)externalTypeDefBlob;
 
-            ReadOnlySpan<byte> typeNamespace = ""u8;
-            ReadOnlySpan<byte> typeName = new ReadOnlySpan<byte>(typeEntry.Name).Slice(0, typeEntry.Name.Length - 1 /* these strings are null terminated */);
+            string typeNamespace = "";
+            string typeName = Encoding.UTF8.GetString(typeEntry.Name, 0, typeEntry.Name.Length - 1 /* these strings are null terminated */);
             TypeDefinitionHandle enclosingType = default;
             if (!Cor.Macros.IsNilToken(typeEntry.NamespaceToken))
             {
@@ -329,7 +329,7 @@ namespace ILCompiler.IBC
                 }
 
                 var namespaceEntry = (BlobEntry.ExternalNamespaceEntry)namespaceEntryBlob;
-                typeNamespace = new ReadOnlySpan<byte>(namespaceEntry.Name).Slice(0, namespaceEntry.Name.Length - 1 /* these strings are null terminated */);
+                typeNamespace = Encoding.UTF8.GetString(namespaceEntry.Name, 0, namespaceEntry.Name.Length - 1 /* these strings are null terminated */);
             }
             else if (!Cor.Macros.IsNilToken(typeEntry.NestedClassToken))
             {
@@ -356,7 +356,7 @@ namespace ILCompiler.IBC
                         foundType = (EcmaType)m.GetType(typeNamespace, typeName, NotFoundBehavior.ReturnNull);
                         if (foundType != null)
                         {
-                            externalModule = foundType.Module;
+                            externalModule = foundType.EcmaModule;
                             break;
                         }
                     }
@@ -378,17 +378,18 @@ namespace ILCompiler.IBC
             else
             {
                 TypeDefinition nestedClassDefinition = externalModule.MetadataReader.GetTypeDefinition(enclosingType);
+                MetadataStringComparer stringComparer = externalModule.MetadataReader.StringComparer;
                 foreach (TypeDefinitionHandle tdNested in nestedClassDefinition.GetNestedTypes())
                 {
                     TypeDefinition candidateClassDefinition = externalModule.MetadataReader.GetTypeDefinition(tdNested);
-                    if (externalModule.MetadataReader.StringEquals(candidateClassDefinition.Name, typeName))
+                    if (stringComparer.Equals(candidateClassDefinition.Name, typeName))
                     {
                         return (uint)externalModule.MetadataReader.GetToken(tdNested);
                     }
                 }
 
                 if (_logger.IsVerbose)
-                    _logger.Writer.WriteLine($"Ibc TypeToken {ibcToken:x} unable to find nested type '{Encoding.UTF8.GetString(typeName)}' on type '{externalModule.MetadataReader.GetToken(enclosingType):x}'");
+                    _logger.Writer.WriteLine($"Ibc TypeToken {ibcToken:x} unable to find nested type '{typeName}' on type '{externalModule.MetadataReader.GetToken(enclosingType):x}'");
                 return Cor.Macros.RidToToken(0, CorTokenType.mdtTypeDef); // Nil TypeDef token
             }
         }
@@ -398,12 +399,12 @@ namespace ILCompiler.IBC
             var methodEntry = (BlobEntry.ExternalMethodEntry)blobs[new IBCBlobKey(ibcToken, BlobType.ExternalMethodDef)];
             var signatureEntry = (BlobEntry.ExternalSignatureEntry)blobs[new IBCBlobKey(methodEntry.SignatureToken, BlobType.ExternalSignatureDef)];
 
-            byte[] methodName = methodEntry.Name;
+            string methodName = Encoding.UTF8.GetString(methodEntry.Name);
 
 
             var ecmaType = (EcmaType)methodMetadataType.GetTypeDefinition();
 
-            EcmaModule ecmaModule = ecmaType.Module;
+            EcmaModule ecmaModule = ecmaType.EcmaModule;
             var lookupClassTokenTypeDef = (int)LookupIbcTypeToken(ref ecmaModule, methodEntry.ClassToken, blobs);
             if (lookupClassTokenTypeDef != ecmaType.MetadataReader.GetToken(ecmaType.Handle))
                 throw new Exception($"Ibc MethodToken {ibcToken:x} incosistent classToken '{ibcToken:x}' with specified exact type '{ecmaType}'");
@@ -475,9 +476,9 @@ namespace ILCompiler.IBC
                     return context.GetWellKnownType(WellKnownType.Boolean);
                 case CorElementType.ELEMENT_TYPE_CHAR:
                     return context.GetWellKnownType(WellKnownType.Char);
-                case CorElementType.ELEMENT_TYPE_I:
-                    return context.GetWellKnownType(WellKnownType.IntPtr);
-                case CorElementType.ELEMENT_TYPE_U:
+                case CorElementType.ELEMENT_TYPE_I: 
+                    return context.GetWellKnownType(WellKnownType.IntPtr); 
+                case CorElementType.ELEMENT_TYPE_U: 
                     return context.GetWellKnownType(WellKnownType.UIntPtr);
                 case CorElementType.ELEMENT_TYPE_I1:
                     return context.GetWellKnownType(WellKnownType.SByte);
@@ -737,7 +738,7 @@ namespace ILCompiler.IBC
                     }
                 }
 
-                EcmaModule ecmaModuleOfMethod = ((EcmaType)methodMetadataType.GetTypeDefinition()).Module;
+                EcmaModule ecmaModuleOfMethod = ((EcmaType)methodMetadataType.GetTypeDefinition()).EcmaModule;
                 MethodDesc ecmaMethod = ecmaModuleOfMethod.GetMethod(MetadataTokens.EntityHandle((int)methodToken));
                 MethodDesc methodOnType = methodType.FindMethodOnTypeWithMatchingTypicalMethod(ecmaMethod);
 

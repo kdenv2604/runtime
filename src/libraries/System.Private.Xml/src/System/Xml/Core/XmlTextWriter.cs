@@ -143,7 +143,8 @@ namespace System.Xml
 
         private static char[] CreateDefaultIndentChars()
         {
-            char[] result = Array.CreateFilled(IndentArrayLength, DefaultIndentChar);
+            var result = new char[IndentArrayLength];
+            Array.Fill(result, DefaultIndentChar);
             return result;
         }
 

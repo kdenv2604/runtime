@@ -7,6 +7,10 @@
 #define THUMB_CODE 1
 #endif
 
+#ifndef __GLIBC__
+typedef int __ptrace_request;
+#endif
+
 extern CrashInfo* g_crashInfo;
 
 // Helper for UnwindNativeFrames
@@ -16,6 +20,9 @@ GetFrameLocation(CONTEXT* pContext, uint64_t* ip, uint64_t* sp)
 #if defined(__x86_64__)
     *ip = pContext->Rip;
     *sp = pContext->Rsp;
+#elif defined(__i386__)
+    *ip = pContext->Eip;
+    *sp = pContext->Esp;
 #elif defined(__aarch64__)
     *ip = pContext->Pc;
     *sp = pContext->Sp;
@@ -109,8 +116,8 @@ ThreadInfo::UnwindNativeFrames(CONTEXT* pContext)
         // Unwind the native frame adding all the memory accessed to the core dump via the read memory adapter.
         ULONG64 functionStart;
         isSignalFrame = false;
-        if (!VirtualUnwindOutOfProc(pContext, &functionStart, baseAddress, ReadMemoryAdapter, &isSignalFrame)) {
-            TRACE("Unwind: VirtualUnwindOutOfProc returned false\n");
+        if (!PAL_VirtualUnwindOutOfProc(pContext, &functionStart, baseAddress, ReadMemoryAdapter, &isSignalFrame)) {
+            TRACE("Unwind: PAL_VirtualUnwindOutOfProc returned false\n");
             break;
         }
 
@@ -191,10 +198,10 @@ ThreadInfo::UnwindThread(IXCLRDataProcess* pClrDataProcess, ISOSDacInterface* pS
                     ReleaseHolder<IXCLRDataTypeInstance> pExceptionType;
                     if (SUCCEEDED(pExceptionValue->GetType(&pExceptionType)))
                     {
-                        WStringHolder typeName(new WCHAR[MAX_LONGPATH + 1]);
-                        if (SUCCEEDED(pExceptionType->GetName(0, MAX_LONGPATH, nullptr, typeName)))
+                        ArrayHolder<WCHAR> typeName = new WCHAR[MAX_LONGPATH + 1];
+                        if (SUCCEEDED(pExceptionType->GetName(0, MAX_LONGPATH, nullptr, typeName.GetPtr())))
                         {
-                            m_exceptionType = ConvertString(typeName);
+                            m_exceptionType = ConvertString(typeName.GetPtr());
                             TRACE("Unwind: exception type %s\n", m_exceptionType.c_str());
                         }
                     }
@@ -266,7 +273,7 @@ ThreadInfo::GatherStackFrames(CONTEXT* pContext, IXCLRDataStackWalk* pStackwalk)
                 {
                     TRACE("Unwind: GetTokenAndScope sp %p ip %p FAILED\n", (void*)sp, (void*)ip);
                 }
-                if (FAILED(pMethod->GetILOffsetsByAddress(ip, 1, nullptr, &ilOffset)))
+                if (FAILED(pMethod->GetILOffsetsByAddress(ip, 1, NULL, &ilOffset)))
                 {
                     TRACE("Unwind: GetILOffsetsByAddress sp %p ip %p FAILED\n", (void*)sp, (void*)ip);
                 }
@@ -292,8 +299,7 @@ ThreadInfo::GatherStackFrames(CONTEXT* pContext, IXCLRDataStackWalk* pStackwalk)
     }
 
     // Add managed stack frame for the crash info notes
-    StackFrame frame(moduleAddress, ip, sp, pMethod, nativeOffset, token, ilOffset);
-    pMethod.Detach();
+    StackFrame frame(moduleAddress, ip, sp, pMethod.Detach(), nativeOffset, token, ilOffset);
     AddStackFrame(frame);
 }
 
@@ -388,7 +394,7 @@ ThreadInfo::GetThreadStack()
 
             if (g_diagnostics)
             {
-                TRACE("Thread %04x stack found in other mapping (size %08zx): ", Tid(), size);
+                TRACE("Thread %04x stack found in other mapping (size %08zx): ", m_tid, size);
                 region->Trace();
             }
         }
@@ -396,12 +402,12 @@ ThreadInfo::GetThreadStack()
     }
     else
     {
-        TRACE("Thread %04x null stack pointer\n", Tid());
+        TRACE("Thread %04x null stack pointer\n", m_tid);
     }
 }
 
 bool
 ThreadInfo::IsCrashThread() const
 {
-    return Tid() == m_crashInfo.CrashThread();
+    return m_tid == m_crashInfo.CrashThread();
 }

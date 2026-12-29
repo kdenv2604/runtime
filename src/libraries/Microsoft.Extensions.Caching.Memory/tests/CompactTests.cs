@@ -95,7 +95,7 @@ namespace Microsoft.Extensions.Caching.Memory
         ///
         /// See https://github.com/dotnet/runtime/issues/61032.
         /// </summary>
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsMultithreadingSupported))]
+        [Fact]
         public void CompactLastAccessedRaceCondition()
         {
             const int numEntries = 100;

@@ -5,8 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Reflection.Metadata;
 
-using Internal;
-using Internal.Text;
 using Internal.TypeSystem;
 
 using TypeHashingAlgorithms = Internal.NativeFormat.TypeHashingAlgorithms;
@@ -38,12 +36,10 @@ namespace ILCompiler
 
             public override IAssemblyDesc Assembly => this;
 
-            public Utf8Span Name => "System.Private.CompilerGenerated"u8;
-
             public CompilerGeneratedAssembly(TypeSystemContext context)
                 : base(context, null)
             {
-                _globalModuleType = new CompilerGeneratedType(this);
+                _globalModuleType = new CompilerGeneratedType(this, "<Module>");
             }
 
             public override IEnumerable<MetadataType> GetAllTypes()
@@ -61,7 +57,7 @@ namespace ILCompiler
                 return new AssemblyNameInfo("System.Private.CompilerGenerated");
             }
 
-            public override object GetType(Utf8Span nameSpace, Utf8Span name, NotFoundBehavior notFoundBehavior)
+            public override object GetType(string nameSpace, string name, NotFoundBehavior notFoundBehavior)
             {
                 Debug.Fail("Resolving a TypeRef in the compiler generated assembly?");
                 throw new NotImplementedException();
@@ -76,9 +72,10 @@ namespace ILCompiler
         {
             private int _hashcode;
 
-            public CompilerGeneratedType(ModuleDesc module)
+            public CompilerGeneratedType(ModuleDesc module, string name)
             {
                 Module = module;
+                Name = name;
             }
 
             public override TypeSystemContext Context
@@ -89,27 +86,24 @@ namespace ILCompiler
                 }
             }
 
-            public override Utf8Span Name
+            public override string Name
             {
-                get
-                {
-                    return "<Module>"u8;
-                }
+                get;
             }
 
             public override string DiagnosticName
             {
                 get
                 {
-                    return "<Module>";
+                    return Name;
                 }
             }
 
-            public override Utf8Span Namespace
+            public override string Namespace
             {
                 get
                 {
-                    return "Internal.CompilerGenerated"u8;
+                    return "Internal.CompilerGenerated";
                 }
             }
 
@@ -130,7 +124,14 @@ namespace ILCompiler
 
             private int InitializeHashCode()
             {
-                return _hashcode = VersionResilientHashCode.NameHashCode(Namespace, Name);
+                string ns = Namespace;
+                var hashCodeBuilder = new TypeHashingAlgorithms.HashCodeBuilder(ns);
+                if (ns.Length > 0)
+                    hashCodeBuilder.Append(".");
+                hashCodeBuilder.Append(Name);
+                _hashcode = hashCodeBuilder.ToHashCode();
+
+                return _hashcode;
             }
 
             public override bool IsCanonicalSubtype(CanonicalFormKind policy)
@@ -150,7 +151,11 @@ namespace ILCompiler
 
             public override ClassLayoutMetadata GetClassLayout()
             {
-                return default;
+                return new ClassLayoutMetadata
+                {
+                    PackingSize = 0,
+                    Size = 0,
+                };
             }
 
             public override bool HasCustomAttribute(string attributeNamespace, string attributeName)
@@ -163,7 +168,7 @@ namespace ILCompiler
                 return Array.Empty<MetadataType>();
             }
 
-            public override MetadataType GetNestedType(Utf8Span name)
+            public override MetadataType GetNestedType(string name)
             {
                 return null;
             }
@@ -173,7 +178,7 @@ namespace ILCompiler
                 return Array.Empty<MethodImplRecord>();
             }
 
-            public override MethodImplRecord[] FindMethodsImplWithMatchingDeclName(Utf8Span name)
+            public override MethodImplRecord[] FindMethodsImplWithMatchingDeclName(string name)
             {
                 return Array.Empty<MethodImplRecord>();
             }
@@ -207,20 +212,10 @@ namespace ILCompiler
                 }
             }
 
-            public override bool IsExtendedLayout
+            public override int GetInlineArrayLength()
             {
-                get
-                {
-                    return false;
-                }
-            }
-
-            public override bool IsAutoLayout
-            {
-                get
-                {
-                    return true;
-                }
+                Debug.Fail("if this can be an inline array, implement GetInlineArrayLength");
+                throw new InvalidOperationException();
             }
 
             public override bool IsBeforeFieldInit
@@ -231,7 +226,17 @@ namespace ILCompiler
                 }
             }
 
-            public override MetadataType BaseType
+
+            public override DefType BaseType
+            {
+                get
+                {
+                    // See below
+                    return null;
+                }
+            }
+
+            public override MetadataType MetadataBaseType
             {
                 get
                 {
@@ -257,7 +262,7 @@ namespace ILCompiler
                 }
             }
 
-            public override MetadataType ContainingType
+            public override DefType ContainingType
             {
                 get
                 {

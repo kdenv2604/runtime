@@ -11,26 +11,12 @@ namespace Mono.Linker.Tests.Cases.LinkXml
         }
 
         [Kept]
-        interface IBase
+        interface IFoo
         {
-            public static void UnusedMethod() { }
-        }
-
-        [Kept]
-        [KeptInterface(typeof(IBase))]
-        interface IFoo : IBase
-        {
-            public static void UnusedMethod() { }
-
-            class Nested
-            {
-                public void Method() { }
-            }
         }
 
         [Kept]
         [KeptMember(".ctor()")]
-        [KeptInterface(typeof(IBase))]
         [KeptInterface(typeof(IFoo))]
         class Bar : IFoo
         {

@@ -52,12 +52,9 @@ namespace System.Threading.Channels
         /// </remarks>
         private protected readonly bool _pooled;
 
-        /// <summary>true if this operation was created with a cancelable token; otherwise, false.</summary>
-        private readonly bool _isCancelable;
-
         /// <summary>Only relevant to cancelable operations; 0 if the operation hasn't had completion reserved, 1 if it has.</summary>
         private volatile
-#if NET
+#if NET9_0_OR_GREATER
             bool
 #else
             int
@@ -106,14 +103,13 @@ namespace System.Threading.Channels
             bool pooled,
             Action<object?, CancellationToken>? cancellationCallback)
         {
-            _isCancelable = cancellationToken.CanBeCanceled;
-            Debug.Assert(!pooled || !_isCancelable);
+            Debug.Assert(!pooled || !cancellationToken.CanBeCanceled);
 
             _continuation = pooled ? s_availableSentinel : null;
             _pooled = pooled;
             RunContinuationsAsynchronously = runContinuationsAsynchronously;
 
-            if (_isCancelable)
+            if (cancellationToken.CanBeCanceled)
             {
                 Debug.Assert(cancellationCallback is not null, "Expected a non-null cancellation callback when the token is cancelable");
                 Debug.Assert(!_pooled, "Cancelable operations can't be pooled");
@@ -134,13 +130,16 @@ namespace System.Threading.Channels
         /// <summary>Gets whether continuations should be forced to run asynchronously.</summary>
         public bool RunContinuationsAsynchronously { get; }
 
-#if !NET
         /// <summary>Gets the cancellation token associated with this operation.</summary>
-        private CancellationToken CancellationToken { get; }
+        private CancellationToken CancellationToken
+#if NET
+            => _cancellationRegistration.Token;
+#else
+            { get; }
 #endif
 
         /// <summary>Gets whether the operation has completed.</summary>
-        internal bool IsCompleted => ReferenceEquals(Volatile.Read(ref _continuation), s_completedSentinel);
+        internal bool IsCompleted => ReferenceEquals(_continuation, s_completedSentinel);
 
         /// <summary>Completes the operation with a failed state and the specified error.</summary>
         /// <param name="exception">The error.</param>
@@ -179,19 +178,20 @@ namespace System.Threading.Channels
         /// to a reserved completion state.
         /// </remarks>
         public bool TryReserveCompletionIfCancelable() =>
-            !_isCancelable ||
-#if NET
-            !Interlocked.Exchange(ref _completionReserved, true);
+            !CancellationToken.CanBeCanceled ||
+            Interlocked.Exchange(ref _completionReserved,
+#if NET9_0_OR_GREATER
+                true) == false;
 #else
-            Interlocked.Exchange(ref _completionReserved, 1) == 0;
+                1) == 0;
 #endif
 
         /// <summary>Signals to a registered continuation that the operation has now completed.</summary>
         private protected void SignalCompletion()
         {
             Debug.Assert(
-                !_isCancelable ||
-#if NET
+                !CancellationToken.CanBeCanceled ||
+#if NET9_0_OR_GREATER
                 _completionReserved);
 #else
                 _completionReserved == 1);
@@ -204,11 +204,7 @@ namespace System.Threading.Channels
             // be a nop, as its TrySetCanceled will return false and the callback will exit without doing further work.
             Unregister(_cancellationRegistration);
 
-            // NB: Assigning _continuation happens after assigning continuation dependencies (_capturedContext, _continuationState)
-            //     and effectively "commits" the entire continuation state as ready for invocation.
-            //     We must read _continuation before accessing its dependencies.
-            if (Volatile.Read(ref _continuation) is not null ||
-                Interlocked.CompareExchange(ref _continuation, s_completedSentinel, null) is not null)
+            if (_continuation is not null || Interlocked.CompareExchange(ref _continuation, s_completedSentinel, null) is not null)
             {
                 Debug.Assert(_continuation != s_completedSentinel, $"The continuation was the completion sentinel.");
                 Debug.Assert(_continuation != s_availableSentinel, $"The continuation was the available sentinel.");
@@ -265,11 +261,7 @@ namespace System.Threading.Channels
 
         private void SetCompletionAndInvokeContinuation()
         {
-            Debug.Assert(_continuation is not null);
-
             object? ctx = _capturedContext;
-            _capturedContext = null;
-
             ExecutionContext? ec =
                 ctx is null ? null :
                 ctx as ExecutionContext ??
@@ -279,9 +271,7 @@ namespace System.Threading.Channels
             {
                 Action<object?> c = _continuation!;
                 _continuation = s_completedSentinel;
-                object? state = _continuationState;
-                _continuationState = null;
-                c(state);
+                c(_continuationState);
             }
             else
             {
@@ -290,9 +280,7 @@ namespace System.Threading.Channels
                     var thisRef = (AsyncOperation)s!;
                     Action<object?> c = thisRef._continuation!;
                     thisRef._continuation = s_completedSentinel;
-                    object? state = thisRef._continuationState;
-                    thisRef._continuationState = null;
-                    c(state);
+                    c(thisRef._continuationState);
                 }, this);
             }
         }
@@ -361,52 +349,43 @@ namespace System.Threading.Channels
             // inside the awaiter's OnCompleted method and we want to avoid possible stack dives, we must invoke
             // the continuation asynchronously rather than synchronously.
             Action<object?>? prevContinuation = Interlocked.CompareExchange(ref _continuation, continuation, null);
-            if (prevContinuation is null)
+            if (prevContinuation is not null)
             {
-                // Operation hadn't already completed, so we're done. The continuation will be
-                // invoked when SetResult/Exception is called at some later point.
-                return;
-            }
-
-            // Queue the continuation.  We always queue here, even if !RunContinuationsAsynchronously, in order
-            // to avoid stack diving; this path happens in the rare race when we're setting up to await and the
-            // object is completed after the awaiter.IsCompleted but before the awaiter.OnCompleted.
-
-            // We no longer need the stored values as we will be passing the state when queuing directly
-            _continuationState = null;
-            object? capturedContext = _capturedContext;
-            _capturedContext = null;
-
-            // If the set failed because there's already a delegate in _continuation, but that delegate is
-            // something other than the completion sentinel, something went wrong, which should only happen if
-            // the instance was erroneously used, likely to hook up multiple continuations.
-            Debug.Assert(prevContinuation != s_availableSentinel, "Continuation was the available sentinel.");
-            Debug.Assert(IsCompleted, $"Expected IsCompleted");
-            if (!ReferenceEquals(prevContinuation, s_completedSentinel))
-            {
-                ThrowMultipleContinuations();
-            }
-
-            if (capturedContext is null)
-            {
-                ChannelUtilities.UnsafeQueueUserWorkItem(continuation, state);
-            }
-            else if (sc is not null)
-            {
-                sc.Post(static s =>
+                // If the set failed because there's already a delegate in _continuation, but that delegate is
+                // something other than s_completedSentinel, something went wrong, which should only happen if
+                // the instance was erroneously used, likely to hook up multiple continuations.
+                Debug.Assert(IsCompleted, $"Expected IsCompleted");
+                if (!ReferenceEquals(prevContinuation, s_completedSentinel))
                 {
-                    var t = (KeyValuePair<Action<object?>, object?>)s!;
-                    t.Key(t.Value);
-                }, new KeyValuePair<Action<object?>, object?>(continuation, state));
-            }
-            else if (ts is not null)
-            {
-                Task.Factory.StartNew(continuation, state, CancellationToken.None, TaskCreationOptions.DenyChildAttach, ts);
-            }
-            else
-            {
-                Debug.Assert(capturedContext is ExecutionContext);
-                ChannelUtilities.QueueUserWorkItem(continuation, state);
+                    Debug.Assert(prevContinuation != s_availableSentinel, "Continuation was the available sentinel.");
+                    ThrowMultipleContinuations();
+                }
+
+                // Queue the continuation.  We always queue here, even if !RunContinuationsAsynchronously, in order
+                // to avoid stack diving; this path happens in the rare race when we're setting up to await and the
+                // object is completed after the awaiter.IsCompleted but before the awaiter.OnCompleted.
+                if (_capturedContext is null)
+                {
+                    ChannelUtilities.UnsafeQueueUserWorkItem(continuation, state);
+                }
+                else if (sc is not null)
+                {
+                    sc.Post(static s =>
+                    {
+                        var t = (KeyValuePair<Action<object?>, object?>)s!;
+                        t.Key(t.Value);
+                    }, new KeyValuePair<Action<object?>, object?>(continuation, state));
+                }
+                else if (ts is not null)
+                {
+                    Debug.Assert(ts is not null);
+                    Task.Factory.StartNew(continuation, state, CancellationToken.None, TaskCreationOptions.DenyChildAttach, ts);
+                }
+                else
+                {
+                    Debug.Assert(_capturedContext is ExecutionContext);
+                    ChannelUtilities.QueueUserWorkItem(continuation, state);
+                }
             }
         }
 
@@ -481,21 +460,10 @@ namespace System.Threading.Channels
 
             if (_pooled)
             {
-                ClearRetainedState();
-                // enable reuse only after fetching all needed data
-                Volatile.Write(ref _continuation, s_availableSentinel);
+                Volatile.Write(ref _continuation, s_availableSentinel); // only after fetching all needed data
             }
 
             error?.Throw();
-        }
-
-        internal virtual void ClearRetainedState()
-        {
-            _error = null;
-            Debug.Assert((object?)Next == null);
-            Debug.Assert((object?)Previous == null);
-            Debug.Assert(_continuationState == null);
-            Debug.Assert(_capturedContext == null);
         }
     }
 
@@ -537,19 +505,11 @@ namespace System.Threading.Channels
 
             if (_pooled)
             {
-                ClearRetainedState();
-                // enable reuse only after fetching all needed data
-                Volatile.Write(ref _continuation, s_availableSentinel);
+                Volatile.Write(ref _continuation, s_availableSentinel); // only after fetching all needed data
             }
 
             error?.Throw();
             return result!;
-        }
-
-        internal override void ClearRetainedState()
-        {
-            base.ClearRetainedState();
-            _result = default;
         }
 
         /// <summary>Attempts to take ownership of the pooled instance.</summary>
@@ -559,6 +519,10 @@ namespace System.Threading.Channels
             Debug.Assert(_pooled, "Should only be used for pooled objects");
             if (ReferenceEquals(Interlocked.CompareExchange(ref _continuation, null, s_availableSentinel), s_availableSentinel))
             {
+                _continuationState = null;
+                _result = default;
+                _error = null;
+                _capturedContext = null;
                 return true;
             }
 

@@ -49,7 +49,7 @@ else
   NumProc=$(($(getconf _NPROCESSORS_ONLN)+1))
 fi
 
-while [[ $# -gt 0 ]]
+while [[ $# > 0 ]]
 do
     opt="$1"
     shift

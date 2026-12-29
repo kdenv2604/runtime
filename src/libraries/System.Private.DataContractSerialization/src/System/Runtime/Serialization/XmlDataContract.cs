@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security;
@@ -117,7 +118,7 @@ namespace System.Runtime.Serialization.DataContracts
 
         internal override bool CanContainReferences => false;
 
-        public override bool IsBuiltInDataContract => UnderlyingType == typeof(XmlElement) || UnderlyingType == typeof(XmlNode[]);
+        public override bool IsBuiltInDataContract => UnderlyingType == Globals.TypeOfXmlElement || UnderlyingType == Globals.TypeOfXmlNodeArray;
 
         private sealed class XmlDataContractCriticalHelper : DataContract.DataContractCriticalHelper
         {
@@ -136,9 +137,9 @@ namespace System.Runtime.Serialization.DataContracts
                 [DynamicallyAccessedMembers(ClassDataContract.DataContractPreserveMemberTypes)]
                 Type type) : base(type)
             {
-                if (type.IsDefined(typeof(DataContractAttribute), false))
+                if (type.IsDefined(Globals.TypeOfDataContractAttribute, false))
                     throw new InvalidDataContractException(SR.Format(SR.IXmlSerializableCannotHaveDataContract, DataContract.GetClrTypeFullName(type)));
-                if (type.IsDefined(typeof(CollectionDataContractAttribute), false))
+                if (type.IsDefined(Globals.TypeOfCollectionDataContractAttribute, false))
                     throw new InvalidDataContractException(SR.Format(SR.IXmlSerializableCannotHaveCollectionDataContract, DataContract.GetClrTypeFullName(type)));
                 bool hasRoot;
                 XmlSchemaType? xsdType;
@@ -150,7 +151,7 @@ namespace System.Runtime.Serialization.DataContracts
                 XmlDictionary dictionary = new XmlDictionary();
                 Name = dictionary.Add(XmlName.Name);
                 Namespace = dictionary.Add(XmlName.Namespace);
-                object[]? xmlRootAttributes = UnderlyingType?.GetCustomAttributes(typeof(XmlRootAttribute), false);
+                object[]? xmlRootAttributes = UnderlyingType?.GetCustomAttributes(Globals.TypeOfXmlRootAttribute, false).ToArray();
                 if (xmlRootAttributes == null || xmlRootAttributes.Length == 0)
                 {
                     if (hasRoot)
@@ -323,7 +324,7 @@ namespace System.Runtime.Serialization.DataContracts
                 }
                 ilg.New(ctor);
             }
-            ilg.ConvertValue(this.UnderlyingType, typeof(IXmlSerializable));
+            ilg.ConvertValue(this.UnderlyingType, Globals.TypeOfIXmlSerializable);
             ilg.Ret();
             return (CreateXmlSerializableDelegate)ilg.EndMethod();
         }

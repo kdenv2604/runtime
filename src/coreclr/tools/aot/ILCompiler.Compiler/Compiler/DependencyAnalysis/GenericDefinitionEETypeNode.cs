@@ -7,7 +7,6 @@ using Internal.Text;
 using Internal.TypeSystem;
 
 using Debug = System.Diagnostics.Debug;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -20,7 +19,7 @@ namespace ILCompiler.DependencyAnalysis
 
         public override bool HasConditionalStaticDependencies => false;
 
-        public override void AddConditionalDependencies(DependencySink sink, NodeFactory factory) { }
+        public override IEnumerable<CombinedDependencyListEntry> GetConditionalStaticDependencies(NodeFactory factory) => null;
 
         public override ISymbolNode NodeForLinkage(NodeFactory factory)
         {
@@ -73,8 +72,9 @@ namespace ILCompiler.DependencyAnalysis
             return factory.MetadataTypeSymbol(_type).Marked;
         }
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
+            return new DependencyList();
         }
 
         public override int ClassCode => -287423988;
@@ -98,15 +98,16 @@ namespace ILCompiler.DependencyAnalysis
 
         protected override string GetName(NodeFactory factory) => this.GetMangledName(factory.NameMangler) + " reflection visible";
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
-            if (_type.IsInterface)
-                sink.Add(factory.InterfaceUse(_type.GetTypeDefinition()), "Interface is used");
+            var dependencyList = new DependencyList();
 
-            sink.Add(factory.NecessaryTypeSymbol(_type), "Reflection invisible type for a visible type");
+            dependencyList.Add(factory.NecessaryTypeSymbol(_type), "Reflection invisible type for a visible type");
 
             // Ask the metadata manager if we have any dependencies due to the presence of the EEType.
-            factory.MetadataManager.GetDependenciesDueToEETypePresence(sink, factory, _type);
+            factory.MetadataManager.GetDependenciesDueToEETypePresence(ref dependencyList, factory, _type);
+
+            return dependencyList;
         }
 
         public override int ClassCode => 983279111;

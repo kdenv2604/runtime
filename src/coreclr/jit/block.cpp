@@ -16,9 +16,6 @@ XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
 #endif
 
 #include "jitstd/algorithm.h"
-#ifdef TARGET_WASM
-#include "fgwasm.h" // for WasmInterval, used in CanRemoveJumpToNext
-#endif
 
 #if MEASURE_BLOCK_SIZE
 /* static  */
@@ -407,44 +404,24 @@ bool BasicBlock::IsFirstColdBlock(Compiler* compiler) const
 bool BasicBlock::CanRemoveJumpToNext(Compiler* compiler) const
 {
     assert(KindIs(BBJ_ALWAYS));
-    return CanRemoveJumpToTarget(GetTarget(), compiler);
+    return JumpsToNext() && !IsLastHotBlock(compiler);
 }
 
 //------------------------------------------------------------------------
 // CanRemoveJumpToTarget: determine if jump to target can be omitted
 //
 // Arguments:
-//    target - target of the BBJ_ALWAYS/BBJ_CALLFINALLYRET or true/false target of the BBJ_COND block
+//    target - true/false target of the BBJ_COND block
 //    compiler - current compiler instance
 //
 // Returns:
-//    true if this block can fall into target
+//    true if block is a BBJ_COND that can fall into target
 //
 bool BasicBlock::CanRemoveJumpToTarget(BasicBlock* target, Compiler* compiler) const
 {
-    assert((KindIs(BBJ_ALWAYS, BBJ_CALLFINALLYRET) && (GetTarget() == target)) ||
-           (KindIs(BBJ_COND) && (TrueTargetIs(target) || FalseTargetIs(target))));
-    if (!NextIs(target) || IsLastHotBlock(compiler))
-    {
-        return false;
-    }
-#ifdef TARGET_WASM
-    // Fall-through across a Try/ExnRefWrapper end injects an `unreachable`
-    // or an exnref `local.set` that would trap or fail validation.
-    //
-    if (compiler->fgWasmIntervals != nullptr)
-    {
-        unsigned const targetIndex = target->bbPreorderNum;
-        for (WasmInterval* const interval : *compiler->fgWasmIntervals)
-        {
-            if ((interval->IsTry() || interval->IsExnRefWrapper()) && (interval->End() == targetIndex))
-            {
-                return false;
-            }
-        }
-    }
-#endif
-    return true;
+    assert(KindIs(BBJ_COND));
+    assert(TrueTargetIs(target) || FalseTargetIs(target));
+    return NextIs(target) && !IsLastHotBlock(compiler);
 }
 
 #ifdef DEBUG
@@ -518,6 +495,7 @@ void BasicBlock::dspFlags() const
         {BBF_REMOVED, "del"},
         {BBF_DONT_REMOVE, "keep"},
         {BBF_INTERNAL, "internal"},
+        {BBF_HAS_SUPPRESSGC_CALL, "sup-gc"},
         {BBF_HAS_LABEL, "label"},
         {BBF_HAS_JMP, "jmp"},
         {BBF_HAS_CALL, "hascall"},
@@ -528,7 +506,7 @@ void BasicBlock::dspFlags() const
         {BBF_BACKWARD_JUMP, "bwd"},
         {BBF_BACKWARD_JUMP_TARGET, "bwd-target"},
         {BBF_BACKWARD_JUMP_SOURCE, "bwd-src"},
-        {BBF_OSR_PATCHPOINT, "osr-ppoint"},
+        {BBF_PATCHPOINT, "ppoint"},
         {BBF_PARTIAL_COMPILATION_PATCHPOINT, "pc-ppoint"},
         {BBF_HAS_HISTOGRAM_PROFILE, "hist"},
         {BBF_TAILCALL_SUCCESSOR, "tail-succ"},
@@ -544,11 +522,7 @@ void BasicBlock::dspFlags() const
         {BBF_HAS_ALIGN, "has-align"},
         {BBF_HAS_MDARRAYREF, "mdarr"},
         {BBF_NEEDS_GCPOLL, "gcpoll"},
-        {BBF_HAS_VALUE_PROFILE, "val-prof"},
-        {BBF_MAY_HAVE_BOUNDS_CHECKS, "bnds-chk"},
-        {BBF_ASYNC_RESUMPTION, "a-resume"},
-        {BBF_CATCH_RESUMPTION, "c-resume"},
-        {BBF_THROW_HELPER, "throw-hlpr"},
+        {BBF_ASYNC_RESUMPTION, "resume"},
         {BBF_STALE_PREDICATE, "stale-pred"},
     };
 
@@ -820,9 +794,10 @@ void BasicBlock::CloneBlockState(Compiler* compiler, BasicBlock* to, const Basic
     to->CopyFlags(from);
     to->bbWeight = from->bbWeight;
     to->copyEHRegion(from);
-    to->bbCatchType   = from->bbCatchType;
+    to->bbCatchTyp    = from->bbCatchTyp;
     to->bbStkTempsIn  = from->bbStkTempsIn;
     to->bbStkTempsOut = from->bbStkTempsOut;
+    to->bbStkDepth    = from->bbStkDepth;
     to->bbCodeOffs    = from->bbCodeOffs;
     to->bbCodeOffsEnd = from->bbCodeOffsEnd;
 #ifdef DEBUG
@@ -960,21 +935,12 @@ GenTree* BasicBlock::lastNode() const
 //    If the first block has a predecessor (which it may have, if it is the target of
 //    a backedge), we never want to consider it "unique" because the prolog is an
 //    implicit predecessor.
-//
-//    Similarly, a handler or filter's entry block may appear to have a unique
-//    explicit predecessor (for example, a filter's BBJ_EHFILTERRET block, or a
-//    single BBJ_CALLFINALLY reaching an unclonable finally), but that edge does
-//    not capture all of the ways control can actually reach the block: exception
-//    dispatch (and any intervening two-pass "finally" funclets it runs) can enter
-//    the handler without any explicit flow edge. So we never want to consider such
-//    a block's predecessor "unique" either.
 
 BasicBlock* BasicBlock::GetUniquePred(Compiler* compiler) const
 {
     assert(compiler->fgPredsComputed);
 
-    if ((bbPreds == nullptr) || (bbPreds->getNextPredEdge() != nullptr) || (this == compiler->fgFirstBB) ||
-        compiler->bbIsHandlerBeg(this))
+    if ((bbPreds == nullptr) || (bbPreds->getNextPredEdge() != nullptr) || (this == compiler->fgFirstBB))
     {
         return nullptr;
     }
@@ -1045,38 +1011,6 @@ bool BasicBlock::isEmpty() const
     }
 
     return true;
-}
-
-//------------------------------------------------------------------------
-// hasSideEffects: check if block has side effects
-//
-// Returns:
-//   True if any non-phi statement or node in the block has side effects.
-//
-bool BasicBlock::hasSideEffects() const
-{
-    if (!IsLIR())
-    {
-        for (Statement* const stmt : NonPhiStatements())
-        {
-            if ((stmt->GetRootNode()->gtFlags & GTF_SIDE_EFFECT) != 0)
-            {
-                return true;
-            }
-        }
-    }
-    else
-    {
-        for (GenTree* node : LIR::AsRange(this))
-        {
-            if ((node->gtFlags & GTF_SIDE_EFFECT) != 0)
-            {
-                return true;
-            }
-        }
-    }
-
-    return false;
 }
 
 //------------------------------------------------------------------------
@@ -1592,7 +1526,7 @@ bool BasicBlock::isBBCallFinallyPairTail() const
 //
 bool BasicBlock::hasEHBoundaryIn() const
 {
-    return (bbCatchType != BBCT_NONE);
+    return (bbCatchTyp != BBCT_NONE);
 }
 
 //------------------------------------------------------------------------

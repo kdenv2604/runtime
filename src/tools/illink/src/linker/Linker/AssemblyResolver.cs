@@ -79,13 +79,13 @@ namespace Mono.Linker
         /// <returns>The known unresolved assemblies for probing mode or non probing mode</returns>
         HashSet<string> GetUnresolvedAssemblies(bool probing) => probing ? _unresolvedAssembliesProbing : _unresolvedAssemblies;
 
-        AssemblyDefinition? ResolveFromReferences(string name)
+        AssemblyDefinition? ResolveFromReferences(AssemblyNameReference name)
         {
             foreach (var reference in _references)
             {
                 foreach (var extension in Extensions)
                 {
-                    var fileName = name + extension;
+                    var fileName = name.Name + extension;
                     if (Path.GetFileName(reference) != fileName)
                         continue;
                     try
@@ -104,22 +104,11 @@ namespace Mono.Linker
 
         public AssemblyDefinition? Resolve(AssemblyNameReference name, bool probing)
         {
-            return Resolve(name.Name, probing);
-        }
-
-        internal AssemblyDefinition? ResolveReference(string path)
-        {
-            // An explicit input's file name need not be a valid assembly name.
-            return Resolve(Path.GetFileNameWithoutExtension(path), probing: true);
-        }
-
-        AssemblyDefinition? Resolve(string name, bool probing)
-        {
-            if (AssemblyCache.TryGetValue(name, out AssemblyDefinition? asm))
+            if (AssemblyCache.TryGetValue(name.Name, out AssemblyDefinition? asm))
                 return asm;
 
             var unresolvedAssemblies = GetUnresolvedAssemblies(probing);
-            if (unresolvedAssemblies.Contains(name))
+            if (unresolvedAssemblies.Contains(name.Name))
             {
                 if (!probing)
                     ReportUnresolvedAssembly(name);
@@ -136,7 +125,7 @@ namespace Mono.Linker
                 if (!probing)
                     ReportUnresolvedAssembly(name);
 
-                unresolvedAssemblies.Add(name);
+                unresolvedAssemblies.Add(name.Name);
                 return null;
             }
 
@@ -144,17 +133,17 @@ namespace Mono.Linker
             return asm;
         }
 
-        internal void ReportUnresolvedAssembly(string name)
+        void ReportUnresolvedAssembly(AssemblyNameReference reference)
         {
             _reportedUnresolvedAssemblies ??= new HashSet<string>();
 
-            if (!_reportedUnresolvedAssemblies.Add(name))
+            if (!_reportedUnresolvedAssemblies.Add(reference.Name))
                 return;
 
             if (_context.IgnoreUnresolved)
-                _context.LogMessage($"Ignoring unresolved assembly '{name}' reference.");
+                _context.LogMessage($"Ignoring unresolved assembly '{reference.Name}' reference.");
             else
-                _context.LogError(null, DiagnosticId.CouldNotFindAssemblyReference, name);
+                _context.LogError(null, DiagnosticId.CouldNotFindAssemblyReference, reference.Name);
         }
 
         public virtual void AddSearchDirectory(string directory)
@@ -210,13 +199,13 @@ namespace Mono.Linker
 
         static readonly string[] Extensions = [".dll", ".exe", ".winmd"];
 
-        AssemblyDefinition? SearchDirectory(string name)
+        AssemblyDefinition? SearchDirectory(AssemblyNameReference name)
         {
             foreach (var directory in _directories)
             {
                 foreach (var extension in Extensions)
                 {
-                    string file = Path.Combine(directory, name + extension);
+                    string file = Path.Combine(directory, name.Name + extension);
                     if (!File.Exists(file))
                         continue;
                     try

@@ -315,7 +315,7 @@ dn_vector_custom_resize (
 {
 	DN_ASSERT (vector);
 
-	if (size == vector->size)
+	if (size == vector->_internal._capacity)
 		return true;
 
 	if (size > vector->_internal._capacity)

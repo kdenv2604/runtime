@@ -19,7 +19,6 @@
     <Compile Include="MailAddressCollectionTest.cs" />
     <Compile Include="MailAddressTest.cs" />
     <Compile Include="MailMessageTest.cs" />
-    <Compile Include="MediaTypeMapTest.cs" />
     <Compile Include="SmtpExceptionTest.cs" />
     <Compile Include="TestHelper.cs" />
     <Compile Include="$(CommonTestPath)System\Security\Cryptography\X509Certificates\CertificateAuthority.cs"
@@ -40,7 +39,7 @@
              Link="Common\System\Threading\Tasks\TaskTimeoutExtensions.cs" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(TargetPlatformIdentifier)' != 'browser' and '$(TargetPlatformIdentifier)' != 'wasi'">
+  <ItemGroup Condition="'$(TargetPlatformIdentifier)' != 'browser'">
     <Compile Include="SmtpClientAttachmentTest.cs" />
     <Compile Include="SmtpClientAuthTest.cs" />
     <Compile Include="SmtpClientTest.cs" />
@@ -70,7 +69,7 @@
   </ItemGroup>
 
   <!-- Unix specific files (NT Authentication) -->
-  <ItemGroup Condition="'$(TargetPlatformIdentifier)' != 'windows' and '$(TargetPlatformIdentifier)' != 'browser' and '$(TargetPlatformIdentifier)' != 'wasi'">
+  <ItemGroup Condition="'$(TargetPlatformIdentifier)' != 'windows' and '$(TargetPlatformIdentifier)' != 'browser'">
     <Compile Include="$(CommonPath)Interop\Unix\Interop.Libraries.cs"
              Link="Common\Interop\Unix\Interop.Libraries.cs" />
     <Compile Include="$(CommonPath)Interop\Unix\System.Net.Security.Native\Interop.NetSecurityNative.IsNtlmInstalled.cs"

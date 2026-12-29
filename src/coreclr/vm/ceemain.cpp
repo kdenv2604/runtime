@@ -116,7 +116,6 @@
 //     boxing this describes this feature.
 
 #include "common.h"
-#include "CLREventBase.h"
 
 #include "vars.hpp"
 #include "log.h"
@@ -124,7 +123,6 @@
 #include "clsload.hpp"
 #include "object.h"
 #include "hash.h"
-#include "ebr.h"
 #include "ecall.h"
 #include "ceemain.h"
 #include "dllimport.h"
@@ -145,10 +143,10 @@
 #include "cordbpriv.h"
 #include "comdelegate.h"
 #include "appdomain.hpp"
-#include "externalmemoryhandle.h"
 #include "eventtrace.h"
 #include "corhost.h"
 #include "binder.h"
+#include "olevariant.h"
 #include "comcallablewrapper.h"
 #include "../dlls/mscorrc/resource.h"
 #include "util.hpp"
@@ -164,10 +162,7 @@
 #include "pgo.h"
 #include "pendingload.h"
 #include "cdacplatformmetadata.hpp"
-#include "minipal/cpucount.h"
 #include "minipal/time.h"
-#include "minipal/random.h"
-#include <minipal.h>
 
 #ifdef FEATURE_INTERPRETER
 #include "callstubgenerator.h"
@@ -179,10 +174,6 @@
 
 #include "stringarraylist.h"
 #include "stubhelpers.h"
-#include "pregeneratedstringthunks.h"
-#ifdef TARGET_WASM
-#include "wasm/helpers.hpp"
-#endif
 
 #ifdef FEATURE_COMINTEROP
 #include "runtimecallablewrapper.h"
@@ -198,10 +189,16 @@
 #include "profilinghelper.h"
 #endif // PROFILING_SUPPORTED
 
+#ifdef FEATURE_PERFMAP
 #include "perfmap.h"
+#endif
 
 #include "diagnosticserveradapter.h"
 #include "eventpipeadapter.h"
+
+#if defined(FEATURE_PERFTRACING) && defined(TARGET_LINUX)
+#include "user_events.h"
+#endif // defined(FEATURE_PERFTRACING) && defined(TARGET_LINUX)
 
 #ifndef TARGET_UNIX
 // Included for referencing __security_cookie
@@ -212,24 +209,16 @@
 #include "gdbjit.h"
 #endif // FEATURE_GDBJIT
 
-#ifdef FEATURE_INPROC_CRASHREPORT
-#include "crashreportstackwalker.h"
-#endif // FEATURE_INPROC_CRASHREPORT
-
 #include "genanalysis.h"
 
-#ifdef HAVE_GCCOVER
-#include "cdacstress.h"
-#endif
+static int GetThreadUICultureId(_Out_ LocaleIDValue* pLocale);  // TODO: This shouldn't use the LCID.  We should rely on name instead
+
+static HRESULT GetThreadUICultureNames(__inout StringArrayList* pCultureNames);
 
 HRESULT EEStartup();
 
 
 static void InitializeGarbageCollector();
-
-#ifdef TARGET_APPLE
-static void InitThreadStateKey();
-#endif
 
 #ifdef DEBUGGING_SUPPORTED
 static void InitializeDebugger(void);
@@ -300,7 +289,7 @@ HRESULT EnsureEEStarted()
         BOOL bStarted=FALSE;
 
         {
-            DangerousNonHostedSpinLockHolder lockHolder = g_EEStartupLock.TakeLock();
+            DangerousNonHostedSpinLockHolder lockHolder(&g_EEStartupLock);
 
             // Now that we've acquired the lock, check again to make sure we aren't in
             // the process of starting the CLR or that it hasn't already been fully started.
@@ -352,7 +341,7 @@ HRESULT EnsureEEStarted()
         //
         if (g_EEStartupLock.IsHeld() && g_dwStartupThreadId != GetCurrentThreadId())
         {
-            DangerousNonHostedSpinLockHolder lockHolder = g_EEStartupLock.TakeLock();
+            DangerousNonHostedSpinLockHolder lockHolder(&g_EEStartupLock);
         }
 
         hr = g_EEStartupStatus;
@@ -478,35 +467,32 @@ void InitGSCookie()
 
     volatile GSCookie * pGSCookiePtr = GetProcessGSCookiePtr();
 
-#ifdef FEATURE_READONLY_GS_COOKIE
-#ifdef TARGET_WINDOWS
+    // The GS cookie is stored in a read only data segment
     DWORD oldProtection;
-    if (!VirtualProtect((LPVOID)pGSCookiePtr, sizeof(GSCookie), PAGE_READWRITE, &oldProtection))
+    if(!ClrVirtualProtect((LPVOID)pGSCookiePtr, sizeof(GSCookie), PAGE_READWRITE, &oldProtection))
     {
         ThrowLastError();
     }
 
+#ifdef TARGET_UNIX
+    // PAL layer is unable to extract old protection for regions that were not allocated using VirtualAlloc
+    oldProtection = PAGE_READONLY;
+#endif // TARGET_UNIX
+
+#ifndef TARGET_UNIX
     // The GSCookie cannot be in a writeable page
     assert(((oldProtection & (PAGE_READWRITE|PAGE_WRITECOPY|PAGE_EXECUTE_READWRITE|
                               PAGE_EXECUTE_WRITECOPY|PAGE_WRITECOMBINE)) == 0));
-#else // TARGET_WINDOWS
-    if (!VMToOSInterface::ProtectMemory((LPVOID)pGSCookiePtr, sizeof(GSCookie), VMToOSInterface::MemoryProtection::ReadWrite))
-    {
-        ThrowHR(VMToOSInterface::GetLastMemoryMappingError());
-    }
-#endif // TARGET_WINDOWS
-#endif // FEATURE_READONLY_GS_COOKIE
 
-#ifdef TARGET_WINDOWS
     // Forces VC cookie to be initialized.
     void * pf = &__security_check_cookie;
     pf = NULL;
 
-    GSCookie val = (GSCookie)(__security_cookie ^ minipal_hires_ticks());
-#else // TARGET_WINDOWS
-    GSCookie val;
-    minipal_get_non_cryptographically_secure_random_bytes((uint8_t*)&val, sizeof(val));
-#endif // TARGET_WINDOWS
+    GSCookie val = (GSCookie)(__security_cookie ^ minipal_lowres_ticks());
+#else // !TARGET_UNIX
+    // REVIEW: Need something better for PAL...
+    GSCookie val = (GSCookie)minipal_lowres_ticks();
+#endif // !TARGET_UNIX
 
 #ifdef _DEBUG
     // In _DEBUG, always use the same value to make it easier to search for the cookie
@@ -518,20 +504,10 @@ void InitGSCookie()
         val ++;
     *pGSCookiePtr = val;
 
-#ifdef FEATURE_READONLY_GS_COOKIE
-#ifdef TARGET_WINDOWS
-    DWORD currentProtection;
-    if (!VirtualProtect((LPVOID)pGSCookiePtr, sizeof(GSCookie), oldProtection, &currentProtection))
+    if(!ClrVirtualProtect((LPVOID)pGSCookiePtr, sizeof(GSCookie), oldProtection, &oldProtection))
     {
         ThrowLastError();
     }
-#else // TARGET_WINDOWS
-    if (!VMToOSInterface::ProtectMemory((LPVOID)pGSCookiePtr, sizeof(GSCookie), VMToOSInterface::MemoryProtection::ReadOnly))
-    {
-        ThrowHR(VMToOSInterface::GetLastMemoryMappingError());
-    }
-#endif // TARGET_WINDOWS
-#endif // FEATURE_READONLY_GS_COOKIE
 }
 
 Volatile<BOOL> g_bIsGarbageCollectorFullyInitialized = FALSE;
@@ -640,13 +616,14 @@ void EEStartupHelper()
 
 
         // We cache the SystemInfo for anyone to use throughout the life of the EE.
-#ifdef TARGET_UNIX
-        g_SystemInfo.dwNumberOfProcessors = minipal_get_cpu_affinity_count();
-        g_SystemInfo.dwAllocationGranularity = (DWORD)minipal_getpagesize();
-#else
         GetSystemInfo(&g_SystemInfo);
-#endif
         CDacPlatformMetadata::Init();
+
+        // Set callbacks so that LoadStringRC knows which language our
+        // threads are in so that it can return the proper localized string.
+    // TODO: This shouldn't rely on the LCID (id), but only the name
+        SetResourceCultureCallbacks(GetThreadUICultureNames,
+        GetThreadUICultureId);
 
 #ifndef TARGET_UNIX
         ::SetConsoleCtrlHandler(DbgCtrlCHandler, TRUE/*add*/);
@@ -662,7 +639,7 @@ void EEStartupHelper()
 
         IfFailGo(EEConfig::Setup());
 
-
+        g_EnableFastHeapDumps = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_EnableFastHeapDumps);
 #ifdef HOST_WINDOWS
         InitializeCrashDump();
 
@@ -677,14 +654,6 @@ void EEStartupHelper()
 
         PendingTypeLoadTable::Init();
 
-#if defined(TARGET_UNIX) && defined(FEATURE_DYNAMIC_CODE_COMPILED)
-        if (!VMToOSInterface::InitializeExecutableMemoryAllocator(
-                CLRConfig::GetConfigValue(CLRConfig::INTERNAL_InitialExecMemoryPercent)))
-        {
-            IfFailGo(E_OUTOFMEMORY);
-        }
-#endif // TARGET_UNIX && FEATURE_DYNAMIC_CODE_COMPILED
-
         IfFailGo(ExecutableAllocator::StaticInitialize(FatalErrorHandler));
 
         if (g_pConfig != NULL)
@@ -698,32 +667,13 @@ void EEStartupHelper()
         InitCallStubGenerator();
 #endif // FEATURE_INTERPRETER
 
-#ifdef FEATURE_INLINE_TRACKING
         JITInlineTrackingMap::StaticInitialize();
-#endif // FEATURE_INLINE_TRACKING
         MethodDescBackpatchInfoTracker::StaticInitialize();
-
-#ifdef FEATURE_CODE_VERSIONING
         CodeVersionManager::StaticInitialize();
-#endif // FEATURE_CODE_VERSIONING
-
-#ifdef FEATURE_TIERED_COMPILATION
         TieredCompilationManager::StaticInitialize();
-        CallCountingStub::StaticInitialize();
-#endif // FEATURE_TIERED_COMPILATION
-
+        CallCountingManager::StaticInitialize();
         OnStackReplacementManager::StaticInitialize();
         MethodTable::InitMethodDataCache();
-
-        InitializePregeneratedStringThunkHash();
-
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-        InitializePendingThunkResolutionLock();
-#endif // FEATURE_PORTABLE_ENTRYPOINTS
-
-#ifdef TARGET_WASM
-        InitializeWasmThunkCaches();
-#endif // TARGET_WASM
 
 #ifdef TARGET_UNIX
         ExecutableAllocator::InitPreferredRange();
@@ -741,26 +691,17 @@ void EEStartupHelper()
         InitThreadManager();
         STRESS_LOG0(LF_STARTUP, LL_ALWAYS, "Returned successfully from InitThreadManager");
 
-#ifdef TARGET_APPLE
-        InitThreadStateKey();
-#endif
-
 #ifdef FEATURE_PERFTRACING
         // Initialize the event pipe.
         EventPipeAdapter::Initialize();
+#if defined(TARGET_LINUX)
+        InitUserEvents();
+#endif // TARGET_LINUX
 #endif // FEATURE_PERFTRACING
 
 #ifdef TARGET_UNIX
         PAL_SetShutdownCallback(EESocketCleanupHelper);
 #endif // TARGET_UNIX
-
-#if defined(HOST_ANDROID) || defined(HOST_IOS) || defined(HOST_TVOS) || defined(HOST_MACCATALYST)
-        PAL_SetLogManagedCallstackForSignalCallback(EEPolicy::LogManagedCallstackForSignal);
-#endif
-
-#ifdef FEATURE_INPROC_CRASHREPORT
-        CrashReportConfigure();
-#endif // FEATURE_INPROC_CRASHREPORT
 
 #ifdef STRESS_LOG
         if (CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_StressLog, g_pConfig->StressLog()) != 0) {
@@ -768,7 +709,7 @@ void EEStartupHelper()
             unsigned level = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_LogLevel, LL_INFO1000);
             unsigned bytesPerThread = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_StressLogSize, STRESSLOG_CHUNK_SIZE * 4);
             unsigned totalBytes = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_TotalStressLogSize, STRESSLOG_CHUNK_SIZE * 1024);
-            CLRConfigStringHolder logFilename(CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_StressLogFilename));
+            CLRConfigStringHolder logFilename = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_StressLogFilename);
             StressLog::Initialize(facilities, level, bytesPerThread, totalBytes, GetClrModuleBase(), logFilename);
             g_pStressLog = &StressLog::theLog;
         }
@@ -802,7 +743,9 @@ void EEStartupHelper()
         InitializeLogging();
 #endif
 
-        InitThreadManagerTracingData();
+#ifdef FEATURE_PERFMAP
+        InitThreadManagerPerfMapData();
+#endif
 
 #ifdef FEATURE_PGO
         PgoManager::Initialize();
@@ -813,6 +756,9 @@ void EEStartupHelper()
 #ifndef TARGET_UNIX
         IfFailGoLog(EnsureRtlFunctions());
 #endif // !TARGET_UNIX
+        InitEventStore();
+
+        UnwindInfoTable::Initialize();
 
         // Fire the runtime information ETW event
         ETW::InfoLog::RuntimeInformation(ETW::InfoLog::InfoStructs::Normal);
@@ -830,7 +776,7 @@ void EEStartupHelper()
         _ASSERTE(NULL != g_pConfig);
         if (g_pConfig->StartupDelayMS())
         {
-            minipal_sleep(g_pConfig->StartupDelayMS());
+            ClrSleepEx(g_pConfig->StartupDelayMS(), FALSE);
         }
 #endif
 
@@ -846,13 +792,9 @@ void EEStartupHelper()
         }
 #endif // USE_DISASSEMBLER
 
-        // Crsts and SimpleRWLocks all use the same spin heuristics
+        // Monitors, Crsts, and SimpleRWLocks all use the same spin heuristics
         // Cache the (potentially user-overridden) values now so they are accessible from asm routines
         InitializeSpinConstants();
-
-        // Initialize EBR (Epoch-Based Reclamation) for safe deferred deletion.
-        // This must be done before any HashMap is initialized with fAsyncMode=TRUE.
-        g_EbrCollector.Init();
 
         StubManager::InitializeStubManagers();
 
@@ -865,11 +807,9 @@ void EEStartupHelper()
         CoreLibBinder::Startup();
 
         StubLinkerCPU::Init();
-#ifndef FEATURE_PORTABLE_ENTRYPOINTS
         StubPrecode::StaticInitialize();
         FixupPrecode::StaticInitialize();
         CDacPlatformMetadata::InitPrecodes();
-#endif // !FEATURE_PORTABLE_ENTRYPOINTS
 
         InitializeGarbageCollector();
 
@@ -881,8 +821,6 @@ void EEStartupHelper()
         g_pEEShutDownEvent = new CLREvent();
         g_pEEShutDownEvent->CreateManualEvent(FALSE);
 
-        ExecutionManager::Init();
-
         VirtualCallStubManager::InitStatic();
 
         // Setup the domains. Threads are started in a default domain.
@@ -891,6 +829,8 @@ void EEStartupHelper()
         SystemDomain::Attach();
 
         COMDelegate::Init();
+
+        ExecutionManager::Init();
 
 #ifdef FEATURE_PERFMAP
         PerfMap::SignalDependenciesReady();
@@ -928,7 +868,7 @@ void EEStartupHelper()
         // the completion of its initialization part that initializes COM as that has to be done
         // before the first Thread is attached. Thus we want to give the thread a bit more time.
         FinalizerThread::FinalizerThreadCreate();
-#endif // TARGET_WINDOWS
+#endif
 
         InitPreStubManager();
 
@@ -945,8 +885,6 @@ void EEStartupHelper()
 
         // Set up the sync block
         SyncBlockCache::Start();
-
-        ExternalMemoryHandle::Init();
 
         // This isn't done as part of InitializeGarbageCollector() above because it
         // requires write barriers to have been set up on x86, which happens as part
@@ -991,15 +929,17 @@ void EEStartupHelper()
         }
 #endif
 
-#ifdef TARGET_WINDOWS
-        // On windows the finalizer thread is already partially created and is waiting
-        // right before doing HasStarted(). We will release it now.
-        FinalizerThread::EnableFinalization();
-#else
+        // on wasm we need to run finalizers on main thread as we are single threaded
+        // active issue: https://github.com/dotnet/runtime/issues/114096
+#if !defined(TARGET_WINDOWS) && !defined(TARGET_WASM)
         // This isn't done as part of InitializeGarbageCollector() above because
         // debugger must be initialized before creating EE thread objects
         FinalizerThread::FinalizerThreadCreate();
-#endif // TARGET_WINDOWS
+#else
+        // On windows the finalizer thread is already partially created and is waiting
+        // right before doing HasStarted(). We will release it now.
+        FinalizerThread::EnableFinalization();
+#endif
 
 #ifdef FEATURE_PERFTRACING
         // Finish setting up rest of EventPipe - specifically enable SampleProfiler if it was requested at startup.
@@ -1007,9 +947,7 @@ void EEStartupHelper()
         // EventPipe initialization, so this is done after the GC has been fully initialized.
         EventPipeAdapter::FinishInitialize();
 #endif // FEATURE_PERFTRACING
-#ifdef FEATURE_GCGENANALYSIS
         GenAnalysis::Initialize();
-#endif // FEATURE_GCGENANALYSIS
 
         // Now we really have fully initialized the garbage collector
         SetGarbageCollectorFullyInitialized();
@@ -1019,16 +957,13 @@ void EEStartupHelper()
         // This should be done before assemblies/modules are loaded into it (i.e. SystemDomain::Init)
         // and after its OK to switch GC modes and synchronize for sending events to the debugger.
         // @dbgtodo  synchronization: this can probably be simplified in V3
-        LOG((LF_CORDB | LF_SYNC | LF_STARTUP, LL_INFO1000, "EEStartup: adding default domain %p\n",
+        LOG((LF_CORDB | LF_SYNC | LF_STARTUP, LL_INFO1000, "EEStartup: adding default domain 0x%x\n",
              SystemDomain::System()->DefaultDomain()));
         SystemDomain::System()->PublishAppDomainAndInformDebugger(SystemDomain::System()->DefaultDomain());
 #endif
 
 #ifdef HAVE_GCCOVER
         MethodDesc::Init();
-#endif
-#ifdef CDAC_STRESS
-        CdacStressPolicy::Initialize();
 #endif
 
         Assembly::Initialize();
@@ -1050,30 +985,19 @@ void EEStartupHelper()
 
         SystemDomain::System()->DefaultDomain()->SetupSharedStatics();
 
-#ifdef FEATURE_MULTITHREADING
         InitializeThreadStaticData();
-#else
-        {
-            // There is only one thread, so publish its managed Thread object for Thread.CurrentThread.
-            GCX_COOP();
-            g_pThreadClass->CheckRunClassInitThrowing();
-            FieldDesc* pCurrentThreadField = CoreLibBinder::GetField(FIELD__THREAD__CURRENT_THREAD);
-            OBJECTREF exposedThread = GetThread()->GetExposedObject();
-            pCurrentThreadField->SetStaticOBJECTREF(exposedThread);
-        }
-#endif // FEATURE_MULTITHREADING
 
 #ifdef FEATURE_MINIMETADATA_IN_TRIAGEDUMPS
         // retrieve configured max size for the mini-metadata buffer (defaults to 64KB)
         g_MiniMetaDataBuffMaxSize = CLRConfig::GetConfigValue(CLRConfig::INTERNAL_MiniMdBufferCapacity);
-        // align up to minipal_getpagesize(), with a maximum of 1 MB
-        g_MiniMetaDataBuffMaxSize = (DWORD) min(ALIGN_UP(g_MiniMetaDataBuffMaxSize, minipal_getpagesize()), (DWORD)(1024 * 1024));
+        // align up to GetOsPageSize(), with a maximum of 1 MB
+        g_MiniMetaDataBuffMaxSize = (DWORD) min(ALIGN_UP(g_MiniMetaDataBuffMaxSize, GetOsPageSize()), (DWORD)(1024 * 1024));
         // allocate the buffer. this is never touched while the process is running, so it doesn't
         // contribute to the process' working set. it is needed only as a "shadow" for a mini-metadata
         // buffer that will be set up and reported / updated in the Watson process (the
         // DacStreamsManager class coordinates this)
-        g_MiniMetaDataBuffAddress = (TADDR) VMToOSInterface::AllocateMemory(NULL,
-                                                g_MiniMetaDataBuffMaxSize, VMToOSInterface::MemoryProtection::ReadWrite);
+        g_MiniMetaDataBuffAddress = (TADDR) ClrVirtualAlloc(NULL,
+                                                g_MiniMetaDataBuffMaxSize, MEM_COMMIT, PAGE_READWRITE);
 #endif // FEATURE_MINIMETADATA_IN_TRIAGEDUMPS
 
         g_fEEStarted = TRUE;
@@ -1162,7 +1086,7 @@ LONG FilterStartupException(PEXCEPTION_POINTERS p, PVOID pv)
 
 // EEStartup is responsible for all the one time initialization of the runtime.  Some of the highlights of
 // what it does include
-//     * Creates the global AppDomain
+//     * Creates the default and shared, appdomains.
 //     * Loads System.Private.CoreLib and loads up the fundamental types (System.Object ...)
 //
 // see code:EEStartup#TableOfContents for more on the runtime in general.
@@ -1234,7 +1158,7 @@ void WaitForEndOfShutdown()
         pThread->SetThreadStateNC(Thread::TSNC_BlockedForShutdown);
     }
 
-    for (;;) g_pEEShutDownEvent->Wait(INFINITE, TRUE, false);
+    for (;;) g_pEEShutDownEvent->Wait(INFINITE, TRUE);
 }
 
 // ---------------------------------------------------------------------------
@@ -1253,7 +1177,7 @@ void STDMETHODCALLTYPE EEShutDownHelper(BOOL fIsDllUnloading)
     } CONTRACTL_END;
 
     // Used later for a callback.
-    CEEInfo ceeInf(nullptr, nullptr);
+    CEEInfo ceeInf;
 
 #ifdef FEATURE_PGO
     EX_TRY
@@ -1319,11 +1243,7 @@ void STDMETHODCALLTYPE EEShutDownHelper(BOOL fIsDllUnloading)
         }
 
         // Indicate the EE is the shut down phase.
-        InterlockedOr((LONG*)&g_fEEShutDown, ShutDown_Start);
-
-#ifdef CDAC_STRESS
-        CdacStressPolicy::Shutdown();
-#endif
+        g_fEEShutDown |= ShutDown_Start;
 
         if (!IsAtProcessExit() && !g_fFastExitProcess)
         {
@@ -1448,7 +1368,7 @@ part2:
             // lock -- after the OS has stopped all other threads.
             if (fIsDllUnloading && (g_fEEShutDown & ShutDown_Phase2) == 0)
             {
-                InterlockedOr((LONG*)&g_fEEShutDown, ShutDown_Phase2);
+                g_fEEShutDown |= ShutDown_Phase2;
 
                 if (!g_fFastExitProcess)
                 {
@@ -1682,7 +1602,7 @@ BOOL STDMETHODCALLTYPE EEDllMain( // TRUE on success, FALSE on error.
                 {
                     if (GCHeapUtilities::IsGCInProgress())
                     {
-                        InterlockedOr((LONG*)&g_fEEShutDown, ShutDown_Phase2);
+                        g_fEEShutDown |= ShutDown_Phase2;
                         break;
                     }
 
@@ -1729,18 +1649,13 @@ static void RuntimeThreadShutdown(void* thread)
             GCX_COOP_NO_DTOR_END();
         }
 
-#ifdef TARGET_UNIX
-        pThread->SetThreadExited();
-#endif // TARGET_UNIX
         pThread->DetachThread(TRUE);
     }
-#ifdef FEATURE_MULTITHREADING
     else
     {
         // Since we don't actually cleanup the TLS data along this path, verify that it is already cleaned up
         AssertThreadStaticDataFreed();
     }
-#endif // FEATURE_MULTITHREADING
 
     ThreadDetaching();
 }
@@ -1755,11 +1670,6 @@ static uint32_t g_flsIndex = FLS_OUT_OF_INDEXES;
 #define FLS_STATE_INVOKED 2
 
 static PLATFORM_THREAD_LOCAL byte t_flsState;
-
-static bool HasThreadStateBeenDestroyed()
-{
-    return t_flsState == FLS_STATE_INVOKED;
-}
 
 // This is called when each *fiber* is destroyed. When the home fiber of a thread is destroyed,
 // it means that the thread itself is destroyed.
@@ -1790,12 +1700,27 @@ void InitFlsSlot()
 }
 
 // Register the thread with OS to be notified when thread is about to be destroyed
+// It fails fast if a different thread was already registered with the current fiber.
 // Parameters:
 //  thread        - thread to attach
 static void OsAttachThread(void* thread)
 {
     _ASSERTE(g_flsIndex != FLS_OUT_OF_INDEXES);
-    _ASSERTE(t_flsState == FLS_STATE_CLEAR);
+
+    if (t_flsState == FLS_STATE_INVOKED)
+    {
+        // Managed C++ may run managed code in DllMain (e.g. during DLL_PROCESS_DETACH to run global destructors). This is
+        // not supported and unreliable. Historically, it happened to work most of the time. For backward compatibility,
+        // suppress this assert in release builds if we have encountered any mixed mode binaries.
+        if (Module::HasAnyIJWBeenLoaded())
+        {
+            _ASSERTE(!"Attempt to execute managed code after the .NET runtime thread state has been destroyed.");
+        }
+        else
+        {
+            _ASSERTE_ALL_BUILDS(!"Attempt to execute managed code after the .NET runtime thread state has been destroyed.");
+        }
+    }
 
     t_flsState = FLS_STATE_ARMED;
 
@@ -1840,54 +1765,6 @@ void EnsureTlsDestructionMonitor()
 }
 
 #else
-#ifdef TARGET_APPLE
-static pthread_key_t g_threadStateKey;
-static byte g_threadStateDestroyedMarker;
-
-static void SetThreadStateDestroyed()
-{
-    if (pthread_setspecific(g_threadStateKey, &g_threadStateDestroyedMarker) != 0)
-    {
-        _ASSERTE_ALL_BUILDS(!"Failed to preserve the destroyed runtime thread state.");
-    }
-}
-
-// POSIX clears a key before invoking its destructor, and key destructor order is unspecified.
-// Restore the marker so managed re-entry from later destructors can observe the destroyed state.
-static void ThreadStateKeyDestructor(void* state)
-{
-    if (state == &g_threadStateDestroyedMarker)
-    {
-        SetThreadStateDestroyed();
-    }
-}
-
-static void InitThreadStateKey()
-{
-    if (pthread_key_create(&g_threadStateKey, ThreadStateKeyDestructor) != 0)
-    {
-        COMPlusThrowOM();
-    }
-}
-
-static bool HasThreadStateBeenDestroyed()
-{
-    return pthread_getspecific(g_threadStateKey) == &g_threadStateDestroyedMarker;
-}
-#else
-static PLATFORM_THREAD_LOCAL bool t_threadStateDestroyed;
-
-static bool HasThreadStateBeenDestroyed()
-{
-    return t_threadStateDestroyed;
-}
-
-static void SetThreadStateDestroyed()
-{
-    t_threadStateDestroyed = true;
-}
-#endif
-
 struct TlsDestructionMonitor
 {
     bool m_activated = false;
@@ -1903,8 +1780,6 @@ struct TlsDestructionMonitor
         {
             RuntimeThreadShutdown(GetThreadNULLOk());
         }
-
-        SetThreadStateDestroyed();
     }
 };
 
@@ -1918,26 +1793,6 @@ void EnsureTlsDestructionMonitor()
 }
 
 #endif
-
-void CheckThreadStateNotDestroyed()
-{
-    if (!HasThreadStateBeenDestroyed())
-    {
-        return;
-    }
-
-    // Managed C++ may run managed code in DllMain (e.g. during DLL_PROCESS_DETACH to run global destructors). This is
-    // not supported and unreliable. Historically, it happened to work most of the time. For backward compatibility,
-    // suppress this assert in release builds if we have encountered any mixed mode binaries.
-    if (Module::HasAnyIJWBeenLoaded())
-    {
-        _ASSERTE(!"Attempt to execute managed code after the .NET runtime thread state has been destroyed.");
-    }
-    else
-    {
-        _ASSERTE_ALL_BUILDS(!"Attempt to execute managed code after the .NET runtime thread state has been destroyed.");
-    }
-}
 
 #ifdef DEBUGGING_SUPPORTED
 //
@@ -2058,6 +1913,120 @@ static void TerminateDebugger(void)
 
 #endif // DEBUGGING_SUPPORTED
 
+#ifndef LOCALE_SPARENT
+#define LOCALE_SPARENT 0x0000006d
+#endif
+
+// ---------------------------------------------------------------------------
+// Impl for UtilLoadStringRC Callback: In VM, we let the thread decide culture
+// copy culture name into szBuffer and return length
+// ---------------------------------------------------------------------------
+extern BOOL g_fFatalErrorOccurredOnGCThread;
+static HRESULT GetThreadUICultureNames(__inout StringArrayList* pCultureNames)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+        PRECONDITION(CheckPointer(pCultureNames));
+    }
+    CONTRACTL_END;
+
+    HRESULT hr = S_OK;
+
+    EX_TRY
+    {
+        InlineSString<LOCALE_NAME_MAX_LENGTH> sCulture;
+        InlineSString<LOCALE_NAME_MAX_LENGTH> sParentCulture;
+
+#if 0 // Enable and test if/once the unmanaged runtime is localized
+        Thread * pThread = GetThreadNULLOk();
+
+        // When fatal errors have occurred our invariants around GC modes may be broken and attempting to transition to co-op may hang
+        // indefinitely. We want to ensure a clean exit so rather than take the risk of hang we take a risk of the error resource not
+        // getting localized with a non-default thread-specific culture.
+        // A canonical stack trace that gets here is a fatal error in the GC that comes through:
+        // coreclr.dll!GetThreadUICultureNames
+        // coreclr.dll!CCompRC::LoadLibraryHelper
+        // coreclr.dll!CCompRC::LoadLibrary
+        // coreclr.dll!CCompRC::GetLibrary
+        // coreclr.dll!CCompRC::LoadString
+        // coreclr.dll!CCompRC::LoadString
+        // coreclr.dll!SString::LoadResourceAndReturnHR
+        // coreclr.dll!SString::LoadResourceAndReturnHR
+        // coreclr.dll!SString::LoadResource
+        // coreclr.dll!EventReporter::EventReporter
+        // coreclr.dll!EEPolicy::LogFatalError
+        // coreclr.dll!EEPolicy::HandleFatalError
+        if (pThread != NULL && !g_fFatalErrorOccurredOnGCThread) {
+
+            // Switch to cooperative mode, since we'll be looking at managed objects
+            // and we don't want them moving on us.
+            GCX_COOP();
+
+            CULTUREINFOBASEREF pCurrentCulture = (CULTUREINFOBASEREF)Thread::GetCulture(TRUE);
+
+            if (pCurrentCulture != NULL)
+            {
+                STRINGREF cultureName = pCurrentCulture->GetName();
+
+                if (cultureName != NULL)
+                {
+                    sCulture.Set(cultureName->GetBuffer(),cultureName->GetStringLength());
+                }
+
+                CULTUREINFOBASEREF pParentCulture = pCurrentCulture->GetParent();
+
+                if (pParentCulture != NULL)
+                {
+                    STRINGREF parentCultureName = pParentCulture->GetName();
+
+                    if (parentCultureName != NULL)
+                    {
+                        sParentCulture.Set(parentCultureName->GetBuffer(),parentCultureName->GetStringLength());
+                    }
+
+                }
+            }
+        }
+#endif
+
+        // If the lazily-initialized cultureinfo structures aren't initialized yet, we'll
+        // need to do the lookup the hard way.
+        if (sCulture.IsEmpty() || sParentCulture.IsEmpty())
+        {
+            LocaleIDValue id ;
+            int tmp; tmp = GetThreadUICultureId(&id);   // TODO: We should use the name instead
+            _ASSERTE(tmp!=0 && id != UICULTUREID_DONTCARE);
+            SIZE_T cchParentCultureName=LOCALE_NAME_MAX_LENGTH;
+            sCulture.Set(id);
+
+#ifndef TARGET_UNIX
+            if (!::GetLocaleInfoEx((LPCWSTR)sCulture, LOCALE_SPARENT, sParentCulture.OpenUnicodeBuffer(static_cast<COUNT_T>(cchParentCultureName)),static_cast<int>(cchParentCultureName)))
+            {
+                hr = HRESULT_FROM_GetLastError();
+            }
+            sParentCulture.CloseBuffer();
+#else // !TARGET_UNIX
+            sParentCulture = sCulture;
+#endif // !TARGET_UNIX
+        }
+        sCulture.Normalize();
+        sParentCulture.Normalize();
+        pCultureNames->AppendIfNotThere(sCulture);
+        pCultureNames->AppendIfNotThere(sParentCulture);
+        pCultureNames->Append(SString::Empty());
+    }
+    EX_CATCH
+    {
+        hr=E_OUTOFMEMORY;
+    }
+    EX_END_CATCH
+
+    return hr;
+}
+
 // The exit code for the process is communicated in one of two ways.  If the
 // entrypoint returns an 'int' we take that.  Otherwise we take a latched
 // process exit code.  This can be modified by the app via System.SetExitCode().
@@ -2081,6 +2050,85 @@ INT32 GetLatchedExitCode (void)
 {
     LIMITED_METHOD_CONTRACT;
     return LatchedExitCode;
+}
+
+// ---------------------------------------------------------------------------
+// Impl for UtilLoadStringRC Callback: In VM, we let the thread decide culture
+// Return an int uniquely describing which language this thread is using for ui.
+// ---------------------------------------------------------------------------
+static int GetThreadUICultureId(_Out_ LocaleIDValue* pLocale)
+{
+    CONTRACTL{
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    } CONTRACTL_END;
+
+    _ASSERTE(sizeof(LocaleIDValue)/sizeof(WCHAR) >= LOCALE_NAME_MAX_LENGTH);
+
+    int Result = 0;
+
+    Thread * pThread = GetThreadNULLOk();
+
+#if 0 // Enable and test if/once the unmanaged runtime is localized
+    // When fatal errors have occurred our invariants around GC modes may be broken and attempting to transition to co-op may hang
+    // indefinitely. We want to ensure a clean exit so rather than take the risk of hang we take a risk of the error resource not
+    // getting localized with a non-default thread-specific culture.
+    // A canonical stack trace that gets here is a fatal error in the GC that comes through:
+    // coreclr.dll!GetThreadUICultureNames
+    // coreclr.dll!CCompRC::LoadLibraryHelper
+    // coreclr.dll!CCompRC::LoadLibrary
+    // coreclr.dll!CCompRC::GetLibrary
+    // coreclr.dll!CCompRC::LoadString
+    // coreclr.dll!CCompRC::LoadString
+    // coreclr.dll!SString::LoadResourceAndReturnHR
+    // coreclr.dll!SString::LoadResourceAndReturnHR
+    // coreclr.dll!SString::LoadResource
+    // coreclr.dll!EventReporter::EventReporter
+    // coreclr.dll!EEPolicy::LogFatalError
+    // coreclr.dll!EEPolicy::HandleFatalError
+    if (pThread != NULL && !g_fFatalErrorOccurredOnGCThread)
+    {
+
+        // Switch to cooperative mode, since we'll be looking at managed objects
+        // and we don't want them moving on us.
+        GCX_COOP();
+
+        CULTUREINFOBASEREF pCurrentCulture = (CULTUREINFOBASEREF)Thread::GetCulture(TRUE);
+
+        if (pCurrentCulture != NULL)
+        {
+            STRINGREF currentCultureName = pCurrentCulture->GetName();
+
+            if (currentCultureName != NULL)
+            {
+                int cchCurrentCultureNameResult = currentCultureName->GetStringLength();
+                if (cchCurrentCultureNameResult < LOCALE_NAME_MAX_LENGTH)
+                {
+                    memcpy(*pLocale, currentCultureName->GetBuffer(), cchCurrentCultureNameResult*sizeof(WCHAR));
+                    (*pLocale)[cchCurrentCultureNameResult]='\0';
+                    Result=cchCurrentCultureNameResult;
+                }
+            }
+        }
+    }
+#endif
+    if (Result == 0)
+    {
+#ifndef TARGET_UNIX
+        // This thread isn't set up to use a non-default culture. Let's grab the default
+        // one and return that.
+
+        Result = ::GetUserDefaultLocaleName(*pLocale, LOCALE_NAME_MAX_LENGTH);
+
+        _ASSERTE(Result != 0);
+#else // !TARGET_UNIX
+        static const WCHAR enUS[] = W("en-US");
+        memcpy(*pLocale, enUS, sizeof(enUS));
+        Result = sizeof(enUS);
+#endif // !TARGET_UNIX
+    }
+    return Result;
 }
 
 #ifdef ENABLE_CONTRACTS_IMPL
@@ -2119,6 +2167,7 @@ void ContractRegressionCheckInner()
     {
         NOTHROW;
         GC_NOTRIGGER;
+        FORBID_FAULT;
         LOADS_TYPE(CLASS_LOAD_BEGIN);
         CANNOT_TAKE_LOCK;
     }
@@ -2152,11 +2201,13 @@ void ContractRegressionCheck()
         // B#564831 (which left a huge swath of contracts silently disabled for over six months)
         PERMANENT_CONTRACT_VIOLATION(ThrowsViolation
                                    | GCViolation
+                                   | FaultViolation
                                    | LoadsTypeViolation
                                    | TakesLockViolation
                                    , ReasonContractInfrastructure
                                     );
         {
+            FAULT_NOT_FATAL();
             ContractRegressionCheckInner();
         }
     }

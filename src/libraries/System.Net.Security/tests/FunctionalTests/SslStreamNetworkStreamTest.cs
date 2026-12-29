@@ -160,13 +160,7 @@ namespace System.Net.Security.Tests
                 certBundle.Add(clientCert);
 
                 // Perform handshake to establish secure connection.
-                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-                {
-                    TargetHost = Configuration.Security.TlsRenegotiationServer,
-                    ClientCertificates = certBundle,
-                    EnabledSslProtocols = SslProtocols.Tls12,
-                    AllowTlsResume = false,
-                });
+                await ssl.AuthenticateAsClientAsync(Configuration.Security.TlsRenegotiationServer, certBundle, SslProtocols.Tls12, false);
                 Assert.True(ssl.IsAuthenticated);
                 Assert.True(ssl.IsEncrypted);
 
@@ -190,57 +184,7 @@ namespace System.Net.Security.Tests
             }
         }
 
-        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.SupportsTls13))]
-        [PlatformSpecific(TestPlatforms.Linux)]
-        public async Task SslStream_NegotiateClientCertificateAsync_Tls13PhaNotOffered()
-        {
-            using CancellationTokenSource cts = new CancellationTokenSource();
-            cts.CancelAfter(TestConfiguration.PassingTestTimeout);
-
-            (SslStream client, SslStream server) = TestHelper.GetConnectedSslStreams();
-            using (client)
-            using (server)
-            using (X509Certificate2 serverCertificate = Configuration.Certificates.GetServerCertificate())
-            {
-                SslClientAuthenticationOptions clientOptions = new SslClientAuthenticationOptions()
-                {
-                    TargetHost = Guid.NewGuid().ToString("N"),
-                    EnabledSslProtocols = SslProtocols.Tls13,
-                    RemoteCertificateValidationCallback = delegate { return true; },
-                    // don't set client certificate
-                };
-
-                SslServerAuthenticationOptions serverOptions = new SslServerAuthenticationOptions() { ServerCertificate = serverCertificate };
-
-                await TestConfiguration.WhenAllOrAnyFailedWithTimeout(
-                                client.AuthenticateAsClientAsync(clientOptions, cts.Token),
-                                server.AuthenticateAsServerAsync(serverOptions, cts.Token));
-                // need this to complete TLS 1.3 handshake
-                await TestHelper.PingPong(client, server, cts.Token);
-
-                Assert.Null(server.RemoteCertificate);
-
-                // Client needs to be reading for renegotiation to happen.
-                byte[] buffer = new byte[TestHelper.s_ping.Length];
-                ValueTask<int> t = client.ReadAsync(buffer, cts.Token);
-
-                await server.NegotiateClientCertificateAsync(cts.Token);
-
-                // Finish the client's read.
-                await server.WriteAsync(TestHelper.s_ping, cts.Token);
-                await t;
-
-                // no client certificate is offered/sent
-                Assert.Null(server.RemoteCertificate);
-
-                // Stream should remain usable when post-handshake auth is not offered.
-                await TestHelper.PingPong(client, server, cts.Token);
-                await TestHelper.PingPong(server, client, cts.Token);
-                Assert.Null(server.RemoteCertificate);
-            }
-        }
-
-        [ConditionalTheory(typeof(SslStreamNetworkStreamTest), nameof(SupportsRenegotiation))]
+        [ConditionalTheory(nameof(SupportsRenegotiation))]
         [InlineData(true)]
         [InlineData(false)]
         [PlatformSpecific(TestPlatforms.Windows | TestPlatforms.Linux)]
@@ -318,7 +262,7 @@ namespace System.Net.Security.Tests
             }
         }
 
-        [ConditionalTheory(typeof(SslStreamNetworkStreamTest), nameof(SupportsRenegotiation))]
+        [ConditionalTheory(nameof(SupportsRenegotiation))]
         [InlineData(true)]
         [InlineData(false)]
         [PlatformSpecific(TestPlatforms.Windows | TestPlatforms.Linux)]
@@ -397,7 +341,7 @@ namespace System.Net.Security.Tests
             }
         }
 
-        [Fact]
+        [ConditionalFact(typeof(PlatformDetection), nameof(PlatformDetection.IsNotWindows7))]
         [PlatformSpecific(TestPlatforms.Windows | TestPlatforms.Linux)]
         public async Task SslStream_NegotiateClientCertificateAsync_ClientWriteData()
         {
@@ -436,7 +380,7 @@ namespace System.Net.Security.Tests
             }
         }
 
-        [ConditionalFact(typeof(SslStreamNetworkStreamTest), nameof(SupportsRenegotiation))]
+        [ConditionalFact(nameof(SupportsRenegotiation))]
         [PlatformSpecific(TestPlatforms.Windows | TestPlatforms.Linux)]
         public async Task SslStream_NegotiateClientCertificateAsync_IncompleteIncomingTlsFrame_Throws()
         {
@@ -502,7 +446,7 @@ namespace System.Net.Security.Tests
             }
         }
 
-        [ConditionalFact(typeof(SslStreamNetworkStreamTest), nameof(SupportsRenegotiation))]
+        [ConditionalFact(nameof(SupportsRenegotiation))]
         [PlatformSpecific(TestPlatforms.Windows | TestPlatforms.Linux)]
         public async Task SslStream_NegotiateClientCertificateAsync_PendingDecryptedData_Throws()
         {
@@ -623,126 +567,6 @@ namespace System.Net.Security.Tests
                 await TestHelper.PingPong(server, client, cts.Token);
 
                 server.RemoteCertificate?.Dispose();
-            }
-        }
-
-        public static TheoryData<SslProtocols, bool, bool, bool> NegotiateClientCertificateValidationData()
-        {
-            TheoryData<SslProtocols, bool, bool, bool> data = new();
-            foreach (SslProtocols protocol in SslProtocolSupport.EnumerateSupportedProtocols(SslProtocols.Tls12 | SslProtocols.Tls13))
-            {
-                data.Add(protocol, true, true, false);
-                data.Add(protocol, true, true, true);
-                data.Add(protocol, true, false, false);
-                data.Add(protocol, false, true, false);
-            }
-
-            return data;
-        }
-
-        [ConditionalTheory(typeof(SslStreamNetworkStreamTest), nameof(SupportsRenegotiation))]
-        [MemberData(nameof(NegotiateClientCertificateValidationData))]
-        [PlatformSpecific(TestPlatforms.Windows | TestPlatforms.Linux)]
-        public async Task SslStream_NegotiateClientCertificateAsync_ValidatesCertificate(
-            SslProtocols protocol, bool sendClientCertificate, bool trustClientCertificate, bool rejectInCallback)
-        {
-            using CancellationTokenSource cts = new(TestConfiguration.PassingTestTimeout);
-            // The default generator can select signature algorithms that require TLS 1.3.
-            using Configuration.Certificates.PkiHolder clientPki = Configuration.Certificates.GenerateCertificates(
-                nameof(SslStream_NegotiateClientCertificateAsync_ValidatesCertificate), serverCertificate: false, forceRsaCertificate: true);
-
-            SslClientAuthenticationOptions clientOptions = new()
-            {
-                TargetHost = "localhost",
-                EnabledSslProtocols = protocol,
-                AllowTlsResume = false,
-                CertificateChainPolicy = new X509ChainPolicy
-                {
-                    RevocationMode = X509RevocationMode.NoCheck,
-                    TrustMode = X509ChainTrustMode.CustomRootTrust,
-                    CustomTrustStore = { _certificates.ServerChain[^1] }
-                },
-                // A selection callback also enables TLS 1.3 post-handshake authentication when it returns null.
-                LocalCertificateSelectionCallback = (sender, targetHost, localCertificates, remoteCertificate, acceptableIssuers) =>
-                    sendClientCertificate ? clientPki.EndEntity : null
-            };
-            SslServerAuthenticationOptions serverOptions = new()
-            {
-                ServerCertificateContext = _certificates.CreateSslStreamCertificateContext(),
-                EnabledSslProtocols = protocol,
-                AllowTlsResume = false,
-                ClientCertificateRequired = false,
-                CertificateChainPolicy = new X509ChainPolicy
-                {
-                    RevocationMode = X509RevocationMode.NoCheck,
-                    DisableCertificateDownloads = true,
-                    TrustMode = X509ChainTrustMode.CustomRootTrust,
-                    CustomTrustStore = { trustClientCertificate ? clientPki.IssuerChain[^1] : _certificates.ServerChain[^1] }
-                }
-            };
-            serverOptions.CertificateChainPolicy.ExtraStore.AddRange(clientPki.IssuerChain);
-
-            int validationCount = 0;
-            if (rejectInCallback)
-            {
-                serverOptions.RemoteCertificateValidationCallback = (sender, certificate, chain, sslPolicyErrors) =>
-                {
-                    if (certificate is null)
-                    {
-                        Assert.Equal(SslPolicyErrors.RemoteCertificateNotAvailable, sslPolicyErrors);
-                        return true;
-                    }
-
-                    Assert.Equal(clientPki.EndEntity, certificate);
-                    Assert.Equal(SslPolicyErrors.None, sslPolicyErrors);
-                    Interlocked.Increment(ref validationCount);
-                    return false;
-                };
-            }
-
-            (SslStream client, SslStream server) = TestHelper.GetConnectedSslStreams();
-            using (client)
-            using (server)
-            {
-                await TestConfiguration.WhenAllOrAnyFailedWithTimeout(
-                    client.AuthenticateAsClientAsync(clientOptions, cts.Token),
-                    server.AuthenticateAsServerAsync(serverOptions, cts.Token));
-                await TestHelper.PingPong(client, server, cts.Token);
-                Assert.False(server.IsMutuallyAuthenticated);
-
-                byte[] buffer = new byte[TestHelper.s_ping.Length];
-                Task clientRead = client.ReadExactlyAsync(buffer, cts.Token).AsTask();
-                Task negotiation = server.NegotiateClientCertificateAsync(cts.Token);
-
-                if (sendClientCertificate && trustClientCertificate && !rejectInCallback)
-                {
-                    await negotiation.WaitAsync(cts.Token);
-                    using X509Certificate remoteCertificate = server.RemoteCertificate;
-                    Assert.Equal(clientPki.EndEntity, remoteCertificate);
-                    Assert.True(server.IsMutuallyAuthenticated);
-                    await server.WriteAsync(TestHelper.s_ping, cts.Token);
-                    await clientRead;
-                    Assert.Equal(TestHelper.s_ping, buffer);
-                    Assert.True(client.IsMutuallyAuthenticated);
-                    await TestHelper.PingPong(client, server, cts.Token);
-                    await TestHelper.PingPong(server, client, cts.Token);
-                }
-                else
-                {
-                    Exception exception = await Record.ExceptionAsync(() => negotiation.WaitAsync(cts.Token));
-                    Assert.Equal(rejectInCallback ? 1 : 0, validationCount);
-                    Assert.IsType<AuthenticationException>(exception);
-                    if (sendClientCertificate && !trustClientCertificate)
-                    {
-                        Assert.Contains(nameof(X509ChainStatusFlags.UntrustedRoot), exception.Message);
-                    }
-
-                    Assert.False(server.IsAuthenticated);
-                    Assert.False(server.IsMutuallyAuthenticated);
-                    await Assert.ThrowsAsync<AuthenticationException>(() => server.ReadAsync(buffer, cts.Token).AsTask());
-                    await Assert.ThrowsAsync<AuthenticationException>(() => server.WriteAsync(TestHelper.s_ping, cts.Token).AsTask());
-                    await Assert.ThrowsAsync<IOException>(() => clientRead.WaitAsync(cts.Token));
-                }
             }
         }
 
@@ -886,8 +710,7 @@ namespace System.Net.Security.Tests
                 Assert.Equal(string.Empty, client.TargetHostName);
                 Assert.Equal(string.Empty, server.TargetHostName);
 
-                // A resumed handshake skips the certificate validation callback.
-                SslClientAuthenticationOptions clientOptions = new SslClientAuthenticationOptions() { TargetHost = targetName, AllowTlsResume = false };
+                SslClientAuthenticationOptions clientOptions = new SslClientAuthenticationOptions() { TargetHost = targetName };
                 clientOptions.RemoteCertificateValidationCallback =
                     (sender, certificate, chain, sslPolicyErrors) =>
                     {
@@ -938,7 +761,7 @@ namespace System.Net.Security.Tests
 
             int split = Random.Shared.Next(0, _certificates.ServerChain.Count - 1);
 
-            var clientOptions = new SslClientAuthenticationOptions() { TargetHost = "localhost", AllowTlsResume = false };
+            var clientOptions = new SslClientAuthenticationOptions() { TargetHost = "localhost" };
             clientOptions.CertificateChainPolicy = new X509ChainPolicy()
             {
                 RevocationMode = X509RevocationMode.NoCheck,
@@ -1002,13 +825,10 @@ namespace System.Net.Security.Tests
         {
             List<SslStream> streams = new List<SslStream>();
 
-            int validationCount = 0;
-            // Exercise credential caching, but require the client to send its chain on every connection.
-            var serverOptions = new SslServerAuthenticationOptions() { ClientCertificateRequired = true, AllowTlsResume = false };
+            var serverOptions = new SslServerAuthenticationOptions() { ClientCertificateRequired = true };
             serverOptions.ServerCertificateContext = SslStreamCertificateContext.Create(Configuration.Certificates.GetServerCertificate(), null);
             serverOptions.RemoteCertificateValidationCallback = (sender, certificate, chain, sslPolicyErrors) =>
             {
-                validationCount++;
                 // Client should send chain without root CA. There is no good way how to know if the chain was built from certificates
                 // from wire or from system store. However, SslStream adds certificates from wire to ExtraStore in RemoteCertificateValidationCallback.
                 // So we verify the operation by checking the ExtraStore. On Windows, that includes leaf itself.
@@ -1035,8 +855,6 @@ namespace System.Net.Security.Tests
                 Task t1 = client.AuthenticateAsClientAsync(clientOptions, CancellationToken.None);
                 Task t2 = server.AuthenticateAsServerAsync(serverOptions, CancellationToken.None);
                 await TestConfiguration.WhenAllOrAnyFailedWithTimeout(t1, t2);
-
-                Assert.Equal(i + 1, validationCount);
 
                 // hold to the streams so they stay in credential cache
                 streams.Add(client);

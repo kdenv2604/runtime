@@ -100,7 +100,10 @@ namespace System.Net.Sockets
                     throw new InvalidOperationException(SR.net_tcplistener_mustbestopped);
                 }
 
-                _serverSocket?.ExclusiveAddressUse = value;
+                if (_serverSocket != null)
+                {
+                    _serverSocket.ExclusiveAddressUse = value;
+                }
                 _exclusiveAddressUse = value;
             }
         }
@@ -287,6 +290,8 @@ namespace System.Net.Sockets
 
         private TResult EndAcceptCore<TResult>(IAsyncResult asyncResult)
         {
+            if (!Socket.OSSupportsThreads) throw new PlatformNotSupportedException(); // TODO remove with https://github.com/dotnet/runtime/pull/107185
+
             try
             {
                 return TaskToAsyncResult.End<TResult>(asyncResult);

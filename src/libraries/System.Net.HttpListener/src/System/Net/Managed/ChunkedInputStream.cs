@@ -112,6 +112,16 @@ namespace System.Net
             return ares;
         }
 
+        // Issues the inner base-stream read in a loop. base.BeginReadCore's real-network-read path
+        // (NetworkStream/SslStream) reliably sets IAsyncResult.CompletedSynchronously to true
+        // *before* invoking the callback when the read completes inline; its buffered/short-circuit
+        // paths instead return a HttpStreamAsyncResult whose Complete() always dispatches the
+        // callback via Task.Run (i.e. always on a fresh stack) and whose CompletedSynchronously is
+        // always false. Either way, it's safe to let a "CompletedSynchronously == false" result be
+        // handled by OnRead: that only happens when there's genuinely no risk of unbounded stack
+        // growth. "CompletedSynchronously == true" results are processed right here, in a loop,
+        // instead of recursing into OnRead -> BeginReadCore -> OnRead -> ..., which could otherwise
+        // grow the stack without bound for a chunked body made of many immediately-available chunks.
         private void ReadNextChunkFragment(ReadBufferState rb)
         {
             while (true)
@@ -130,6 +140,7 @@ namespace System.Net
 
                 if (!baseAres.CompletedSynchronously)
                 {
+                    // OnRead will process this once the real read completes.
                     return;
                 }
 
@@ -144,6 +155,10 @@ namespace System.Net
         {
             if (base_ares.CompletedSynchronously)
             {
+                // The ReadNextChunkFragment loop that issued this read is still on the stack and
+                // will process the result itself; returning here (instead of processing again)
+                // avoids double-processing and avoids recursing back into BeginReadCore from this
+                // callback.
                 return;
             }
 
@@ -154,6 +169,9 @@ namespace System.Net
             }
         }
 
+        // Returns true if another inner read should be issued (either by looping, if called from
+        // there, or via the fresh call above); false once the outer HttpStreamAsyncResult has been
+        // completed (successfully or with an error) and no further reads are needed.
         private bool ProcessChunkFragment(IAsyncResult base_ares, ReadBufferState rb)
         {
             HttpStreamAsyncResult ares = rb.Ares;

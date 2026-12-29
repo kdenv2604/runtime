@@ -222,7 +222,7 @@ namespace Microsoft.Extensions.Logging
         {
             if (index < 0 || index > _valueNames.Count)
             {
-                throw new IndexOutOfRangeException();
+                throw new IndexOutOfRangeException(nameof(index));
             }
 
             if (_valueNames.Count > index)

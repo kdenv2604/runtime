@@ -24,7 +24,7 @@ namespace Internal.TypeSystem.Ecma
 
         public TypeDesc GetSystemType()
         {
-            MetadataType systemType = _module.Context.SystemModule.GetType("System"u8, "Type"u8);
+            MetadataType systemType = _module.Context.SystemModule.GetType("System", "Type");
             return systemType;
         }
 
@@ -88,9 +88,9 @@ namespace Internal.TypeSystem.Ecma
         {
             var metadataType = type as MetadataType;
             return metadataType != null
-                && metadataType.Name == "Type"u8
+                && metadataType.Name == "Type"
                 && metadataType.Module == _module.Context.SystemModule
-                && metadataType.Namespace == "System"u8;
+                && metadataType.Namespace == "System";
         }
     }
 }

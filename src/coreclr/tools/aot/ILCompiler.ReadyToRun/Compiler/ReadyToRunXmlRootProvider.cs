@@ -12,7 +12,6 @@ using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Threading.Tasks;
 using System.Xml.XPath;
-using ILCompiler.Dataflow;
 using Internal.JitInterface;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
@@ -111,24 +110,20 @@ namespace ILCompiler
             private void PreserveMethodsOnType(TypeDesc type)
             {
                 MetadataType typeWithMethods = (MetadataType)type;
-                bool skipCanonicalInstantiation = ReadyToRunLibraryRootProvider.SkipCanonicalInstantiation(typeWithMethods);
                 if (type.HasInstantiation)
                 {
-                    if (skipCanonicalInstantiation)
-                        return;
-
-                    typeWithMethods = ReadyToRunLibraryRootProvider.InstantiateTypeIfPossible(typeWithMethods);
+                    typeWithMethods = ReadyToRunLibraryRootProvider.InstantiateIfPossible(typeWithMethods);
                     if (typeWithMethods == null)
                         return;
                 }
 
                 foreach (MethodDesc method in typeWithMethods.GetAllMethods())
                 {
-                    RootMethod(method, skipCanonicalInstantiation);
+                    RootMethod(method);
                 }
             }
 
-            private void RootMethod(MethodDesc method, bool skipCanonicalInstantiation)
+            private void RootMethod(MethodDesc method)
             {
                 // Skip methods with no IL
                 if (method.IsAbstract)
@@ -137,15 +132,10 @@ namespace ILCompiler
                 if (method.IsInternalCall)
                     return;
 
-                bool methodHasInstantiation = method.HasInstantiation;
-                if ((method.OwningType.HasInstantiation || methodHasInstantiation)
-                    && ReadyToRunLibraryRootProvider.SkipCanonicalInstantiation(method, skipCanonicalInstantiation))
-                    return;
-
                 MethodDesc methodToRoot = method;
-                if (methodHasInstantiation)
+                if (method.HasInstantiation)
                 {
-                    methodToRoot = ReadyToRunLibraryRootProvider.InstantiateMethodIfPossible(method);
+                    methodToRoot = ReadyToRunLibraryRootProvider.InstantiateIfPossible(method);
 
                     if (methodToRoot == null)
                         return;
@@ -177,7 +167,7 @@ namespace ILCompiler
                     string fullname = GetFullName(namespaceNav);
                     foreach (DefType type in assembly.GetAllTypes())
                     {
-                        if (!type.Namespace.StringEquals(fullname))
+                        if (type.Namespace != fullname)
                             continue;
 
                         ProcessType(type, nav);
@@ -194,27 +184,20 @@ namespace ILCompiler
                 }
                 else
                 {
-                    bool skipCanonicalInstantiation = ReadyToRunLibraryRootProvider.SkipCanonicalInstantiation((MetadataType)type);
-                    ProcessTypeChildren(type, nav, skipCanonicalInstantiation);
+                    ProcessTypeChildren(type, nav);
                 }
             }
 
             protected override void ProcessMethod(TypeDesc type, MethodDesc method, XPathNavigator nav, object customData)
             {
                 MetadataType typeWithMethods = (MetadataType)type;
-                bool skipCanonicalInstantiation = (bool)customData;
                 if (type.HasInstantiation)
                 {
-                    if (skipCanonicalInstantiation)
-                        return;
-
-                    InstantiatedType instantiated = ReadyToRunLibraryRootProvider.InstantiateTypeIfPossible(typeWithMethods);
-                    if (instantiated is null)
-                        return;
+                    InstantiatedType instantiated = ReadyToRunLibraryRootProvider.InstantiateIfPossible(typeWithMethods);
                     method = method.Context.GetMethodForInstantiatedType(method, instantiated);
                 }
 
-                RootMethod(method, skipCanonicalInstantiation);
+                RootMethod(method);
             }
 
             private static TypePreserve GetTypePreserve(XPathNavigator nav)

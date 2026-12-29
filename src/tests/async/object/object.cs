@@ -9,9 +9,9 @@ using Xunit;
 public class Async2Object
 {
     [Fact]
-    public static async Task<int> TestEntryPoint()
+    public static int TestEntryPoint()
     {
-        return (int)(await AsyncTestEntryPoint(100));
+        return (int)AsyncTestEntryPoint(100).Result;
     }
 
     [System.Runtime.CompilerServices.RuntimeAsyncMethodGeneration(false)]

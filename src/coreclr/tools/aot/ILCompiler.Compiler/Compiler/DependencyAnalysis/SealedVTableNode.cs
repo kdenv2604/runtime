@@ -8,7 +8,6 @@ using System.Diagnostics;
 using Internal.Runtime;
 using Internal.Text;
 using Internal.TypeSystem;
-using ILCompiler.DependencyAnalysisFramework;
 
 namespace ILCompiler.DependencyAnalysis
 {
@@ -35,7 +34,7 @@ namespace ILCompiler.DependencyAnalysis
 
         public virtual void AppendMangledName(NameMangler nameMangler, Utf8StringBuilder sb)
         {
-            sb.Append(nameMangler.CompilationUnitPrefix).Append("__SealedVTable_"u8).Append(nameMangler.NodeMangler.MethodTable(_type));
+            sb.Append(nameMangler.CompilationUnitPrefix + "__SealedVTable_" + nameMangler.NodeMangler.MethodTable(_type));
         }
 
         int ISymbolNode.Offset => 0;
@@ -245,24 +244,20 @@ namespace ILCompiler.DependencyAnalysis
             return true;
         }
 
-        protected override void ComputeNonRelocationBasedDependencies(DependencySink sink, NodeFactory factory)
+        protected override DependencyList ComputeNonRelocationBasedDependencies(NodeFactory factory)
         {
             BuildSealedVTableSlots(factory, relocsOnly: true);
 
-            if (_nonRelocationDependencies is not null)
-            {
-                foreach (DependencyListEntry dependency in _nonRelocationDependencies)
-                {
-                    sink.Add(dependency);
-                }
-            }
+            var result = new DependencyList(_nonRelocationDependencies ?? []);
 
             // When building the sealed vtable, we consult the vtable layout of these types
             TypeDesc declType = _type.GetClosestDefType();
-            sink.Add(factory.VTable(declType), "VTable of the type");
+            result.Add(factory.VTable(declType), "VTable of the type");
 
             foreach (var interfaceType in declType.RuntimeInterfaces)
-                sink.Add(factory.VTable(interfaceType), "VTable of the interface");
+                result.Add(factory.VTable(interfaceType), "VTable of the interface");
+
+            return result;
         }
 
         public override ObjectData GetData(NodeFactory factory, bool relocsOnly)
@@ -279,19 +274,9 @@ namespace ILCompiler.DependencyAnalysis
 
                 for (int i = 0; i < _sealedVTableEntries.Count; i++)
                 {
-                    // TODO: shared IDynamicInterfaceCastable methods are problematic on WASM
-                    if (factory.Target.IsWasm && isSharedDynamicInterfaceCastableImpl)
-                    {
-                        objData.EmitZeroPointer();
-                        continue;
-                    }
-
                     IMethodNode relocTarget = _sealedVTableEntries[i].Target;
 
-                    int requiresInstantiatingThunkFlag = factory.Target.IsWasm
-                        ? DispatchMapCodePointerFlags.RequiresInstantiatingThunkFlagWasm
-                        : DispatchMapCodePointerFlags.RequiresInstantiatingThunkFlag;
-                    int delta = isSharedDynamicInterfaceCastableImpl ? requiresInstantiatingThunkFlag : 0;
+                    int delta = isSharedDynamicInterfaceCastableImpl ? DispatchMapCodePointerFlags.RequiresInstantiatingThunkFlag : 0;
 
                     if (factory.Target.SupportsRelativePointers)
                         objData.EmitReloc(relocTarget, RelocType.IMAGE_REL_BASED_RELPTR32, delta);

@@ -11,10 +11,7 @@ namespace System.IO.Tests
         [Fact]
         public static void ConfigSwitchIsHonored()
         {
-            bool expected = OperatingSystem.IsWindows() ||
-                (OperatingSystem.IsIOS() && !OperatingSystem.IsMacCatalyst()) ||
-                OperatingSystem.IsTvOS();
-            Assert.Equal(expected, PlatformDetection.IsFileLockingEnabled);
+            Assert.Equal(OperatingSystem.IsWindows(), PlatformDetection.IsFileLockingEnabled);
         }
     }
 }

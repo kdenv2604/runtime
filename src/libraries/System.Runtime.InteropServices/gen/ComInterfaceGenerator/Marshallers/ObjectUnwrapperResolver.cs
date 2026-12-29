@@ -1,11 +1,16 @@
 ﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using static Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
+using static Microsoft.Interop.SyntaxFactoryExtensions;
 
 namespace Microsoft.Interop
 {
-    internal sealed record ObjectUnwrapperInfo(string UnwrapperType) : MarshallingInfo;
+    internal sealed record ObjectUnwrapperInfo(TypeSyntax UnwrapperType) : MarshallingInfo;
 
     internal sealed class ObjectUnwrapperResolver : IMarshallingGeneratorResolver
     {
@@ -26,18 +31,30 @@ namespace Microsoft.Interop
         private sealed class Marshaller : IUnboundMarshallingGenerator
         {
             public ManagedTypeInfo AsNativeType(TypePositionInfo info) => new PointerTypeInfo("void*", "void*", false);
-            public void Generate(IndentedTextWriter writer, TypePositionInfo info, StubCodeContext codeContext, StubIdentifierContext context)
+            public IEnumerable<StatementSyntax> Generate(TypePositionInfo info, StubCodeContext codeContext, StubIdentifierContext context)
             {
                 Debug.Assert(info.MarshallingAttributeInfo is ObjectUnwrapperInfo);
-                string unwrapperType = ((ObjectUnwrapperInfo)info.MarshallingAttributeInfo).UnwrapperType;
+                TypeSyntax unwrapperType = ((ObjectUnwrapperInfo)info.MarshallingAttributeInfo).UnwrapperType;
                 if (context.CurrentStage != StubIdentifierContext.Stage.Unmarshal)
                 {
-                    return;
+                    yield break;
                 }
 
                 (string managedIdentifier, string nativeIdentifier) = context.GetIdentifiers(info);
 
-                writer.WriteLine($"{managedIdentifier} = ({info.ManagedType.FullTypeName}){TypeNames.GlobalAlias}{TypeNames.UnmanagedObjectUnwrapper}.GetObjectForUnmanagedWrapper<{unwrapperType}>({nativeIdentifier});");
+                // <managed> = (<managedType>)UnmanagedObjectUnwrapper.GetObjectFormUnmanagedWrapper<TUnmanagedUnwrapper>(<native>);
+                yield return AssignmentStatement(
+                        IdentifierName(managedIdentifier),
+                        CastExpression(
+                            info.ManagedType.Syntax,
+                            MethodInvocation(
+                                    TypeSyntaxes.UnmanagedObjectUnwrapper,
+                                    GenericName(Identifier("GetObjectForUnmanagedWrapper"))
+                                        .WithTypeArgumentList(
+                                            TypeArgumentList(
+                                                SingletonSeparatedList(
+                                                    unwrapperType))),
+                                    Argument(IdentifierName(nativeIdentifier)))));
             }
 
             public SignatureBehavior GetNativeSignatureBehavior(TypePositionInfo info) => SignatureBehavior.NativeType;

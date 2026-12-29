@@ -12,8 +12,6 @@ using ILLink.Shared.TrimAnalysis;
 using Internal.TypeSystem;
 
 using DependencyList = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.DependencyList;
-using DependencyListEntry = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.DependencyListEntry;
-using IDependencySink = ILCompiler.DependencyAnalysisFramework.DependencyNodeCore<ILCompiler.DependencyAnalysis.NodeFactory>.IDependencySink;
 using MultiValue = ILLink.Shared.DataFlow.ValueSet<ILLink.Shared.DataFlow.SingleValue>;
 
 #nullable enable
@@ -22,78 +20,39 @@ namespace ILCompiler.Dataflow
 {
     internal static class GenericArgumentDataFlow
     {
-        public static void ProcessGenericArgumentDataFlow(
-            IDependencySink dependencies,
-            NodeFactory factory,
-            in MessageOrigin origin,
-            TypeDesc type,
-            TypeDesc contextType,
-            bool suppressTrimAnalysisWarnings = false,
-            bool suppressAotAnalysisWarnings = false)
+        public static void ProcessGenericArgumentDataFlow(ref DependencyList dependencies, NodeFactory factory, in MessageOrigin origin, TypeDesc type, TypeDesc contextType)
         {
-            ProcessGenericArgumentDataFlow(
-                dependencies,
-                factory,
-                origin,
-                type,
-                contextType.Instantiation,
-                Instantiation.Empty,
-                suppressTrimAnalysisWarnings,
-                suppressAotAnalysisWarnings);
+            ProcessGenericArgumentDataFlow(ref dependencies, factory, origin, type, contextType.Instantiation, Instantiation.Empty);
         }
 
-        public static void ProcessGenericArgumentDataFlow(IDependencySink dependencies, NodeFactory factory, in MessageOrigin origin, TypeDesc type, MethodDesc contextMethod)
+        public static void ProcessGenericArgumentDataFlow(ref DependencyList dependencies, NodeFactory factory, in MessageOrigin origin, TypeDesc type, MethodDesc contextMethod)
         {
-            ProcessGenericArgumentDataFlow(dependencies, factory, origin, type, contextMethod.OwningType.Instantiation, contextMethod.Instantiation);
+            ProcessGenericArgumentDataFlow(ref dependencies, factory, origin, type, contextMethod.OwningType.Instantiation, contextMethod.Instantiation);
         }
 
-        public static void ProcessGenericArgumentDataFlow(
-            IDependencySink dependencies,
-            NodeFactory factory,
-            in MessageOrigin origin,
-            TypeDesc type,
-            Instantiation typeContext,
-            Instantiation methodContext,
-            bool suppressTrimAnalysisWarnings = false,
-            bool suppressAotAnalysisWarnings = false)
+        private static void ProcessGenericArgumentDataFlow(ref DependencyList dependencies, NodeFactory factory, in MessageOrigin origin, TypeDesc type, Instantiation typeContext, Instantiation methodContext)
         {
             if (!type.HasInstantiation)
                 return;
 
             TypeDesc instantiatedType = type.InstantiateSignature(typeContext, methodContext);
 
-#if ILTRIM
-            Logger logger = factory.Logger;
-            FlowAnnotations flowAnnotations = factory.FlowAnnotations;
-#else
             var mdManager = (UsageBasedMetadataManager)factory.MetadataManager;
-            Logger logger = mdManager.Logger;
-            FlowAnnotations flowAnnotations = mdManager.FlowAnnotations;
-#endif
 
             var diagnosticContext = new DiagnosticContext(
                 origin,
-                suppressTrimmerDiagnostics: suppressTrimAnalysisWarnings || logger.ShouldSuppressAnalysisWarningsForRequires(origin.MemberDefinition, DiagnosticUtilities.RequiresUnreferencedCodeAttribute),
-                suppressAotDiagnostics: suppressAotAnalysisWarnings || logger.ShouldSuppressAnalysisWarningsForRequires(origin.MemberDefinition, DiagnosticUtilities.RequiresDynamicCodeAttribute),
-                suppressSingleFileDiagnostics: logger.ShouldSuppressAnalysisWarningsForRequires(origin.MemberDefinition, DiagnosticUtilities.RequiresAssemblyFilesAttribute),
-                logger: logger);
-            var reflectionMarker = new ReflectionMarker(
-                logger,
-                factory,
-                flowAnnotations,
-                typeHierarchyDataFlowOrigin: null,
-                enabled: true,
-                suppressTrimAnalysisWarnings: suppressTrimAnalysisWarnings,
-                suppressAotAnalysisWarnings: suppressAotAnalysisWarnings);
+                !mdManager.Logger.ShouldSuppressAnalysisWarningsForRequires(origin.MemberDefinition, DiagnosticUtilities.RequiresUnreferencedCodeAttribute),
+                mdManager.Logger);
+            var reflectionMarker = new ReflectionMarker(mdManager.Logger, factory, mdManager.FlowAnnotations, typeHierarchyDataFlowOrigin: null, enabled: true);
 
             ProcessGenericArgumentDataFlow(diagnosticContext, reflectionMarker, instantiatedType);
 
             if (reflectionMarker.Dependencies.Count > 0)
             {
-                foreach (DependencyListEntry dependency in reflectionMarker.Dependencies)
-                {
-                    dependencies.Add(dependency);
-                }
+                if (dependencies == null)
+                    dependencies = reflectionMarker.Dependencies;
+                else
+                    dependencies.AddRange(reflectionMarker.Dependencies);
             }
         }
 
@@ -134,7 +93,7 @@ namespace ILCompiler.Dataflow
                     var genericParameterValue = reflectionMarker.Annotations.GetGenericParameterValue(genericParameter);
                     Debug.Assert(genericParameterValue.DynamicallyAccessedMemberTypes != DynamicallyAccessedMemberTypes.None);
                     MultiValue genericArgumentValue = reflectionMarker.Annotations.GetTypeValueFromGenericArgument(genericArgument);
-                    var requireDynamicallyAccessedMembersAction = new RequireDynamicallyAccessedMembersAction(reflectionMarker, diagnosticContext, genericParameter);
+                    var requireDynamicallyAccessedMembersAction = new RequireDynamicallyAccessedMembersAction(reflectionMarker, diagnosticContext, genericParameter.GetDisplayName());
                     requireDynamicallyAccessedMembersAction.Invoke(genericArgumentValue, genericParameterValue);
                 }
 
@@ -157,8 +116,6 @@ namespace ILCompiler.Dataflow
             {
                 if (flowAnnotations.HasGenericParameterAnnotation(method))
                     return true;
-
-                // No need to check for new constraint, because we handle that as DAMT.PublicParameterlessConstructor.
 
                 foreach (TypeDesc typeParameter in method.Instantiation)
                 {
@@ -184,8 +141,6 @@ namespace ILCompiler.Dataflow
         {
             if (flowAnnotations.HasGenericParameterAnnotation(type))
                 return true;
-
-            // No need to check for new constraint, because we handle that as DAMT.PublicParameterlessConstructor.
 
             if (type.HasInstantiation)
             {

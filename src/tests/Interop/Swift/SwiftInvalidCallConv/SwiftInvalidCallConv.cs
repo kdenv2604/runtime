@@ -7,9 +7,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Swift;
 using System.Numerics;
 using Xunit;
-using TestLibrary;
 
-[PlatformSpecific(TestPlatforms.AnyApple)]
 public class InvalidCallingConvTests
 {
     // Dummy class with a dummy attribute
@@ -19,27 +17,27 @@ public class InvalidCallingConvTests
     }
     private const string SwiftLib = "libSwiftInvalidCallConv.dylib";
 
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvSwift) })]
     [DllImport(SwiftLib, EntryPoint = "$s20SwiftInvalidCallConv10simpleFuncyyF")]
     public static extern void FuncWithTwoSelfParameters(SwiftSelf self1, SwiftSelf self2);
 
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvSwift) })]
     [DllImport(SwiftLib, EntryPoint = "$s20SwiftInvalidCallConv10simpleFuncyyF")]
     public static extern void FuncWithTwoErrorParameters(ref SwiftError error1, ref SwiftError error2);
 
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvSwift) })]
     [DllImport(SwiftLib, EntryPoint = "$s20SwiftInvalidCallConv10simpleFuncyyF")]
     public static extern void FuncWithMixedParameters(SwiftSelf self1, SwiftSelf self2, ref SwiftError error1, ref SwiftError error2);
 
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvSwift) })]
     [DllImport(SwiftLib, EntryPoint = "$s20SwiftInvalidCallConv10simpleFuncyyF")]
     public static extern void FuncWithSwiftErrorAsArg(SwiftError error1);
 
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvSwift) })]
     [DllImport(SwiftLib, EntryPoint = "$s20SwiftInvalidCallConv10simpleFuncyyF")]
     public static extern void FuncWithNonPrimitiveArg(StringClass arg1);
 
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    [UnmanagedCallConv(CallConvs = new Type[] { typeof(CallConvSwift) })]
     [DllImport(SwiftLib, EntryPoint = "$s20SwiftInvalidCallConv10simpleFuncyyF")]
     public static extern void FuncWithSIMDArg(Vector4 vec);
 
@@ -82,10 +80,7 @@ public class InvalidCallingConvTests
         // Invalid due to a non-primitive argument.
         StringClass arg1 = new StringClass();
         arg1.value = "fail";
-        Exception ex = Assert.ThrowsAny<Exception>(() => FuncWithNonPrimitiveArg(arg1));
-        Assert.True(
-            ex is InvalidProgramException or MarshalDirectiveException or PlatformNotSupportedException,
-            $"Unexpected exception type: {ex.GetType().FullName}");
+        Assert.Throws<InvalidProgramException>(() => FuncWithNonPrimitiveArg(arg1));
     }
 
     [Fact]

@@ -26,11 +26,6 @@ int JitHost::getIntConfigValue(const char* name, int defaultValue)
 {
     WRAPPER_NO_CONTRACT;
 
-    if (!strcmp(name, "EnableHWIntrinsic"))
-    {
-        return g_pConfig->EnableHWIntrinsic() ? 1 : 0;
-    }
-
     StackSString str;
     SString(SString::Utf8Literal, name).ConvertToUnicode(str);
 
@@ -59,25 +54,27 @@ const char* JitHost::getStringConfigValue(const char* name)
         return nullptr;
     }
 
-    size_t sourceLength = u16_strlen(allocatedStr) + 1;
-    size_t length = minipal_get_length_utf16_to_utf8((const CHAR16_T*)allocatedStr, sourceLength, 0);
-    if (length == 0)
+    bool allAscii;
+    DWORD length;
+    HRESULT hr = FString::Unicode_Utf8_Length(allocatedStr, &allAscii, &length);
+    if (FAILED(hr))
     {
         CLRConfig::FreeConfigString(allocatedStr);
         return nullptr;
     }
 
-    AStringHolder utf8Result(new char[length]);
-    size_t converted = minipal_convert_utf16_to_utf8((const CHAR16_T*)allocatedStr, sourceLength, utf8Result, length, 0);
+    NewArrayHolder<char> utf8Result = new char[length + 1];
+    hr = FString::Unicode_Utf8(allocatedStr, allAscii, utf8Result, length);
+    utf8Result[length] = '\0';
 
     CLRConfig::FreeConfigString(allocatedStr);
 
-    if (converted == 0)
+    if (FAILED(hr))
     {
         return nullptr;
     }
 
-    return utf8Result.Detach();
+    return utf8Result.Extract();
 }
 
 void JitHost::freeStringConfigValue(const char* value)

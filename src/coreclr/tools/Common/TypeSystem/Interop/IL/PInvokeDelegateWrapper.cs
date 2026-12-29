@@ -3,12 +3,9 @@
 
 using System;
 using System.Collections.Generic;
-using System.Threading;
-
 using Internal.IL.Stubs;
-using Internal.Text;
-
 using Debug = System.Diagnostics.Debug;
+using System.Threading;
 
 namespace Internal.TypeSystem.Interop
 {
@@ -29,11 +26,11 @@ namespace Internal.TypeSystem.Interop
             get;
         }
 
-        public override Utf8Span Name
+        public override string Name
         {
             get
             {
-                return "PInvokeDelegateWrapper__"u8.Append(DelegateType.Name);
+                return "PInvokeDelegateWrapper__" + DelegateType.Name;
             }
         }
 
@@ -45,11 +42,11 @@ namespace Internal.TypeSystem.Interop
             }
         }
 
-        public override Utf8Span Namespace
+        public override string Namespace
         {
             get
             {
-                return "Internal.CompilerGenerated"u8;
+                return "Internal.CompilerGenerated";
             }
         }
 
@@ -85,22 +82,6 @@ namespace Internal.TypeSystem.Interop
             }
         }
 
-        public override bool IsExtendedLayout
-        {
-            get
-            {
-                return false;
-            }
-        }
-
-        public override bool IsAutoLayout
-        {
-            get
-            {
-                return true;
-            }
-        }
-
         public override bool IsBeforeFieldInit
         {
             get
@@ -109,7 +90,15 @@ namespace Internal.TypeSystem.Interop
             }
         }
 
-        public override MetadataType BaseType
+        public override MetadataType MetadataBaseType
+        {
+            get
+            {
+                return InteropTypes.GetNativeFunctionPointerWrapper(Context);
+            }
+        }
+
+        public override DefType BaseType
         {
             get
             {
@@ -133,7 +122,7 @@ namespace Internal.TypeSystem.Interop
             }
         }
 
-        public override MetadataType ContainingType
+        public override DefType ContainingType
         {
             get
             {
@@ -183,7 +172,7 @@ namespace Internal.TypeSystem.Interop
             return Array.Empty<MetadataType>();
         }
 
-        public override MetadataType GetNestedType(Utf8Span name)
+        public override MetadataType GetNestedType(string name)
         {
             return null;
         }
@@ -193,25 +182,33 @@ namespace Internal.TypeSystem.Interop
             return Array.Empty<MethodImplRecord>();
         }
 
-        public override MethodImplRecord[] FindMethodsImplWithMatchingDeclName(Utf8Span name)
+        public override MethodImplRecord[] FindMethodsImplWithMatchingDeclName(string name)
         {
             return Array.Empty<MethodImplRecord>();
         }
 
         private int _hashCode;
 
-        private int InitializeHashCode()
+        private void InitializeHashCode()
         {
-            return _hashCode = VersionResilientHashCode.NameHashCode(Namespace, Name);
+            var hashCodeBuilder = new Internal.NativeFormat.TypeHashingAlgorithms.HashCodeBuilder(Namespace);
+
+            if (Namespace.Length > 0)
+            {
+                hashCodeBuilder.Append(".");
+            }
+
+            hashCodeBuilder.Append(Name);
+            _hashCode = hashCodeBuilder.ToHashCode();
         }
 
         public override int GetHashCode()
         {
-            if (_hashCode != 0)
+            if (_hashCode == 0)
             {
-                return _hashCode;
+                InitializeHashCode();
             }
-            return InitializeHashCode();
+            return _hashCode;
         }
 
         protected override TypeFlags ComputeTypeFlags(TypeFlags mask)
@@ -232,6 +229,12 @@ namespace Internal.TypeSystem.Interop
             flags |= TypeFlags.AttributeCacheComputed;
 
             return flags;
+        }
+
+        public override int GetInlineArrayLength()
+        {
+            Debug.Fail("if this can be an inline array, implement GetInlineArrayLength");
+            throw new InvalidOperationException();
         }
 
         private MethodDesc[] _methods;

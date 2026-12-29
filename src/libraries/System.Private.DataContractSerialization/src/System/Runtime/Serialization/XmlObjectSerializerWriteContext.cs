@@ -95,7 +95,7 @@ namespace System.Runtime.Serialization
         {
             if (writeXsiType)
             {
-                Type declaredType = typeof(object);
+                Type declaredType = Globals.TypeOfObject;
                 SerializeWithXsiType(xmlWriter, obj, obj.GetType().TypeHandle, null/*type*/, -1, declaredType.TypeHandle, declaredType);
             }
             else if (isDeclaredType)
@@ -564,7 +564,7 @@ namespace System.Runtime.Serialization
                 }
                 else
                 {
-                    InternalSerializeReference(xmlWriter, obj, false /*isDeclaredType*/, false /*writeXsiType*/, -1, typeof(object).TypeHandle);
+                    InternalSerializeReference(xmlWriter, obj, false /*isDeclaredType*/, false /*writeXsiType*/, -1, Globals.TypeOfObject.TypeHandle);
                 }
 
                 xmlWriter.WriteEndElement();
@@ -709,19 +709,19 @@ namespace System.Runtime.Serialization
                 return;
 
             Type dataType = dataNode.DataType;
-            if (dataType == typeof(ClassDataNode))
+            if (dataType == Globals.TypeOfClassDataNode)
                 WriteExtensionClassData(xmlWriter, (ClassDataNode)dataNode);
-            else if (dataType == typeof(CollectionDataNode))
+            else if (dataType == Globals.TypeOfCollectionDataNode)
                 WriteExtensionCollectionData(xmlWriter, (CollectionDataNode)dataNode);
-            else if (dataType == typeof(XmlDataNode))
+            else if (dataType == Globals.TypeOfXmlDataNode)
                 WriteExtensionXmlData(xmlWriter, (XmlDataNode)dataNode);
-            else if (dataType == typeof(ISerializableDataNode))
+            else if (dataType == Globals.TypeOfISerializableDataNode)
                 WriteExtensionISerializableData(xmlWriter, (ISerializableDataNode)dataNode);
             else
             {
                 WriteExtensionDataTypeInfo(xmlWriter, dataNode);
 
-                if (dataType == typeof(object))
+                if (dataType == Globals.TypeOfObject)
                 {
                     // NOTE: serialize value in DataNode<object> since it may contain non-primitive
                     // deserialized object (ex. empty class)
@@ -744,7 +744,7 @@ namespace System.Runtime.Serialization
             if (o == null)
                 return false;
 
-            Type declaredType = (dataNode.DataContractName == null) ? o.GetType() : typeof(object);
+            Type declaredType = (dataNode.DataContractName == null) ? o.GetType() : Globals.TypeOfObject;
             InternalSerialize(xmlWriter, o, false /*isDeclaredType*/, false /*writeXsiType*/, -1, declaredType.TypeHandle);
             return true;
         }

@@ -1,10 +1,11 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-// ============================================================================
+//
 // File: VirtualCallStub.h
 //
 // See code:VirtualCallStubManager for details
+//
 // ============================================================================
 
 #ifndef _VIRTUAL_CALL_STUB_H
@@ -43,7 +44,6 @@ extern "C" PCODE STDCALL VSD_ResolveWorker(TransitionBlock * pTransitionBlock,
 #endif
                                            );
 
-extern "C" PCODE STDCALL VSD_ResolveWorkerForInterfaceLookupSlot(TransitionBlock * pTransitionBlock, TADDR siteAddrForRegisterIndirect);
 
 /////////////////////////////////////////////////////////////////////////////////////
 #if defined(TARGET_X86) || defined(TARGET_AMD64)
@@ -111,8 +111,8 @@ private:
     // In these cases all calls are made by the platform equivalent of "call [addr]".
     //
     // DelegateCallSite are particular in that they can come in a variety of forms:
-    // a direct delegate call has a sequence defined by the jit but a multicast delegate
-    // is defined in a stub and has a different shape
+    // a direct delegate call has a sequence defined by the jit but a multicast or wrapper delegate
+    // are defined in a stub and have a different shape
     //
     PTR_PCODE       m_siteAddr;     // Stores the address of an indirection cell
     PCODE           m_returnAddr;
@@ -283,7 +283,6 @@ public:
 #endif
           m_loaderAllocator(NULL),
           m_initialReservedMemForHeaps(NULL),
-          m_initialReservedMemForHeapsSize(0),
           m_FreeIndCellList(NULL),
           m_RecycledIndCellList(NULL),
           indcell_heap(NULL),
@@ -322,7 +321,7 @@ public:
     static BOOL isStubStatic(PCODE addr)
     {
         WRAPPER_NO_CONTRACT;
-
+        
 #ifdef FEATURE_CACHED_INTERFACE_DISPATCH
         if (isCachedInterfaceDispatchStub(addr))
             return TRUE;
@@ -413,7 +412,7 @@ private:
     ResolveHolder *GenerateResolveStub(PCODE addrOfResolver,
                                        PCODE addrOfPatcher,
                                        size_t dispatchToken
-#ifdef TARGET_X86
+#if defined(TARGET_X86) && !defined(UNIX_X86_ABI)
                                        , size_t stackArgumentsSize
 #endif
                                        );
@@ -544,7 +543,6 @@ private:
     PTR_LoaderAllocator m_loaderAllocator;
 
     BYTE *          m_initialReservedMemForHeaps;
-    size_t          m_initialReservedMemForHeapsSize;
 
     static const UINT32 INDCELLS_PER_BLOCK = 32;    // 32 indirection cells per block.
 
@@ -578,13 +576,13 @@ private:
     // This methods returns the a cell from ppList. It returns NULL if the list is empty.
     BYTE * GetOneIndCell(BYTE ** ppList)
     {
-        CONTRACTL {
+        CONTRACT (BYTE*) {
             NOTHROW;
             GC_NOTRIGGER;
             MODE_ANY;
             PRECONDITION(CheckPointer(ppList));
             PRECONDITION(m_indCellLock.OwnedByCurrentThread());
-        } CONTRACTL_END;
+        } CONTRACT_END;
 
         BYTE * temp = *ppList;
 
@@ -592,10 +590,10 @@ private:
         {
             BYTE * pNext = *((BYTE **)temp);
             *ppList = pNext;
-            return temp;
+            RETURN temp;
         }
 
-        return NULL;
+        RETURN NULL;
     }
 
     // insert a linked list of indirection cells at the beginning of m_FreeIndCellList
@@ -745,17 +743,6 @@ protected:
         return W("Unexpected. RangeSectionStubManager should report the name");
     }
 #endif
-
-    friend struct ::cdac_data<VirtualCallStubManager>;
-};
-
-template<>
-struct cdac_data<VirtualCallStubManager>
-{
-    static constexpr size_t IndcellHeap = offsetof(VirtualCallStubManager, indcell_heap);
-#ifdef FEATURE_VIRTUAL_STUB_DISPATCH
-    static constexpr size_t CacheEntryHeap = offsetof(VirtualCallStubManager, cache_entry_heap);
-#endif // FEATURE_VIRTUAL_STUB_DISPATCH
 };
 
 /********************************************************************************************************
@@ -779,6 +766,8 @@ class VirtualCallStubManagerManager : public StubManager
     virtual BOOL CheckIsStub_Internal(PCODE stubStartAddress);
 
     virtual BOOL DoTraceStub(PCODE stubStartAddress, TraceDestination *trace);
+
+    static MethodDesc *Entry2MethodDesc(PCODE stubStartAddress, MethodTable *pMT);
 
 #ifdef DACCESS_COMPILE
     virtual void DoEnumMemoryRegions(CLRDataEnumMemoryFlags flags);
@@ -1148,8 +1137,8 @@ private:
 /**********************************************************************************************
 ResolveEntry wraps ResolveStubs and provide the concrete implementation of the abstract class Entry.
 Polymorphic call sites and monomorphic calls that fail end up in a ResolveStub.  Resolve stubs
-are stored in hash tables keyed by token and, for class tokens on Windows x86, stack argument size.
-Since we are willing to allow duplicates in the hash table (as
+are stored in hash tables keyed by token, hence the Equals function uses the embedded token in
+the stub for comparison purposes.  Since we are willing to allow duplicates in the hash table (as
 long as they are relatively rare) we do use direct comparison of the tokens rather than extracting
 the fields from within the tokens, for perf reasons. */
 class ResolveEntry : public Entry
@@ -1169,15 +1158,7 @@ public:
     inline BOOL Equals(size_t keyA, size_t keyB)
          { WRAPPER_NO_CONTRACT; return stub && (keyA == KeyA()) && (keyB == KeyB()); }
     inline size_t KeyA() { WRAPPER_NO_CONTRACT; return Token(); }
-    inline size_t KeyB()
-    {
-        WRAPPER_NO_CONTRACT;
-#ifdef TARGET_X86
-        if (stub && !DispatchToken(stub->token()).IsTypedToken())
-            return stub->stackArgumentsSize();
-#endif // TARGET_X86
-        return 0;
-    }
+    inline size_t KeyB() { WRAPPER_NO_CONTRACT; return (size_t)0; }
 
     void SetContents(size_t contents)
     {
@@ -1310,16 +1291,8 @@ public:
 #ifdef CHAIN_LOOKUP
         CONSISTENCY_CHECK(m_writeLock.OwnedByCurrentThread());
 #endif
-          VolatileStore(&cache[idx], elem);
+          cache[idx] = elem;
         }
-
-#ifdef CHAIN_LOOKUP
-    inline Crst *GetWriteLock()
-    {
-        LIMITED_METHOD_CONTRACT;
-        return &m_writeLock;
-    }
-#endif
 
     inline void ClearCacheEntry(size_t idx)
     {
@@ -1515,6 +1488,7 @@ private:
         CONTRACTL {
             NOTHROW;
             GC_NOTRIGGER;
+            FORBID_FAULT;
         } CONTRACTL_END;
 
         _ASSERTE(probe);
@@ -1533,13 +1507,11 @@ private:
     // does not throw on OOM. **YOU MUST CHECK FOR NULL RETURN**
     static FastTable* MakeTable(size_t numberOfEntries)
     {
-        CONTRACTL
-        {
+        CONTRACTL {
             THROWS;
             GC_TRIGGERS;
-            MODE_COOPERATIVE;
-        }
-        CONTRACTL_END;
+            INJECT_FAULT(COMPlusThrowOM(););
+        } CONTRACTL_END;
 
         size_t size = CALL_STUB_MIN_ENTRIES;
         while (size < numberOfEntries) {size = size<<1;}
@@ -1577,11 +1549,6 @@ private:
     void* operator new(size_t baseSize, NumCallStubs_t, size_t numCallStubs)
     {
         return ::operator new(baseSize + (numCallStubs + CALL_STUB_FIRST_INDEX) * sizeof(size_t));
-    }
-public:
-    static void operator delete(void* ptr)
-    {
-        ::operator delete(ptr);
     }
 };
 #ifdef _MSC_VER

@@ -20,7 +20,7 @@ namespace System.Xml.Serialization
         None = 0,
 
         /// <summary>
-        /// Generate properties instead of fields
+        /// Generate propertyes instead of fields
         /// </summary>
         [XmlEnum("properties")]
         GenerateProperties = 0x1,

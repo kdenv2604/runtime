@@ -35,7 +35,7 @@ namespace ILCompiler
 
             if (method.IsConstructor && method.OwningType is DefType defType)
             {
-                sb.Append(defType.GetName());
+                sb.Append(defType.Name);
             }
 #if !READYTORUN
             else if (method.GetPropertyForAccessor() is PropertyPseudoDesc property)
@@ -70,7 +70,7 @@ namespace ILCompiler
 #endif
             else
             {
-                sb.Append(method.GetName());
+                sb.Append(method.Name);
             }
 
             if (method.HasInstantiation)
@@ -119,7 +119,7 @@ namespace ILCompiler
         {
             return new StringBuilder(field.OwningType.GetDisplayName())
                 .Append('.')
-                .Append(field.GetName()).ToString();
+                .Append(field.Name).ToString();
         }
 
 #if !READYTORUN
@@ -157,7 +157,7 @@ namespace ILCompiler
                 AppendName(sb, type.ElementType, options);
                 sb.Append('[');
                 if (type.Rank > 1)
-                    sb.Append(',', type.Rank - 1);
+                    sb.Append(new string(',', type.Rank - 1));
                 sb.Append(']');
                 return default;
             }
@@ -234,7 +234,7 @@ namespace ILCompiler
             protected override Unit AppendNameForNamespaceType(StringBuilder sb, DefType type, FormatOptions options)
             {
                 NamespaceQualify(sb, type, options);
-                sb.Append(type.GetName());
+                sb.Append(type.Name);
                 return default;
             }
 
@@ -242,7 +242,7 @@ namespace ILCompiler
             {
                 AppendName(sb, containingType, options);
                 sb.Append('.');
-                sb.Append(nestedType.GetName());
+                sb.Append(nestedType.Name);
 
                 return default;
             }
@@ -251,7 +251,7 @@ namespace ILCompiler
             {
                 if ((options & FormatOptions.NamespaceQualify) != 0)
                 {
-                    string ns = type.GetNamespace();
+                    string ns = type.Namespace;
                     if (!string.IsNullOrEmpty(ns))
                     {
                         sb.Append(ns);

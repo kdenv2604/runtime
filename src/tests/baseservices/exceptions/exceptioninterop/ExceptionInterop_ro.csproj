@@ -11,8 +11,5 @@
       <CMakeProjectReference Include="CMakeLists.txt" />
       <Compile Include="ExceptionInterop.cs" />
     </ItemGroup>
-    <ItemGroup>
-      <ProjectReference Include="$(TestLibraryProjectPath)" />
-    </ItemGroup>
   </Project>
   

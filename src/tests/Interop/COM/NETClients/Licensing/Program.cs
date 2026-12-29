@@ -75,9 +75,9 @@ namespace NetClient
             }
         }
 
-        static void ActivateUnderDesignTimeContext()
+        static void ActivateUnderDesigntimeContext()
         {
-            Console.WriteLine($"Calling {nameof(ActivateUnderDesignTimeContext)}...");
+            Console.WriteLine($"Calling {nameof(ActivateUnderDesigntimeContext)}...");
 
             LicenseContext prev = LicenseManager.CurrentContext;
             try
@@ -134,7 +134,7 @@ namespace NetClient
             try
             {
                 ActivateLicensedObject();
-                ActivateUnderDesignTimeContext();
+                ActivateUnderDesigntimeContext();
                 ActivateUnderRuntimeContext();
             }
             catch (Exception e)

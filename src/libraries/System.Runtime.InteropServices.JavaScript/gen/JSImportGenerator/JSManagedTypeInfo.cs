@@ -4,6 +4,8 @@
 using System;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Microsoft.Interop.JavaScript
 {
@@ -15,38 +17,86 @@ namespace Microsoft.Interop.JavaScript
             switch (type)
             {
                 case { SpecialType: SpecialType.System_Void }:
-                    return new JSSimpleTypeInfo(KnownManagedType.Void, "void");
+                    return new JSSimpleTypeInfo(KnownManagedType.Void)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword))
+                    };
                 case { SpecialType: SpecialType.System_Boolean }:
-                    return new JSSimpleTypeInfo(KnownManagedType.Boolean, "bool");
+                    return new JSSimpleTypeInfo(KnownManagedType.Boolean)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.BoolKeyword))
+                    };
                 case { SpecialType: SpecialType.System_Byte }:
-                    return new JSSimpleTypeInfo(KnownManagedType.Byte, "byte");
+                    return new JSSimpleTypeInfo(KnownManagedType.Byte)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.ByteKeyword))
+                    };
                 case { SpecialType: SpecialType.System_Char }:
-                    return new JSSimpleTypeInfo(KnownManagedType.Char, "char");
+                    return new JSSimpleTypeInfo(KnownManagedType.Char)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.CharKeyword))
+                    };
                 case { SpecialType: SpecialType.System_Int16 }:
-                    return new JSSimpleTypeInfo(KnownManagedType.Int16, "short");
+                    return new JSSimpleTypeInfo(KnownManagedType.Int16)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.ShortKeyword))
+                    };
                 case { SpecialType: SpecialType.System_Int32 }:
-                    return new JSSimpleTypeInfo(KnownManagedType.Int32, "int");
+                    return new JSSimpleTypeInfo(KnownManagedType.Int32)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.IntKeyword))
+                    };
                 case { SpecialType: SpecialType.System_Int64 }:
-                    return new JSSimpleTypeInfo(KnownManagedType.Int64, "long");
+                    return new JSSimpleTypeInfo(KnownManagedType.Int64)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.LongKeyword))
+                    };
                 case { SpecialType: SpecialType.System_Single }:
-                    return new JSSimpleTypeInfo(KnownManagedType.Single, "float");
+                    return new JSSimpleTypeInfo(KnownManagedType.Single)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.FloatKeyword))
+                    };
                 case { SpecialType: SpecialType.System_Double }:
-                    return new JSSimpleTypeInfo(KnownManagedType.Double, "double");
+                    return new JSSimpleTypeInfo(KnownManagedType.Double)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.DoubleKeyword))
+                    };
                 case { SpecialType: SpecialType.System_IntPtr }:
                 case IPointerTypeSymbol { PointedAtType.SpecialType: SpecialType.System_Void }:
-                    return new JSSimpleTypeInfo(KnownManagedType.IntPtr, "nint");
+                    return new JSSimpleTypeInfo(KnownManagedType.IntPtr)
+                    {
+                        Syntax = SyntaxFactory.IdentifierName("nint")
+                    };
                 case { SpecialType: SpecialType.System_DateTime }:
-                    return new JSSimpleTypeInfo(KnownManagedType.DateTime, fullTypeName);
+                    return new JSSimpleTypeInfo(KnownManagedType.DateTime)
+                    {
+                        Syntax = SyntaxFactory.ParseTypeName(fullTypeName.Trim())
+                    };
                 case ITypeSymbol when fullTypeName == "global::System.DateTimeOffset":
-                    return new JSSimpleTypeInfo(KnownManagedType.DateTimeOffset, fullTypeName);
+                    return new JSSimpleTypeInfo(KnownManagedType.DateTimeOffset)
+                    {
+                        Syntax = SyntaxFactory.ParseTypeName(fullTypeName.Trim())
+                    };
                 case ITypeSymbol when fullTypeName == "global::System.Exception":
-                    return new JSSimpleTypeInfo(KnownManagedType.Exception, fullTypeName);
+                    return new JSSimpleTypeInfo(KnownManagedType.Exception)
+                    {
+                        Syntax = SyntaxFactory.ParseTypeName(fullTypeName.Trim())
+                    };
                 case { SpecialType: SpecialType.System_Object }:
-                    return new JSSimpleTypeInfo(KnownManagedType.Object, "object");
+                    return new JSSimpleTypeInfo(KnownManagedType.Object)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.ObjectKeyword))
+                    };
                 case { SpecialType: SpecialType.System_String }:
-                    return new JSSimpleTypeInfo(KnownManagedType.String, "string");
+                    return new JSSimpleTypeInfo(KnownManagedType.String)
+                    {
+                        Syntax = SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.StringKeyword))
+                    };
                 case ITypeSymbol when fullTypeName == "global::System.Runtime.InteropServices.JavaScript.JSObject":
-                    return new JSSimpleTypeInfo(KnownManagedType.JSObject, fullTypeName);
+                    return new JSSimpleTypeInfo(KnownManagedType.JSObject)
+                    {
+                        Syntax = SyntaxFactory.ParseTypeName(fullTypeName.Trim())
+                    };
 
                 //nullable
                 case INamedTypeSymbol { ConstructedFrom.SpecialType: SpecialType.System_Nullable_T } nullable:
@@ -66,7 +116,7 @@ namespace Microsoft.Interop.JavaScript
 
                 // task
                 case ITypeSymbol when fullTypeName == Constants.TaskGlobal:
-                    return new JSTaskTypeInfo(new JSSimpleTypeInfo(KnownManagedType.Void, "void"));
+                    return new JSTaskTypeInfo(new JSSimpleTypeInfo(KnownManagedType.Void, SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword))));
                 case INamedTypeSymbol { TypeArguments.Length: 1 } taskType when fullTypeName.StartsWith(Constants.TaskGlobal, StringComparison.Ordinal):
                     if (CreateJSTypeInfoForTypeSymbol(taskType.TypeArguments[0]) is JSSimpleTypeInfo rti)
                     {
@@ -122,9 +172,17 @@ namespace Microsoft.Interop.JavaScript
         }
     }
 
-    internal sealed record JSInvalidTypeInfo() : JSSimpleTypeInfo(KnownManagedType.None, "");
+    internal sealed record JSInvalidTypeInfo() : JSSimpleTypeInfo(KnownManagedType.None);
 
-    internal record JSSimpleTypeInfo(KnownManagedType KnownType, string FullTypeName) : JSTypeInfo(KnownType);
+    internal record JSSimpleTypeInfo(KnownManagedType KnownType) : JSTypeInfo(KnownType)
+    {
+        public JSSimpleTypeInfo(KnownManagedType knownType, TypeSyntax syntax)
+            : this(knownType)
+        {
+            Syntax = syntax;
+        }
+        public TypeSyntax Syntax { get; init; }
+    }
 
     internal sealed record JSArrayTypeInfo(JSSimpleTypeInfo ElementTypeInfo) : JSTypeInfo(KnownManagedType.Array);
 
@@ -136,26 +194,5 @@ namespace Microsoft.Interop.JavaScript
 
     internal sealed record JSNullableTypeInfo(JSSimpleTypeInfo ResultTypeInfo) : JSTypeInfo(KnownManagedType.Nullable);
 
-    internal sealed record JSFunctionTypeInfo(bool IsAction, JSSimpleTypeInfo[] ArgsTypeInfo) : JSTypeInfo(IsAction ? KnownManagedType.Action : KnownManagedType.Function)
-    {
-        public bool Equals(JSFunctionTypeInfo? other)
-        {
-            return other is not null
-                && IsAction == other.IsAction
-                && ArgsTypeInfo.SequenceEqual(other.ArgsTypeInfo);
-        }
-
-        public override int GetHashCode()
-        {
-            unchecked
-            {
-                int hash = IsAction.GetHashCode();
-                foreach (JSSimpleTypeInfo argument in ArgsTypeInfo)
-                {
-                    hash = hash * 31 + argument.GetHashCode();
-                }
-                return hash;
-            }
-        }
-    }
+    internal sealed record JSFunctionTypeInfo(bool IsAction, JSSimpleTypeInfo[] ArgsTypeInfo) : JSTypeInfo(IsAction ? KnownManagedType.Action : KnownManagedType.Function);
 }

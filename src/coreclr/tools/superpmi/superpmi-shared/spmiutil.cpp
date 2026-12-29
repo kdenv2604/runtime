@@ -9,12 +9,8 @@
 #include "logging.h"
 #include "spmiutil.h"
 
-#include <sstream>
-#include <iomanip>
 #include <minipal/debugger.h>
 #include <minipal/random.h>
-#include <minipal/environ.h>
-#include <minipal/utf8.h>
 
 static bool breakOnDebugBreakorAV = false;
 
@@ -60,11 +56,11 @@ char* GetEnvironmentVariableWithDefaultA(const char* envVarName, const char* def
     char* retString = nullptr;
 
     // Figure out how much space we need to allocate
-    DWORD dwRetVal = minipal_environ_get_variable(envVarName, nullptr, 0);
+    DWORD dwRetVal = ::GetEnvironmentVariableA(envVarName, nullptr, 0);
     if (dwRetVal != 0)
     {
         retString = new char[dwRetVal];
-        dwRetVal  = minipal_environ_get_variable(envVarName, retString, dwRetVal);
+        dwRetVal  = ::GetEnvironmentVariableA(envVarName, retString, dwRetVal);
     }
     else
     {
@@ -84,11 +80,11 @@ WCHAR* GetEnvironmentVariableWithDefaultW(const WCHAR* envVarName, const WCHAR* 
     WCHAR* retString = nullptr;
 
     // Figure out how much space we need to allocate
-    DWORD dwRetVal = minipal_environ_get_variable_u16((const CHAR16_T*)envVarName, nullptr, 0);
+    DWORD dwRetVal = ::GetEnvironmentVariableW(envVarName, nullptr, 0);
     if (dwRetVal != 0)
     {
         retString = new WCHAR[dwRetVal];
-        dwRetVal  = minipal_environ_get_variable_u16((const CHAR16_T*)envVarName, (CHAR16_T*)retString, dwRetVal);
+        dwRetVal  = ::GetEnvironmentVariableW(envVarName, retString, dwRetVal);
     }
     else
     {
@@ -103,103 +99,86 @@ WCHAR* GetEnvironmentVariableWithDefaultW(const WCHAR* envVarName, const WCHAR* 
     return retString;
 }
 
-const char* GetEnvWithDefault(const char* envVarName, const char* defaultValue)
+#ifdef TARGET_UNIX
+// For some reason, the PAL doesn't have GetCommandLineA(). So write it.
+LPSTR GetCommandLineA()
 {
-    // Intentionally uses getenv for a non-owning pointer into the process environment.
-    char* env = getenv(envVarName);
-    return env ? env : defaultValue;
-}
+    LPSTR  pCmdLine  = nullptr;
+    LPWSTR pwCmdLine = GetCommandLineW();
 
-std::string GetProcessCommandLine()
-{
-#ifdef TARGET_WINDOWS
-    return ::GetCommandLineA();
-#else
-    FILE* fp = fopen("/proc/self/cmdline", "r");
-    if (fp != NULL)
+    if (pwCmdLine != nullptr)
     {
-        std::string result;
-        char*       cmdLine = nullptr;
-        size_t      size    = 0;
+        // Convert to ASCII
 
-        while (getdelim(&cmdLine, &size, '\0', fp) != -1)
+        int n = WideCharToMultiByte(CP_ACP, 0, pwCmdLine, -1, nullptr, 0, nullptr, nullptr);
+        if (n == 0)
         {
-            // /proc/self/cmdline uses \0 as delimiter, convert it to space
-            if (!result.empty())
-                result += ' ';
-
-            result += cmdLine;
-
-            free(cmdLine);
-            cmdLine = nullptr;
-            size    = 0;
+            LogError("MultiByteToWideChar failed %d", GetLastError());
+            return nullptr;
         }
 
-        fclose(fp);
-        return result;
+        pCmdLine = new char[n];
+
+        int n2 = WideCharToMultiByte(CP_ACP, 0, pwCmdLine, -1, pCmdLine, n, nullptr, nullptr);
+        if ((n2 == 0) || (n2 != n))
+        {
+            LogError("MultiByteToWideChar failed %d", GetLastError());
+            return nullptr;
+        }
     }
 
-    return "";
-#endif
+    return pCmdLine;
 }
+#endif // TARGET_UNIX
 
-bool LoadRealJitLib(HMODULE& jitLib, const std::string& jitLibPath)
+bool LoadRealJitLib(HMODULE& jitLib, WCHAR* jitLibPath)
 {
     // Load Library
     if (jitLib == NULL)
     {
-        if (jitLibPath.empty())
+        if (jitLibPath == nullptr)
         {
             LogError("LoadRealJitLib - No real jit path");
             return false;
         }
-#ifdef TARGET_WINDOWS
-        jitLib = ::LoadLibraryExA(jitLibPath.c_str(), NULL, 0);
+        jitLib = ::LoadLibraryExW(jitLibPath, NULL, 0);
         if (jitLib == NULL)
         {
-            LogError("LoadRealJitLib - LoadLibrary failed to load '%s' (0x%08x)", jitLibPath.c_str(), ::GetLastError());
+            LogError("LoadRealJitLib - LoadLibrary failed to load '%ws' (0x%08x)", jitLibPath, ::GetLastError());
             return false;
         }
-#else
-        jitLib = ::dlopen(jitLibPath.c_str(), RTLD_LAZY);
-        // The simulated DllMain of JIT doesn't do any meaningful initialization. Skip it.
-        if (jitLib == NULL)
-        {
-            LogError("LoadRealJitLib - dlopen failed to load '%s' (%s)", jitLibPath.c_str(), ::dlerror());
-            return false;
-        }
-#endif
     }
     return true;
 }
 
-void ReplaceIllegalCharacters(std::string& fileName)
+void ReplaceIllegalCharacters(WCHAR* fileName)
 {
+    WCHAR* quote = nullptr;
+
     // Perform the following transforms:
     //  - Convert non-ASCII to ASCII for simplicity
     //  - Remove any illegal or annoying characters from the file name by
     // converting them to underscores.
     //  - Replace any quotes in the file name with spaces.
-
-    for (char& quote : fileName)
+    for (quote = fileName; *quote != '\0'; quote++)
     {
-        char ch = quote;
+        WCHAR ch = *quote;
         if ((ch <= 32) || (ch >= 127)) // Only allow textual ASCII characters
         {
-            quote = '_';
+            *quote = W('_');
         }
         else
         {
             switch (ch)
             {
-                case '(': case ')': case '=': case '<':
-                case '>': case ':': case '/': case '\\':
-                case '|': case '?': case '!': case '*':
-                case '.': case ',':
-                    quote = '_';
+                case W('('): case W(')'): case W('='): case W('<'):
+                case W('>'): case W(':'): case W('/'): case W('\\'):
+                case W('|'): case W('?'): case W('!'): case W('*'):
+                case W('.'): case W(','):
+                    *quote = W('_');
                     break;
-                case '"':
-                    quote = ' ';
+                case W('"'):
+                    *quote = W(' ');
                     break;
                 default:
                     break;
@@ -208,34 +187,67 @@ void ReplaceIllegalCharacters(std::string& fileName)
     }
 }
 
-std::string GetResultFileName(const std::string& folderPath,
-                              const std::string& fileName,
-                              const std::string& extension)
+// All lengths in this function exclude the terminal NULL.
+WCHAR* GetResultFileName(const WCHAR* folderPath, const WCHAR* fileName, const WCHAR* extension)
 {
+    const size_t extensionLength    = u16_strlen(extension);
+    const size_t fileNameLength     = u16_strlen(fileName);
+    const size_t randomStringLength = 8;
+    const size_t maxPathLength      = MAX_PATH - 50;
+
+    // See how long the folder part is, and start building the file path with the folder part.
+    //
+    WCHAR* fullPath = new WCHAR[MAX_PATH];
+    fullPath[0] = W('\0');
+    const size_t folderPathLength = GetFullPathNameW(folderPath, MAX_PATH, (LPWSTR)fullPath, NULL);
+
+    if (folderPathLength == 0)
+    {
+        LogError("GetResultFileName - can't resolve folder path '%ws'", folderPath);
+        return nullptr;
+    }
+
+    // Account for the folder, directory separator and extension.
+    //
+    size_t fullPathLength = folderPathLength + 1 + extensionLength;
+
+    // If we won't have room for a minimal file name part, bail.
+    //
+    if ((fullPathLength + randomStringLength) > maxPathLength)
+    {
+        LogError("GetResultFileName - folder path '%ws' length + minimal file name exceeds limit %d", fullPath, maxPathLength);
+        return nullptr;
+    }
+
+    // Now figure out the file name part.
+    //
+    const size_t maxFileNameLength = maxPathLength - fullPathLength;
+    size_t usableFileNameLength = min(fileNameLength, maxFileNameLength - randomStringLength);
+    fullPathLength += usableFileNameLength + randomStringLength;
+
+    // Append the file name part
+    //
+    wcsncat_s(fullPath, fullPathLength + 1, DIRECTORY_SEPARATOR_STR_W, 1);
+    wcsncat_s(fullPath, fullPathLength + 1, fileName, usableFileNameLength);
+
+    // Clean up anything in the file part that can't be in a file name.
+    //
+    ReplaceIllegalCharacters(fullPath + folderPathLength + 1);
+
     // Append a random string to improve uniqueness.
     //
-    uint32_t randomNumber = 0;
+    unsigned int randomNumber = 0;
     minipal_get_non_cryptographically_secure_random_bytes((uint8_t*)&randomNumber, sizeof(randomNumber));
-    std::stringstream ss;
-    ss << std::hex << std::setw(8) << std::setfill('0') << randomNumber;
-    std::string suffix = ss.str() + extension;
 
-    // Limit the total file name length to MAX_PATH - 50
-    int usableLength = MAX_PATH - 50 - (int)folderPath.size() - (int)suffix.size();
-    if (usableLength < 0)
-    {
-        LogError("GetResultFileName - folder path '%s' length + minimal file name exceeds limit %d", folderPath.c_str(), MAX_PATH - 50);
-        return "";
-    }
+    WCHAR randomString[randomStringLength + 1];
+    FormatInteger(randomString, randomStringLength + 1, "%08X", randomNumber);
+    wcsncat_s(fullPath, fullPathLength + 1, randomString, randomStringLength);
 
-    std::string copy = fileName;
-    if ((int)copy.size() > usableLength)
-    {
-        copy = copy.substr(0, usableLength);
-    }
+    // Append extension
+    //
+    wcsncat_s(fullPath, fullPathLength + 1, extension, extensionLength);
 
-    ReplaceIllegalCharacters(copy);
-    return folderPath + DIRECTORY_SEPARATOR_CHAR_A + copy + suffix;
+    return fullPath;
 }
 
 #ifdef TARGET_AMD64
@@ -250,8 +262,6 @@ static SPMI_TARGET_ARCHITECTURE SpmiTargetArchitecture = SPMI_TARGET_ARCHITECTUR
 static SPMI_TARGET_ARCHITECTURE SpmiTargetArchitecture = SPMI_TARGET_ARCHITECTURE_LOONGARCH64;
 #elif defined(TARGET_RISCV64)
 static SPMI_TARGET_ARCHITECTURE SpmiTargetArchitecture = SPMI_TARGET_ARCHITECTURE_RISCV64;
-#elif defined(TARGET_WASM32)
-static SPMI_TARGET_ARCHITECTURE SpmiTargetArchitecture = SPMI_TARGET_ARCHITECTURE_WASM32;
 #else
 #error Unsupported architecture
 #endif
@@ -295,16 +305,6 @@ void PutArm64Rel12(UINT32* pCode, INT32 imm12)
     addInstr &= 0xFFC003FF;
     addInstr |= (imm12 << 10);
     *pCode = addInstr;
-}
-
-void PutArm64Rel12Ldr(UINT32* pCode, INT32 imm12)
-{
-    // For a 64-bit LDR the encoded immediate is scaled by the access size (8).
-    INT32  scaledImm12 = imm12 >> 3;
-    UINT32 ldrInstr    = *pCode;
-    ldrInstr &= 0xFFC003FF;
-    ldrInstr |= (scaledImm12 << 10);
-    *pCode = ldrInstr;
 }
 
 void PutThumb2Imm16(UINT16* p, UINT16 imm16)
@@ -478,76 +478,51 @@ void PutArm32MovtConstant(UINT32* p, unsigned con)
 }
 
 //*****************************************************************************
-//  Extract the PC-Relative offset from auipc + I-type or S-type adder (addi/load/store/jalr)
+//  Extract the PC-Relative offset from auipc + I-type adder (addi/ld/jalr)
 //*****************************************************************************
-INT64 GetRiscV64AuipcCombo(UINT32 * pCode, bool isStype)
+INT64 GetRiscV64AuipcItype(UINT32 * pCode)
 {
     enum
     {
-        OpcodeAuipc = 0x17,
-        OpcodeAddi = 0x13,
-        OpcodeLoad = 0x03,
-        OpcodeStore = 0x23,
-        OpcodeLoadFp = 0x07,
-        OpcodeStoreFp = 0x27,
-        OpcodeJalr = 0x67,
-        OpcodeMask = 0x7F,
-
-        Funct3AddiJalr = 0x0000,
-        Funct3Mask = 0x7000,
+        OpcodeAuipc = 0x00000017,
+        OpcodeAddi = 0x00000013,
+        OpcodeLd = 0x00003003,
+        OpcodeJalr = 0x00000067,
+        OpcodeUTypeMask = 0x0000007F,
+        OpcodeITypeMask = 0x0000307F,
     };
 
     UINT32 auipc = pCode[0];
-    _ASSERTE((auipc & OpcodeMask) == OpcodeAuipc);
+    _ASSERTE((auipc & OpcodeUTypeMask) == OpcodeAuipc);
     int auipcRegDest = (auipc >> 7) & 0x1F;
     _ASSERTE(auipcRegDest != 0);
 
     INT64 hi20 = (INT32(auipc) >> 12) << 12;
 
-    UINT32 instr = pCode[1];
-    UINT32 opcode = instr & OpcodeMask;
-    UINT32 funct3 = instr & Funct3Mask;
-    _ASSERTE(opcode == OpcodeLoad || opcode == OpcodeStore || opcode == OpcodeLoadFp || opcode == OpcodeStoreFp ||
-        ((opcode == OpcodeAddi || opcode == OpcodeJalr) && funct3 == Funct3AddiJalr));
-    _ASSERTE(isStype == (opcode == OpcodeStore || opcode == OpcodeStoreFp));
-    int addrReg = (instr >> 15) & 0x1F;
-    _ASSERTE(auipcRegDest == addrReg);
+    UINT32 iType = pCode[1];
+    UINT32 opcode = iType & OpcodeITypeMask;
+    _ASSERTE(opcode == OpcodeAddi || opcode == OpcodeLd || opcode == OpcodeJalr);
+    int iTypeRegSrc = (iType >> 15) & 0x1F;
+    _ASSERTE(auipcRegDest == iTypeRegSrc);
 
-    INT64 lo12 = (INT32(instr) >> 25) << 5; // top 7 bits are in the same spot
-    int bottomBitsPos = isStype ? 7 : 20;
-    lo12 |= (instr >> bottomBitsPos) & 0x1F;
+    INT64 lo12 = INT32(iType) >> 20;
 
     return hi20 + lo12;
 }
 
-
 //*****************************************************************************
-//  Deposit the PC-Relative offset into auipc + I-type or S-type adder (addi/load/store/jalr)
+//  Deposit the PC-Relative offset into auipc + I-type adder (addi/ld/jalr)
 //*****************************************************************************
-void PutRiscV64AuipcCombo(UINT32 * pCode, INT64 offset, bool isStype)
+void PutRiscV64AuipcItype(UINT32 * pCode, INT64 offset)
 {
-    INT32 lo12 = (offset << (64 - 12)) >> (64 - 12);
+    INT32 lo12 = (offset << (64 - 12)) >> (64 - 12); // low 12 bits, sign-extended
     INT32 hi20 = INT32(offset - lo12);
-    _ASSERTE(INT64(lo12) + INT64(hi20) == offset);
+    _ASSERTE(INT64(hi20) + INT64(lo12) == offset);
 
-    // Replace existing immediate bits because RISC-V relocation placeholders may already carry addends.
-    pCode[0] &= 0x00000FFF;
-    pCode[0] |= hi20 & 0xFFFFF000;
-
-    UINT32 lo12Bits = UINT32(lo12) & 0xFFF;
-    if (isStype)
-    {
-        pCode[1] &= 0x01FFF07F;
-        pCode[1] |= (lo12Bits & 0xFE0) << 20;
-        pCode[1] |= (lo12Bits & 0x01F) << 7;
-    }
-    else
-    {
-        pCode[1] &= 0x000FFFFF;
-        pCode[1] |= lo12Bits << 20;
-    }
-
-    _ASSERTE(GetRiscV64AuipcCombo(pCode, isStype) == offset);
+    _ASSERTE(GetRiscV64AuipcItype(pCode) == 0);
+    pCode[0] |= hi20;
+    pCode[1] |= lo12 << 20;
+    _ASSERTE(GetRiscV64AuipcItype(pCode) == offset);
 }
 
 template<typename TPrint>
@@ -587,10 +562,11 @@ std::string getClassName(MethodContext* mc, CORINFO_CLASS_HANDLE clsHnd)
 
 std::string ConvertToUtf8(const WCHAR* str)
 {
-    size_t length = u16_strlen(str) + 1;
-    size_t len    = minipal_get_length_utf16_to_utf8((const CHAR16_T*)str, length, 0);
+    unsigned len = WideCharToMultiByte(CP_UTF8, 0, str, -1, nullptr, 0, nullptr, nullptr);
+    if (len == 0)
+        return{};
 
     std::vector<char> buf(len + 1);
-    minipal_convert_utf16_to_utf8((const CHAR16_T*)str, length, buf.data(), len + 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, str, -1, buf.data(), len + 1, nullptr, nullptr);
     return std::string{ buf.data() };
 }

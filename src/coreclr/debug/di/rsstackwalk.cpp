@@ -25,8 +25,11 @@ CordbStackWalk::CordbStackWalk(CordbThread * pCordbThread)
   : CordbBase(pCordbThread->GetProcess(), 0, enumCordbStackWalk),
     m_pCordbThread(pCordbThread),
     m_pSFIHandle(NULL),
-    m_cachedSetContextFlag(SET_CONTEXT_FLAG_ACTIVE_FRAME)
+    m_cachedSetContextFlag(SET_CONTEXT_FLAG_ACTIVE_FRAME),
+    m_cachedHR(S_OK),
+    m_fIsOneFrameAhead(false)
 {
+    m_pCachedFrame.Clear();
 }
 
 void CordbStackWalk::Init()
@@ -35,12 +38,9 @@ void CordbStackWalk::Init()
     m_lastSyncFlushCounter = pProcess->m_flushCounter;
 
     IDacDbiInterface * pDAC = pProcess->GetDAC();
-    ULONG32 contextSize = pProcess->GetTargetContextSize();
-    m_pContextBuffer = new BYTE[contextSize];
-
-    IfFailThrow(pDAC->CreateStackWalk(m_pCordbThread->m_vmThreadToken,
-                                      GetContextBuffer(),
-                                      &m_pSFIHandle));
+    pDAC->CreateStackWalk(m_pCordbThread->m_vmThreadToken,
+                          &m_context,
+                          &m_pSFIHandle);
 
     // see the function header of code:CordbStackWalk::CheckForLegacyHijackCase
     CheckForLegacyHijackCase();
@@ -77,18 +77,13 @@ void CordbStackWalk::CheckForLegacyHijackCase()
             if (pUT->IsFirstChanceHijacked() || pUT->IsGenericHijacked())
             {
                 // The GetThreadContext function hides the effects of hijacking and returns the unhijacked context
+                m_context.ContextFlags = DT_CONTEXT_FULL;
+                pUT->GetThreadContext(&m_context);
                 IDacDbiInterface * pDAC = GetProcess()->GetDAC();
-                if (GetProcess()->GetTargetContextSize() < sizeof(T_CONTEXT))
-                {
-                    ThrowHR(E_FAIL);
-                }
-                T_CONTEXT * pContext = reinterpret_cast<T_CONTEXT *>(static_cast<BYTE*>(m_pContextBuffer));
-                pContext->ContextFlags = CONTEXT_FULL;
-                pUT->GetThreadContext(pContext);
-                IfFailThrow(pDAC->SetStackWalkCurrentContext(m_pCordbThread->m_vmThreadToken,
+                pDAC->SetStackWalkCurrentContext(m_pCordbThread->m_vmThreadToken,
                                                  m_pSFIHandle,
                                                  SET_CONTEXT_FLAG_ACTIVE_FRAME,
-                                                 GetContextBuffer()));
+                                                 &m_context);
             }
         }
     }
@@ -134,13 +129,18 @@ void CordbStackWalk::DeleteAll()
 #endif // FEATURE_DBGIPC_TRANSPORT_DI
             {
                 // This Delete call shouldn't actually throw. Worst case, the DDImpl leaked memory.
-                IfFailThrow(GetProcess()->GetDAC()->DeleteStackWalk(m_pSFIHandle));
+                GetProcess()->GetDAC()->DeleteStackWalk(m_pSFIHandle);
             }
         }
         EX_CATCH_HRESULT(hr);
         SIMPLIFYING_ASSUMPTION_SUCCEEDED(hr);
         m_pSFIHandle = NULL;
     }
+
+    // clear out the cached frame
+    m_pCachedFrame.Clear();
+    m_cachedHR = S_OK;
+    m_fIsOneFrameAhead = false;
 }
 
 //---------------------------------------------------------------------------------------
@@ -204,19 +204,26 @@ void CordbStackWalk::RefreshIfNeeded()
     {
         // Make a local copy of the CONTEXT here.  DeleteAll() will delete the CONTEXT on the cached frame,
         // and CreateStackWalk() actually uses the CONTEXT buffer we pass to it.
-        NewArrayHolder<BYTE> ctx(new BYTE[pProcess->GetTargetContextSize()]);
-        memcpy(ctx, m_pContextBuffer, pProcess->GetTargetContextSize());
+        DT_CONTEXT ctx;
+        if (m_fIsOneFrameAhead)
+        {
+            ctx = *(m_pCachedFrame->GetContext());
+        }
+        else
+        {
+            ctx = m_context;
+        }
 
         // clear all the state
         DeleteAll();
 
         // create a new stackwalk handle
-        IfFailThrow(pProcess->GetDAC()->CreateStackWalk(m_pCordbThread->m_vmThreadToken,
-                                                        GetContextBuffer(),
-                                                        &m_pSFIHandle));
+        pProcess->GetDAC()->CreateStackWalk(m_pCordbThread->m_vmThreadToken,
+                                            &m_context,
+                                            &m_pSFIHandle);
 
         // advance the stackwalker to where we originally were
-        SetContextWorker(m_cachedSetContextFlag, pProcess->GetTargetContextSize(), ctx);
+        SetContextWorker(m_cachedSetContextFlag, sizeof(DT_CONTEXT), reinterpret_cast<BYTE *>(&ctx));
 
         // update the sync counter
         m_lastSyncFlushCounter = pProcess->m_flushCounter;
@@ -250,55 +257,72 @@ HRESULT CordbStackWalk::GetContext(ULONG32   contextFlags,
     {
         RefreshIfNeeded();
 
-        IDacDbiInterface * pDAC = nullptr;
-        ULONG32 requiredContextSize = 0;
-        if ((pContextSize != NULL) || ((contextBufSize != 0) && (pbContextBuf != NULL)))
-        {
-            pDAC = GetProcess()->GetDAC();
-            IfFailThrow(pDAC->GetTargetContextSize(contextFlags, &requiredContextSize));
-        }
-
         // set the required size for the CONTEXT buffer
         if (pContextSize != NULL)
         {
-            *pContextSize = requiredContextSize;
+            *pContextSize = ContextSizeForFlags(contextFlags);
         }
 
         // If all the user wants to know is the CONTEXT size, then we are done.
         if ((contextBufSize != 0) && (pbContextBuf != NULL))
         {
-            // check the size of the incoming buffer
-            if (contextBufSize < requiredContextSize)
+            if (contextBufSize < 4)
             {
                 ThrowWin32(ERROR_INSUFFICIENT_BUFFER);
             }
 
-            // We have to call the DDI.
-            IDacDbiInterface::FrameType ft;
-            IfFailThrow(pDAC->GetStackWalkCurrentFrameInfo(m_pSFIHandle, NULL, &ft));
-            if (ft == IDacDbiInterface::kInvalid)
+            DT_CONTEXT * pContext = reinterpret_cast<DT_CONTEXT *>(pbContextBuf);
+
+            // Some helper functions that examine the context expect the flags to be initialized.
+            pContext->ContextFlags = contextFlags;
+
+            // check the size of the incoming buffer
+            if (!CheckContextSizeForBuffer(contextBufSize, pbContextBuf))
             {
-                ThrowHR(E_FAIL);
+                ThrowWin32(ERROR_INSUFFICIENT_BUFFER);
             }
-            else if (ft == IDacDbiInterface::kAtEndOfStack)
+
+            // Check if we are one frame ahead.  If so, returned the CONTEXT on the cached frame.
+            if (m_fIsOneFrameAhead)
             {
-                ThrowHR(CORDBG_E_PAST_END_OF_STACK);
-            }
-            else if (ft == IDacDbiInterface::kExplicitFrame)
-            {
-                ThrowHR(CORDBG_E_NO_CONTEXT_FOR_INTERNAL_FRAME);
+                if (m_pCachedFrame != NULL)
+                {
+                    const DT_CONTEXT * pSrcContext = m_pCachedFrame->GetContext();
+                    _ASSERTE(pSrcContext);
+                    CORDbgCopyThreadContext(pContext, pSrcContext);
+                }
+                else
+                {
+                    // We encountered a problem when we were trying to initialize the CordbNativeFrame.
+                    // However, the problem occurred after we have unwound the current frame.
+                    // What do we do here?  We don't have the CONTEXT anymore.
+                    _ASSERTE(FAILED(m_cachedHR));
+                    ThrowHR(m_cachedHR);
+                }
             }
             else
             {
-                // We always store the current CONTEXT, so just copy it into the buffer.
-                // Stamp the requested contextFlags on the destination so the copy
-                // pulls exactly those chunks from the source.
-                ContextBuffer destinationContext = { pbContextBuf, contextBufSize };
-                IfFailThrow(pDAC->CopyContext(
-                    destinationContext,
-                    GetContextBuffer(),
-                    IDacDbiInterface::kCopyContextUseExplicitFlags,
-                    contextFlags));
+                // No easy way out in this case.  We have to call the DDI.
+                IDacDbiInterface * pDAC = GetProcess()->GetDAC();
+
+                IDacDbiInterface::FrameType ft = pDAC->GetStackWalkCurrentFrameInfo(m_pSFIHandle, NULL);
+                if (ft == IDacDbiInterface::kInvalid)
+                {
+                    ThrowHR(E_FAIL);
+                }
+                else if (ft == IDacDbiInterface::kAtEndOfStack)
+                {
+                    ThrowHR(CORDBG_E_PAST_END_OF_STACK);
+                }
+                else if (ft == IDacDbiInterface::kExplicitFrame)
+                {
+                    ThrowHR(CORDBG_E_NO_CONTEXT_FOR_INTERNAL_FRAME);
+                }
+                else
+                {
+                    // We always store the current CONTEXT, so just copy it into the buffer.
+                    CORDbgCopyThreadContext(pContext, &m_context);
+                }
             }
         }
     }
@@ -351,27 +375,33 @@ void CordbStackWalk::SetContextWorker(CorDebugSetContextFlag flag, ULONG32 conte
         ThrowWin32(ERROR_INSUFFICIENT_BUFFER);
     }
 
+    // invalidate the cache
+    m_pCachedFrame.Clear();
+    m_cachedHR = S_OK;
+    m_fIsOneFrameAhead = false;
+
+    DT_CONTEXT * pSrcContext = reinterpret_cast<DT_CONTEXT *>(context);
+
+    // Check the incoming CONTEXT using a temporary CONTEXT buffer before updating our real CONTEXT buffer.
+    // The incoming CONTEXT is not required to have all the bits set in its CONTEXT flags, so only update
+    // the registers specified by the CONTEXT flags.  Note that CORDbgCopyThreadContext() honours the CONTEXT
+    // flags on both the source and the destination CONTEXTs when it copies them.
+    DT_CONTEXT tmpCtx = m_context;
+    tmpCtx.ContextFlags |= pSrcContext->ContextFlags;
+    CORDbgCopyThreadContext(&tmpCtx, pSrcContext);
+
     IDacDbiInterface * pDAC = GetProcess()->GetDAC();
+    IfFailThrow(pDAC->CheckContext(m_pCordbThread->m_vmThreadToken, &tmpCtx));
 
-    ULONG32 cbCtx = GetProcess()->GetTargetContextSize();
-    NewArrayHolder<BYTE> tmpCtx(new BYTE[cbCtx]);
-    memcpy(tmpCtx, m_pContextBuffer, cbCtx);
-    ContextBuffer temporaryContext = { tmpCtx, cbCtx };
-    ContextBuffer sourceContext = { context, contextSize };
-    IfFailThrow(pDAC->CopyContext(
-        temporaryContext,
-        sourceContext,
-        IDacDbiInterface::kCopyContextMergeSourceFlags,
-        0));
-    IfFailThrow(pDAC->CheckContext(m_pCordbThread->m_vmThreadToken, temporaryContext));
-
-    memcpy(m_pContextBuffer, tmpCtx, cbCtx);
+    // At this point we have done all of our checks to verify that the incoming CONTEXT is sane, so we can
+    // update our internal CONTEXT buffer.
+    m_context = tmpCtx;
     m_cachedSetContextFlag = flag;
 
-    IfFailThrow(pDAC->SetStackWalkCurrentContext(m_pCordbThread->m_vmThreadToken,
+    pDAC->SetStackWalkCurrentContext(m_pCordbThread->m_vmThreadToken,
                                      m_pSFIHandle,
                                      flag,
-                                     GetContextBuffer()));
+                                     &m_context);
 }
 
 //---------------------------------------------------------------------------------------
@@ -392,14 +422,11 @@ BOOL CordbStackWalk::UnwindStackFrame()
     _ASSERTE(pProcess->GetProcessLock()->HasLock());
 
     IDacDbiInterface * pDAC = pProcess->GetDAC();
-    BOOL retVal;
-    IfFailThrow(pDAC->UnwindStackWalkFrame(m_pSFIHandle, &retVal));
+    BOOL retVal = pDAC->UnwindStackWalkFrame(m_pSFIHandle);
 
     // Now that we have unwound, make sure we update the CONTEXT buffer to reflect the current stack frame.
-    if (retVal)
-    {
-        IfFailThrow(pDAC->GetStackWalkCurrentContext(m_pSFIHandle, GetContextBuffer()));
-    }
+    // This call is safe regardless of whether the unwind is successful or not.
+    pDAC->GetStackWalkCurrentContext(m_pSFIHandle, &m_context);
 
     return retVal;
 } // CordbStackWalk::UnwindStackWalkFrame
@@ -421,26 +448,40 @@ HRESULT CordbStackWalk::Next()
     PUBLIC_REENTRANT_API_BEGIN(this)
     {
         RefreshIfNeeded();
-
-        IDacDbiInterface * pDAC = GetProcess()->GetDAC();
-        IDacDbiInterface::FrameType ft = IDacDbiInterface::kInvalid;
-
-        IfFailThrow(pDAC->GetStackWalkCurrentFrameInfo(this->m_pSFIHandle, NULL, &ft));
-        if (ft == IDacDbiInterface::kAtEndOfStack)
+        if (m_fIsOneFrameAhead)
         {
-            ThrowHR(CORDBG_E_PAST_END_OF_STACK);
-        }
-
-        // update the cached flag to indicate that we have reached an unwind CONTEXT
-        m_cachedSetContextFlag = SET_CONTEXT_FLAG_UNWIND_FRAME;
-
-        if (UnwindStackFrame())
-        {
-            hr = S_OK;
+            // We have already unwound to the next frame when we materialize the CordbNativeFrame
+            // for the current frame.  So we just need to clear the cache because we are already at
+            // the next frame.
+            if (m_pCachedFrame != NULL)
+            {
+                m_pCachedFrame.Clear();
+            }
+            m_cachedHR = S_OK;
+            m_fIsOneFrameAhead = false;
         }
         else
         {
-            hr = CORDBG_S_AT_END_OF_STACK;
+            IDacDbiInterface * pDAC = GetProcess()->GetDAC();
+            IDacDbiInterface::FrameType ft = IDacDbiInterface::kInvalid;
+
+            ft = pDAC->GetStackWalkCurrentFrameInfo(this->m_pSFIHandle, NULL);
+            if (ft == IDacDbiInterface::kAtEndOfStack)
+            {
+                ThrowHR(CORDBG_E_PAST_END_OF_STACK);
+            }
+
+            // update the cahced flag to indicate that we have reached an unwind CONTEXT
+            m_cachedSetContextFlag = SET_CONTEXT_FLAG_UNWIND_FRAME;
+
+            if (UnwindStackFrame())
+            {
+                hr = S_OK;
+            }
+            else
+            {
+                hr = CORDBG_S_AT_END_OF_STACK;
+            }
         }
     }
     PUBLIC_REENTRANT_API_END(hr);
@@ -482,6 +523,17 @@ HRESULT CordbStackWalk::GetFrame(ICorDebugFrame ** ppFrame)
     }
     PUBLIC_REENTRANT_API_END(hr);
 
+    if (FAILED(hr))
+    {
+        if (m_fIsOneFrameAhead && (m_pCachedFrame == NULL))
+        {
+            // We encountered a problem when we try to materialize a CordbNativeFrame.
+            // Cache the failure HR so that we can return it later if the caller
+            // calls GetFrame() again or GetContext().
+            m_cachedHR = hr;
+        }
+    }
+
     return hr;
 }
 
@@ -502,21 +554,31 @@ HRESULT CordbStackWalk::GetFrameWorker(ICorDebugFrame ** ppFrame)
 
     RSInitHolder<CordbFrame> pResultFrame(NULL);
 
-    IDacDbiInterface * pDAC = GetProcess()->GetDAC();
-    Debugger_STRData frameData;
+    if (m_fIsOneFrameAhead)
+    {
+        if (m_pCachedFrame != NULL)
+        {
+            pResultFrame.Assign(m_pCachedFrame);
+            pResultFrame.TransferOwnershipExternal(ppFrame);
+            return S_OK;
+        }
+        else
+        {
+            // We encountered a problem when we were trying to initialize the CordbNativeFrame.
+            // However, the problem occurred after we have unwound the current frame.
+            // Whatever error code we return, it should be the same one GetContext() returns.
+            _ASSERTE(FAILED(m_cachedHR));
+            ThrowHR(m_cachedHR);
+        }
+    }
+
+    IDacDbiInterface * pDAC = NULL;
+    DebuggerIPCE_STRData frameData;
     ZeroMemory(&frameData, sizeof(frameData));
-
-    // Allocate the CONTEXT buffer (sized to the target's CONTEXT) on the dbi heap
-    // and hand its address to the DAC via Debugger_STRData. The DAC writes the
-    // populated context through this pointer. The buffer is opaque target bytes;
-    // see the comment on Debugger_STRData in dbgipcevents.h for the protocol.
-    NewArrayHolder<BYTE> frameCtx(new BYTE[GetProcess()->GetTargetContextSize()]);
-    ZeroMemory(frameCtx, GetProcess()->GetTargetContextSize());
-    frameData.ctx = { frameCtx, GetProcess()->GetTargetContextSize() };
-
     IDacDbiInterface::FrameType ft = IDacDbiInterface::kInvalid;
 
-    IfFailThrow(pDAC->GetStackWalkCurrentFrameInfo(m_pSFIHandle, &frameData, &ft));
+    pDAC = GetProcess()->GetDAC();
+    ft = pDAC->GetStackWalkCurrentFrameInfo(m_pSFIHandle, &frameData);
 
     if (ft == IDacDbiInterface::kInvalid)
     {
@@ -533,6 +595,11 @@ HRESULT CordbStackWalk::GetFrameWorker(ICorDebugFrame ** ppFrame)
         STRESS_LOG1(LF_CORDB, LL_INFO1000, "CSW::GFW - native stack frame (%p)", this);
         return S_FALSE;
     }
+    else if (ft == IDacDbiInterface::kManagedExceptionHandlingCodeFrame)
+    {
+        STRESS_LOG1(LF_CORDB, LL_INFO1000, "CSW::GFW - managed exception handling code frame (%p)", this);
+        return S_FALSE;
+    }
     else if (ft == IDacDbiInterface::kExplicitFrame)
     {
         STRESS_LOG1(LF_CORDB, LL_INFO1000, "CSW::GFW - explicit frame (%p)", this);
@@ -542,37 +609,37 @@ HRESULT CordbStackWalk::GetFrameWorker(ICorDebugFrame ** ppFrame)
     }
     else if (ft == IDacDbiInterface::kManagedStackFrame)
     {
-        _ASSERTE(frameData.eType == Debugger_STRData::cMethodFrame);
+        _ASSERTE(frameData.eType == DebuggerIPCE_STRData::cMethodFrame);
 
         HRESULT hr = S_OK;
 
+        // In order to find the FramePointer on x86, we need to unwind to the next frame.
+        // Technically, only x86 needs to do this, because the x86 runtime stackwalker doesn't uwnind
+        // one frame ahead of time.  However, we are doing this on all platforms to keep things simple.
+        BOOL fSuccess = UnwindStackFrame();
+        (void)fSuccess; //prevent "unused variable" error from GCC
+        _ASSERTE(fSuccess);
+
+        m_fIsOneFrameAhead = true;
+#if defined(TARGET_X86)
+        frameData.fp = pDAC->GetFramePointer(m_pSFIHandle);
+#endif // TARGET_X86
+
         // currentFuncData contains general information about the method.
         // It has no information about any particular jitted instance of the method.
-        Debugger_FuncData * pFuncData = &(frameData.v.funcData);
+        DebuggerIPCE_FuncData * pFuncData = &(frameData.v.funcData);
 
         // currentJITFuncData contains information about the current jitted instance of the method
         // on the stack.
-        Debugger_JITFuncData * pJITFuncData = &(frameData.v.jitFuncData);
-
-        if (frameData.v.fNoMetadata)
-        {
-            IDacDbiInterface::DynamicMethodType methodType;
-            IfFailThrow(pDAC->IsDiagnosticsHiddenOrLCGMethod(
-                pJITFuncData->vmNativeCodeMethodDescToken, &methodType));
-            if (methodType == IDacDbiInterface::kDiagnosticHiddenLCGMethod)
-            {
-                // Preserve interop stitching frames; suppress only explicitly hidden LCG methods.
-                return S_FALSE;
-            }
-        }
+        DebuggerIPCE_JITFuncData * pJITFuncData = &(frameData.v.jitFuncData);
 
         // Lookup the appdomain that the thread was in when it was executing code for this frame. We pass this
         // to the frame when we create it so we can properly resolve locals in that frame later.
-        CordbAppDomain * pCurrentAppDomain = GetProcess()->GetAppDomain();
+        CordbAppDomain * pCurrentAppDomain = GetProcess()->LookupOrCreateAppDomain(frameData.vmCurrentAppDomainToken);
         _ASSERTE(pCurrentAppDomain != NULL);
 
         // Lookup the module
-        CordbModule* pModule = pCurrentAppDomain->LookupOrCreateModule(pFuncData->vmAssembly);
+        CordbModule* pModule = pCurrentAppDomain->LookupOrCreateModule(pFuncData->vmDomainAssembly);
         _ASSERTE(pModule != NULL);
 
         // Create or look up a CordbNativeCode.  There is one for each jitted instance of a method,
@@ -601,19 +668,21 @@ HRESULT CordbStackWalk::GetFrameWorker(ICorDebugFrame ** ppFrame)
 
         // initialize the auxiliary info required for funclets
         CordbMiscFrame miscFrame(pJITFuncData);
-        ContextBuffer contextBuffer = { frameCtx, GetProcess()->GetTargetContextSize() };
 
         // Create the native frame.
         CordbNativeFrame* pNativeFrame = new CordbNativeFrame(m_pCordbThread,
-                                                              FramePointer::MakeFramePointer(CORDB_ADDRESS_TO_PTR(frameData.fp)),
+                                                              frameData.fp,
                                                               pNativeCode,
-                                                              (SIZE_T)pJITFuncData->nativeOffset,
-                                                              (TADDR)frameData.v.taAmbientESP,
+                                                              pJITFuncData->nativeOffset,
+                                                              &(frameData.rd),
+                                                              frameData.v.taAmbientESP,
+                                                              !!frameData.quicklyUnwound,
                                                               pCurrentAppDomain,
                                                               &miscFrame,
-                                                              contextBuffer);
+                                                              &(frameData.ctx));
 
         pResultFrame.Assign(static_cast<CordbFrame *>(pNativeFrame));
+        m_pCachedFrame.Assign(static_cast<CordbFrame *>(pNativeFrame));
 
         // @dbgtodo  dynamic language debugging
         // If we are dealing with a dynamic method (e.g. an IL stub, a LCG method, etc.),
@@ -653,13 +722,11 @@ HRESULT CordbStackWalk::GetFrameWorker(ICorDebugFrame ** ppFrame)
             // If justAfterILThrow is true, it means nativeOffset points to the return address of IL_Throw
             // (or another JIT exception helper) after an exception has been thrown.
             // In such cases we want to adjust nativeOffset, so it will point an actual exception callsite.
-            // By subtracting the result of GetStackwalkControlPCAdjustOffset() from nativeOffset you can get
+            // By subtracting STACKWALK_CONTROLPC_ADJUST_OFFSET from nativeOffset you can get
             // an address somewhere inside CALL instruction.
             // This ensures more consistent placement of exception line highlighting in Visual Studio
-            ULONG32 offset = 0;
-            IfFailThrow(GetProcess()->GetStackwalkControlPCAdjustOffset(&offset));
             DWORD nativeOffsetToMap = pJITFuncData->justAfterILThrow ?
-                               (DWORD)pJITFuncData->nativeOffset - offset :
+                               (DWORD)pJITFuncData->nativeOffset - STACKWALK_CONTROLPC_ADJUST_OFFSET :
                                (DWORD)pJITFuncData->nativeOffset;
             CorDebugMappingResult mappingType;
             ULONG uILOffset = pNativeCode->GetSequencePoints()->MapNativeOffsetToIL(
@@ -683,7 +750,6 @@ HRESULT CordbStackWalk::GetFrameWorker(ICorDebugFrame ** ppFrame)
             // I'm not sure if ignoring rejit for mini-dumps is the right call long term, but we aren't doing
             // anything special to collect the memory at dump time so we better be prepared to not fetch it here.
             // We'll attempt to treat it as not being instrumented, though I suspect the abstraction is leaky.
-#ifdef FEATURE_CODE_VERSIONING
             RSSmartPtr<CordbReJitILCode> pReJitCode;
             EX_TRY_ALLOW_DATATARGET_MISSING_MEMORY
             {
@@ -700,9 +766,6 @@ HRESULT CordbStackWalk::GetFrameWorker(ICorDebugFrame ** ppFrame)
                 }
             }
             EX_END_CATCH_ALLOW_DATATARGET_MISSING_MEMORY
-#else
-            void* pReJitCode = NULL;
-#endif // FEATURE_CODE_VERSIONING
 
 
 
@@ -729,20 +792,33 @@ HRESULT CordbStackWalk::GetFrameWorker(ICorDebugFrame ** ppFrame)
     } // kManagedStackFrame
     else if (ft == IDacDbiInterface::kNativeRuntimeUnwindableStackFrame)
     {
-        _ASSERTE(frameData.eType == Debugger_STRData::cRuntimeNativeFrame);
+        _ASSERTE(frameData.eType == DebuggerIPCE_STRData::cRuntimeNativeFrame);
+
+        // In order to find the FramePointer on x86, we need to unwind to the next frame.
+        // Technically, only x86 needs to do this, because the x86 runtime stackwalker doesn't uwnind
+        // one frame ahead of time.  However, we are doing this on all platforms to keep things simple.
+        BOOL fSuccess = UnwindStackFrame();
+        (void)fSuccess; //prevent "unused variable" error from GCC
+        _ASSERTE(fSuccess);
+
+        m_fIsOneFrameAhead = true;
+#if defined(TARGET_X86)
+        frameData.fp = pDAC->GetFramePointer(m_pSFIHandle);
+#endif // TARGET_X86
 
         // Lookup the appdomain that the thread was in when it was executing code for this frame. We pass this
         // to the frame when we create it so we can properly resolve locals in that frame later.
-        CordbAppDomain * pCurrentAppDomain = GetProcess()->GetAppDomain();
+        CordbAppDomain * pCurrentAppDomain =
+            GetProcess()->LookupOrCreateAppDomain(frameData.vmCurrentAppDomainToken);
         _ASSERTE(pCurrentAppDomain != NULL);
-        ContextBuffer contextBuffer = { frameCtx, GetProcess()->GetTargetContextSize() };
 
         CordbRuntimeUnwindableFrame * pRuntimeFrame = new CordbRuntimeUnwindableFrame(m_pCordbThread,
-                                                                                      FramePointer::MakeFramePointer(CORDB_ADDRESS_TO_PTR(frameData.fp)),
+                                                                                      frameData.fp,
                                                                                       pCurrentAppDomain,
-                                                                                      contextBuffer);
+                                                                                      &(frameData.ctx));
 
         pResultFrame.Assign(static_cast<CordbFrame *>(pRuntimeFrame));
+        m_pCachedFrame.Assign(static_cast<CordbFrame *>(pRuntimeFrame));
 
         STRESS_LOG2(LF_CORDB, LL_INFO1000, "CSW::GFW - runtime unwindable stack frame (%p): 0x%p",
                     this, pRuntimeFrame);
@@ -751,204 +827,4 @@ HRESULT CordbStackWalk::GetFrameWorker(ICorDebugFrame ** ppFrame)
     pResultFrame.TransferOwnershipExternal(ppFrame);
 
     return S_OK;
-}
-
-CordbAsyncStackWalk::CordbAsyncStackWalk(CordbProcess* pProcess, CORDB_ADDRESS continuationAddress)
-: CordbBase(pProcess, 0, enumCordbAsyncStackWalk),
-  m_continuationAddress(continuationAddress)
-{
-    GetProcess()->GetContinueNeuterList()->Add(GetProcess(), this);
-}
-
-CordbAsyncStackWalk::~CordbAsyncStackWalk()
-{
-    _ASSERTE(IsNeutered());
-    _ASSERTE(m_pCurrentFrame == NULL);
-}
-
-void CordbAsyncStackWalk::Neuter()
-{
-    if (m_pCurrentFrame != NULL)
-        m_pCurrentFrame.Clear();
-
-    CordbBase::Neuter();
-}
-
-HRESULT CordbAsyncStackWalk::QueryInterface(REFIID id, void **pInterface)
-{
-    if (id == IID_ICorDebugStackWalk)
-    {
-        *pInterface = static_cast<ICorDebugStackWalk *>(this);
-    }
-    else if (id == IID_IUnknown)
-    {
-        *pInterface = static_cast<IUnknown *>(static_cast<ICorDebugStackWalk *>(this));
-    }
-    else
-    {
-        *pInterface = NULL;
-        return E_NOINTERFACE;
-    }
-    AddRef();
-    return S_OK;
-}
-
-HRESULT CordbAsyncStackWalk::PopulateFrame()
-{
-    // If we already found the current frame, no work is required
-    if (m_pCurrentFrame != NULL)
-        return S_OK;
-
-    HRESULT hr;
-    IDacDbiInterface* pDac = m_pProcess->GetDAC();
-
-    while (true)
-    {
-        CORDB_ADDRESS diagnosticIP = 0;
-        CORDB_ADDRESS nextContinuation;
-        UINT32 state;
-
-        // If we have reached the end of the stack, we can't populate any frame
-        if (m_continuationAddress == 0)
-            return CORDBG_E_PAST_END_OF_STACK;
-
-        IfFailRet(pDac->ParseContinuation(
-            m_continuationAddress,
-            &diagnosticIP,
-            &nextContinuation,
-            &state));
-
-        // Skip continuations with null DiagnosticIP. These are infrastructure
-        // continuations (e.g. RuntimeAsyncTaskContinuation) that have no user code
-        // associated with them and cannot be represented as a debug frame.
-        if (diagnosticIP == 0)
-        {
-            m_continuationAddress = nextContinuation;
-            continue;
-        }
-
-        NativeCodeFunctionData codeData;
-        VMPTR_Module pModule;
-        mdMethodDef methodDef;
-        IfFailThrow(pDac->GetNativeCodeInfoForAddr(
-            diagnosticIP,
-            &codeData,
-            &pModule,
-            &methodDef));
-
-        IDacDbiInterface::DynamicMethodType dynMethodType;
-        IfFailThrow(pDac->IsDiagnosticsHiddenOrLCGMethod(codeData.vmNativeCodeMethodDescToken, &dynMethodType));
-        if (dynMethodType == IDacDbiInterface::kDiagnosticHidden ||
-            dynMethodType == IDacDbiInterface::kDiagnosticHiddenLCGMethod)
-        {
-            // Skipping async frame creation for async thunks. These can not be converted to a CordbAsyncFrame as they lack DebugInfo
-            // Async Thunks appear on the continuation chain when runtime async calls library async code through a thunk.
-            // This is acceptable to skip as these frames will be represented in the stack by the library async method frames.
-            m_continuationAddress = nextContinuation;
-            continue;
-        }
-
-        CordbAsyncFrame * frame = new CordbAsyncFrame(
-            GetProcess(),
-            pModule,
-            methodDef,
-            codeData.vmNativeCodeMethodDescToken,
-            codeData.m_rgCodeRegions[kHot].pAddress,
-            diagnosticIP,
-            m_continuationAddress,
-            state);
-
-        IfFailRet(frame->Init());
-        m_pCurrentFrame.Assign(frame);
-
-        break;
-    }
-
-    return S_OK;
-}
-HRESULT CordbAsyncStackWalk::GetContext(ULONG32   contextFlags,
-                                        ULONG32   contextBufSize,
-                                        ULONG32 * pContextSize,
-                                        BYTE      pbContextBuf[])
-{
-    // Async frames from continuations do not have a context.
-    return E_NOTIMPL;
-}
-
-HRESULT CordbAsyncStackWalk::SetContext(CorDebugSetContextFlag flag, ULONG32 contextSize, BYTE context[])
-{
-    // Async frames from continuations do not have a context.
-    return E_NOTIMPL;
-}
-
-//---------------------------------------------------------------------------------------
-//
-// Iterate the async continuation to the next frame.
-//
-// Return Value:
-//    Return S_OK on success.
-//    Return failure code if the unwind fails.
-//    Return CORDBG_S_AT_END_OF_STACK if we have reached the end of the stack as a result of this unwind.
-//    Return CORDBG_E_PAST_END_OF_STACK if we are already at the end of the stack to begin with.
-//
-HRESULT CordbAsyncStackWalk::Next()
-{
-    HRESULT hr = S_OK;
-    PUBLIC_REENTRANT_API_BEGIN(this)
-    {
-        // Discard the cached current frame.
-        m_pCurrentFrame.Clear();
-
-        if (m_continuationAddress == 0)
-            ThrowHR(CORDBG_E_PAST_END_OF_STACK);
-
-        CORDB_ADDRESS diagnosticIP = 0;
-        CORDB_ADDRESS nextContinuation;
-        UINT32 state;
-        IfFailThrow(m_pProcess->GetDAC()->ParseContinuation(
-            m_continuationAddress,
-            &diagnosticIP,
-            &nextContinuation,
-            &state));
-
-        m_continuationAddress = nextContinuation;
-
-        if (m_continuationAddress == 0)
-            hr = CORDBG_S_AT_END_OF_STACK;
-    }
-    PUBLIC_REENTRANT_API_END(hr);
-    return hr;
-}
-
-//---------------------------------------------------------------------------------------
-//
-// Retrieves an ICDFrame corresponding to the current frame.
-//
-// Arguments:
-//    ppFrame - out parameter; return the ICDFrame
-//
-// Return Value:
-//    On success return the HRs above.
-//    Return CORDBG_E_PAST_END_OF_STACK if we are already at the end of the stack.
-//    Return E_INVALIDARG if ppFrame is NULL
-//    Return E_FAIL on other errors.
-//
-HRESULT CordbAsyncStackWalk::GetFrame(ICorDebugFrame ** ppFrame)
-{
-    HRESULT hr = S_OK;
-    PUBLIC_REENTRANT_API_NO_LOCK_BEGIN(this)
-    {
-        ATT_REQUIRE_STOPPED_MAY_FAIL_OR_THROW(GetProcess(), ThrowHR);
-        RSLockHolder lockHolder(GetProcess()->GetProcessLock());
-
-        if (ppFrame == NULL)
-            ThrowHR(E_INVALIDARG);
-
-        IfFailThrow(PopulateFrame());
-
-        RSInitHolder<CordbAsyncFrame> pResultFrame(m_pCurrentFrame);
-        pResultFrame.TransferOwnershipExternal(ppFrame);
-    }
-    PUBLIC_REENTRANT_API_END(hr);
-    return hr;
 }

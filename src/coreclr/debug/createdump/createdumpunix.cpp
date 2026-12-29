@@ -2,7 +2,10 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 #include "createdump.h"
-#include <minipal/ospagesize.h>
+
+#if defined(__arm__) || defined(__aarch64__) || defined(__loongarch64) || defined(__riscv)
+long g_pageSize = 0;
+#endif
 
 //
 // The Linux/MacOS create dump code
@@ -10,31 +13,35 @@
 bool
 CreateDump(const CreateDumpOptions& options)
 {
-    ProcessInfo processInfo(options);
-    ReleaseHolder<CrashInfo> crashInfo{ new CrashInfo(options, processInfo) };
+    ReleaseHolder<CrashInfo> crashInfo = new CrashInfo(options);
+    DumpWriter dumpWriter(*crashInfo);
     std::string dumpPath;
-    bool processInitialized = false;
     bool result = false;
 
     // Initialize PAGE_SIZE
-#ifdef CREATEDUMP_NEEDS_RUNTIME_PAGE_SIZE
-    g_pageSize = minipal_getpagesize();
+#if defined(__arm__) || defined(__aarch64__) || defined(__loongarch64) || defined(__riscv)
+    g_pageSize = sysconf(_SC_PAGESIZE);
 #endif
-    TRACE("PAGE_SIZE %lu\n", (unsigned long)PAGE_SIZE);
+    TRACE("PAGE_SIZE %d\n", PAGE_SIZE);
 
-    if (!ValidateDumpOptions(&options))
+    if (options.CrashReport && (options.AppModel == AppModelType::SingleFile || options.AppModel == AppModelType::NativeAOT))
     {
+        printf_error("The app model does not support crash report generation\n");
         goto exit;
     }
 
-    if (!processInfo.Initialize())
+    if (options.DumpType != DumpType::Full && options.AppModel == AppModelType::NativeAOT)
     {
+        printf_error("The app model only supports full dump generation\n");
         goto exit;
     }
 
-    processInitialized = true;
-
-    printf_status("Gathering state for process %d %s\n", options.Pid, crashInfo->Name());
+    // Initialize the crash info 
+    if (!crashInfo->Initialize())
+    {
+        goto exit;
+    }
+    printf_status("Gathering state for process %d %s\n", options.Pid, crashInfo->Name().c_str());
 
     if (options.Signal != 0 || options.CrashThread != 0)
     {
@@ -42,50 +49,20 @@ CreateDump(const CreateDumpOptions& options)
     }
 
     // Suspend all the threads in the target process and build the list of threads
-    if (!processInfo.EnumerateAndSuspendThreads())
+    if (!crashInfo->EnumerateAndSuspendThreads())
     {
         goto exit;
     }
-
-    // The following three steps gather all the info about the process, threads (registers, etc.) and memory regions
-    if (!processInfo.GatherProcessState(crashInfo->GetDumpRegionOperations()))
-    {
-        goto exit;
-    }
-    if (!crashInfo->PopulateFromProcessInfo())
-    {
-        goto exit;
-    }
+    // Gather all the info about the process, threads (registers, etc.) and memory regions
     if (!crashInfo->GatherCrashInfo(options.DumpType))
     {
         goto exit;
     }
-
-    // Add the special (fake) memory region for the special diagnostics info. Use constructor that doesn't assert PAGE_SIZE alignment.
-    if (!AddSpecialDiagInfoRegion(crashInfo->GetDumpRegionOperations()))
-    {
-        goto exit;
-    }
-
-    // Determine which memory regions should be included in the dump based on the dump type
-    if (!processInfo.SelectDumpRegions(crashInfo->GetDumpRegionOperations(), options.DumpType))
-    {
-        goto exit;
-    }
-
-    if (options.DumpType != DumpType::Full)
-    {
-        crashInfo->AddThreadStacks();
-    }
-
-    char pathName[MAX_DUMP_PATH];
     // Format the dump pattern template now that the process name on MacOS has been obtained
-    if (!FormatDumpName(pathName, sizeof(pathName), options.DumpPathTemplate, crashInfo->Name(), options.Pid))
+    if (!FormatDumpName(dumpPath, options.DumpPathTemplate, crashInfo->Name().c_str(), options.Pid))
     {
         goto exit;
     }
-
-    dumpPath = pathName;
     // Write the crash report json file if enabled
     if (options.CrashReport)
     {
@@ -104,22 +81,12 @@ CreateDump(const CreateDumpOptions& options)
     
         printf_status("Writing %s to file %s\n", GetDumpTypeString(options.DumpType), dumpPath.c_str());
 
-#ifdef __APPLE__
-        DumpWriter dumpWriter(*crashInfo);
-#else
-        DumpWriter dumpWriter(processInfo);
-#endif
+        // Write the actual dump file
         if (!dumpWriter.OpenDump(dumpPath.c_str()))
         {
             goto exit;
         }
-#ifdef __APPLE__
-        bool dumpWritten = dumpWriter.WriteDump();
-#else
-        // The template lets external createdump use std::set while linked createdump uses DynamicArray
-        bool dumpWritten = dumpWriter.WriteDump(crashInfo->ModuleMappings(), crashInfo->MemoryRegions());
-#endif
-        if (!dumpWritten)
+        if (!dumpWriter.WriteDump())
         {
             printf_error("Writing dump FAILED\n");
 
@@ -130,12 +97,22 @@ CreateDump(const CreateDumpOptions& options)
     }
     result = true;
 exit:
-    LogProcessStatus(options.Pid);
-    crashInfo->CleanupAndResumeProcess();
-    if (processInitialized)
+    if (kill(options.Pid, 0) == 0)
     {
-        processInfo.CleanupAndResumeProcess();
+        printf_status("Target process is alive\n");
     }
-
+    else
+    {
+        int err = errno;
+        if (err == ESRCH)
+        {
+            printf_error("Target process terminated\n");
+        }
+        else
+        {
+            printf_error("kill(%d, 0) FAILED %s (%d)\n", options.Pid, strerror(err), err);
+        }
+    }
+    crashInfo->CleanupAndResumeProcess();
     return result;
 }

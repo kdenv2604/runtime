@@ -202,24 +202,11 @@ namespace System.Net.Mail.Tests
         }
 
         [Fact]
-        public void MessageSubject_MixedAsciiAndEncodedUnicode_Accepted()
+        public void MessageSubject_UnknownEncodingEncodedUnicode_Accepted()
         {
             _message.From = new MailAddress("from@example.com");
 
-            _message.Subject = "Report =?utf-8?B?Y2Fmw6kudHh0?=";
-
-            Assert.Equal(Encoding.UTF8, _message.SubjectEncoding);
-            Assert.Equal("Report caf\u00e9.txt", _message.Subject);
-        }
-
-        [Theory]
-        [InlineData("utf-99")]
-        [InlineData("utf-7")]
-        public void MessageSubject_UnknownEncodingEncodedUnicode_Accepted(string charset)
-        {
-            _message.From = new MailAddress("from@example.com");
-
-            string input = $"=?{charset}?B?SGkgw5wgQm9i?=";
+            string input = "=?utf-99?B?SGkgw5wgQm9i?=";
             _message.Subject = input;
 
             Assert.Null(_message.SubjectEncoding);

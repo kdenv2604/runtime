@@ -21,7 +21,6 @@
 #include "common.h"
 #include <stddef.h>
 #include "cachelinealloc.h"
-#include <minipal.h>
 
 #include "threads.h"
 #include "excep.h"
@@ -40,6 +39,10 @@ CCacheLineAllocator::CCacheLineAllocator()
         MODE_ANY;
     }
     CONTRACTL_END;
+
+    m_freeList32.Init();
+    m_freeList64.Init();
+    m_registryList.Init();
 }
 
 ///////////////////////////////////////////////////////
@@ -82,18 +85,20 @@ CCacheLineAllocator::~CCacheLineAllocator()
 
 void *CCacheLineAllocator::VAlloc(ULONG cbSize)
 {
-    CONTRACTL
+    CONTRACT(void*)
     {
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
+        INJECT_FAULT(CONTRACT_RETURN NULL);
+        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // helper to call virtual free to release memory
 
     int i =0;
-    void* pv = VMToOSInterface::AllocateMemory (NULL, cbSize, VMToOSInterface::MemoryProtection::ReadWrite);
+    void* pv = ClrVirtualAlloc (NULL, cbSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (pv != NULL)
     {
         LPCacheLine tempPtr = m_registryList.GetHead();
@@ -107,7 +112,7 @@ void *CCacheLineAllocator::VAlloc(ULONG cbSize)
             if(tempPtr->m_pAddr[i] == NULL)
             {
                 tempPtr->m_pAddr[i] = pv;
-                return pv;
+                RETURN pv;
             }
         }
 
@@ -122,11 +127,11 @@ LNew:
         else
         {
             // couldn't find space to register this page
-            VMToOSInterface::ReleaseMemoryReservation(pv, cbSize);
-            return NULL;
+            ClrVirtualFree(pv, 0, MEM_RELEASE);
+            RETURN NULL;
         }
     }
-    return pv;
+    RETURN pv;
 }
 
 ///////////////////////////////////////////////////////
@@ -139,20 +144,21 @@ void CCacheLineAllocator::VFree(void* pv)
 {
     BOOL bRes = FALSE;
 
-    CONTRACTL
+    CONTRACT_VOID
     {
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
         PRECONDITION(CheckPointer(pv));
+        POSTCONDITION(bRes);
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     // helper to call virtual free to release memory
 
-    // VAlloc is only ever called with AllocSize (4096 * 16); VFree releases that same extent.
-    const size_t AllocSize = 4096 * 16;
-    bRes = VMToOSInterface::ReleaseMemoryReservation(pv, AllocSize);
+    bRes = ClrVirtualFree (pv, 0, MEM_RELEASE);
+
+    RETURN_VOID;
 }
 
 ///////////////////////////////////////////////////////
@@ -163,13 +169,15 @@ void CCacheLineAllocator::VFree(void* pv)
 //WARNING: must have a lock when calling this function
 void *CCacheLineAllocator::GetCacheLine64()
 {
-    CONTRACTL
+    CONTRACT(void*)
     {
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
+        INJECT_FAULT(CONTRACT_RETURN NULL);
+        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     LPCacheLine tempPtr = m_freeList64.RemoveHead();
     if (tempPtr == NULL)
@@ -179,7 +187,7 @@ void *CCacheLineAllocator::GetCacheLine64()
         // Virtual Allocation for some more cache lines
         BYTE* ptr = (BYTE*)VAlloc(AllocSize);
         if(!ptr)
-            return NULL;
+            RETURN NULL;
 
         tempPtr = (LPCacheLine)ptr;
         // Link all the buckets
@@ -198,7 +206,7 @@ void *CCacheLineAllocator::GetCacheLine64()
 
     // initialize cacheline, 64 bytes
     memset((void*)tempPtr,0,64);
-    return tempPtr;
+    RETURN tempPtr;
 }
 
 
@@ -210,20 +218,22 @@ void *CCacheLineAllocator::GetCacheLine64()
 //WARNING: must have a lock when calling this function
 void *CCacheLineAllocator::GetCacheLine32()
 {
-    CONTRACTL
+    CONTRACT(void*)
     {
         NOTHROW;
         GC_NOTRIGGER;
         MODE_ANY;
+        INJECT_FAULT(CONTRACT_RETURN NULL);
+        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     LPCacheLine tempPtr = m_freeList32.RemoveHead();
     if (tempPtr != NULL)
     {
         // initialize cacheline, 32 bytes
         memset((void*)tempPtr,0,32);
-        return tempPtr;
+        RETURN tempPtr;
     }
     tempPtr = (LPCacheLine)GetCacheLine64();
     if (tempPtr != NULL)
@@ -231,7 +241,7 @@ void *CCacheLineAllocator::GetCacheLine32()
         m_freeList32.InsertHead(tempPtr);
         tempPtr = (LPCacheLine)((BYTE *)tempPtr+32);
     }
-    return tempPtr;
+    RETURN tempPtr;
 }
 ///////////////////////////////////////////////////////
 //    void CCacheLineAllocator::FreeCacheLine64(void * tempPtr)

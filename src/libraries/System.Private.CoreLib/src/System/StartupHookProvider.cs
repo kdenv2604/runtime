@@ -8,7 +8,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics.Tracing;
 using System.IO;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 
 namespace System
@@ -84,21 +83,6 @@ namespace System
             CallStartupHook(startupHook);
 #pragma warning restore IL2026
         }
-
-#if CORECLR
-        [UnmanagedCallersOnly]
-        private static unsafe void CallStartupHook(char* pStartupHookPart, Exception* pException)
-        {
-            try
-            {
-                CallStartupHook(pStartupHookPart);
-            }
-            catch (Exception ex)
-            {
-                *pException = ex;
-            }
-        }
-#endif
 
         private static void ParseStartupHook(ref StartupHookNameOrPath startupHook, string startupHookPart)
         {
@@ -177,7 +161,7 @@ namespace System
             catch (Exception assemblyLoadException)
             {
                 throw new ArgumentException(
-                    SR.Format(SR.Argument_StartupHookAssemblyLoadFailed, startupHook.Path ?? startupHook.AssemblyName.ToString()),
+                    SR.Format(SR.Argument_StartupHookAssemblyLoadFailed, startupHook.Path ?? startupHook.AssemblyName!.ToString()),
                     assemblyLoadException);
             }
 
@@ -188,7 +172,7 @@ namespace System
             MethodInfo? initializeMethod = type.GetMethod(InitializeMethodName,
                                                          BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
                                                          null, // use default binder
-                                                         [], // parameters
+                                                         Type.EmptyTypes, // parameters
                                                          null); // no parameter modifiers
             if (initializeMethod == null)
             {

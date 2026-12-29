@@ -29,26 +29,7 @@ int64_t minipal_hires_tick_frequency()
 
 int64_t minipal_lowres_ticks()
 {
-    // GetTickCount64 uses fixed resolution of 10-16ms for backward compatibility. Use
-    // QueryUnbiasedInterruptTime instead which becomes more accurate if the underlying system
-    // resolution is improved. This helps responsiveness in the case an app is trying to opt
-    // into things like multimedia scenarios and additionally does not include "bias" from time
-    // the system is spent asleep or in hibernation.
-
-    const ULONGLONG TicksPerMillisecond = 10000;
-
-    ULONGLONG unbiasedTime;
-    BOOL ret;
-    ret = QueryUnbiasedInterruptTime(&unbiasedTime);
-    assert(ret); // The function is documented to only fail if a null-ptr is passed in
-    return (int64_t)(unbiasedTime / TicksPerMillisecond);
-}
-
-uint64_t minipal_get_system_time()
-{
-    FILETIME filetime;
-    GetSystemTimeAsFileTime(&filetime);
-    return ((uint64_t)filetime.dwHighDateTime << 32) | filetime.dwLowDateTime;
+    return GetTickCount64();
 }
 
 #else // HOST_WINDOWS
@@ -59,7 +40,6 @@ uint64_t minipal_get_system_time()
 #include <sys/time.h>
 #include <errno.h>
 #include <sched.h>
-#include <unistd.h>
 
 inline static void YieldProcessor(void);
 
@@ -89,7 +69,6 @@ inline static void YieldProcessor(void)
 #define tccSecondsToNanoSeconds 1000000000      // 10^9
 #define tccSecondsToMilliSeconds 1000           // 10^3
 #define tccMilliSecondsToNanoSeconds 1000000    // 10^6
-#define tccSecondsTo100NS 10000000              // 10^7
 int64_t minipal_hires_tick_frequency(void)
 {
     return tccSecondsToNanoSeconds;
@@ -99,13 +78,17 @@ int64_t minipal_hires_ticks(void)
 {
 #if HAVE_CLOCK_GETTIME_NSEC_NP
     return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-#else
+#elif HAVE_CLOCK_MONOTONIC
     struct timespec ts;
-    int result;
-    result = clock_gettime(CLOCK_MONOTONIC, &ts);
-    assert(result == 0 && "clock_gettime(CLOCK_MONOTONIC) failed");
+    int result = clock_gettime(CLOCK_MONOTONIC, &ts);
+    if (result != 0)
+    {
+        assert(!"clock_gettime(CLOCK_MONOTONIC) failed");
+    }
 
     return ((int64_t)(ts.tv_sec) * (int64_t)(tccSecondsToNanoSeconds)) + (int64_t)(ts.tv_nsec);
+#else
+    #error "minipal_hires_ticks requires clock_gettime_nsec_np or clock_gettime to be supported."
 #endif
 }
 
@@ -113,7 +96,7 @@ int64_t minipal_lowres_ticks(void)
 {
 #if HAVE_CLOCK_GETTIME_NSEC_NP
     return  (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / (int64_t)(tccMilliSecondsToNanoSeconds);
-#else
+#elif HAVE_CLOCK_MONOTONIC
     struct timespec ts;
 
     // emscripten exposes CLOCK_MONOTONIC_COARSE but doesn't implement it
@@ -127,64 +110,23 @@ int64_t minipal_lowres_ticks(void)
     const clockid_t clockType = CLOCK_MONOTONIC;
 #endif
 
-    int result;
-    result = clock_gettime(clockType, &ts);
-#if HAVE_CLOCK_MONOTONIC_COARSE && !defined(__EMSCRIPTEN__)
-    assert(result == 0 && "clock_gettime(CLOCK_MONOTONIC_COARSE) failed");
-#else
-    assert(result == 0 && "clock_gettime(CLOCK_MONOTONIC) failed");
-#endif
-
-    return ((int64_t)(ts.tv_sec) * (int64_t)(tccSecondsToMilliSeconds)) + ((int64_t)(ts.tv_nsec) / (int64_t)(tccMilliSecondsToNanoSeconds));
-#endif
-}
-
-uint64_t minipal_get_system_time(void)
-{
-    struct timespec ts;
-    if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
+    int result = clock_gettime(clockType, &ts);
+    if (result != 0)
     {
-        assert(!"clock_gettime(CLOCK_REALTIME) failed");
+#if HAVE_CLOCK_MONOTONIC_COARSE && !defined(__EMSCRIPTEN__)
+        assert(!"clock_gettime(CLOCK_MONOTONIC_COARSE) failed");
+#else
+        assert(!"clock_gettime(CLOCK_MONOTONIC) failed");
+#endif
     }
 
-    const uint64_t SECS_BETWEEN_1601_AND_1970_EPOCHS = 11644473600LL;
-    return ((uint64_t)(ts.tv_sec) + SECS_BETWEEN_1601_AND_1970_EPOCHS) * tccSecondsTo100NS + (ts.tv_nsec / 100);
+    return ((int64_t)(ts.tv_sec) * (int64_t)(tccSecondsToMilliSeconds)) + ((int64_t)(ts.tv_nsec) / (int64_t)(tccMilliSecondsToNanoSeconds));
+#else
+    #error "minipal_lowres_ticks requires clock_gettime_nsec_np or clock_gettime to be supported."
+#endif
 }
 
 #endif // HOST_WINDOWS
-
-void minipal_sleep(uint32_t milliseconds)
-{
-#if defined(TARGET_WASM) && !defined(FEATURE_MULTITHREADING)
-    (void)milliseconds;
-#elif HOST_WINDOWS
-    Sleep(milliseconds);
-#else
-    if (milliseconds == 0)
-    {
-        sched_yield();
-        return;
-    }
-
-    if (milliseconds == UINT32_MAX)
-    {
-        while (1)
-        {
-            usleep(999000);
-        }
-    }
-
-    struct timespec requested;
-    requested.tv_sec = milliseconds / 1000;
-    requested.tv_nsec = (milliseconds % 1000) * 1000000;
-
-    struct timespec remaining;
-    while (nanosleep(&requested, &remaining) != 0 && errno == EINTR)
-    {
-        requested = remaining;
-    }
-#endif
-}
 
 bool minipal_switch_to_thread(uint32_t switchCount)
 {
@@ -198,7 +140,16 @@ bool minipal_switch_to_thread(uint32_t switchCount)
 #endif
     if (switchCount >= sleepStartThreshold)
     {
-        minipal_sleep(1);
+#if HOST_WINDOWS
+        Sleep(1);
+#elif !defined(TARGET_WASM) || defined(FEATURE_MULTITHREADING)
+        struct timespec requested = { 0, 1000000 };
+        struct timespec remaining;
+        while (nanosleep(&requested, &remaining) != 0 && errno == EINTR)
+        {
+            requested = remaining;
+        }
+#endif
     }
 
 #if HOST_WINDOWS
@@ -213,9 +164,9 @@ bool minipal_switch_to_thread(uint32_t switchCount)
 void minipal_microdelay(uint32_t usecs, uint32_t* usecsSinceYield)
 {
 #if HOST_WINDOWS
-    if (usecs >= 1000)
+    if (usecs > 1000)
     {
-        Sleep(usecs / 1000);
+        SleepEx(usecs / 1000, FALSE);
         if (usecsSinceYield)
         {
             *usecsSinceYield = 0;
@@ -227,11 +178,11 @@ void minipal_microdelay(uint32_t usecs, uint32_t* usecsSinceYield)
     if (usecs > 10)
     {
         struct timespec requested;
-        requested.tv_sec = usecs / 1000000;
-        requested.tv_nsec = (usecs % 1000000) * 1000;
+        requested.tv_sec = usecs / 1000;
+        requested.tv_nsec = (usecs - requested.tv_sec * 1000) * 1000;
 
         struct timespec remaining;
-        while (nanosleep(&requested, &remaining) == -1 && errno == EINTR)
+        while (nanosleep(&requested, &remaining) == EINTR)
         {
             requested = remaining;
         }

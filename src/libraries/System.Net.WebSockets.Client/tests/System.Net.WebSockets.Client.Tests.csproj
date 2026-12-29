@@ -17,18 +17,11 @@
     <TestArchiveTestsDir>$(TestArchiveTestsRoot)$(OSPlatformConfig)/</TestArchiveTestsDir>
     <DefineConstants>$(DefineConstants);TARGET_BROWSER</DefineConstants>
     <WasmXHarnessMaxParallelThreads>1</WasmXHarnessMaxParallelThreads>
-    <XunitShowProgress Condition="'$(RuntimeFlavor)' == 'CoreCLR' or '$(WasmEnableThreads)' == 'true'">true</XunitShowProgress>
-  </PropertyGroup>
-
-  <PropertyGroup Condition="'$(TargetOS)' == 'wasi'">
-    <XunitShowProgress>true</XunitShowProgress>
-    <!-- Use SocketsHttpHandler through HttpClientHandler; the wasi:http handler can't upgrade to WebSockets. -->
-    <UseNativeHttpHandler>false</UseNativeHttpHandler>
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="package.json" Link="wwwroot\package.json" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="package-lock.json" Link="wwwroot\package-lock.json" CopyToOutputDirectory="PreserveNewest" />
+    <WasmExtraFilesToDeploy Include="package.json" />
+    <WasmExtraFilesToDeploy Include="package-lock.json" />
 
     <NodeNpmModule Include="ws" />
   </ItemGroup>

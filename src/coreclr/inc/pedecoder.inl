@@ -1,11 +1,15 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
+// --------------------------------------------------------------------------------
+// PEDecoder.inl
+//
+
+// --------------------------------------------------------------------------------
 
 #ifndef _PEDECODER_INL_
 #define _PEDECODER_INL_
 
 #include "pedecoder.h"
-#include "cordecoderhelpers.h"
 #include "ex.h"
 
 #ifndef DACCESS_COMPILE
@@ -20,6 +24,7 @@ inline PEDecoder::PEDecoder()
 {
     CONTRACTL
     {
+        CONSTRUCTOR_CHECK;
         NOTHROW;
         CANNOT_TAKE_LOCK;
         GC_NOTRIGGER;
@@ -93,6 +98,7 @@ inline PEDecoder::PEDecoder(PTR_VOID mappedBase, bool fixedUp /*= FALSE*/)
 {
     CONTRACTL
     {
+        CONSTRUCTOR_CHECK;
         PRECONDITION(CheckPointer(mappedBase));
         PRECONDITION(PEDecoder(mappedBase,fixedUp).CheckNTHeaders());
         THROWS;
@@ -102,7 +108,7 @@ inline PEDecoder::PEDecoder(PTR_VOID mappedBase, bool fixedUp /*= FALSE*/)
     CONTRACTL_END;
 
     // Temporarily set the size to 2 pages, so we can get the headers.
-    m_size = minipal_getpagesize()*2;
+    m_size = GetOsPageSize()*2;
 
     m_pNTHeaders = PTR_IMAGE_NT_HEADERS(FindNTHeaders());
     if (!m_pNTHeaders)
@@ -129,6 +135,7 @@ inline PEDecoder::PEDecoder(void *flatBase, COUNT_T size)
 {
     CONTRACTL
     {
+        CONSTRUCTOR_CHECK;
         PRECONDITION(CheckPointer(flatBase));
         NOTHROW;
         GC_NOTRIGGER;
@@ -174,7 +181,7 @@ inline HRESULT PEDecoder::Init(void *mappedBase, bool fixedUp /*= FALSE*/)
         m_flags |= FLAG_RELOCATED;
 
     // Temporarily set the size to 2 pages, so we can get the headers.
-    m_size = minipal_getpagesize()*2;
+    m_size = GetOsPageSize()*2;
 
     m_pNTHeaders = FindNTHeaders();
     if (!m_pNTHeaders)
@@ -231,7 +238,26 @@ inline BOOL PEDecoder::Has32BitNTHeaders() const
     }
     CONTRACTL_END;
 
-    return FindNTHeaders()->OptionalHeader.Magic == VAL16(IMAGE_NT_OPTIONAL_HDR32_MAGIC);
+    return (FindNTHeaders()->OptionalHeader.Magic == VAL16(IMAGE_NT_OPTIONAL_HDR32_MAGIC));
+}
+
+inline const void *PEDecoder::GetHeaders(COUNT_T *pSize) const
+{
+    CONTRACT(const void *)
+    {
+        INSTANCE_CHECK;
+        PRECONDITION(CheckNTHeaders());
+        NOTHROW;
+        GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer(RETVAL));
+    }
+    CONTRACT_END;
+
+    //even though some data in OptionalHeader is different for 32 and 64, this field is the same
+    if (pSize != NULL)
+        *pSize = VAL32(FindNTHeaders()->OptionalHeader.SizeOfHeaders);
+
+    RETURN (const void *) m_base;
 }
 
 inline BOOL PEDecoder::IsDll() const
@@ -246,7 +272,7 @@ inline BOOL PEDecoder::IsDll() const
     }
     CONTRACTL_END;
 
-    return (FindNTHeaders()->FileHeader.Characteristics & VAL16(IMAGE_FILE_DLL)) != 0;
+    return ((FindNTHeaders()->FileHeader.Characteristics & VAL16(IMAGE_FILE_DLL)) != 0);
 }
 
 inline BOOL PEDecoder::HasBaseRelocations() const
@@ -260,24 +286,25 @@ inline BOOL PEDecoder::HasBaseRelocations() const
     }
     CONTRACTL_END;
 
-    return (FindNTHeaders()->FileHeader.Characteristics & VAL16(IMAGE_FILE_RELOCS_STRIPPED)) == 0;
+    return ((FindNTHeaders()->FileHeader.Characteristics & VAL16(IMAGE_FILE_RELOCS_STRIPPED)) == 0);
 }
 
 inline const void *PEDecoder::GetPreferredBase() const
 {
-    CONTRACTL
+    CONTRACT(const void *)
     {
         INSTANCE_CHECK;
         PRECONDITION(CheckNTHeaders());
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer(RETVAL, NULL_OK));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (Has32BitNTHeaders())
-        return (const void *) (SIZE_T) VAL32(GetNTHeaders32()->OptionalHeader.ImageBase);
+        RETURN (const void *) (SIZE_T) VAL32(GetNTHeaders32()->OptionalHeader.ImageBase);
     else
-        return (const void *) (SIZE_T) VAL64(GetNTHeaders64()->OptionalHeader.ImageBase);
+        RETURN (const void *) (SIZE_T) VAL64(GetNTHeaders64()->OptionalHeader.ImageBase);
 }
 
 inline COUNT_T PEDecoder::GetVirtualSize() const
@@ -384,6 +411,58 @@ inline WORD PEDecoder::GetCharacteristics() const
     return VAL16(FindNTHeaders()->FileHeader.Characteristics);
 }
 
+inline SIZE_T PEDecoder::GetSizeOfHeapReserve() const
+{
+    CONTRACTL
+    {
+        INSTANCE_CHECK;
+        PRECONDITION(CheckNTHeaders());
+        NOTHROW;
+        GC_NOTRIGGER;
+    }
+    CONTRACTL_END;
+
+    if (Has32BitNTHeaders())
+        return (SIZE_T) VAL32(GetNTHeaders32()->OptionalHeader.SizeOfHeapReserve);
+    else
+        return (SIZE_T) VAL64(GetNTHeaders64()->OptionalHeader.SizeOfHeapReserve);
+}
+
+
+inline SIZE_T PEDecoder::GetSizeOfHeapCommit() const
+{
+    CONTRACTL
+    {
+        INSTANCE_CHECK;
+        PRECONDITION(CheckNTHeaders());
+        NOTHROW;
+        GC_NOTRIGGER;
+    }
+    CONTRACTL_END;
+
+    if (Has32BitNTHeaders())
+        return (SIZE_T) VAL32(GetNTHeaders32()->OptionalHeader.SizeOfHeapCommit);
+    else
+        return (SIZE_T) VAL64(GetNTHeaders64()->OptionalHeader.SizeOfHeapCommit);
+}
+
+inline UINT32 PEDecoder::GetLoaderFlags() const
+{
+    CONTRACTL
+    {
+        INSTANCE_CHECK;
+        PRECONDITION(CheckNTHeaders());
+        NOTHROW;
+        GC_NOTRIGGER;
+    }
+    CONTRACTL_END;
+
+    if (Has32BitNTHeaders())
+        return VAL32(GetNTHeaders32()->OptionalHeader.LoaderFlags);
+    else
+        return VAL32(GetNTHeaders64()->OptionalHeader.LoaderFlags);
+}
+
 inline UINT32 PEDecoder::GetWin32VersionValue() const
 {
     CONTRACTL
@@ -431,31 +510,32 @@ inline BOOL PEDecoder::HasDirectoryEntry(int entry) const
     CONTRACTL_END;
 
     if (Has32BitNTHeaders())
-        return GetNTHeaders32()->OptionalHeader.DataDirectory[entry].VirtualAddress != 0;
+        return (GetNTHeaders32()->OptionalHeader.DataDirectory[entry].VirtualAddress != 0);
     else
-        return GetNTHeaders64()->OptionalHeader.DataDirectory[entry].VirtualAddress != 0;
+        return (GetNTHeaders64()->OptionalHeader.DataDirectory[entry].VirtualAddress != 0);
 }
 
 inline IMAGE_DATA_DIRECTORY *PEDecoder::GetDirectoryEntry(int entry) const
 {
-    CONTRACTL
+    CONTRACT(IMAGE_DATA_DIRECTORY *)
     {
         INSTANCE_CHECK;
         PRECONDITION(CheckNTHeaders());
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer(RETVAL));
         CANNOT_TAKE_LOCK;
         SUPPORTS_DAC;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (Has32BitNTHeaders())
-        return dac_cast<PTR_IMAGE_DATA_DIRECTORY>(
+        RETURN dac_cast<PTR_IMAGE_DATA_DIRECTORY>(
             dac_cast<TADDR>(GetNTHeaders32()) +
             offsetof(IMAGE_NT_HEADERS32, OptionalHeader.DataDirectory) +
             entry * sizeof(IMAGE_DATA_DIRECTORY));
     else
-        return dac_cast<PTR_IMAGE_DATA_DIRECTORY>(
+        RETURN dac_cast<PTR_IMAGE_DATA_DIRECTORY>(
             dac_cast<TADDR>(GetNTHeaders64()) +
             offsetof(IMAGE_NT_HEADERS64, OptionalHeader.DataDirectory) +
             entry * sizeof(IMAGE_DATA_DIRECTORY));
@@ -463,7 +543,7 @@ inline IMAGE_DATA_DIRECTORY *PEDecoder::GetDirectoryEntry(int entry) const
 
 inline TADDR PEDecoder::GetDirectoryEntryData(int entry, COUNT_T *pSize) const
 {
-    CONTRACTL
+    CONTRACT(TADDR)
     {
         INSTANCE_CHECK;
         PRECONDITION(CheckNTHeaders());
@@ -471,22 +551,23 @@ inline TADDR PEDecoder::GetDirectoryEntryData(int entry, COUNT_T *pSize) const
         PRECONDITION(CheckPointer(pSize, NULL_OK));
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer((void *)RETVAL, NULL_OK));
         CANNOT_TAKE_LOCK;
         SUPPORTS_DAC;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     IMAGE_DATA_DIRECTORY *pDir = GetDirectoryEntry(entry);
 
     if (pSize != NULL)
         *pSize = VAL32(pDir->Size);
 
-    return GetDirectoryData(pDir);
+    RETURN GetDirectoryData(pDir);
 }
 
 inline TADDR PEDecoder::GetDirectoryData(IMAGE_DATA_DIRECTORY *pDir) const
 {
-    CONTRACTL
+    CONTRACT(TADDR)
     {
         INSTANCE_CHECK;
         PRECONDITION(CheckNTHeaders());
@@ -494,16 +575,17 @@ inline TADDR PEDecoder::GetDirectoryData(IMAGE_DATA_DIRECTORY *pDir) const
         NOTHROW;
         GC_NOTRIGGER;
         SUPPORTS_DAC;
+        POSTCONDITION(CheckPointer((void *)RETVAL, NULL_OK));
         CANNOT_TAKE_LOCK;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
-    return GetRvaData(VAL32(pDir->VirtualAddress));
+    RETURN GetRvaData(VAL32(pDir->VirtualAddress));
 }
 
 inline TADDR PEDecoder::GetDirectoryData(IMAGE_DATA_DIRECTORY *pDir, COUNT_T *pSize) const
 {
-    CONTRACTL
+    CONTRACT(TADDR)
     {
         INSTANCE_CHECK;
         PRECONDITION(CheckNTHeaders());
@@ -512,28 +594,30 @@ inline TADDR PEDecoder::GetDirectoryData(IMAGE_DATA_DIRECTORY *pDir, COUNT_T *pS
         NOTHROW;
         GC_NOTRIGGER;
         SUPPORTS_DAC;
+        POSTCONDITION(CheckPointer((void *)RETVAL, NULL_OK));
         CANNOT_TAKE_LOCK;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     *pSize = VAL32(pDir->Size);
 
-    return GetRvaData(VAL32(pDir->VirtualAddress));
+    RETURN GetRvaData(VAL32(pDir->VirtualAddress));
 }
 
 inline TADDR PEDecoder::GetInternalAddressData(SIZE_T address) const
 {
-    CONTRACTL
+    CONTRACT(TADDR)
     {
         INSTANCE_CHECK;
         PRECONDITION(CheckNTHeaders());
         PRECONDITION(CheckInternalAddress(address, NULL_OK));
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer((void *)RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
-    return GetRvaData(InternalAddressToRva(address));
+    RETURN GetRvaData(InternalAddressToRva(address));
 }
 
 inline BOOL PEDecoder::HasCorHeader() const
@@ -564,7 +648,7 @@ inline BOOL PEDecoder::IsILOnly() const
     CONTRACTL_END;
 
     // Pretend that ready-to-run images are IL-only
-    return ((GetCorHeader()->Flags & VAL32(COMIMAGE_FLAGS_ILONLY)) != 0) || HasReadyToRunHeader();
+    return((GetCorHeader()->Flags & VAL32(COMIMAGE_FLAGS_ILONLY)) != 0) || HasReadyToRunHeader();
 }
 
 inline COUNT_T PEDecoder::RvaToOffset(RVA rva) const
@@ -616,17 +700,33 @@ inline RVA PEDecoder::OffsetToRva(COUNT_T fileOffset) const
 
 inline BOOL PEDecoder::IsStrongNameSigned() const
 {
-    WRAPPER_NO_CONTRACT;
-    SUPPORTS_DAC;
-    return CorDecoderHelpers::IsStrongNameSigned(*this);
+    CONTRACTL
+    {
+        INSTANCE_CHECK;
+        PRECONDITION(HasCorHeader());
+        NOTHROW;
+        GC_NOTRIGGER;
+        SUPPORTS_DAC;
+    }
+    CONTRACTL_END;
+
+    return ((GetCorHeader()->Flags & VAL32(COMIMAGE_FLAGS_STRONGNAMESIGNED)) != 0);
 }
 
 
 inline BOOL PEDecoder::HasStrongNameSignature() const
 {
-    WRAPPER_NO_CONTRACT;
-    SUPPORTS_DAC;
-    return CorDecoderHelpers::HasStrongNameSignature(*this);
+    CONTRACTL
+    {
+        INSTANCE_CHECK;
+        PRECONDITION(HasCorHeader());
+        NOTHROW;
+        GC_NOTRIGGER;
+        SUPPORTS_DAC;
+    }
+    CONTRACTL_END;
+
+    return (GetCorHeader()->StrongNameSignature.VirtualAddress != 0);
 }
 
 inline CHECK PEDecoder::CheckStrongNameSignature() const
@@ -643,6 +743,29 @@ inline CHECK PEDecoder::CheckStrongNameSignature() const
     CONTRACT_CHECK_END;
 
     return CheckDirectory(&GetCorHeader()->StrongNameSignature, IMAGE_SCN_MEM_WRITE, NULL_OK);
+}
+
+inline PTR_CVOID PEDecoder::GetStrongNameSignature(COUNT_T *pSize) const
+{
+    CONTRACT(PTR_CVOID)
+    {
+        INSTANCE_CHECK;
+        PRECONDITION(HasCorHeader());
+        PRECONDITION(HasStrongNameSignature());
+        PRECONDITION(CheckStrongNameSignature());
+        PRECONDITION(CheckPointer(pSize, NULL_OK));
+        NOTHROW;
+        GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer(RETVAL));
+    }
+    CONTRACT_END;
+
+    IMAGE_DATA_DIRECTORY *pDir = &GetCorHeader()->StrongNameSignature;
+
+    if (pSize != NULL)
+        *pSize = VAL32(pDir->Size);
+
+    RETURN dac_cast<PTR_CVOID>(GetDirectoryData(pDir));
 }
 
 inline BOOL PEDecoder::HasTls() const
@@ -685,7 +808,7 @@ inline CHECK PEDecoder::CheckTls() const
 
 inline PTR_VOID PEDecoder::GetTlsRange(COUNT_T * pSize) const
 {
-    CONTRACTL
+    CONTRACT(void *)
     {
         INSTANCE_CHECK;
         PRECONDITION(CheckNTHeaders());
@@ -693,8 +816,9 @@ inline PTR_VOID PEDecoder::GetTlsRange(COUNT_T * pSize) const
         PRECONDITION(CheckTls());
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer(RETVAL));
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     IMAGE_TLS_DIRECTORY *pTlsHeader =
         PTR_IMAGE_TLS_DIRECTORY(GetDirectoryEntryData(IMAGE_DIRECTORY_ENTRY_TLS));
@@ -702,7 +826,7 @@ inline PTR_VOID PEDecoder::GetTlsRange(COUNT_T * pSize) const
     if (pSize != 0)
         *pSize = (COUNT_T) (VALPTR(pTlsHeader->EndAddressOfRawData) - VALPTR(pTlsHeader->StartAddressOfRawData));
     _ASSERTE (pTlsHeader!=NULL);
-    return PTR_VOID(GetInternalAddressData(pTlsHeader->StartAddressOfRawData));
+    RETURN PTR_VOID(GetInternalAddressData(pTlsHeader->StartAddressOfRawData));
 }
 
 inline UINT32 PEDecoder::GetTlsIndex() const
@@ -725,24 +849,24 @@ inline UINT32 PEDecoder::GetTlsIndex() const
 
 inline IMAGE_COR20_HEADER *PEDecoder::GetCorHeader() const
 {
-    CONTRACTL
+    CONTRACT(IMAGE_COR20_HEADER *)
     {
         INSTANCE_CHECK;
         PRECONDITION(CheckNTHeaders());
         PRECONDITION(HasCorHeader());
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer(RETVAL));
         CANNOT_TAKE_LOCK;
         SUPPORTS_DAC;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (m_pCorHeader == NULL)
-        m_pCorHeader =
+        const_cast<PEDecoder *>(this)->m_pCorHeader =
             dac_cast<PTR_IMAGE_COR20_HEADER>(FindCorHeader());
 
-    _ASSERTE(m_pCorHeader != NULL);
-    return m_pCorHeader;
+    RETURN m_pCorHeader;
 }
 
 inline BOOL PEDecoder::IsNativeMachineFormat() const
@@ -803,77 +927,94 @@ inline DWORD PEDecoder::GetImageIdentity() const
 
 inline PTR_IMAGE_SECTION_HEADER PEDecoder::FindFirstSection() const
 {
-    CONTRACTL
+    CONTRACT(IMAGE_SECTION_HEADER *)
     {
         INSTANCE_CHECK;
         PRECONDITION(CheckNTHeaders());
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer(RETVAL));
         SUPPORTS_DAC;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
-    return FindFirstSection(FindNTHeaders());
+    RETURN FindFirstSection(FindNTHeaders());
 }
 
 inline IMAGE_NT_HEADERS *PEDecoder::FindNTHeaders() const
 {
-    CONTRACTL
+    CONTRACT(IMAGE_NT_HEADERS *)
     {
         INSTANCE_CHECK;
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer(RETVAL));
         CANNOT_TAKE_LOCK;
         SUPPORTS_DAC;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
-    return PTR_IMAGE_NT_HEADERS(m_base + VAL32(PTR_IMAGE_DOS_HEADER(m_base)->e_lfanew));
+    RETURN PTR_IMAGE_NT_HEADERS(m_base + VAL32(PTR_IMAGE_DOS_HEADER(m_base)->e_lfanew));
 }
 
 inline IMAGE_COR20_HEADER *PEDecoder::FindCorHeader() const
 {
-    CONTRACTL
+    CONTRACT(IMAGE_COR20_HEADER *)
     {
         INSTANCE_CHECK;
         PRECONDITION(HasCorHeader());
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer(RETVAL));
         CANNOT_TAKE_LOCK;
         SUPPORTS_DAC;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     const IMAGE_COR20_HEADER * pCor=PTR_IMAGE_COR20_HEADER(GetDirectoryEntryData(IMAGE_DIRECTORY_ENTRY_COMHEADER));
-    return (IMAGE_COR20_HEADER*)pCor;
+    RETURN ((IMAGE_COR20_HEADER*)pCor);
 }
 
 inline CHECK PEDecoder::CheckBounds(RVA rangeBase, COUNT_T rangeSize, RVA rva)
 {
     WRAPPER_NO_CONTRACT;
     SUPPORTS_DAC;
-    return CorDecoderHelpers::CheckBounds(rangeBase, rangeSize, rva);
+    CHECK(CheckOverflow(rangeBase, rangeSize));
+    CHECK(rva >= rangeBase);
+    CHECK(rva <= rangeBase + rangeSize);
+    CHECK_OK;
 }
 
 inline CHECK PEDecoder::CheckBounds(RVA rangeBase, COUNT_T rangeSize, RVA rva, COUNT_T size)
 {
     WRAPPER_NO_CONTRACT;
     SUPPORTS_DAC;
-    return CorDecoderHelpers::CheckBounds(rangeBase, rangeSize, rva, size);
+    CHECK(CheckOverflow(rangeBase, rangeSize));
+    CHECK(CheckOverflow(rva, size));
+    CHECK(rva >= rangeBase);
+    CHECK(rva + size <= rangeBase + rangeSize);
+    CHECK_OK;
 }
 
 inline CHECK PEDecoder::CheckBounds(const void *rangeBase, COUNT_T rangeSize, const void *pointer)
 {
     WRAPPER_NO_CONTRACT;
     SUPPORTS_DAC;
-    return CorDecoderHelpers::CheckBounds(rangeBase, rangeSize, pointer);
+    CHECK(CheckOverflow(dac_cast<PTR_CVOID>(rangeBase), rangeSize));
+    CHECK(dac_cast<TADDR>(pointer) >= dac_cast<TADDR>(rangeBase));
+    CHECK(dac_cast<TADDR>(pointer) <= dac_cast<TADDR>(rangeBase) + rangeSize);
+    CHECK_OK;
 }
 
 inline CHECK PEDecoder::CheckBounds(PTR_CVOID rangeBase, COUNT_T rangeSize, PTR_CVOID pointer, COUNT_T size)
 {
     WRAPPER_NO_CONTRACT;
     SUPPORTS_DAC;
-    return CorDecoderHelpers::CheckBounds(rangeBase, rangeSize, pointer, size);
+    CHECK(CheckOverflow(rangeBase, rangeSize));
+    CHECK(CheckOverflow(pointer, size));
+    CHECK(dac_cast<TADDR>(pointer) >= dac_cast<TADDR>(rangeBase));
+    CHECK(dac_cast<TADDR>(pointer) + size <= dac_cast<TADDR>(rangeBase) + rangeSize);
+    CHECK_OK;
 }
 
 inline void PEDecoder::GetPEKindAndMachine(DWORD * pdwPEKind, DWORD *pdwMachine)
@@ -1004,7 +1145,7 @@ inline BOOL PEDecoder::HasReadyToRunHeader() const
 
 inline READYTORUN_HEADER * PEDecoder::GetReadyToRunHeader() const
 {
-    CONTRACTL
+    CONTRACT(READYTORUN_HEADER *)
     {
         INSTANCE_CHECK;
         PRECONDITION(CheckNTHeaders());
@@ -1012,15 +1153,16 @@ inline READYTORUN_HEADER * PEDecoder::GetReadyToRunHeader() const
         PRECONDITION(HasReadyToRunHeader());
         NOTHROW;
         GC_NOTRIGGER;
+        POSTCONDITION(CheckPointer(RETVAL));
         SUPPORTS_DAC;
         CANNOT_TAKE_LOCK;
     }
-    CONTRACTL_END;
+    CONTRACT_END;
 
     if (m_pReadyToRunHeader != NULL)
-        return m_pReadyToRunHeader;
+        RETURN m_pReadyToRunHeader;
 
-    return FindReadyToRunHeader();
+    RETURN FindReadyToRunHeader();
 }
 
 #endif // _PEDECODER_INL_

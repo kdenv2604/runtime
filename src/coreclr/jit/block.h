@@ -414,6 +414,7 @@ enum BasicBlockFlags : uint64_t
     BBF_NEEDS_GCPOLL         = MAKE_BBFLAG( 6), // BB may need a GC poll because it uses the slow tail call helper
     BBF_CLONED_FINALLY_BEGIN = MAKE_BBFLAG( 7), // First block of a cloned finally region
     BBF_CLONED_FINALLY_END   = MAKE_BBFLAG( 8), // Last block of a cloned finally region
+    BBF_HAS_SUPPRESSGC_CALL  = MAKE_BBFLAG( 9), // BB contains a call to a method with SuppressGCTransitionAttribute
     BBF_HAS_LABEL            = MAKE_BBFLAG(10), // BB needs a label
     BBF_LOOP_ALIGN           = MAKE_BBFLAG(11), // Block is lexically the first block in a loop we intend to align.
     BBF_HAS_ALIGN            = MAKE_BBFLAG(12), // BB ends with 'align' instruction
@@ -433,7 +434,7 @@ enum BasicBlockFlags : uint64_t
     BBF_BACKWARD_JUMP                  = MAKE_BBFLAG(23), // BB is surrounded by a backward jump/switch arc
     BBF_BACKWARD_JUMP_SOURCE           = MAKE_BBFLAG(24), // Block is a source of a backward jump
     BBF_BACKWARD_JUMP_TARGET           = MAKE_BBFLAG(25), // Block is a target of a backward jump
-    BBF_OSR_PATCHPOINT                 = MAKE_BBFLAG(26), // Block is a patchpoint
+    BBF_PATCHPOINT                     = MAKE_BBFLAG(26), // Block is a patchpoint
     BBF_PARTIAL_COMPILATION_PATCHPOINT = MAKE_BBFLAG(27), // Block is a partial compilation patchpoint
     BBF_HAS_HISTOGRAM_PROFILE          = MAKE_BBFLAG(28), // BB contains a call needing a histogram profile
     BBF_TAILCALL_SUCCESSOR             = MAKE_BBFLAG(29), // BB has pred that has potential tail call
@@ -444,9 +445,7 @@ enum BasicBlockFlags : uint64_t
     BBF_HAS_NEWARR                     = MAKE_BBFLAG(34), // BB contains 'new' of an array type.
     BBF_MAY_HAVE_BOUNDS_CHECKS         = MAKE_BBFLAG(35), // BB *likely* has a bounds check (after rangecheck phase).
     BBF_ASYNC_RESUMPTION               = MAKE_BBFLAG(36), // Block is a resumption block in an async method
-    BBF_CATCH_RESUMPTION               = MAKE_BBFLAG(37), // Block is a resumption from a catch
-    BBF_THROW_HELPER                   = MAKE_BBFLAG(38), // Block is a call to a throw helper
-    BBF_STALE_PREDICATE                = MAKE_BBFLAG(39), // Block's branch condition VN only describes flow that
+    BBF_STALE_PREDICATE                = MAKE_BBFLAG(37), // Block's branch condition VN only describes flow that
                                                          // actually passes through the block (set/used by RBO)
 
     // The following are sets of flags.
@@ -454,12 +453,11 @@ enum BasicBlockFlags : uint64_t
     // Flags to update when two blocks are compacted
 
     BBF_COMPACT_UPD = BBF_GC_SAFE_POINT | BBF_NEEDS_GCPOLL | BBF_HAS_JMP | BBF_BACKWARD_JUMP | \
-                      BBF_HAS_NEWOBJ | BBF_HAS_NEWARR | BBF_HAS_MDARRAYREF | BBF_MAY_HAVE_BOUNDS_CHECKS | \
-                      BBF_RECURSIVE_TAILCALL,
+                      BBF_HAS_NEWOBJ | BBF_HAS_NEWARR | BBF_HAS_MDARRAYREF | BBF_MAY_HAVE_BOUNDS_CHECKS,
 
     // Flags a block should not have had before it is split.
 
-    BBF_SPLIT_NONEXIST = BBF_RETLESS_CALL | BBF_COLD | BBF_THROW_HELPER,
+    BBF_SPLIT_NONEXIST = BBF_RETLESS_CALL | BBF_COLD,
 
     // Flags lost by the top block when a block is split.
     // Note, this is a conservative guess.
@@ -480,8 +478,7 @@ enum BasicBlockFlags : uint64_t
     // have actually copied one of these type of tree nodes, but if we only copy a portion of the block's statements,
     // we don't know (unless we actually pay close attention during the copy).
 
-    BBF_COPY_PROPAGATE = BBF_HAS_NEWOBJ | BBF_HAS_NEWARR | BBF_HAS_MDARRAYREF | BBF_MAY_HAVE_BOUNDS_CHECKS | \
-                         BBF_RECURSIVE_TAILCALL,
+    BBF_COPY_PROPAGATE = BBF_HAS_NEWOBJ | BBF_HAS_NEWARR | BBF_HAS_MDARRAYREF | BBF_MAY_HAVE_BOUNDS_CHECKS,
 };
 
 FORCEINLINE
@@ -534,8 +531,9 @@ enum class BasicBlockVisit
 // (The list of zero edges is represented by NULL.)
 // Every BasicBlock has a field called bbPreds of this type.  This field
 // represents the list of "edges" that flow into this BasicBlock.
-// The FlowEdge type stores the BasicBlock* of both the source and
-// destination for the control flow edge.
+// The FlowEdge type only stores the BasicBlock* of the source for the
+// control flow edge.  The destination block for the control flow edge
+// is implied to be the block which contained the bbPreds field.
 //
 // For a switch branch target there may be multiple "edges" that have
 // the same source block (and destination block).  We need to count the
@@ -543,8 +541,16 @@ enum class BasicBlockVisit
 // we have zero of them.  Rather than have extra FlowEdge entries we
 // track this via the DupCount property.
 //
-// Each edge has a likelihood value in [0..1] indicating the probability
-// that the source block transfers control along this edge.
+// When we have Profile weight for the BasicBlocks we can usually compute
+// the number of times each edge was executed by examining the adjacent
+// BasicBlock weights.  As we are doing for BasicBlocks, we call the number
+// of times that a control flow edge was executed the "edge weight".
+// In order to compute the edge weights we need to use a bounded range
+// for every edge weight. These two fields, 'flEdgeWeightMin' and 'flEdgeWeightMax'
+// are used to hold a bounded range.  Most often these will converge such
+// that both values are the same and that value is the exact edge weight.
+// Sometimes we are left with a rage of possible values between [Min..Max]
+// which represents an inexact edge weight.
 //
 // The bbPreds list is initially created by Compiler::fgLinkBasicBlocks()
 // and is incrementally kept up to date.
@@ -638,7 +644,7 @@ public:
     }
 
     void setLikelihood(weight_t likelihood);
-    void addLikelihood(weight_t addedLikelihood);
+    void addLikelihood(weight_t addedLikelihod);
 
     void clearLikelihood()
     {
@@ -700,16 +706,6 @@ public:
     }
 };
 
-// Special values for bbCatchType, which is normally a class token of the catch handler.
-// These special values will not collide with real tokens.
-//
-#define BBCT_NONE                   0x00000000
-#define BBCT_FAULT                  0xFFFFFFFC
-#define BBCT_FINALLY                0xFFFFFFFD
-#define BBCT_FILTER                 0xFFFFFFFE
-#define BBCT_FILTER_HANDLER         0xFFFFFFFF
-#define handlerGetsXcptnObj(hndTyp) ((hndTyp) != BBCT_NONE && (hndTyp) != BBCT_FAULT && (hndTyp) != BBCT_FINALLY)
-
 //------------------------------------------------------------------------
 // BasicBlock: describes a basic block in the flowgraph.
 //
@@ -726,13 +722,6 @@ private:
     BasicBlock* bbPrev;
 
     BBKinds bbKind; // jump (if any) at the end of this block
-
-    Statement* bbStmtList; // Head of the statement list for this block
-
-    unsigned bbCatchType =
-        BBCT_NONE; // catch type: class token of handler, or one of BBCT_*. Only set on first block of catch handler.
-
-    EntryState* bbEntryState = nullptr; // verifier tracked state of all entries in stack.
 
     /* The following union describes the jump target(s) of this block */
     union
@@ -1172,8 +1161,8 @@ public:
         bbFlags = flags;
     }
 
-    static_assert((BBF_SPLIT_NONEXIST & BBF_SPLIT_LOST) == 0);
-    static_assert((BBF_SPLIT_NONEXIST & BBF_SPLIT_GAINED) == 0);
+    static_assert_no_msg((BBF_SPLIT_NONEXIST & BBF_SPLIT_LOST) == 0);
+    static_assert_no_msg((BBF_SPLIT_NONEXIST & BBF_SPLIT_GAINED) == 0);
 
     unsigned bbNum; // the block's number
 
@@ -1274,11 +1263,11 @@ public:
     // Similar to inheritWeight(), but we're splitting a block (such as creating blocks for qmark removal).
     // So, specify a percentage (0 to 100) of the weight the block should inherit.
     //
-    // Can be invoked as a self-rescale, eg: block->inheritWeightPercentage(block, 50)
+    // Can be invoked as a self-rescale, eg: block->inheritWeightPecentage(block, 50))
     //
     void inheritWeightPercentage(BasicBlock* bSrc, unsigned percentage)
     {
-        assert(percentage <= 100);
+        assert(0 <= percentage && percentage <= 100);
 
         this->bbWeight                         = (bSrc->bbWeight * percentage) / 100;
         const BasicBlockFlags hasProfileWeight = bSrc->GetFlagsRaw() & BBF_PROF_WEIGHT;
@@ -1335,7 +1324,7 @@ public:
         return KindIs(kind) || KindIs(rest...);
     }
 
-    bool HasTerminator() const
+    bool HasTerminator()
     {
         return KindIs(BBJ_EHFINALLYRET, BBJ_EHFAULTRET, BBJ_EHFILTERRET, BBJ_COND, BBJ_SWITCH, BBJ_RETURN);
     }
@@ -1394,10 +1383,7 @@ public:
         return bbRefs;
     }
 
-    void SetFirstStmt(Statement* stmt)
-    {
-        bbStmtList = stmt;
-    }
+    Statement* bbStmtList;
 
     GenTree* GetFirstLIRNode() const
     {
@@ -1419,15 +1405,7 @@ public:
         m_lastNode = tree;
     }
 
-    EntryState* GetEntryState() const
-    {
-        return bbEntryState;
-    }
-
-    void SetEntryState(EntryState* entryState)
-    {
-        bbEntryState = entryState;
-    }
+    EntryState* bbEntryState; // verifier tracked state of all entries in stack.
 
 #define NO_BASE_TMP UINT_MAX // base# to use when we have none
 
@@ -1439,13 +1417,9 @@ public:
 
     union
     {
-        unsigned bbStkTempsOut;                // base# for output stack temps
-        int      bbHandleHistogramSchemaIndex; // schema index for handle (class/method) histogram instrumentation
+        unsigned bbStkTempsOut;          // base# for output stack temps
+        int      bbHistogramSchemaIndex; // schema index for histogram instrumentation
     };
-
-    int bbValueHistogramSchemaIndex; // schema index for value histogram instrumentation
-                                     // Placed here so it consumes the existing tail padding before
-                                     // bbTryIndex/bbHndIndex without growing BasicBlock.
 
 #define MAX_XCPTN_INDEX (USHRT_MAX - 1)
 
@@ -1489,26 +1463,8 @@ public:
         }
     }
 
-    unsigned GetCatchType() const
-    {
-        return bbCatchType;
-    }
-
-    bool CatchTypeIs(unsigned CatchType) const
-    {
-        return bbCatchType == CatchType;
-    }
-
-    template <typename... T>
-    bool CatchTypeIs(unsigned CatchType, T... rest) const
-    {
-        return CatchTypeIs(CatchType) || CatchTypeIs(rest...);
-    }
-
-    void SetCatchType(unsigned CatchType)
-    {
-        bbCatchType = CatchType;
-    }
+    // catch type: class token of handler, or one of BBCT_*. Only set on first block of catch handler.
+    unsigned bbCatchTyp;
 
     bool hasTryIndex() const
     {
@@ -1578,6 +1534,17 @@ public:
 
     bool hasEHBoundaryIn() const;
     bool hasEHBoundaryOut() const;
+
+// Some non-zero value that will not collide with real tokens for bbCatchTyp
+#define BBCT_NONE                   0x00000000
+#define BBCT_FAULT                  0xFFFFFFFC
+#define BBCT_FINALLY                0xFFFFFFFD
+#define BBCT_FILTER                 0xFFFFFFFE
+#define BBCT_FILTER_HANDLER         0xFFFFFFFF
+#define handlerGetsXcptnObj(hndTyp) ((hndTyp) != BBCT_NONE && (hndTyp) != BBCT_FAULT && (hndTyp) != BBCT_FINALLY)
+
+    // TODO-Cleanup: Get rid of bbStkDepth and use bbStackDepthOnEntry() instead
+    unsigned short bbStkDepth; // stack depth on entry
 
     // Basic block predecessor lists. Predecessor lists are created by fgLinkBasicBlocks(), stored
     // in 'bbPreds', and then maintained throughout compilation. 'fgPredsComputed' will be 'true' after the
@@ -1775,10 +1742,6 @@ public:
         return StatementList(FirstNonPhiDef());
     }
 
-    // True if any non-phi statement/node in the block has side effects.
-    //
-    bool hasSideEffects() const;
-
     // Simple "size" estimates
     //
     unsigned StatementCount();
@@ -1867,7 +1830,7 @@ public:
     // SuccEdges: convenience method for enabling range-based `for` iteration over unique successor edges, e.g.:
     //    for (FlowEdge* const edge : block->SuccEdges()) ...
     //
-    BBSuccList<FlowEdgeArrayIterator> SuccEdges() const
+    BBSuccList<FlowEdgeArrayIterator> SuccEdges()
     {
         return BBSuccList<FlowEdgeArrayIterator>(this);
     }

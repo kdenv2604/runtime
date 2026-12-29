@@ -15,10 +15,10 @@ namespace Microsoft.NET.HostModel
     /// </summary>
     public sealed class ResourceUpdater : IDisposable
     {
-        private readonly FileStream _stream;
+        private readonly FileStream stream;
         private readonly PEReader _reader;
         private ResourceData _resourceData;
-        private readonly bool _leaveOpen;
+        private readonly bool leaveOpen;
 
         /// <summary>
         /// Create a resource updater for the given PE file.
@@ -39,24 +39,18 @@ namespace Microsoft.NET.HostModel
         /// </summary>
         public ResourceUpdater(FileStream stream, bool leaveOpen = false)
         {
-#if NET
-            ArgumentNullException.ThrowIfNull(stream);
-#endif
-
-            _stream = stream;
-            _leaveOpen = leaveOpen;
+            this.stream = stream;
+            this.leaveOpen = leaveOpen;
             try
             {
-                _stream.Seek(0, SeekOrigin.Begin);
-                _reader = new PEReader(_stream, PEStreamOptions.LeaveOpen);
+                this.stream.Seek(0, SeekOrigin.Begin);
+                _reader = new PEReader(this.stream, PEStreamOptions.LeaveOpen);
                 _resourceData = new ResourceData(_reader);
             }
             catch (Exception)
             {
                 if (!leaveOpen)
-                {
-                    _stream.Dispose();
-                }
+                    this.stream?.Dispose();
                 throw;
             }
         }
@@ -191,12 +185,12 @@ namespace Microsoft.NET.HostModel
 
             int trailingSectionVirtualStart = rsrcVirtualAddress + rsrcOriginalVirtualSize;
             int trailingSectionStart = rsrcPointerToRawData + rsrcOriginalRawDataSize;
-            int trailingSectionLength = (int)(_stream.Length - trailingSectionStart);
+            int trailingSectionLength = (int)(stream.Length - trailingSectionStart);
 
             bool needsMoveTrailingSections = !isRsrcIsLastSection && delta > 0;
             long finalImageSize = trailingSectionStart + Math.Max(delta, 0) + trailingSectionLength;
 
-            using (var mmap = MemoryMappedFile.CreateFromFile(_stream, null, finalImageSize, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, true))
+            using (var mmap = MemoryMappedFile.CreateFromFile(stream, null, finalImageSize, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, true))
             using (MemoryMappedViewAccessor accessor = mmap.CreateViewAccessor(0, finalImageSize, MemoryMappedFileAccess.ReadWrite))
             {
                 int peSignatureOffset = ReadI32(accessor, PEOffsets.DosStub.PESignatureOffset);
@@ -333,10 +327,19 @@ namespace Microsoft.NET.HostModel
 
         public void Dispose()
         {
-            _reader.Dispose();
-            if (!_leaveOpen)
+            Dispose(true);
+            GC.SuppressFinalize(this);
+        }
+
+        private void Dispose(bool disposing)
+        {
+            if (disposing)
             {
-                _stream.Dispose();
+                _reader.Dispose();
+                if (!leaveOpen)
+                {
+                    stream.Dispose();
+                }
             }
         }
     }

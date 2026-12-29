@@ -2,7 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
-using System.Diagnostics;
+
 using ILCompiler.DependencyAnalysis.ARM64;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
@@ -11,54 +11,44 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
     /// This node emits a thunk calling DelayLoad_Helper with a given instance signature
     /// to populate its indirection cell.
     /// </summary>
-    public partial class ImportThunk : ISymbolNode
+    public partial class ImportThunk
     {
         protected override void EmitCode(NodeFactory factory, ref ARM64Emitter instructionEncoder, bool relocsOnly)
         {
-            if (_thunkKind == ImportThunkKind.Eager)
-            {
-                instructionEncoder.EmitJMP(_helperCell);
-                return;
-            }
-            if (relocsOnly)
-            {
-                // When doing relocs only, we don't need to generate the actual instructions
-                // as they will be ignored. Just emit the module import load and jump so we record the dependencies.
-                instructionEncoder.EmitADRP(Register.X1, factory.ModuleImport);
-                instructionEncoder.EmitLDR(Register.X1, Register.X1, factory.ModuleImport);
-                instructionEncoder.EmitJMP(_helperCell);
-                return;
-            }
 
             switch (_thunkKind)
             {
-                case ImportThunkKind.DelayLoadHelper:
-                case ImportThunkKind.DelayLoadHelperWithExistingIndirectionCell:
-                case ImportThunkKind.VirtualStubDispatch:
+                case Kind.Eager:
+                    break;
 
+                case Kind.DelayLoadHelper:
+                case Kind.DelayLoadHelperWithExistingIndirectionCell:
+                case Kind.VirtualStubDispatch:
                     // x11 contains indirection cell
                     // Do nothing x11 contains our first param
 
-                    // movz x9, #index
-                    int index = _containingImportSection.IndexFromBeginningOfArray;
-                    instructionEncoder.EmitMOV(Register.X9, checked((ushort)index));
+                    if (!relocsOnly)
+                    {
+                        // movz x9, #index
+                        int index = _containingImportSection.IndexFromBeginningOfArray;
+                        instructionEncoder.EmitMOV(Register.X9, checked((ushort)index));
+                    }
 
                     // Move Module* -> x10
-                    // adrp x10, ModuleImport
-                    instructionEncoder.EmitADRP(Register.X10, factory.ModuleImport);
+                    // ldr x10, [PC+0x1c]
+                    instructionEncoder.EmitLDR(Register.X10, 0x1c);
 
-                    // ldr x10, [x10, ModuleImport page offset]
-                    instructionEncoder.EmitLDR(Register.X10, Register.X10, factory.ModuleImport);
+                    // ldr x10, [x10]
+                    instructionEncoder.EmitLDR(Register.X10, Register.X10);
                     break;
 
-                case ImportThunkKind.Lazy:
-
+                case Kind.Lazy:
                     // Move Module* -> x1
-                    // adrp x1, ModuleImport
-                    instructionEncoder.EmitADRP(Register.X1, factory.ModuleImport);
+                    // ldr x1, [PC+0x1c]
+                    instructionEncoder.EmitLDR(Register.X1, 0x1c);
 
-                    // ldr x1, [x1, ModuleImport page offset]
-                    instructionEncoder.EmitLDR(Register.X1, Register.X1, factory.ModuleImport);
+                    // ldr x1, [x1]
+                    instructionEncoder.EmitLDR(Register.X1, Register.X1);
                     break;
 
                 default:
@@ -67,6 +57,10 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
 
             // branch to helper
             instructionEncoder.EmitJMP(_helperCell);
+
+            // Emit relocation for the Module* load above
+            if (_thunkKind != Kind.Eager)
+                instructionEncoder.Builder.EmitReloc(factory.ModuleImport, RelocType.IMAGE_REL_BASED_DIR64);
         }
     }
 }

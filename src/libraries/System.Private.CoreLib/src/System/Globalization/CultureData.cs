@@ -1,10 +1,9 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
-using System.Threading;
 
 namespace System.Globalization
 {
@@ -410,7 +409,7 @@ namespace System.Globalization
             };
 
         // Cache of regions we've already looked up
-        private static Dictionary<string, CultureData>? s_cachedRegions;
+        private static volatile Dictionary<string, CultureData>? s_cachedRegions;
         private static Dictionary<string, string>? s_regionNames;
 
         /// <summary>
@@ -444,13 +443,12 @@ namespace System.Globalization
             if (tempHashTable == null)
             {
                 // No table yet, make a new one
-                var newTable = new Dictionary<string, CultureData>();
-                tempHashTable = Interlocked.CompareExchange(ref s_cachedRegions, newTable, null) ?? newTable;
+                tempHashTable = new Dictionary<string, CultureData>();
             }
             else
             {
                 // Check the hash table
-                lock (tempHashTable)
+                lock (s_lock)
                 {
                     tempHashTable.TryGetValue(hashName, out retVal);
                 }
@@ -483,10 +481,14 @@ namespace System.Globalization
             if (retVal != null && !retVal.IsNeutralCulture)
             {
                 // first add it to the cache
-                lock (tempHashTable)
+                lock (s_lock)
                 {
                     tempHashTable[hashName] = retVal;
                 }
+
+                // Copy the hashtable to the corresponding member variables.  This will potentially overwrite
+                // new tables simultaneously created by a new thread, but maximizes thread safety.
+                s_cachedRegions = tempHashTable;
             }
             else
             {
@@ -640,10 +642,11 @@ namespace System.Globalization
             invariant._iDefaultMacCodePage = 10000;         // default macintosh code page
             invariant._iDefaultEbcdicCodePage = 037;        // default EBCDIC code page
 
-            // _sLocalizedCountry is intentionally left null here. It is populated lazily the first
-            // time the LocalizedCountryName property is accessed. We avoid reading GlobalizationMode
-            // here because doing so triggers ICU load in GlobalizationMode.Settings.cctor. During
-            // runtime startup that load can fail and crash the process on some platforms such as Android.
+            if (GlobalizationMode.InvariantNoLoad)
+            {
+                invariant._sLocalizedCountry = invariant._sNativeCountry;
+            }
+
             return invariant;
         }
 
@@ -654,7 +657,8 @@ namespace System.Globalization
         internal static CultureData Invariant => field ??= CreateCultureWithInvariantData();
 
         // Cache of cultures we've already looked up
-        private static Dictionary<string, CultureData>? s_cachedCultures;
+        private static volatile Dictionary<string, CultureData>? s_cachedCultures;
+        private static readonly object s_lock = new object();
 
         internal static CultureData? GetCultureData(string? cultureName, bool useUserOverride)
         {
@@ -679,15 +683,14 @@ namespace System.Globalization
             if (tempHashTable == null)
             {
                 // No table yet, make a new one
-                var newTable = new Dictionary<string, CultureData>();
-                tempHashTable = Interlocked.CompareExchange(ref s_cachedCultures, newTable, null) ?? newTable;
+                tempHashTable = new Dictionary<string, CultureData>();
             }
             else
             {
                 // Check the hash table
                 bool ret;
                 CultureData? retVal;
-                lock (tempHashTable)
+                lock (s_lock)
                 {
                     ret = tempHashTable.TryGetValue(hashName, out retVal);
                 }
@@ -704,15 +707,19 @@ namespace System.Globalization
             }
 
             // Found one, add it to the cache
-            lock (tempHashTable)
+            lock (s_lock)
             {
                 tempHashTable[hashName] = culture;
             }
 
+            // Copy the hashtable to the corresponding member variables.  This will potentially overwrite
+            // new tables simultaneously created by a new thread, but maximizes thread safety.
+            s_cachedCultures = tempHashTable;
+
             return culture;
         }
 
-        private static unsafe string NormalizeCultureName(string name, out bool isNeutralName)
+        private static string NormalizeCultureName(string name, out bool isNeutralName)
         {
             isNeutralName = true;
             int i = 0;
@@ -817,7 +824,7 @@ namespace System.Globalization
         private bool InitCompatibilityCultureData()
         {
             // for compatibility handle the deprecated ids: zh-chs, zh-cht
-            string cultureName = _sRealName;
+            string cultureName = _sRealName!;
 
             string fallbackCultureName;
             string realCultureName;
@@ -920,7 +927,7 @@ namespace System.Globalization
 
         // Parent name (which may be a custom locale/culture)
         // Ask using the real name, so that we get parents of neutrals
-        internal string ParentName => _sParent ??= GetLocaleInfoCore(_sRealName, LocaleStringData.ParentName);
+        internal string ParentName => _sParent ??= GetLocaleInfoCore(_sRealName!, LocaleStringData.ParentName);
 
         // Localized pretty name for this locale (ie: Inglis (estados Unitos))
         internal string DisplayName
@@ -949,7 +956,7 @@ namespace System.Globalization
                     }
                 }
 
-                return localizedDisplayName;
+                return localizedDisplayName!;
             }
         }
 
@@ -1099,8 +1106,8 @@ namespace System.Globalization
         /// abbreviated windows language name (ie: enu) (non-standard, avoid this)
         /// </summary>
         internal string ThreeLetterWindowsLanguageName => _sAbbrevLang ??= GlobalizationMode.UseNls ?
-                                                                            NlsGetThreeLetterWindowsLanguageName(_sRealName) :
-                                                                            IcuGetThreeLetterWindowsLanguageName(_sRealName);
+                                                                            NlsGetThreeLetterWindowsLanguageName(_sRealName!) :
+                                                                            IcuGetThreeLetterWindowsLanguageName(_sRealName!);
 
         /// <summary>
         /// Localized name for this language
@@ -1144,7 +1151,7 @@ namespace System.Globalization
             {
                 if (_iGeoId == undef && !GlobalizationMode.Invariant)
                 {
-                    _iGeoId = GlobalizationMode.UseNls ? NlsGetLocaleInfo(LocaleNumberData.GeoId) : IcuGetGeoId(_sRealName);
+                    _iGeoId = GlobalizationMode.UseNls ? NlsGetLocaleInfo(LocaleNumberData.GeoId) : IcuGetGeoId(_sRealName!);
                 }
                 return _iGeoId;
             }
@@ -1158,28 +1165,22 @@ namespace System.Globalization
             get
             {
                 string? localizedCountry = _sLocalizedCountry;
-                if (localizedCountry == null)
+                if (localizedCountry == null && !GlobalizationMode.Invariant)
                 {
-                    if (!GlobalizationMode.Invariant)
+                    try
                     {
-                        try
-                        {
-                            localizedCountry = GlobalizationMode.UseNls ? NlsGetRegionDisplayName() : IcuGetRegionDisplayName();
-                        }
-                        catch
-                        {
-                            // do nothing. we'll fallback
-                        }
-                        localizedCountry ??= NativeCountryName;
+                        localizedCountry = GlobalizationMode.UseNls ? NlsGetRegionDisplayName() : IcuGetRegionDisplayName();
                     }
-                    else
+                    catch
                     {
-                        localizedCountry = NativeCountryName;
+                        // do nothing. we'll fallback
                     }
+
+                    localizedCountry ??= NativeCountryName;
                     _sLocalizedCountry = localizedCountry;
                 }
 
-                return localizedCountry;
+                return localizedCountry!;
             }
         }
 
@@ -1227,8 +1228,8 @@ namespace System.Globalization
         /// Console fallback name (ie: locale to use for console apps for unicode-only locales)
         /// </summary>
         internal string SCONSOLEFALLBACKNAME => _sConsoleFallbackName ??= GlobalizationMode.UseNls ?
-                                                                            NlsGetConsoleFallbackName(_sRealName) :
-                                                                            IcuGetConsoleFallbackName(_sRealName);
+                                                                            NlsGetConsoleFallbackName(_sRealName!) :
+                                                                            IcuGetConsoleFallbackName(_sRealName!);
 
         /// <summary>
         /// grouping of digits
@@ -1829,7 +1830,7 @@ namespace System.Globalization
             {
                 if (_iDefaultAnsiCodePage == undef && !GlobalizationMode.Invariant)
                 {
-                    _iDefaultAnsiCodePage = GetAnsiCodePage(_sRealName);
+                    _iDefaultAnsiCodePage = GetAnsiCodePage(_sRealName!);
                 }
                 return _iDefaultAnsiCodePage;
             }
@@ -1844,7 +1845,7 @@ namespace System.Globalization
             {
                 if (_iDefaultOemCodePage == undef && !GlobalizationMode.Invariant)
                 {
-                    _iDefaultOemCodePage = GetOemCodePage(_sRealName);
+                    _iDefaultOemCodePage = GetOemCodePage(_sRealName!);
                 }
                 return _iDefaultOemCodePage;
             }
@@ -1859,7 +1860,7 @@ namespace System.Globalization
             {
                 if (_iDefaultMacCodePage == undef && !GlobalizationMode.Invariant)
                 {
-                    _iDefaultMacCodePage = GetMacCodePage(_sRealName);
+                    _iDefaultMacCodePage = GetMacCodePage(_sRealName!);
                 }
                 return _iDefaultMacCodePage;
             }
@@ -1874,7 +1875,7 @@ namespace System.Globalization
             {
                 if (_iDefaultEbcdicCodePage == undef && !GlobalizationMode.Invariant)
                 {
-                    _iDefaultEbcdicCodePage = GetEbcdicCodePage(_sRealName);
+                    _iDefaultEbcdicCodePage = GetEbcdicCodePage(_sRealName!);
                 }
                 return _iDefaultEbcdicCodePage;
             }

@@ -1,14 +1,9 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-#ifdef FEATURE_INTERPRETER_DIRECT_CALLS
-#include "interpreter.h"
-#endif
 #include "gcinfoencoder.h" // for GcSlotFlags
 
-#ifndef FEATURE_INTERPRETER_DIRECT_CALLS
 #include "interpreter.h"
-#endif
 #include "stackmap.h"
 
 #include "failures.h"
@@ -23,7 +18,25 @@ dn_simdhash_assert_fail (const char* file, int line, const char* condition) {
 #endif
 }
 
-void InterpreterStackMap::PopulateStackMap(COMP_HANDLE jitInfo, CORINFO_CLASS_HANDLE classHandle, InterpAllocator allocator)
+thread_local dn_simdhash_ptr_ptr_t *t_sharedStackMapLookup = nullptr;
+
+InterpreterStackMap* GetInterpreterStackMap(ICorJitInfo* jitInfo, CORINFO_CLASS_HANDLE classHandle)
+{
+    InterpreterStackMap* result = nullptr;
+    if (!t_sharedStackMapLookup)
+        t_sharedStackMapLookup = dn_simdhash_ptr_ptr_new(0, nullptr);
+    if (!t_sharedStackMapLookup)
+        NOMEM();
+
+    if (!dn_simdhash_ptr_ptr_try_get_value(t_sharedStackMapLookup, classHandle, (void **)&result))
+    {
+        result = new InterpreterStackMap(jitInfo, classHandle);
+        checkAddedNew(dn_simdhash_ptr_ptr_try_add(t_sharedStackMapLookup, classHandle, result));
+    }
+    return result;
+}
+
+void InterpreterStackMap::PopulateStackMap(ICorJitInfo* jitInfo, CORINFO_CLASS_HANDLE classHandle)
 {
     unsigned size = jitInfo->getClassSize(classHandle);
     // getClassGClayout assumes it's given a buffer of exactly this size
@@ -32,17 +45,13 @@ void InterpreterStackMap::PopulateStackMap(COMP_HANDLE jitInfo, CORINFO_CLASS_HA
         return;
 
     uint8_t *gcPtrs = (uint8_t *)alloca(maxGcPtrs);
-    unsigned numGcPtrs = jitInfo->getClassGClayout(classHandle, gcPtrs);
-
-    if (numGcPtrs == 0)
-        return;
-
-    unsigned newCapacity = numGcPtrs;
+    unsigned numGcPtrs = jitInfo->getClassGClayout(classHandle, gcPtrs),
+        newCapacity = m_slotCount + numGcPtrs;
 
     // Allocate enough space in case all the offsets in the buffer are GC pointers
-    m_slots = new (allocator) InterpreterStackMapSlot[newCapacity];
+    m_slots = (InterpreterStackMapSlot *)malloc(sizeof(InterpreterStackMapSlot) * newCapacity);
 
-    for (unsigned i = 0; m_slotCount < numGcPtrs; i++) {
+    for (unsigned i = 0; i < numGcPtrs; i++) {
         GcSlotFlags flags;
 
         switch (gcPtrs[i]) {
@@ -63,4 +72,10 @@ void InterpreterStackMap::PopulateStackMap(COMP_HANDLE jitInfo, CORINFO_CLASS_HA
         unsigned slotOffset = (sizeof(void *) * i);
         m_slots[m_slotCount++] = { slotOffset, (unsigned)flags };
     }
+
+    // Shrink our allocation based on the number of slots we actually recorded
+    unsigned finalSize = sizeof(InterpreterStackMapSlot) * m_slotCount;
+    if (finalSize == 0)
+        finalSize = sizeof(InterpreterStackMapSlot);
+    m_slots = (InterpreterStackMapSlot *)realloc(m_slots, finalSize);
 }

@@ -19,22 +19,23 @@ namespace Internal.Cryptography.Pal.Windows
         public sealed override unsafe ContentInfo? TryDecrypt(
             RecipientInfo recipientInfo,
             X509Certificate2? cert,
-            EnvelopedCmsKey privateKey,
+            AsymmetricAlgorithm? privateKey,
             X509Certificate2Collection originatorCerts,
             X509Certificate2Collection extraStore,
             out Exception? exception)
         {
-#if NET11_0_OR_GREATER
-            if (recipientInfo.Type == RecipientInfoType.KeyEncapsulation)
-            {
-                throw new PlatformNotSupportedException();
-            }
-#endif
+            Debug.Assert((cert != null) ^ (privateKey != null));
 
-            Debug.Assert((cert is not null) ^ (privateKey is not EnvelopedCmsKey.None));
-
-            if (privateKey is RSA key)
+            if (privateKey != null)
             {
+                RSA? key = privateKey as RSA;
+
+                if (key == null)
+                {
+                    exception = new CryptographicException(SR.Cryptography_Cms_Ktri_RSARequired);
+                    return null;
+                }
+
                 ContentInfo contentInfo = _hCryptMsg.GetContentInfo();
                 byte[]? cek = AnyOS.ManagedPkcsPal.ManagedKeyTransPal.DecryptCekCore(
                     cert,
@@ -69,11 +70,6 @@ namespace Internal.Cryptography.Pal.Windows
                         }
                     }
                 }
-            }
-
-            if (privateKey is not EnvelopedCmsKey.None)
-            {
-                throw new PlatformNotSupportedException();
             }
 
             Debug.Assert(recipientInfo != null);

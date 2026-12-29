@@ -104,14 +104,14 @@ namespace System.ComponentModel.Composition.Hosting
         ///     Gets the atomicComposition, if any, that this change applies to.
         /// </summary>
         /// <value>
-        ///     A <see cref="AtomicComposition"/> that this set of changes applies to.
+        ///     A <see cref="AtomicComposition"/> that this set of changes applies too.
         ///
         ///     It can be <see langword="null"/> if the changes are being applied outside a
         ///     <see cref="AtomicComposition"/> or during a
         ///     <see cref="ExportProvider.ExportsChanged"/> event.
         ///
         ///     When the value is non-null it should be used to record temporary changed state
-        ///     and actions that will be executed when the atomicComposition is completed.
+        ///     and actions that will be executed when the atomicComposition is completeed.
         /// </value>
         public AtomicComposition? AtomicComposition { get; }
     }

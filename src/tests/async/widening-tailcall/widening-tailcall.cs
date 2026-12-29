@@ -9,9 +9,9 @@ using Xunit;
 public class Async2WideningTailcall
 {
     [Fact]
-    public static async Task TestEntryPoint()
+    public static void TestEntryPoint()
     {
-        uint vr0 = (uint)(await M29());
+        uint vr0 = (uint)M29().GetAwaiter().GetResult();
         Assert.Equal(uint.MaxValue, vr0);
     }
 

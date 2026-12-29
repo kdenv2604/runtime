@@ -370,13 +370,19 @@ namespace System.Data
                             if (canColumn == null || canColumn.flag)
                             { // if sort column is not a filter col , or not processed
                                 ndxFields[j++] = _indexFields[i];
-                                canColumn?.flag = false;
+                                if (canColumn != null)
+                                {
+                                    canColumn.flag = false;
+                                }
                             }
                         }
 
                         for (i = 0; i < _candidateColumns.Length; i++)
                         {
-                            _candidateColumns[i]?.flag = false; // same as before, it is false when it returns
+                            if (_candidateColumns[i] != null)
+                            {
+                                _candidateColumns[i].flag = false; // same as before, it is false when it returns
+                            }
                         }
 
                         // Debug.Assert(j == candidatesNotInIndex, "Whole ndxDesc should be filled!");
@@ -398,7 +404,8 @@ namespace System.Data
                         {
                             ndxFields[i] = _indexFields[i];
                             ColumnInfo canColumn = _candidateColumns[_indexFields[i].Column.Ordinal];
-                            canColumn?.flag = true;
+                            if (canColumn != null)
+                                canColumn.flag = true;
                         }
                         j = i;
                         for (i = 0; i < lenCanColumns; i++)
@@ -434,7 +441,10 @@ namespace System.Data
                         }
                         for (i = 0; i < _candidateColumns.Length; i++)
                         {
-                            _candidateColumns[i]?.flag = false; // same as before, it is false when it returns
+                            if (_candidateColumns[i] != null)
+                            {
+                                _candidateColumns[i].flag = false; // same as before, it is false when it returns
+                            }
                         }
                     }
                 }

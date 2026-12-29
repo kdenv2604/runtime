@@ -11,7 +11,7 @@
 /*
  *  Include Files
  */
-#include <contract.h>
+#include "eecontract.h"
 #include "argslot.h"
 #include "vars.hpp"
 #include "cor.h"
@@ -33,6 +33,7 @@
  *  Forward declarations
  */
 class   AppDomain;
+class   ArrayClass;
 class   ArrayMethodDesc;
 class   Assembly;
 class   ClassLoader;
@@ -48,6 +49,7 @@ class   MethodNameHash;
 class   MethodTable;
 class   Module;
 class   Object;
+class   Stub;
 class   Substitution;
 class   SystemDomain;
 class   TypeHandle;
@@ -359,7 +361,7 @@ private:
             if (pVtable[slot] != NULL && pVtableMD[slot] == NULL)
                 pVtableMD[slot] = pParentMethodTable->GetMethodDescForSlot(slot);
             _ASSERTE((pVtable[slot] == NULL) ||
-                (NonVirtualEntry2MethodDesc(pVtable[slot]) == pVtableMD[slot]));
+                (MethodTable::GetMethodDescForSlotAddress(pVtable[slot]) == pVtableMD[slot]));
             return pVtableMD[slot];
         }
 #endif // DACCESS_COMPILE

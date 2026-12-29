@@ -111,7 +111,7 @@ namespace System.Threading.Tasks.Dataflow
             set
             {
                 Debug.Assert(this != Default, "Default instance is supposed to be immutable.");
-                ArgumentNullException.ThrowIfNull(value);
+                if (value == null) throw new ArgumentNullException(nameof(value));
                 _taskScheduler = value;
             }
         }
@@ -173,7 +173,7 @@ namespace System.Threading.Tasks.Dataflow
             set
             {
                 Debug.Assert(this != Default, "Default instance is supposed to be immutable.");
-                ArgumentNullException.ThrowIfNull(value);
+                if (value == null) throw new ArgumentNullException(nameof(value));
                 _nameFormat = value;
             }
         }

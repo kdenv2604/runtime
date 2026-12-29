@@ -288,9 +288,9 @@ namespace System.Data.OleDb
                 _parentTransaction._nestedTransaction = null;
                 //_parentTransaction = null;
             }
-            else
+            else if (null != _parentConnection)
             {
-                _parentConnection?.LocalTransaction = null;
+                _parentConnection.LocalTransaction = null;
             }
             _parentConnection = null!;
         }

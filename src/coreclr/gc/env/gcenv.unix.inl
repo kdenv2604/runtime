@@ -6,19 +6,14 @@
 
 #include "gcenv.os.h"
 
-#include <minipal/ospagesize.h>
+extern uint32_t g_pageSizeUnixInl;
 
 #define OS_PAGE_SIZE GCToOSInterface::GetPageSize()
 
 #ifndef DACCESS_COMPILE
-FORCEINLINE size_t GCToOSInterface::GetPageSize()
+__forceinline size_t GCToOSInterface::GetPageSize()
 {
-#if defined(__wasm__)
-    return minipal_getpagesize();
-#else
-    extern uint32_t g_pageSizeUnixInl;
     return g_pageSizeUnixInl;
-#endif // defined(__wasm__)
 }
 #endif // DACCESS_COMPILE
 

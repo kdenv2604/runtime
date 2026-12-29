@@ -5,11 +5,10 @@
 #include <windows.h>
 #include <stdio.h>
 #include <errno.h>
-#include <minipal/environ.h>
-#include <minipal/utf8.h>
 
 #include "holder.h"
 
+#define _T(s) L##s
 #include "RhConfig.h"
 
 #include "gcenv.h"
@@ -19,7 +18,7 @@
 #include "thread.h"
 #include "threadstore.h"
 
-#include "NativeContext.h"
+#include "nativecontext.h"
 
 #ifdef FEATURE_SPECIAL_USER_MODE_APC
 #include <versionhelpers.h>
@@ -196,7 +195,7 @@ uint64_t PalGetCurrentOSThreadId()
     return GetCurrentThreadId();
 }
 
-#if !defined(FEATURE_PORTABLE_HELPERS) && !defined(FEATURE_RX_THUNKS)
+#if !defined(USE_PORTABLE_HELPERS) && !defined(FEATURE_RX_THUNKS)
 UInt32_BOOL PalAllocateThunksFromTemplate(_In_ HANDLE hTemplateModule, uint32_t templateRva, size_t templateSize, _Outptr_result_bytebuffer_(templateSize) void** newThunksOut)
 {
 #ifdef XBOX_ONE
@@ -221,15 +220,8 @@ UInt32_BOOL PalAllocateThunksFromTemplate(_In_ HANDLE hTemplateModule, uint32_t 
     success = ((*newThunksOut) != NULL);
 
 cleanup:
-    if (hMap != NULL)
-    {
-        CloseHandle(hMap);
-    }
-
-    if (hFile != INVALID_HANDLE_VALUE)
-    {
-        CloseHandle(hFile);
-    }
+    CloseHandle(hMap);
+    CloseHandle(hFile);
 
     return success;
 #endif
@@ -243,7 +235,7 @@ UInt32_BOOL PalFreeThunksFromTemplate(_In_ void *pBaseAddress, size_t templateSi
     return UnmapViewOfFile(pBaseAddress);
 #endif
 }
-#endif // !FEATURE_PORTABLE_HELPERS && !FEATURE_RX_THUNKS
+#endif // !USE_PORTABLE_HELPERS && !FEATURE_RX_THUNKS
 
 UInt32_BOOL PalMarkThunksAsValidCallTargets(
     void *virtualAddress,
@@ -261,7 +253,7 @@ uint32_t PalCompatibleWaitAny(UInt32_BOOL alertable, uint32_t timeout, uint32_t 
 {
     if (!allowReentrantWait)
     {
-        return WaitForMultipleObjectsEx(handleCount, pHandles, false, timeout, alertable);
+        return WaitForMultipleObjectsEx(handleCount, pHandles, FALSE, timeout, alertable);
     }
     else
     {
@@ -289,9 +281,19 @@ HANDLE PalCreateLowMemoryResourceNotification()
     return CreateMemoryResourceNotification(LowMemoryResourceNotification);
 }
 
+void PalSleep(uint32_t milliseconds)
+{
+    return Sleep(milliseconds);
+}
+
 UInt32_BOOL PalSwitchToThread()
 {
     return SwitchToThread();
+}
+
+HANDLE PalCreateEventW(_In_opt_ LPSECURITY_ATTRIBUTES pEventAttributes, UInt32_BOOL manualReset, UInt32_BOOL initialState, _In_opt_z_ LPCWSTR pName)
+{
+    return CreateEventW(pEventAttributes, manualReset, initialState, pName);
 }
 
 UInt32_BOOL PalAreShadowStacksEnabled()
@@ -888,7 +890,7 @@ bool PalSetCurrentThreadName(const char* name)
     {
         return false;
     }
-    if (minipal_convert_utf8_to_utf16(name, len + 1, (CHAR16_T*)threadNameWide, len + 1, 0) == 0)
+    if (MultiByteToWideChar(CP_UTF8, 0, name, -1, threadNameWide, (int)(len + 1)) == 0)
     {
         delete[] threadNameWide;
         return false;
@@ -913,15 +915,14 @@ bool PalStartEventPipeHelperThread(_In_ BackgroundCallback callback, _In_opt_ vo
     return PalStartBackgroundWork(callback, pCallbackContext, FALSE);
 }
 
-HANDLE PalGetModuleHandleFromPointer(_In_ void* pointer, bool pinModule)
+HANDLE PalGetModuleHandleFromPointer(_In_ void* pointer)
 {
-    // The runtime is not designed to be unloadable today.
-    DWORD flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-        (pinModule ? GET_MODULE_HANDLE_EX_FLAG_PIN : GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT);
+    // The runtime is not designed to be unloadable today. Use GET_MODULE_HANDLE_EX_FLAG_PIN to prevent
+    // the module from ever unloading.
 
     HMODULE module;
     if (!GetModuleHandleExW(
-        flags,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
         (LPCWSTR)pointer,
         &module))
     {
@@ -941,14 +942,15 @@ void PalPrintFatalError(const char* message)
 
 char* PalCopyTCharAsChar(const TCHAR* toCopy)
 {
-    size_t length = wcslen(toCopy) + 1;
-    size_t len = minipal_get_length_utf16_to_utf8((const CHAR16_T*)toCopy, length, 0);
+    int len = ::WideCharToMultiByte(CP_UTF8, 0, toCopy, -1, nullptr, 0, nullptr, nullptr);
+    if (len == 0)
+        return nullptr;
 
     char* converted = new (nothrow) char[len];
 
     if (converted != nullptr)
     {
-        size_t written = minipal_convert_utf16_to_utf8((const CHAR16_T*)toCopy, length, converted, len, 0);
+        int written = ::WideCharToMultiByte(CP_UTF8, 0, toCopy, -1, converted, len, nullptr, nullptr);
         assert(len == written);
     }
     return converted;
@@ -963,7 +965,7 @@ HANDLE PalLoadLibrary(const char* moduleName)
     {
         return 0;
     }
-    if (minipal_convert_utf8_to_utf16(moduleName, len + 1, (CHAR16_T*)moduleNameWide, len + 1, 0) == 0)
+    if (MultiByteToWideChar(CP_UTF8, 0, moduleName, -1, moduleNameWide, (int)(len + 1)) == 0)
     {
         return 0;
     }
@@ -1033,6 +1035,16 @@ uint16_t PalCaptureStackBackTrace(uint32_t arg1, uint32_t arg2, void* arg3, uint
     return res;
 }
 
+UInt32_BOOL PalCloseHandle(HANDLE arg1)
+{
+    return ::CloseHandle(arg1);
+}
+
+void PalFlushProcessWriteBuffers()
+{
+    ::FlushProcessWriteBuffers();
+}
+
 uint32_t PalGetCurrentProcessId()
 {
     return static_cast<uint32_t>(::GetCurrentProcessId());
@@ -1040,5 +1052,25 @@ uint32_t PalGetCurrentProcessId()
 
 uint32_t PalGetEnvironmentVariable(_In_opt_ LPCWSTR lpName, _Out_writes_to_opt_(nSize, return + 1) LPWSTR lpBuffer, _In_ uint32_t nSize)
 {
-    return minipal_environ_get_variable_u16(lpName, lpBuffer, nSize);
+    return ::GetEnvironmentVariableW(lpName, lpBuffer, nSize);
+}
+
+UInt32_BOOL PalResetEvent(HANDLE arg1)
+{
+    return ::ResetEvent(arg1);
+}
+
+UInt32_BOOL PalSetEvent(HANDLE arg1)
+{
+    return ::SetEvent(arg1);
+}
+
+uint32_t PalWaitForSingleObjectEx(HANDLE arg1, uint32_t arg2, UInt32_BOOL arg3)
+{
+    return ::WaitForSingleObjectEx(arg1, arg2, arg3);
+}
+
+void PalGetSystemTimeAsFileTime(FILETIME * arg1)
+{
+    ::GetSystemTimeAsFileTime(arg1);
 }

@@ -18,8 +18,8 @@ namespace Internal.Runtime
         ByRefTypeMap                                = 11,
         // unused                                   = 12,
         EmbeddedMetadata                            = 13,
-        // unused                                   = 14,
-        // unused                                   = 15,
+        // Unused                                   = 14,
+        UnboxingAndInstantiatingStubMap             = 15,
         StructMarshallingStubMap                    = 16,
         DelegateMarshallingStubMap                  = 17,
         GenericVirtualMethodTable                   = 18,
@@ -33,8 +33,6 @@ namespace Internal.Runtime
         BlobIdResourceData                          = 25,
         BlobIdStackTraceEmbeddedMetadata            = 26,
         BlobIdStackTraceMethodRvaToTokenMapping     = 27,
-        BlobIdStackTraceLineNumbers                 = 28,
-        BlobIdStackTraceDocuments                   = 29,
 
         //Native layout blobs:
         NativeLayoutInfo                            = 30,
@@ -45,7 +43,8 @@ namespace Internal.Runtime
         GenericMethodsHashtable                     = 35,
         ExactMethodInstantiationsHashtable          = 36,
 
-        // WASM-only: pairs of (unboxing stub, target) function table indices
-        UnboxingStubMap                             = 37,
+        // Type map blobs:
+        ExternalTypeMap                             = 40,
+        ProxyTypeMap                                = 41,
     }
 }

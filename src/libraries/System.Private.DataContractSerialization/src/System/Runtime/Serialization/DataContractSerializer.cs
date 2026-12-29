@@ -528,7 +528,7 @@ namespace System.Runtime.Serialization
             object? obj = DataContractSurrogateCaller.GetObjectToSerialize(serializationSurrogateProvider, oldObj, objType, surrogatedDeclaredType);
             if (obj != oldObj)
             {
-                objType = obj != null ? obj.GetType() : typeof(object);
+                objType = obj != null ? obj.GetType() : Globals.TypeOfObject;
             }
             return obj;
         }
